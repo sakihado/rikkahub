@@ -647,6 +647,14 @@ private fun ProviderConfigureGoogle(
                 supportingContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline_desc)) },
                 headlineContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline)) },
             )
+            if (provider.useNativeFileUpload) {
+                switchItem(
+                    checked = provider.compressLongTextAsVisualPdf,
+                    onCheckedChange = { onEdit(provider.copy(compressLongTextAsVisualPdf = it)) },
+                    supportingContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_desc)) },
+                    headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf)) },
+                )
+            }
         }
     }
 

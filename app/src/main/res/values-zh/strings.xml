@@ -969,6 +969,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_file_upload_native_desc">把 PDF/视频/音频上传到 Gemini Files API，以 fileData 引用发送。保留图片与排版，支持大文件，同一对话只上传一次。</string>
   <string name="setting_provider_page_file_upload_inline">使用 inline 上传（Base64）</string>
   <string name="setting_provider_page_file_upload_inline_desc">把文件直接塞进请求体。适用于没有上传接口的第三方反代；单文件约 15MB 上限，且每轮都会重新发送。</string>
+  <string name="setting_provider_page_visual_text_pdf">长 TXT/EPUB 转视觉 PDF 压缩（仅 Gemini 4）</string>
+  <string name="setting_provider_page_visual_text_pdf_desc">实验性功能：AI Studio Gemini 4 的 GenerateContent 配合原生 Files API 上传时，将超过 10 万字符的本地 TXT/EPUB 转为双栏 PDF，仅发送中分辨率页面图像。OCR/细节准确度可能变化；Vertex AI 和 Interactions API 不使用此功能。</string>
   <string name="setting_provider_page_request_size_limit">请求体积上限</string>
   <string name="setting_provider_page_request_size_custom">自定义</string>
   <string name="setting_provider_page_request_size_unlimited">不限</string>

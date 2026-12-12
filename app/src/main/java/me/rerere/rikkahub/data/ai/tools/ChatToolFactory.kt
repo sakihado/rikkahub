@@ -2,7 +2,13 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
 import android.util.Log
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
@@ -10,6 +16,8 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
+import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FileFolders
@@ -34,6 +42,42 @@ private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web")
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
 }
+
+private fun buildVisualBookPageTool(context: Context) = Tool(
+    name = "book_read_page",
+    description = """
+        Read one page of a long book already attached to this chat, using the book_id and global page number
+        printed in its PDF-page context. Use only when a specific wording or detail needs verification; do not
+        search repeatedly or request many pages. Each call returns at most one page (up to 6000 characters).
+    """.trimIndent(),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("book_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", "The 64-character book ID shown in the attachment context")
+                })
+                put("page", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "1-indexed global PDF page number, e.g. 12 for P.0012")
+                })
+            },
+            required = listOf("book_id", "page"),
+        )
+    },
+    isReadOnly = true,
+    execute = { input ->
+        val args = input.jsonObject
+        val bookId = args["book_id"]?.jsonPrimitive?.contentOrNull
+        val page = args["page"]?.jsonPrimitive?.intOrNull
+        val result = if (bookId == null || page == null) {
+            "Both book_id and page are required."
+        } else {
+            VisualTextPdfConverter.readPage(context, bookId, page)
+        }
+        listOf(UIMessagePart.Text(result))
+    },
+)
 
 class InvalidMcpServerNamesException(val names: List<String>) :
     IllegalStateException("Invalid MCP server names: ${names.joinToString(", ")}")
@@ -69,6 +113,9 @@ class ChatToolFactory(
                 addAll(createSearchTools(settings))
             }
             addAll(localTools.getTools(assistant.localTools, conversationId))
+            if (shouldUseVisualTextPdf(providerSetting, model)) {
+                add(buildVisualBookPageTool(context))
+            }
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
             }

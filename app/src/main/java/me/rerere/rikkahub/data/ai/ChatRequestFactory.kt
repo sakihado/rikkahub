@@ -29,6 +29,8 @@ import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.transformers.AttachmentOmitTransformer
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
+import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
+import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
@@ -243,6 +245,40 @@ class ChatRequestFactory(
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     ): StepRequest {
         val assistant = turn.assistant
+        val sourceMessages = messages.map { it.withoutUncommittedPreview() }
+        val pinnedBookDocuments = if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
+            sourceMessages.asSequence()
+                .flatMap { message -> message.parts.asSequence().filterIsInstance<UIMessagePart.Document>() }
+                .filter { document ->
+                    val candidate = document.fileName.endsWith(".txt", ignoreCase = true) ||
+                        document.fileName.endsWith(".epub", ignoreCase = true) ||
+                        document.mime.equals("text/plain", ignoreCase = true) ||
+                        document.mime.equals("application/epub+zip", ignoreCase = true)
+                    val source = if (candidate) VisualTextPdfConverter.sourceFile(document.url) else null
+                    val isEpub = document.fileName.endsWith(".epub", ignoreCase = true) ||
+                        document.mime.equals("application/epub+zip", ignoreCase = true)
+                    source?.isFile == true && (isEpub || source.length() >= VisualTextPdfConverter.MIN_SOURCE_CHARS)
+                }
+                .distinctBy { it.url }
+                .toList()
+        } else {
+            emptyList()
+        }
+        val pinnedBookUrls = pinnedBookDocuments.mapTo(mutableSetOf()) { it.url }
+        val retainedMessages = sourceMessages
+            .limitContext(assistant.contextMessageLimit)
+            .withContinuationHint()
+            .mapNotNull { message ->
+                if (pinnedBookUrls.isEmpty()) {
+                    message
+                } else {
+                    val parts = message.parts.filterNot {
+                        it is UIMessagePart.Document && it.url in pinnedBookUrls
+                    }
+                    message.copy(parts = parts).takeIf { parts.isNotEmpty() }
+                }
+            }
+
         val requestMessages = buildList {
             val system = buildString {
                 val effectiveSystemPrompt =
@@ -269,7 +305,16 @@ class ChatRequestFactory(
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
-            addAll(messages.map { it.withoutUncommittedPreview() }.limitContext(assistant.contextMessageLimit).withContinuationHint())
+            if (pinnedBookDocuments.isNotEmpty()) {
+                add(
+                    UIMessage(
+                        role = MessageRole.USER,
+                        parts = pinnedBookDocuments,
+                        isSynthetic = true,
+                    )
+                )
+            }
+            addAll(retainedMessages)
         }.transforms(
             transformers = inputTransformers,
             context = context,

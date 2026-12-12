@@ -994,6 +994,8 @@
   <string name="setting_provider_page_file_upload_native_desc">Upload PDF / video / audio to the Gemini Files API and send it as fileData. Keeps images and layout, supports large files, and is uploaded only once per conversation.</string>
   <string name="setting_provider_page_file_upload_inline">Upload files inline (Base64)</string>
   <string name="setting_provider_page_file_upload_inline_desc">Embed the file directly in the request body. Works with proxies that do not implement the upload endpoint; limited to about 15MB and re-sent on every turn.</string>
+  <string name="setting_provider_page_visual_text_pdf">Compress long TXT/EPUB as visual PDF (Gemini 4)</string>
+  <string name="setting_provider_page_visual_text_pdf_desc">Experimental: for AI Studio Gemini 4 GenerateContent with native Files API upload, convert local TXT/EPUB files over 100k characters to a two-column PDF. Sends rendered page images only at medium resolution; OCR/detail accuracy may vary. Not used with Vertex AI or Interactions API.</string>
   <string name="setting_provider_page_request_size_limit">Request size limit</string>
   <string name="setting_provider_page_request_size_custom">Custom</string>
   <string name="setting_provider_page_request_size_unlimited">Unlimited</string>

@@ -191,6 +191,8 @@ sealed class ProviderSetting {
         var useNativeFileUpload: Boolean = true,
         // 附件以 Base64 inlineData 直接塞进请求（无法访问上传接口的第三方反代用这个）
         var useInlineFileUpload: Boolean = false,
+        // 长 TXT/EPUB 在 AI Studio Gemini 4 + GenerateContent + Files API 下转为页面图像 PDF
+        var compressLongTextAsVisualPdf: Boolean = false,
         // 内置工具与函数工具（MCP / 本地工具等）同时启用时的请求兼容策略
         var builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
         // 对话中切换不同 Google 渠道（尤其切到 Vertex AI）时对历史思考签名的处理策略

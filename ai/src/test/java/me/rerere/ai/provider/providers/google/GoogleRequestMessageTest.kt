@@ -1,12 +1,16 @@
 package me.rerere.ai.provider.providers.google
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.GoogleFileDataMetadata
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,6 +44,46 @@ class GoogleRequestMessageTest {
         )
         method.isAccessible = true
         return method.invoke(provider, messages) as JsonArray
+    }
+
+
+    @Test
+    fun `visual text pdf document only requests page image layer at configured resolution`() {
+        val message = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(
+                UIMessagePart.Document(
+                    url = "file:///tmp/book.pdf",
+                    fileName = "book-part01.pdf",
+                    mime = "application/pdf",
+                    metadata = JsonObject(
+                        GoogleFileDataMetadata(
+                            fileUri = "https://generativelanguage.googleapis.com/v1beta/files/test",
+                            mimeType = "application/pdf",
+                        ).toMetadata() + GoogleVisualTextPdfMetadata(
+                            pageImageOnly = true,
+                            mediaResolution = "MEDIA_RESOLUTION_MEDIUM",
+                        ).toMetadata()
+                    ),
+                )
+            )
+        )
+
+        val result = invokeBuildContents(listOf(message))
+        val part = result.single().jsonObject["parts"]!!.jsonArray.single().jsonObject
+
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/files/test",
+            part["fileData"]!!.jsonObject["fileUri"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "PAGE_IMAGE",
+            part["documentMetadata"]!!.jsonObject["contentLayers"]!!.jsonArray.single().jsonPrimitive.content,
+        )
+        assertEquals(
+            "MEDIA_RESOLUTION_MEDIUM",
+            part["mediaResolution"]!!.jsonObject["level"]!!.jsonPrimitive.content,
+        )
     }
 
     @Test

@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -49,6 +50,7 @@ import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
@@ -1007,6 +1009,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 fileMeta = documentPart.metadataAs<GoogleFileDataMetadata>(),
                 defaultMime = documentPart.mime.ifBlank { "application/pdf" },
                 legacyInline = false,
+                visualTextPdf = documentPart.metadataAs<GoogleVisualTextPdfMetadata>(),
             ) { documentPart.encodeBase64(false).getOrNull() }
         }
 
@@ -1023,8 +1026,18 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         fileMeta: GoogleFileDataMetadata?,
         defaultMime: String,
         legacyInline: Boolean,
+        visualTextPdf: GoogleVisualTextPdfMetadata? = null,
         dataProvider: () -> String?,
     ): JsonObject? {
+        fun JsonObjectBuilder.addVisualDocumentOptions() {
+            if (visualTextPdf?.pageImageOnly != true) return
+            put("documentMetadata", buildJsonObject {
+                putJsonArray("contentLayers") { add(JsonPrimitive("PAGE_IMAGE")) }
+            })
+            visualTextPdf.mediaResolution?.let { resolution ->
+                put("mediaResolution", buildJsonObject { put("level", resolution) })
+            }
+        }
         val mime = fileMeta?.mimeType ?: defaultMime
         fileMeta?.fileUri?.let { uri ->
             return buildJsonObject {
@@ -1032,6 +1045,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     put("mimeType", mime)
                     put("fileUri", uri)
                 })
+                addVisualDocumentOptions()
             }
         }
         val inline = fileMeta?.inlineData == true || (fileMeta == null && legacyInline)
@@ -1042,6 +1056,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("mimeType", mime)
                 put("data", data)
             })
+            addVisualDocumentOptions()
         }
     }
 

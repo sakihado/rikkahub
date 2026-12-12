@@ -136,6 +136,15 @@ data class GoogleFileDataMetadata(
     val inlineData: Boolean? = null,
 ) : PartMetadata
 
+/** Request-only processing hints for text files converted to visual PDFs. */
+@Serializable
+data class GoogleVisualTextPdfMetadata(
+    @SerialName("page_image_only")
+    val pageImageOnly: Boolean? = null,
+    @SerialName("media_resolution")
+    val mediaResolution: String? = null,
+) : PartMetadata
+
 /**
  * 附件体积压缩：该部件已被「压缩附件」标记为省略，请求时替换成一行占位文本。
  *
