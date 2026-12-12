@@ -70,6 +70,7 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.logResponseContent
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -174,7 +175,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             val response = client.newCall(request).await()
             if (response.isSuccessful) {
                 val body = response.body?.string() ?: error("empty body")
-                Log.d(TAG, "listModels: $body")
+                logResponseContent(TAG) { "listModels: $body" }
                 val bodyObject = json.parseToJsonElement(body).jsonObjectOrNull ?: return@withContext emptyList()
                 val models = bodyObject["models"]?.jsonArrayOrNull ?: return@withContext emptyList()
 
@@ -184,7 +185,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         ?: return@mapNotNull null
                     val modelId = rawName.substringAfter("/").ifBlank { return@mapNotNull null }
 
-                    // 忽略非chat/embedding模型（若反代未返回 supportedGenerationMethods，默认按 chat 模型处理）
+                    // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Keep proxy-tolerant fallback: many OpenAI/Gemini
+                    // reverse proxies omit supportedGenerationMethods/displayName; default to CHAT instead of skipping.
                     val supportedGenerationMethods = modelObject["supportedGenerationMethods"]
                         ?.jsonArrayOrNull
                         ?.mapNotNull { method -> method.jsonPrimitiveOrNull?.contentOrNull }
@@ -341,14 +343,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 type: String?,
                 data: String
             ) {
-                Log.i(TAG, "onEvent: $data")
+                logResponseContent(TAG) { "onEvent: $data" }
 
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
                     if (result.completed) close()
                 } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to parse stream event: $data", e)
+                    Log.e(TAG, "Failed to parse stream event", e)
                     close(e)
                 }
             }
@@ -368,7 +370,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         val bodyStr = response.body.stringSafe()
                         if (!bodyStr.isNullOrEmpty()) {
                             val bodyElement = json.parseToJsonElement(bodyStr)
-                            println(bodyElement)
+                            logResponseContent(TAG) { "onFailure: $bodyElement" }
+                            // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Keep JsonObject + JsonArray error extraction
+                            // (Gemini SSE errors frequently arrive wrapped in a top-level JSON array) + enhanceGoogleErrorMessage.
                             val errorMessage = when (bodyElement) {
                                 is JsonObject ->
                                     bodyElement["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
@@ -456,28 +460,25 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
                             ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
 
-                    when (params.reasoningLevel) {
-                        ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-
-                        ReasoningLevel.OFF -> {
-                            if (useThinkingLevel) {
-                                put("thinkingLevel", "minimal")
-                            } else if (!isGeminiPro) {
-                                put("thinkingBudget", 0)
-                                put("includeThoughts", false)
-                            }
+                    if (useThinkingLevel) {
+                        when (params.reasoningLevel) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
+                            ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                            ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                            ReasoningLevel.HIGH -> put("thinkingLevel", "high")
+                            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> put("thinkingLevel", "xhigh")
                         }
-
-                        else -> {
-                            if (useThinkingLevel) {
-                                when (params.reasoningLevel) {
-                                    ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                                    ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                                    else -> put("thinkingLevel", "high") // HIGH, XHIGH
+                    } else {
+                        when (params.reasoningLevel) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> {
+                                if (!isGeminiPro) {
+                                    put("thinkingBudget", 0)
+                                    put("includeThoughts", false)
                                 }
-                            } else {
-                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
                             }
+                            else -> put("thinkingBudget", params.reasoningLevel.budgetTokens)
                         }
                     }
                 })
@@ -628,7 +629,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val parts = parseMessageParts(content["parts"]?.jsonArray, signatureOrigin)
 
         val groundingMetadata = message["groundingMetadata"]?.jsonObject
-        Log.i(TAG, "parseMessage: $groundingMetadata")
+        logResponseContent(TAG) { "parseMessage: $groundingMetadata" }
         val annotations = parseSearchGroundingMetadata(groundingMetadata)
 
         return UIMessage(
@@ -650,7 +651,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 url = uri
             )
         }
-        Log.i(TAG, "parseSearchGroundingMetadata: $chunks")
+        logResponseContent(TAG) { "parseSearchGroundingMetadata: $chunks" }
         return chunks
     }
 

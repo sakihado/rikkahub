@@ -93,6 +93,50 @@ complete pipeline after finishing code edits on `feat/gemini-file-api`:
    user's phone `Download/RikkaHub` folder. If CI fails, inspect the failed job/step logs and
    report the cause concisely.
 
+### Upstream Merge Policy (Fork vs. Upstream Decisions)
+
+When merging `upstream/master` into `feat/gemini-file-api`, several overlapping modules intentionally
+use this fork's stronger architecture instead of upstream's parallel implementation. Conflict hotspots
+carry inline `[FORK-MERGE-POLICY: <TAG>]` anchor comments (`git grep "FORK-MERGE-POLICY"` lists all sites):
+
+1. **`[FORK-MERGE-POLICY: DRAFTS]` — Keep `service.ChatDraftManager`; drop upstream `ChatDraftStore`**
+   - **Why**: `ChatDraftManager` (`service/ChatDraftManager.kt`) preserves unsent blank-chat drafts per
+     assistant (`DraftKey.NewChat(assistantId)`) and prevents `clearAndNavigate` transition races via
+     `ActiveOwner` handoff.
+   - **How to resolve**: Keep `service.ChatDraftManager`, `service.ChatDraft`, and `ChatVMArgs`. Delete
+     `data/files/ChatDraftStore.kt` & `data/model/ChatDraft.kt` if re-added, remove any `ChatDraftStore`
+     wiring in `RikkaHubApp`, `RepositoryModule`, `AppModule`, `ViewModelModule`, `ChatService`, `ChatVM`,
+     and `ChatInputState`, and forward new route parameters (such as `assistantId` for IM mode) via
+     `ChatVMArgs` into `chatService.initializeConversation(...)`.
+2. **`[FORK-MERGE-POLICY: CHECKPOINTS]` — Keep `AgentHooks.onCheckpoint`; drop upstream `saveTurnCheckpoint`**
+   - **Why**: `AgentLoop` implements synchronous `onCheckpoint` (`durableHooks` -> `session.flush()` with
+     `committedPartCount` and no `flowOn` buffer) powering `BreakpointCard` resume and mid-turn auto-trim.
+   - **How to resolve**: In `ChatService.runTurn`, keep **only** the single `durableHooks` + `runAgent`
+     collector loop (plus `autoTrimmedBytes` / `pendingAutoTrim`); discard upstream's 30s
+     `TurnCheckpointInterval` / `saveTurnCheckpoint` / `endsWithExecutedTool` loop so `runAgent` is never
+     invoked twice per turn.
+3. **`[FORK-MERGE-POLICY: FILE-ENCODER]` — Keep `ImageEncodeCache` + `Document.encodeBase64` + `8000px` cap**
+   - **Why**: Local `FileEncoder.kt` caches encoded JPEGs across turns (`ImageEncodeCache`), estimates
+     request payload sizes (`estimateImageBase64Bytes`), and encodes inline documents
+     (`UIMessagePart.Document.encodeBase64`), while sharing upstream's `MAX_IMAGE_DIMENSION = 8_000` and
+     `MAX_IMAGE_PIXELS = 4_000_000L` for long-screenshot clarity within 8192px API limits.
+4. **`[FORK-MERGE-POLICY: GOOGLE-COMPAT]` — Keep proxy-tolerant `GoogleProvider` + `logResponseContent`**
+   - **Why**: Third-party Gemini reverse proxies often omit `supportedGenerationMethods` / `displayName`
+     in `listModels`, and SSE errors frequently arrive as a top-level `JsonArray`.
+   - **How to resolve**: Keep local fallback-to-`ModelType.CHAT` in `listModels` and `JsonObject`/`JsonArray`
+     extraction + `enhanceGoogleErrorMessage` in `onFailure`, while using upstream's `logResponseContent(TAG)`
+     helper instead of raw `Log.d`/`println`.
+5. **`[FORK-MERGE-POLICY: HOST-SHELL]` — Keep Host Shell / PRoot wiring & `syncedConfig`**
+   - **How to resolve**: Preserve `hostPrivilegeManager` and `shellApprovalStore` in `AppModule` and
+     `ChatService` (including `shellApprovalStore?.clearConversation` on delete), and combine
+     `syncedConfig` (`workspaceHostAccess` sync) with upstream's `.replaceLoneSurrogates()` and `preview`
+     column in `ConversationRepository`.
+
+**Post-merge sanity check before running `fast-check.sh`**:
+- Zero conflict markers: `git diff --check` and `! git grep -n "^<<<<<<< "`
+- Zero leaked upstream draft/checkpoint symbols in Kotlin code:
+  `! git grep -n "ChatDraftStore\|saveTurnCheckpoint" -- "*.kt"`
+
 App 有一个 `distribution` 维度的 product flavor：`github`（默认）和 `play`，共用同一个 applicationId。
 渠道差异用 `BuildConfig.IS_PLAY_STORE` 判断（如 Play 版不检查更新、不显示更新提醒）。
 

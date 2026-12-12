@@ -200,6 +200,7 @@ val appModule = module {
             filesManager = get(),
             folderRepository = get(),
             backgroundShellManager = get(),
+            // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; drop upstream ChatDraftStore.
             chatDraftManager = get(),
             hostPrivilegeManager = get(),
             shellApprovalStore = get(),

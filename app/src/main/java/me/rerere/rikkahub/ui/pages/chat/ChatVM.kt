@@ -19,8 +19,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -29,7 +27,6 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -61,8 +58,11 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
 
+// [FORK-MERGE-POLICY: DRAFTS] Keep ChatVMArgs + ChatDraftManager (preserves DraftKey.NewChat per-assistant drafts
+// and ActiveOwner transition handoff). Forward upstream route params (like assistantId) here; drop ChatDraftStore.
 data class ChatVMArgs(
     val id: String,
+    val assistantId: String? = null,
     val initText: String? = null,
     val initFiles: List<Uri> = emptyList(),
 )
@@ -80,6 +80,8 @@ class ChatVM(
     private val backgroundShellManager: BackgroundShellManager,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(args.id)
+    // 会话还不存在时用这个助手新建，为空则用当前助手（兼容上游 IM 模式选助手新建会话）
+    private val assistantId: String? = args.assistantId
     private val initText: String? = args.initText
     private val initFiles: List<Uri> = args.initFiles
     private val draftOwnerId: Uuid = Uuid.random()
@@ -120,12 +122,13 @@ class ChatVM(
         // 添加对话引用
         chatService.addConversationReference(_conversationId)
 
+        // [FORK-MERGE-POLICY: DRAFTS] Keep ChatDraftManager init flow; forward assistantId to initializeConversation.
         // 初始化对话并恢复输入草稿
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 chatDraftManager.ensureLoaded()
             }
-            chatService.initializeConversation(_conversationId)
+            chatService.initializeConversation(_conversationId, assistantId?.let { Uuid.parse(it) })
             if (conversationDeleted) return@launch
 
             if (chatService.isConversationStarted(_conversationId)) {
@@ -383,16 +386,7 @@ class ChatVM(
     }
 
     // Update checker
-    val updateState = settingsStore.settingsFlow
-        .map { settings ->
-            !BuildConfig.IS_PLAY_STORE &&
-                !settings.init &&
-                settings.displaySetting.updateCheckDisabledUntilEpochMillis <= System.currentTimeMillis()
-        }
-        .distinctUntilChanged()
-        .flatMapLatest { enabled ->
-            if (enabled) updateChecker.updateState else flowOf(UiState.Loading)
-        }
+    val updateState = updateChecker.visibleUpdateState(settingsStore.settingsFlow)
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
@@ -423,10 +417,14 @@ class ChatVM(
         }
     }
 
-    fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int): Job {
-        return viewModelScope.launch {
+    fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int) {
+        viewModelScope.launch {
             chatService.compressConversation(_conversationId, additionalPrompt, keepRecentMessages).onFailure {
-                chatService.addError(it, title = context.getString(R.string.error_title_compress_conversation))
+                chatService.addError(
+                    it,
+                    _conversationId,
+                    title = context.getString(R.string.error_title_compress_conversation)
+                )
             }
         }
     }

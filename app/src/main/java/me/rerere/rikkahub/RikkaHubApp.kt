@@ -108,6 +108,8 @@ class RikkaHubApp : Application() {
         // sync upload files to DB
         syncManagedFiles()
 
+        // [FORK-MERGE-POLICY: DRAFTS] ChatDraftManager handles bounded LRU + orphan cleanup; omit ChatDraftStore.pruneUnsaved.
+
         // Extract builtin skills from assets after install/update
         extractBuiltinSkills()
 

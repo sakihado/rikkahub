@@ -123,7 +123,7 @@ internal fun FilesPicker(
     chatModel: Model?,
     state: ChatInputState,
     mcpManager: McpManager,
-    onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Job,
+    onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
     onCompactAttachments: (keepRecentMessages: Int) -> Job,
     onTrimHistory: (keepRecentMessages: Int) -> Job,
     onUpdateAssistant: (Assistant) -> Unit,

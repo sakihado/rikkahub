@@ -10,7 +10,7 @@ import androidx.core.net.toUri
 import me.rerere.ai.ui.UIMessagePart
 import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlin.math.roundToInt
+import kotlin.math.max
 import kotlin.math.sqrt
 
 private val supportedTypes = setOf(
@@ -20,12 +20,12 @@ private val supportedTypes = setOf(
     "image/webp",
 )
 
-// 图片进入请求前的压缩参数：长边 2048、像素 400 万、JPEG q85
-// 服务端最终也会把图缩到这个量级（Claude 1568 / Gemini 768 分块），再大只会白耗体积与 token
-private const val IMAGE_MAX_DIMENSION = 2048
-private const val IMAGE_MAX_PIXELS = 4_000_000L
+// [FORK-MERGE-POLICY: FILE-ENCODER] Keep ImageEncodeCache + estimateImageBase64Bytes + Document.encodeBase64,
+// while sharing upstream's 8000px / 4MP limits (preserves long-screenshot clarity under OpenAI/Claude 8192px limit).
+internal const val MAX_IMAGE_PIXELS = 4_000_000L
+internal const val MAX_IMAGE_DIMENSION = 8_000
 private const val IMAGE_JPEG_QUALITY = 85
-// 未编码过的图片在估算体积时使用的上限（长边 2048 的 JPEG 实际远小于这个值）
+// 未编码过的图片在估算体积时使用的上限（400 万像素 JPEG q85 常见上限）
 private const val IMAGE_ESTIMATE_MAX_BYTES = 700_000L
 
 private fun imageCacheKey(
@@ -46,11 +46,11 @@ fun estimateImageBase64Bytes(file: File, mimeType: String, exact: Boolean): Long
     val rawBytes = if (mimeType == "image/gif") {
         file.length()
     } else {
-        val key = imageCacheKey(file, IMAGE_MAX_DIMENSION, IMAGE_MAX_PIXELS, IMAGE_JPEG_QUALITY)
+        val key = imageCacheKey(file, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, IMAGE_JPEG_QUALITY)
         ImageEncodeCache.get(key)?.length()
             ?: if (exact) {
                 runCatching {
-                    file.compressToJpeg(IMAGE_MAX_DIMENSION, IMAGE_MAX_PIXELS, IMAGE_JPEG_QUALITY)
+                    file.compressToJpeg(MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, IMAGE_JPEG_QUALITY)
                         .also { ImageEncodeCache.put(key, it) }
                         .size
                         .toLong()
@@ -161,6 +161,7 @@ fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String>
     }
 }
 
+// [FORK-MERGE-POLICY: FILE-ENCODER] Required for inline document fallback & request-size estimation; never drop on merge.
 fun UIMessagePart.Document.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
     when {
         this.url.startsWith("file://") -> {
@@ -181,8 +182,8 @@ fun UIMessagePart.Document.encodeBase64(withPrefix: Boolean = true): Result<Stri
 
 private fun File.compressAndEncode(
     mimeType: String,
-    maxDimension: Int = IMAGE_MAX_DIMENSION,
-    maxPixels: Long = IMAGE_MAX_PIXELS,
+    maxDimension: Int = MAX_IMAGE_DIMENSION,
+    maxPixels: Long = MAX_IMAGE_PIXELS,
     quality: Int = IMAGE_JPEG_QUALITY
 ): Pair<String, String> {
     // GIF 保持原样（可能是动图）
@@ -209,52 +210,46 @@ private fun File.compressToJpeg(maxDimension: Int, maxPixels: Long, quality: Int
     }
     BitmapFactory.decodeFile(absolutePath, options)
 
-    options.inSampleSize = calculateImageInSampleSize(
+    val target = calculateImageTargetSize(
         width = options.outWidth,
         height = options.outHeight,
         maxDimension = maxDimension,
         maxPixels = maxPixels
     )
+    // 先用 2 的幂次采样省解码内存，但不采到目标以下，剩下的缩放交给 createScaledBitmap
+    options.inSampleSize = calculateImageInSampleSize(
+        width = options.outWidth,
+        height = options.outHeight,
+        targetWidth = target.width,
+        targetHeight = target.height
+    )
     options.inJustDecodeBounds = false
 
-    val bitmap = BitmapFactory.decodeFile(absolutePath, options)
+    val decoded = BitmapFactory.decodeFile(absolutePath, options)
         ?: throw IllegalArgumentException("Failed to decode image: $absolutePath")
+    // 采样后尺寸可能和 outWidth/outHeight 的整除结果差一两像素，以实际解码结果为准
+    val bitmap = if (decoded.width > target.width || decoded.height > target.height) {
+        Bitmap.createScaledBitmap(decoded, target.width, target.height, true).also {
+            if (it !== decoded) decoded.recycle()
+        }
+    } else {
+        decoded
+    }
     val normalizedBitmap = normalizeByExif(bitmap)
-    // inSampleSize 只能是 2 的幂，粗缩之后再做一次精确缩放，避免截图被砍到目标尺寸的一半
-    val scaledBitmap = normalizedBitmap.scaleToFit(maxDimension, maxPixels)
 
     return try {
         val outputStream = ByteArrayOutputStream()
         // 强制使用 JPEG 格式，因为很多提供商不支持 webp
-        check(scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)) {
+        check(normalizedBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)) {
             "Failed to compress image: $absolutePath"
         }
         outputStream.toByteArray()
     } finally {
-        if (scaledBitmap !== normalizedBitmap) {
-            scaledBitmap.recycle()
-        }
         if (normalizedBitmap !== bitmap) {
             normalizedBitmap.recycle()
         }
         bitmap.recycle()
     }
-}
-
-/** 精确缩放到「长边 ≤ [maxDimension] 且像素 ≤ [maxPixels]」的框内，不放大 */
-private fun Bitmap.scaleToFit(maxDimension: Int, maxPixels: Long): Bitmap {
-    if (width <= 0 || height <= 0) return this
-
-    var scale = minOf(1f, maxDimension.toFloat() / maxOf(width, height))
-    val scaledPixels = (width * scale).toLong() * (height * scale).toLong()
-    if (scaledPixels > maxPixels) {
-        scale *= sqrt(maxPixels.toDouble() / scaledPixels.toDouble()).toFloat()
-    }
-    if (scale >= 0.999f) return this
-
-    val targetWidth = (width * scale).roundToInt().coerceAtLeast(1)
-    val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
-    return Bitmap.createScaledBitmap(this, targetWidth, targetHeight, true)
 }
 
 private fun File.normalizeByExif(bitmap: Bitmap): Bitmap {
@@ -304,20 +299,39 @@ private fun File.encodeToBase64Streaming(): String {
     return byteArrayOutputStream.toString(Charsets.ISO_8859_1.name())
 }
 
-internal fun calculateImageInSampleSize(
+internal data class ImageSize(val width: Int, val height: Int)
+
+/** 等比缩放到长边不超过 [maxDimension]、总像素不超过 [maxPixels]，已在限制内时保持原尺寸 */
+internal fun calculateImageTargetSize(
     width: Int,
     height: Int,
     maxDimension: Int,
     maxPixels: Long
+): ImageSize {
+    if (width <= 0 || height <= 0) return ImageSize(width, height)
+
+    val pixelScale = sqrt(maxPixels.toDouble() / (width.toLong() * height))
+    val dimensionScale = maxDimension.toDouble() / max(width, height)
+    val scale = minOf(1.0, pixelScale, dimensionScale)
+    if (scale >= 1.0) return ImageSize(width, height)
+
+    return ImageSize(
+        width = (width * scale).toInt().coerceAtLeast(1),
+        height = (height * scale).toInt().coerceAtLeast(1)
+    )
+}
+
+/** 不让采样后的尺寸小于目标尺寸的最大 2 的幂次采样率 */
+internal fun calculateImageInSampleSize(
+    width: Int,
+    height: Int,
+    targetWidth: Int,
+    targetHeight: Int
 ): Int {
     if (width <= 0 || height <= 0) return 1
 
     var inSampleSize = 1
-    while (
-        (height / inSampleSize) > maxDimension ||
-        (width / inSampleSize) > maxDimension ||
-        (width.toLong() / inSampleSize) * (height.toLong() / inSampleSize) > maxPixels
-    ) {
+    while (width / (inSampleSize * 2) >= targetWidth && height / (inSampleSize * 2) >= targetHeight) {
         inSampleSize *= 2
     }
     return inSampleSize

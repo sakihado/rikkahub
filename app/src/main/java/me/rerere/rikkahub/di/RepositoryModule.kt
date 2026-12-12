@@ -124,6 +124,8 @@ val repositoryModule = module {
         FilesManager(get(), get(), get())
     }
 
+    // [FORK-MERGE-POLICY: DRAFTS] Draft persistence uses ChatDraftManager (in AppModule); upstream ChatDraftStore is omitted.
+
     single {
         SkillManager(get(), get())
     }

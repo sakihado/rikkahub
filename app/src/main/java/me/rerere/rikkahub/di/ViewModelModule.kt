@@ -16,6 +16,8 @@ import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSshEditorVM
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceVM
 import me.rerere.rikkahub.ui.pages.favorite.FavoriteVM
 import me.rerere.rikkahub.ui.pages.history.HistoryVM
+import me.rerere.rikkahub.ui.pages.home.HomeVM
+import me.rerere.rikkahub.ui.pages.home.ProfileVM
 import me.rerere.rikkahub.ui.pages.imggen.ImgGenVM
 import me.rerere.rikkahub.ui.pages.mediacreation.MediaCreationSessionsVM
 import me.rerere.rikkahub.ui.pages.mediacreation.MediaCreationVM
@@ -32,6 +34,7 @@ import org.koin.dsl.module
 
 val viewModelModule = module {
     viewModel<ChatVM> { params ->
+        // [FORK-MERGE-POLICY: DRAFTS] Pass route params (including assistantId) via ChatVMArgs; do not inject upstream ChatDraftStore.
         ChatVM(
             args = params.get<ChatVMArgs>(),
             context = get(),
@@ -46,6 +49,8 @@ val viewModelModule = module {
         )
     }
     viewModelOf(::ChatDrawerVM)
+    viewModelOf(::HomeVM)
+    viewModelOf(::ProfileVM)
     viewModelOf(::SettingVM)
     viewModelOf(::DebugVM)
     viewModelOf(::HistoryVM)

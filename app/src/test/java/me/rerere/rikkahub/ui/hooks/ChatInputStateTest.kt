@@ -5,8 +5,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -145,5 +147,30 @@ class ChatInputStateTest {
 
         assertEquals(false, target.isEditing())
         assertEquals(true, target.isEmpty())
+    }
+
+    @Test
+    fun `cleared input is an empty draft`() {
+        val state = ChatInputState()
+        state.setMessageText("hello")
+        state.clearInput()
+
+        assertTrue(state.toDraft().isEmpty)
+    }
+
+    @Test
+    fun `exit editing keeps text and new attachments only`() {
+        val original = UIMessagePart.Image("file:///old.png")
+        val added = UIMessagePart.Image("file:///new.png")
+        val state = editing(listOf(UIMessagePart.Text("answer"), original))
+        state.messageContent = state.messageContent + added
+
+        state.exitEditing()
+        state.setMessageText("suggestion")
+
+        assertFalse(state.isEditing())
+        assertEquals(listOf(UIMessagePart.Text("suggestion"), added), state.getContents())
+        assertEquals(listOf(added), state.toDraft().attachments)
+        assertTrue(state.shouldDeleteFileOnRemove(added))
     }
 }
