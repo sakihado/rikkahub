@@ -18,8 +18,10 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
@@ -515,4 +517,43 @@ class InteractionsApiTest {
         description = "Save weather information",
         execute = { emptyList() },
     )
+
+    @Test
+    fun `visual text pdf document in interactions request locks page_image layer and resolution`() {
+        val body = api.buildRequestBody(
+            messages = listOf(
+                UIMessage(
+                    role = MessageRole.USER,
+                    parts = listOf(
+                        UIMessagePart.Document(
+                            url = "file:///tmp/book-part01.pdf",
+                            fileName = "book-part01.pdf",
+                            mime = "application/pdf",
+                            metadata = JsonObject(
+                                GoogleFileDataMetadata(
+                                    fileUri = "https://generativelanguage.googleapis.com/v1beta/files/book1",
+                                    mimeType = "application/pdf",
+                                ).toMetadata() + GoogleVisualTextPdfMetadata(
+                                    pageImageOnly = true,
+                                    mediaResolution = "MEDIA_RESOLUTION_LOW",
+                                ).toMetadata()
+                            ),
+                        ),
+                        UIMessagePart.Text("聊聊这本书"),
+                    ),
+                )
+            ),
+            params = TextGenerationParams(
+                model = Model(modelId = "gemini-4-neon", displayName = "Gemini 4 Neon"),
+            ),
+            stream = false,
+        )
+
+        val content = body["input"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray
+        val docBlock = content.first().jsonObject
+        assertEquals("document", docBlock["type"]!!.jsonPrimitive.content)
+        assertEquals("low", docBlock["resolution"]!!.jsonPrimitive.content)
+        val layers = docBlock["processing"]!!.jsonObject["page_options"]!!.jsonObject["content_layers"]!!.jsonArray
+        assertEquals("page_image", layers.single().jsonPrimitive.content)
+    }
 }

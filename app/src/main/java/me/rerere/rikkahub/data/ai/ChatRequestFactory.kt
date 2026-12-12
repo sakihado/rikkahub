@@ -6,6 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -16,6 +19,7 @@ import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
@@ -26,10 +30,13 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
 import me.rerere.rikkahub.data.ai.transformers.AttachmentOmitTransformer
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
+import me.rerere.rikkahub.data.ai.transformers.buildVisualBookParts
+import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
 import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -153,6 +160,11 @@ class ChatRequestFactory(
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         pauseAfterTools: suspend (UIMessage) -> Boolean = { false },
     ): Pair<AgentRequest, AgentHooks> {
+        val executorTools = if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
+            turn.tools + buildVisualBookPageTool(context)
+        } else {
+            turn.tools
+        }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
@@ -160,7 +172,7 @@ class ChatRequestFactory(
             ),
             providerSetting = turn.providerSetting,
             messages = messages,
-            tools = turn.tools,
+            tools = executorTools,
             stream = turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
         )
@@ -246,25 +258,72 @@ class ChatRequestFactory(
     ): StepRequest {
         val assistant = turn.assistant
         val sourceMessages = messages.map { it.withoutUncommittedPreview() }
-        val pinnedBookDocuments = if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
-            sourceMessages.asSequence()
-                .flatMap { message -> message.parts.asSequence().filterIsInstance<UIMessagePart.Document>() }
-                .filter { document ->
-                    val candidate = document.fileName.endsWith(".txt", ignoreCase = true) ||
-                        document.fileName.endsWith(".epub", ignoreCase = true) ||
-                        document.mime.equals("text/plain", ignoreCase = true) ||
-                        document.mime.equals("application/epub+zip", ignoreCase = true)
-                    val source = if (candidate) VisualTextPdfConverter.sourceFile(document.url) else null
-                    val isEpub = document.fileName.endsWith(".epub", ignoreCase = true) ||
-                        document.mime.equals("application/epub+zip", ignoreCase = true)
-                    source?.isFile == true && (isEpub || source.length() >= VisualTextPdfConverter.MIN_SOURCE_CHARS)
+        val pinnedBookUrls = mutableSetOf<String>()
+        val pinnedBookParts = mutableListOf<UIMessagePart>()
+        var pinnedOriginCreatedAt = sourceMessages.firstOrNull()?.createdAt
+
+        if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
+            val visualResolution = (turn.providerSetting as? ProviderSetting.Google)?.visualTextPdfResolution
+                ?: GoogleVisualTextPdfResolution.MEDIUM
+            val seenUrls = mutableSetOf<String>()
+            val candidates = mutableListOf<Pair<UIMessage, UIMessagePart.Document>>()
+            for (msg in sourceMessages) {
+                for (part in msg.parts) {
+                    if (part is UIMessagePart.Document && part.isVisualBookCandidateFormat() && seenUrls.add(part.url)) {
+                        val source = VisualTextPdfConverter.sourceFile(part.url)
+                        if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
+                            throw IllegalStateException("长文本附件超过视觉 PDF 转换上限（32 MB）：${part.fileName}")
+                        }
+                        if (!VisualTextPdfConverter.isDefinitelyIneligible(context, part)) {
+                            candidates += msg to part
+                        }
+                    }
                 }
-                .distinctBy { it.url }
-                .toList()
-        } else {
-            emptyList()
+            }
+
+            if (candidates.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        for ((originMsg, doc) in candidates) {
+                            val source = VisualTextPdfConverter.sourceFile(doc.url) ?: continue
+                            val converted = try {
+                                VisualTextPdfConverter.convert(
+                                    context = context,
+                                    source = source,
+                                    displayName = doc.fileName,
+                                    mime = doc.mime,
+                                    onProgress = { processingStatus.value = it },
+                                )
+                            } catch (error: kotlinx.coroutines.CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                Log.e(TAG, "Failed to convert ${doc.fileName} to visual PDF", error)
+                                throw IllegalStateException(
+                                    "长文本转视觉 PDF 失败：${doc.fileName}（${error.message ?: "未知错误"}）",
+                                    error,
+                                )
+                            }
+                            if (converted != null) {
+                                if (pinnedBookUrls.isEmpty()) {
+                                    pinnedOriginCreatedAt = originMsg.createdAt
+                                }
+                                pinnedBookUrls += doc.url
+                                pinnedBookParts += buildVisualBookParts(doc.fileName, converted, visualResolution)
+                            }
+                        }
+                    } finally {
+                        processingStatus.value = null
+                    }
+                }
+            }
         }
-        val pinnedBookUrls = pinnedBookDocuments.mapTo(mutableSetOf()) { it.url }
+
+        val stepTools = if (pinnedBookParts.isNotEmpty()) {
+            turn.tools + buildVisualBookPageTool(context)
+        } else {
+            turn.tools
+        }
+
         val retainedMessages = sourceMessages
             .limitContext(assistant.contextMessageLimit)
             .withContinuationHint()
@@ -297,7 +356,7 @@ class ChatRequestFactory(
                     append(buildMemoryPrompt(turn.memories))
                 }
                 // 工具prompt
-                turn.tools.forEach { tool ->
+                stepTools.forEach { tool ->
                     appendLine()
                     append(tool.systemPrompt(turn.model, messages))
                 }
@@ -305,11 +364,13 @@ class ChatRequestFactory(
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
-            if (pinnedBookDocuments.isNotEmpty()) {
+            if (pinnedBookParts.isNotEmpty()) {
                 add(
                     UIMessage(
                         role = MessageRole.USER,
-                        parts = pinnedBookDocuments,
+                        parts = pinnedBookParts,
+                        createdAt = pinnedOriginCreatedAt ?: Clock.System.now()
+                            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()),
                         isSynthetic = true,
                     )
                 )
@@ -330,7 +391,7 @@ class ChatRequestFactory(
             temperature = assistant.temperature,
             topP = assistant.topP,
             maxTokens = assistant.maxTokens,
-            tools = turn.tools,
+            tools = stepTools,
             reasoningLevel = assistant.reasoningLevel,
             customHeaders = buildList {
                 addAll(assistant.customHeaders)

@@ -43,23 +43,30 @@ internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boo
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
 }
 
-private fun buildVisualBookPageTool(context: Context) = Tool(
+internal fun buildVisualBookPageTool(context: Context) = Tool(
     name = "book_read_page",
     description = """
-        Read one page of a long book already attached to this chat, using the book_id and global page number
-        printed in its PDF-page context. Use only when a specific wording or detail needs verification; do not
-        search repeatedly or request many pages. Each call returns at most one page (up to 6000 characters).
+        Read exact plain text for 1 to ${VisualTextPdfConverter.MAX_PAGES_PER_TOOL_CALL} consecutive pages of a long book
+        already attached as visual PDF pages, using its book_id and 1-indexed global page number (e.g. 120 for P.0120).
+        Use ONLY when exact wording or a small detail needs verification; never scan or search pages in a loop.
     """.trimIndent(),
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 put("book_id", buildJsonObject {
                     put("type", "string")
-                    put("description", "The 64-character book ID shown in the attachment context")
+                    put("description", "The 64-character book ID shown in the book attachment context")
                 })
                 put("page", buildJsonObject {
                     put("type", "integer")
-                    put("description", "1-indexed global PDF page number, e.g. 12 for P.0012")
+                    put("description", "1-indexed start PDF page number, e.g. 120 for P.0120")
+                })
+                put("end_page", buildJsonObject {
+                    put("type", "integer")
+                    put(
+                        "description",
+                        "Optional 1-indexed inclusive end page (at most page + ${VisualTextPdfConverter.MAX_PAGES_PER_TOOL_CALL - 1}) when a passage spans adjacent pages",
+                    )
                 })
             },
             required = listOf("book_id", "page"),
@@ -70,10 +77,11 @@ private fun buildVisualBookPageTool(context: Context) = Tool(
         val args = input.jsonObject
         val bookId = args["book_id"]?.jsonPrimitive?.contentOrNull
         val page = args["page"]?.jsonPrimitive?.intOrNull
+        val endPage = args["end_page"]?.jsonPrimitive?.intOrNull
         val result = if (bookId == null || page == null) {
             "Both book_id and page are required."
         } else {
-            VisualTextPdfConverter.readPage(context, bookId, page)
+            VisualTextPdfConverter.readPages(context, bookId, page, endPage)
         }
         listOf(UIMessagePart.Text(result))
     },
@@ -113,9 +121,6 @@ class ChatToolFactory(
                 addAll(createSearchTools(settings))
             }
             addAll(localTools.getTools(assistant.localTools, conversationId))
-            if (shouldUseVisualTextPdf(providerSetting, model)) {
-                add(buildVisualBookPageTool(context))
-            }
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
             }

@@ -969,8 +969,13 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_file_upload_native_desc">把 PDF/视频/音频上传到 Gemini Files API，以 fileData 引用发送。保留图片与排版，支持大文件，同一对话只上传一次。</string>
   <string name="setting_provider_page_file_upload_inline">使用 inline 上传（Base64）</string>
   <string name="setting_provider_page_file_upload_inline_desc">把文件直接塞进请求体。适用于没有上传接口的第三方反代；单文件约 15MB 上限，且每轮都会重新发送。</string>
-  <string name="setting_provider_page_visual_text_pdf">长 TXT/EPUB 转视觉 PDF 压缩（仅 Gemini 4）</string>
-  <string name="setting_provider_page_visual_text_pdf_desc">实验性功能：AI Studio Gemini 4 的 GenerateContent 配合原生 Files API 上传时，将超过 10 万字符的本地 TXT/EPUB 转为双栏 PDF，仅发送中分辨率页面图像。OCR/细节准确度可能变化；Vertex AI 和 Interactions API 不使用此功能。</string>
+  <string name="setting_provider_page_visual_text_pdf">长 TXT/EPUB 转视觉书页压缩（仅 Gemini 4）</string>
+  <string name="setting_provider_page_visual_text_pdf_desc">超过 20 万字符的本地 TXT/EPUB 自动排版为带目录与页眉锚点的双栏 PDF，仅按页面图像计费（支持原生 Files API 与兼容 Gemini 协议的 Inline 上传），并附带按页翻阅原文工具。</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution">视觉书页分辨率档位</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_medium">标准双栏（推荐）</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_medium_desc">中分辨率（约 540 Tokens/页），细节清晰，适合 20 万～220 万字长篇小说。</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_low">省流超长</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_low_desc">低分辨率（约 266 Tokens/页），可容纳 200 万～450 万字超长篇，小字细节建议配合自动翻页核对。</string>
   <string name="setting_provider_page_request_size_limit">请求体积上限</string>
   <string name="setting_provider_page_request_size_custom">自定义</string>
   <string name="setting_provider_page_request_size_unlimited">不限</string>

@@ -87,6 +87,44 @@ class GoogleRequestMessageTest {
     }
 
     @Test
+    fun `visual text pdf inline document carries page image layer and low resolution for proxy`() {
+        val method = GoogleProvider::class.java.getDeclaredMethod(
+            "googleMediaPart",
+            GoogleFileDataMetadata::class.java,
+            String::class.java,
+            Boolean::class.javaPrimitiveType,
+            GoogleVisualTextPdfMetadata::class.java,
+            kotlin.jvm.functions.Function0::class.java,
+        )
+        method.isAccessible = true
+
+        val part = method.invoke(
+            provider,
+            GoogleFileDataMetadata(inlineData = true, mimeType = "application/pdf"),
+            "application/pdf",
+            false,
+            GoogleVisualTextPdfMetadata(
+                pageImageOnly = true,
+                mediaResolution = "MEDIA_RESOLUTION_LOW",
+            ),
+            { "JVBERi0xLjQK" },
+        ) as JsonObject
+
+        assertEquals(
+            "JVBERi0xLjQK",
+            part["inlineData"]!!.jsonObject["data"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "PAGE_IMAGE",
+            part["documentMetadata"]!!.jsonObject["contentLayers"]!!.jsonArray.single().jsonPrimitive.content,
+        )
+        assertEquals(
+            "MEDIA_RESOLUTION_LOW",
+            part["mediaResolution"]!!.jsonObject["level"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `multi-round tool calls should produce functionCall followed by functionResponse`() {
         // Scenario: Multiple rounds of tool calls
         val assistantMessage = UIMessage(

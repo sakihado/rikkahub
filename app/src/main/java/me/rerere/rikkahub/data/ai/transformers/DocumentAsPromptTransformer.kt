@@ -7,10 +7,12 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.document.DocxParser
 import me.rerere.document.EpubParser
@@ -20,6 +22,43 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import java.io.File
 
 private const val TAG = "DocumentAsPromptTransformer"
+
+internal fun buildVisualBookParts(
+    originalFileName: String,
+    converted: VisualTextPdfConverter.Result,
+    resolution: GoogleVisualTextPdfResolution,
+): List<UIMessagePart> = buildList {
+    val intro = buildString {
+        append("Long book attachment \"$originalFileName\" ")
+        append("(${converted.charCount} chars, ${converted.pageCount} PDF pages) ")
+        append("is loaded in full as dual-column visual book pages. ")
+        append("Book ID: ${converted.bookId}. ")
+        append("Each page top header shows `【P.xxxx | Chapter】`. ")
+        append("Discuss plot, characters, writing style, and foreshadowing directly from these full-book pages; ")
+        append("call `book_read_page(book_id, page, end_page)` only when verifying exact wording or ambiguous small print ")
+        append("(reads 1-${VisualTextPdfConverter.MAX_PAGES_PER_TOOL_CALL} consecutive pages per call; never loop across the book).")
+        if (converted.tocSummary.isNotBlank()) {
+            append("\n\n")
+            append(converted.tocSummary)
+        }
+    }
+    add(UIMessagePart.Text(intro))
+
+    val metadata = GoogleVisualTextPdfMetadata(
+        pageImageOnly = true,
+        mediaResolution = resolution.generateContentLevel,
+    ).toMetadata()
+    converted.pdfFiles.forEach { pdf ->
+        add(
+            UIMessagePart.Document(
+                url = Uri.fromFile(pdf).toString(),
+                fileName = pdf.name,
+                mime = "application/pdf",
+                metadata = metadata,
+            )
+        )
+    }
+}
 
 object DocumentAsPromptTransformer : InputMessageTransformer {
     override suspend fun transform(
@@ -31,97 +70,98 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
         val useGeminiFileParts = provider is ProviderSetting.Google && !provider.vertexAI &&
             (provider.useNativeFileUpload || provider.useInlineFileUpload)
         val useVisualTextPdf = shouldUseVisualTextPdf(provider, ctx.model)
+        val visualResolution = (provider as? ProviderSetting.Google)?.visualTextPdfResolution
+            ?: GoogleVisualTextPdfResolution.MEDIUM
 
         return withContext(Dispatchers.IO) {
-            messages.map { message ->
-                val prefixPrompts = mutableListOf<UIMessagePart.Text>()
-                val transformedParts = mutableListOf<UIMessagePart>()
-                message.parts.forEach { part ->
-                    if (part !is UIMessagePart.Document) {
-                        transformedParts += part
-                        return@forEach
-                    }
-
-                    if (useVisualTextPdf && part.isLongTextCandidate()) {
-                        val source = VisualTextPdfConverter.sourceFile(part.url)
-                        if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
-                            throw IllegalStateException(
-                                "长文本附件超过视觉 PDF 转换上限（32 MB）：${part.fileName}"
-                            )
+            try {
+                messages.map { message ->
+                    val prefixPrompts = mutableListOf<UIMessagePart.Text>()
+                    val transformedParts = mutableListOf<UIMessagePart>()
+                    message.parts.forEach { part ->
+                        if (part !is UIMessagePart.Document) {
+                            transformedParts += part
+                            return@forEach
                         }
-                        if (source != null && source.isFile) {
-                            val converted = try {
-                                VisualTextPdfConverter.convert(ctx.context, source, part.fileName)
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                Log.e(TAG, "Failed to convert ${part.fileName} to visual PDF", error)
+
+                        // 已由前置置顶步骤转换为视觉书页 PDF 的部件直接放行，避免二次解析提取文本
+                        if (part.metadataAs<GoogleVisualTextPdfMetadata>()?.pageImageOnly == true) {
+                            transformedParts += part
+                            return@forEach
+                        }
+
+                        if (useVisualTextPdf && part.isVisualBookCandidateFormat()) {
+                            val source = VisualTextPdfConverter.sourceFile(part.url)
+                            if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
                                 throw IllegalStateException(
-                                    "长文本转视觉 PDF 失败：${part.fileName}（${error.message ?: "未知错误"}）",
-                                    error,
+                                    "长文本附件超过视觉 PDF 转换上限（32 MB）：${part.fileName}"
                                 )
                             }
-                            if (converted != null) {
-                                prefixPrompts += UIMessagePart.Text(
-                                    "Long text attachment \"${part.fileName}\" is provided as a paginated PDF. " +
-                                        "Book ID: ${converted.bookId}. Each page header contains a global page number " +
-                                        "(P.0001, ...) and its chapter heading. For exact details, read only a specific " +
-                                        "page with book_read_page(book_id, page); do not search the book in a loop."
-                                )
-                                val metadata = GoogleVisualTextPdfMetadata(
-                                    pageImageOnly = true,
-                                    mediaResolution = "MEDIA_RESOLUTION_MEDIUM",
-                                ).toMetadata()
-                                converted.pdfFiles.forEach { pdf ->
-                                    transformedParts += UIMessagePart.Document(
-                                        url = Uri.fromFile(pdf).toString(),
-                                        fileName = pdf.name,
-                                        mime = "application/pdf",
-                                        metadata = metadata,
+                            if (source != null && source.isFile) {
+                                val converted = try {
+                                    VisualTextPdfConverter.convert(
+                                        context = ctx.context,
+                                        source = source,
+                                        displayName = part.fileName,
+                                        mime = part.mime,
+                                        onProgress = { ctx.processingStatus.value = it },
+                                    )
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Exception) {
+                                    Log.e(TAG, "Failed to convert ${part.fileName} to visual PDF", error)
+                                    throw IllegalStateException(
+                                        "长文本转视觉 PDF 失败：${part.fileName}（${error.message ?: "未知错误"}）",
+                                        error,
                                     )
                                 }
-                                return@forEach
+                                if (converted != null) {
+                                    buildVisualBookParts(part.fileName, converted, visualResolution).forEach { built ->
+                                        if (built is UIMessagePart.Text) {
+                                            prefixPrompts += built
+                                        } else {
+                                            transformedParts += built
+                                        }
+                                    }
+                                    return@forEach
+                                }
                             }
                         }
-                    }
 
-                    // 对于支持 Gemini Files API 的 PDF，跳过本地文本提取，保留版式交由 GoogleProvider 上传
-                    val isPdf = part.mime.equals("application/pdf", ignoreCase = true) ||
-                        part.fileName.endsWith(".pdf", ignoreCase = true)
-                    if (useGeminiFileParts && isPdf) {
-                        val path = resolveWorkspacePath(part)
-                        if (path != null) {
-                            prefixPrompts += UIMessagePart.Text(
-                                "<UploadFile name=\"${part.fileName}\" path=\"$path\" note=\"Attached natively via Gemini File API\" />"
-                            )
+                        // 对于支持 Gemini Files API / Inline 的原生 PDF，跳过本地文本提取，保留版式交由 GoogleProvider 发送
+                        val isPdf = part.mime.equals("application/pdf", ignoreCase = true) ||
+                            part.fileName.endsWith(".pdf", ignoreCase = true)
+                        if (useGeminiFileParts && isPdf) {
+                            val path = resolveWorkspacePath(part)
+                            if (path != null) {
+                                prefixPrompts += UIMessagePart.Text(
+                                    "<UploadFile name=\"${part.fileName}\" path=\"$path\" note=\"Attached natively via Gemini File API\" />"
+                                )
+                            }
+                            transformedParts += part
+                            return@forEach
                         }
-                        transformedParts += part
-                        return@forEach
-                    }
 
-                    val content = readDocumentContent(part)
-                    val path = resolveWorkspacePath(part)
-                    val pathAttr = path?.let { " path=\"$it\"" } ?: ""
-                    val prompt = """
-                        <UploadFile name="${part.fileName}"$pathAttr>
-                        ```
-                        $content
-                        ```
-                        </UploadFile>
-                    """.trimIndent()
-                    prefixPrompts += UIMessagePart.Text(prompt)
-                    transformedParts += part
+                        val content = readDocumentContent(part)
+                        val path = resolveWorkspacePath(part)
+                        val pathAttr = path?.let { " path=\"$it\"" } ?: ""
+                        val prompt = """
+                            <UploadFile name="${part.fileName}"$pathAttr>
+                            ```
+                            $content
+                            ```
+                            </UploadFile>
+                        """.trimIndent()
+                        prefixPrompts += UIMessagePart.Text(prompt)
+                        transformedParts += part
+                    }
+                    message.copy(parts = prefixPrompts + transformedParts)
                 }
-                message.copy(parts = prefixPrompts + transformedParts)
+            } finally {
+                ctx.processingStatus.value = null
             }
         }
     }
-
-    private fun UIMessagePart.Document.isLongTextCandidate(): Boolean =
-        fileName.endsWith(".txt", ignoreCase = true) ||
-            fileName.endsWith(".epub", ignoreCase = true) ||
-            mime.equals("text/plain", ignoreCase = true) ||
-            mime.equals("application/epub+zip", ignoreCase = true)
 
     private fun parsePdfAsText(file: File): String = PdfParser.parserPdf(file)
 

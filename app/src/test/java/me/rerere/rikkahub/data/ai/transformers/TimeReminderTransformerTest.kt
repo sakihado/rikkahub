@@ -2,8 +2,10 @@ package me.rerere.rikkahub.data.ai.transformers
 
 import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -135,5 +137,38 @@ class TimeReminderTransformerTest {
     fun `empty messages should return empty`() {
         val result = applyTimeReminder(emptyList())
         assertEquals(0, result.size)
+    }
+
+    @Test
+    fun `pinned visual book prefix stays strictly ahead of time reminders to preserve cache`() {
+        val pinnedBookMsg = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(
+                UIMessagePart.Text("Long book attachment..."),
+                UIMessagePart.Document(
+                    url = "file:///tmp/book-part01.pdf",
+                    fileName = "book-part01.pdf",
+                    mime = "application/pdf",
+                    metadata = GoogleVisualTextPdfMetadata(
+                        pageImageOnly = true,
+                        mediaResolution = "MEDIA_RESOLUTION_MEDIUM",
+                    ).toMetadata(),
+                ),
+            ),
+            createdAt = LocalDateTime(2026, 2, 22, 18, 0, 0),
+            isSynthetic = true,
+        )
+        val msg1 = userMessage("聊聊主角动机", LocalDateTime(2026, 2, 22, 10, 0, 0))
+        val msg2 = userMessage("那结局呢", LocalDateTime(2026, 2, 22, 12, 0, 0))
+
+        val result = applyTimeReminder(listOf(pinnedBookMsg, msg1, msg2))
+        // Order must be: [pinnedBookMsg, <time_reminder 1>, msg1, <time_reminder 2 (2h gap)>, msg2]
+        assertEquals(5, result.size)
+        assertEquals(pinnedBookMsg, result[0])
+        assertTrue(getMessageText(result[1]).contains("<time_reminder>"))
+        assertFalse(getMessageText(result[1]).contains("since last message"))
+        assertEquals("聊聊主角动机", getMessageText(result[2]))
+        assertTrue(getMessageText(result[3]).contains("2 h since last message"))
+        assertEquals("那结局呢", getMessageText(result[4]))
     }
 }

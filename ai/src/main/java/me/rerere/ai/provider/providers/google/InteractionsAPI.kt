@@ -14,6 +14,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -37,6 +39,7 @@ import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
@@ -434,14 +437,32 @@ internal class InteractionsAPI(
         fileMeta: GoogleFileDataMetadata?,
         defaultMime: String,
         legacyInline: Boolean,
+        visualTextPdf: GoogleVisualTextPdfMetadata? = null,
         dataProvider: () -> String?,
     ): JsonObject? {
+        fun JsonObjectBuilder.addVisualDocumentOptions() {
+            if (type != "document" || visualTextPdf?.pageImageOnly != true) return
+            val res = when (visualTextPdf.mediaResolution) {
+                "MEDIA_RESOLUTION_LOW", "low" -> "low"
+                "MEDIA_RESOLUTION_HIGH", "high" -> "high"
+                else -> "medium"
+            }
+            put("resolution", res)
+            put("processing", buildJsonObject {
+                put("type", "static")
+                put("page_options", buildJsonObject {
+                    putJsonArray("content_layers") { add(JsonPrimitive("page_image")) }
+                })
+            })
+        }
+
         val mime = fileMeta?.mimeType ?: defaultMime
         fileMeta?.fileUri?.let { uri ->
             return buildJsonObject {
                 put("type", type)
                 put("mime_type", mime)
                 put("uri", uri)
+                addVisualDocumentOptions()
             }
         }
         val inline = fileMeta?.inlineData == true || (fileMeta == null && legacyInline)
@@ -451,6 +472,7 @@ internal class InteractionsAPI(
             put("type", type)
             put("mime_type", mime)
             put("data", data)
+            addVisualDocumentOptions()
         }
     }
 
@@ -504,6 +526,7 @@ internal class InteractionsAPI(
                 fileMeta = documentPart.metadataAs<GoogleFileDataMetadata>(),
                 defaultMime = documentPart.mime.ifBlank { "application/pdf" },
                 legacyInline = false,
+                visualTextPdf = documentPart.metadataAs<GoogleVisualTextPdfMetadata>(),
             ) { documentPart.encodeBase64(false).getOrNull() }
         }
 

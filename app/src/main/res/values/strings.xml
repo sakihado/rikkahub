@@ -994,8 +994,13 @@
   <string name="setting_provider_page_file_upload_native_desc">Upload PDF / video / audio to the Gemini Files API and send it as fileData. Keeps images and layout, supports large files, and is uploaded only once per conversation.</string>
   <string name="setting_provider_page_file_upload_inline">Upload files inline (Base64)</string>
   <string name="setting_provider_page_file_upload_inline_desc">Embed the file directly in the request body. Works with proxies that do not implement the upload endpoint; limited to about 15MB and re-sent on every turn.</string>
-  <string name="setting_provider_page_visual_text_pdf">Compress long TXT/EPUB as visual PDF (Gemini 4)</string>
-  <string name="setting_provider_page_visual_text_pdf_desc">Experimental: for AI Studio Gemini 4 GenerateContent with native Files API upload, convert local TXT/EPUB files over 100k characters to a two-column PDF. Sends rendered page images only at medium resolution; OCR/detail accuracy may vary. Not used with Vertex AI or Interactions API.</string>
+  <string name="setting_provider_page_visual_text_pdf">Compress long TXT/EPUB as visual book pages (Gemini 4)</string>
+  <string name="setting_provider_page_visual_text_pdf_desc">Convert local TXT/EPUB files over 200k characters into dual-column PDFs with chapter headers and a table of contents, billing only rendered page images (works with both Files API and inline Base64) plus an on-demand page reader tool.</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution">Visual book page resolution</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_medium">Medium (Recommended)</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_medium_desc">~540 tokens/page with crisp CJK/Latin clarity; fits ~200k–2.2M character books in 1M context.</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_low">Low (Ultra-long)</string>
+  <string name="setting_provider_page_visual_text_pdf_resolution_low_desc">~266 tokens/page for ~2M–4.5M character books; relies more on the page reader tool for fine print.</string>
   <string name="setting_provider_page_request_size_limit">Request size limit</string>
   <string name="setting_provider_page_request_size_custom">Custom</string>
   <string name="setting_provider_page_request_size_unlimited">Unlimited</string>

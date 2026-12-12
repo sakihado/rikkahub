@@ -34,6 +34,7 @@ import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
+import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.UsageWindow
@@ -647,13 +648,46 @@ private fun ProviderConfigureGoogle(
                 supportingContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline_desc)) },
                 headlineContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline)) },
             )
-            if (provider.useNativeFileUpload) {
+            if (provider.useNativeFileUpload || provider.useInlineFileUpload) {
                 switchItem(
                     checked = provider.compressLongTextAsVisualPdf,
                     onCheckedChange = { onEdit(provider.copy(compressLongTextAsVisualPdf = it)) },
                     supportingContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_desc)) },
                     headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf)) },
                 )
+                if (provider.compressLongTextAsVisualPdf) {
+                    formItem(
+                        headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_resolution)) },
+                        supportingContent = {
+                            Text(
+                                stringResource(
+                                    when (provider.visualTextPdfResolution) {
+                                        GoogleVisualTextPdfResolution.MEDIUM ->
+                                            R.string.setting_provider_page_visual_text_pdf_resolution_medium_desc
+                                        GoogleVisualTextPdfResolution.LOW ->
+                                            R.string.setting_provider_page_visual_text_pdf_resolution_low_desc
+                                    }
+                                )
+                            )
+                        },
+                    ) {
+                        ConnectedChoiceButtons(
+                            options = GoogleVisualTextPdfResolution.entries,
+                            selected = provider.visualTextPdfResolution,
+                            onSelect = { onEdit(provider.copy(visualTextPdfResolution = it)) },
+                        ) { res, selected ->
+                            ConnectedChoiceLabel(
+                                text = when (res) {
+                                    GoogleVisualTextPdfResolution.MEDIUM ->
+                                        stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_medium)
+                                    GoogleVisualTextPdfResolution.LOW ->
+                                        stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_low)
+                                },
+                                selected = selected,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

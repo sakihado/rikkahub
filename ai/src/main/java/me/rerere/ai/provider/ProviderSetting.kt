@@ -72,6 +72,23 @@ enum class GoogleCrossChannelThoughtPolicy {
 }
 
 /**
+ * 长文本转视觉 PDF 的服务端渲染分辨率档位
+ */
+@Serializable
+enum class GoogleVisualTextPdfResolution(
+    val generateContentLevel: String,
+    val interactionsLevel: String,
+) {
+    /** 标准双栏（约 540 Tokens/页，适合 25 万～220 万字长篇） */
+    @SerialName("medium")
+    MEDIUM("MEDIA_RESOLUTION_MEDIUM", "medium"),
+
+    /** 省流超长（约 266 Tokens/页，适合 200 万～450 万字超长篇） */
+    @SerialName("low")
+    LOW("MEDIA_RESOLUTION_LOW", "low"),
+}
+
+/**
  * 是否支持模型内置联网搜索（[BuiltInTools.Search]）。
  *
  * OpenAI 兼容提供商只有 Responses API 有 `web_search` 工具，Chat Completions 没有。
@@ -191,8 +208,9 @@ sealed class ProviderSetting {
         var useNativeFileUpload: Boolean = true,
         // 附件以 Base64 inlineData 直接塞进请求（无法访问上传接口的第三方反代用这个）
         var useInlineFileUpload: Boolean = false,
-        // 长 TXT/EPUB 在 AI Studio Gemini 4 + GenerateContent + Files API 下转为页面图像 PDF
+        // 长 TXT/EPUB 在 Gemini 4（Files API 或 Inline Base64）下转为双栏页面图像 PDF
         var compressLongTextAsVisualPdf: Boolean = false,
+        var visualTextPdfResolution: GoogleVisualTextPdfResolution = GoogleVisualTextPdfResolution.MEDIUM,
         // 内置工具与函数工具（MCP / 本地工具等）同时启用时的请求兼容策略
         var builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
         // 对话中切换不同 Google 渠道（尤其切到 Vertex AI）时对历史思考签名的处理策略

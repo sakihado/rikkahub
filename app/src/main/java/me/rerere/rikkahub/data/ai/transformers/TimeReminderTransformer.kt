@@ -4,7 +4,10 @@ import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.metadataAs
 import me.rerere.rikkahub.utils.toLocalDateTime
 import java.time.ZoneId
 import java.time.format.TextStyle
@@ -14,7 +17,8 @@ import kotlin.time.toJavaInstant
 /**
  * 时间提醒注入转换器
  *
- * 在时间间隔较大的消息之前自动注入 <time_reminder>，帮助 AI 了解对话的时间间隔
+ * 在时间间隔较大的消息之前自动注入 <time_reminder>，帮助 AI 了解对话的时间间隔。
+ * 注意：置顶的合成视觉长书前缀消息必须跳过，绝不能在几十万 Token 的整书 PDF 之前插入动态时间戳，否则会击穿前缀缓存。
  */
 object TimeReminderTransformer : InputMessageTransformer {
     override suspend fun transform(
@@ -35,28 +39,44 @@ internal fun applyTimeReminder(
     val tz = TimeZone.currentSystemDefault()
 
     var firstUserFound = false
-    for (i in messages.indices) {
-        val current = messages[i]
+    var lastRealMessage: UIMessage? = null
+    for (current in messages) {
+        if (current.isPinnedVisualBookPrefix()) {
+            result.add(current)
+            continue
+        }
         if (current.role == MessageRole.USER) {
             val currInstant = current.createdAt.toInstant(tz)
             if (!firstUserFound) {
                 firstUserFound = true
                 result.add(buildTimeReminderMessage(null, currInstant))
             } else {
-                val previous = messages[i - 1]
-                val prevInstant = previous.createdAt.toInstant(tz)
-                val gapSeconds = (currInstant - prevInstant).inWholeSeconds
-
-                if (gapSeconds > thresholdSeconds) {
-                    result.add(buildTimeReminderMessage(gapSeconds, currInstant))
+                val previous = lastRealMessage
+                if (previous != null) {
+                    val prevInstant = previous.createdAt.toInstant(tz)
+                    val gapSeconds = (currInstant - prevInstant).inWholeSeconds
+                    if (gapSeconds > thresholdSeconds) {
+                        result.add(buildTimeReminderMessage(gapSeconds, currInstant))
+                    }
                 }
             }
         }
         result.add(current)
+        if (current.role != MessageRole.SYSTEM) {
+            lastRealMessage = current
+        }
     }
 
     return result
 }
+
+private fun UIMessage.isPinnedVisualBookPrefix(): Boolean =
+    isSynthetic &&
+        role == MessageRole.USER &&
+        parts.any { part ->
+            part is UIMessagePart.Document &&
+                part.metadataAs<GoogleVisualTextPdfMetadata>()?.pageImageOnly == true
+        }
 
 private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMessage {
     val javaInstant = instant.toJavaInstant()
