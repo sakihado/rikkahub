@@ -25,6 +25,7 @@ import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
+import me.rerere.rikkahub.utils.buildPickedAttachmentPart
 import me.rerere.rikkahub.utils.isAllowedFileType
 import me.rerere.ui.sketch.SketchDialog
 import me.rerere.ui.sketch.SketchResult
@@ -139,7 +140,7 @@ internal fun rememberChatAttachmentPickerActions(
     val filePickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) {
-                val documents = uris.mapNotNull { uri ->
+                val pickedParts = uris.mapNotNull { uri ->
                     val fileName = filesManager.getFileNameFromUri(uri) ?: "file"
                     val mime = filesManager.getFileMimeType(uri) ?: "text/plain"
                     if (isAllowedFileType(fileName, mime)) {
@@ -151,7 +152,11 @@ internal fun rememberChatAttachmentPickerActions(
                                 )
                                 return@mapNotNull null
                             }
-                        UIMessagePart.Document(url = localUri.toString(), fileName = fileName, mime = mime)
+                        buildPickedAttachmentPart(
+                            localUrl = localUri.toString(),
+                            fileName = fileName,
+                            mime = mime,
+                        )
                     } else {
                         toaster.show(
                             resources.getString(R.string.chat_input_unsupported_file_type, fileName),
@@ -160,8 +165,8 @@ internal fun rememberChatAttachmentPickerActions(
                         null
                     }
                 }
-                if (documents.isNotEmpty()) {
-                    inputState.addFiles(documents)
+                if (pickedParts.isNotEmpty()) {
+                    inputState.addParts(pickedParts)
                     onAttachmentAdded()
                 }
             }

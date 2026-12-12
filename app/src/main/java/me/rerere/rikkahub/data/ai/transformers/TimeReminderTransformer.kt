@@ -4,10 +4,8 @@ import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.isVisualBookPart
 import me.rerere.rikkahub.utils.toLocalDateTime
 import java.time.ZoneId
 import java.time.format.TextStyle
@@ -73,10 +71,7 @@ internal fun applyTimeReminder(
 private fun UIMessage.isPinnedVisualBookPrefix(): Boolean =
     isSynthetic &&
         role == MessageRole.USER &&
-        parts.any { part ->
-            part is UIMessagePart.Document &&
-                part.metadataAs<GoogleVisualTextPdfMetadata>()?.pageImageOnly == true
-        }
+        parts.any { it.isVisualBookPart() }
 
 private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMessage {
     val javaInstant = instant.toJavaInstant()

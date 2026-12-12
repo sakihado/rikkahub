@@ -160,11 +160,18 @@ fun Route.filesRoutes(
                     "go", "py", "rs", "java", "kt", "c", "cpp", "h", "cs", "rb", "php",
                     "swift", "dart", "scala", "sh", "bash", "zsh", "js", "ts", "tsx",
                     "jsx", "vue", "scss", "less", "sql", "graphql", "proto" -> ContentType.Text.Plain.toString()
-                    "mp4" -> ContentType("video", "mp4").toString()
+                    "mp4", "m4v" -> ContentType("video", "mp4").toString()
+                    "mov" -> ContentType("video", "quicktime").toString()
+                    "mkv" -> ContentType("video", "x-matroska").toString()
                     "webm" -> ContentType("video", "webm").toString()
+                    "3gp" -> ContentType("video", "3gpp").toString()
                     "mp3" -> ContentType.Audio.MPEG.toString()
+                    "m4a" -> ContentType("audio", "mp4").toString()
+                    "aac" -> ContentType("audio", "aac").toString()
+                    "flac" -> ContentType("audio", "flac").toString()
+                    "opus" -> ContentType("audio", "opus").toString()
                     "wav" -> ContentType("audio", "wav").toString()
-                    "ogg" -> ContentType("audio", "ogg").toString()
+                    "ogg", "oga" -> ContentType("audio", "ogg").toString()
                     else -> ContentType.Application.OctetStream.toString()
                 }
             }

@@ -34,10 +34,12 @@ import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
+import me.rerere.ai.provider.GoogleVisualBookMode
 import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.UsageWindow
+import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.provider.supportsQuota
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.account.AccountLoginStatus
@@ -359,6 +361,35 @@ private fun ProviderConfigureOpenAI(
             onCheckedChange = { onEdit(provider.copy(includeHistoryReasoning = it)) },
             headlineContent = { Text(stringResource(R.string.setting_provider_page_include_history_reasoning)) },
         )
+        formItem(
+            headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_book_title)) },
+            supportingContent = {
+                Text(
+                    stringResource(
+                        when (provider.visualBookMode) {
+                            VisualBookMode.OFF -> R.string.setting_provider_page_visual_book_off_desc
+                            VisualBookMode.IMAGE -> R.string.setting_provider_page_visual_book_openai_image_desc
+                            VisualBookMode.BITMAP_PDF -> R.string.setting_provider_page_visual_book_openai_bitmap_pdf_desc
+                        }
+                    )
+                )
+            },
+        ) {
+            ConnectedChoiceButtons(
+                options = VisualBookMode.entries,
+                selected = provider.visualBookMode,
+                onSelect = { onEdit(provider.copy(visualBookMode = it)) },
+            ) { mode, selected ->
+                ConnectedChoiceLabel(
+                    text = when (mode) {
+                        VisualBookMode.OFF -> stringResource(R.string.setting_provider_page_visual_book_mode_off)
+                        VisualBookMode.IMAGE -> stringResource(R.string.setting_provider_page_visual_book_mode_image)
+                        VisualBookMode.BITMAP_PDF -> stringResource(R.string.setting_provider_page_visual_book_mode_bitmap_pdf)
+                    },
+                    selected = selected,
+                )
+            }
+        }
     }
 }
 
@@ -552,6 +583,35 @@ private fun ProviderConfigureClaude(
                 }
             }
         }
+        formItem(
+            headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_book_title)) },
+            supportingContent = {
+                Text(
+                    stringResource(
+                        when (provider.visualBookMode) {
+                            VisualBookMode.OFF -> R.string.setting_provider_page_visual_book_off_desc
+                            VisualBookMode.IMAGE -> R.string.setting_provider_page_visual_book_claude_image_desc
+                            VisualBookMode.BITMAP_PDF -> R.string.setting_provider_page_visual_book_claude_bitmap_pdf_desc
+                        }
+                    )
+                )
+            },
+        ) {
+            ConnectedChoiceButtons(
+                options = VisualBookMode.entries,
+                selected = provider.visualBookMode,
+                onSelect = { onEdit(provider.copy(visualBookMode = it)) },
+            ) { mode, selected ->
+                ConnectedChoiceLabel(
+                    text = when (mode) {
+                        VisualBookMode.OFF -> stringResource(R.string.setting_provider_page_visual_book_mode_off)
+                        VisualBookMode.IMAGE -> stringResource(R.string.setting_provider_page_visual_book_mode_image)
+                        VisualBookMode.BITMAP_PDF -> stringResource(R.string.setting_provider_page_visual_book_mode_bitmap_pdf)
+                    },
+                    selected = selected,
+                )
+            }
+        }
     }
 }
 
@@ -648,44 +708,89 @@ private fun ProviderConfigureGoogle(
                 supportingContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline_desc)) },
                 headlineContent = { Text(stringResource(R.string.setting_provider_page_file_upload_inline)) },
             )
-            if (provider.useNativeFileUpload || provider.useInlineFileUpload) {
-                switchItem(
-                    checked = provider.compressLongTextAsVisualPdf,
-                    onCheckedChange = { onEdit(provider.copy(compressLongTextAsVisualPdf = it)) },
-                    supportingContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_desc)) },
-                    headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf)) },
-                )
-                if (provider.compressLongTextAsVisualPdf) {
-                    formItem(
-                        headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_resolution)) },
-                        supportingContent = {
-                            Text(
-                                stringResource(
-                                    when (provider.visualTextPdfResolution) {
-                                        GoogleVisualTextPdfResolution.MEDIUM ->
-                                            R.string.setting_provider_page_visual_text_pdf_resolution_medium_desc
-                                        GoogleVisualTextPdfResolution.LOW ->
-                                            R.string.setting_provider_page_visual_text_pdf_resolution_low_desc
-                                    }
-                                )
+            val googleVisualMode = provider.effectiveVisualBookMode
+            formItem(
+                headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_book_title)) },
+                supportingContent = {
+                    Text(
+                        stringResource(
+                            when (googleVisualMode) {
+                                GoogleVisualBookMode.OFF ->
+                                    R.string.setting_provider_page_visual_book_off_desc
+                                GoogleVisualBookMode.VECTOR_PDF ->
+                                    R.string.setting_provider_page_visual_book_google_vector_pdf_desc
+                                GoogleVisualBookMode.BITMAP_PDF ->
+                                    R.string.setting_provider_page_visual_book_google_bitmap_pdf_desc
+                                GoogleVisualBookMode.IMAGE ->
+                                    R.string.setting_provider_page_visual_book_google_image_desc
+                            }
+                        )
+                    )
+                },
+            ) {
+                ConnectedChoiceButtons(
+                    options = GoogleVisualBookMode.entries,
+                    selected = googleVisualMode,
+                    onSelect = { nextMode ->
+                        val needsPdfChannel = nextMode == GoogleVisualBookMode.VECTOR_PDF ||
+                            nextMode == GoogleVisualBookMode.BITMAP_PDF
+                        val autoEnableInline = needsPdfChannel &&
+                            !provider.useNativeFileUpload &&
+                            !provider.useInlineFileUpload
+                        onEdit(
+                            provider.copy(
+                                visualBookMode = nextMode,
+                                compressLongTextAsVisualPdf = nextMode == GoogleVisualBookMode.VECTOR_PDF,
+                                useInlineFileUpload = if (autoEnableInline) true else provider.useInlineFileUpload,
                             )
+                        )
+                    },
+                ) { mode, selected ->
+                    ConnectedChoiceLabel(
+                        text = when (mode) {
+                            GoogleVisualBookMode.OFF ->
+                                stringResource(R.string.setting_provider_page_visual_book_mode_off)
+                            GoogleVisualBookMode.VECTOR_PDF ->
+                                stringResource(R.string.setting_provider_page_visual_book_mode_vector_pdf)
+                            GoogleVisualBookMode.BITMAP_PDF ->
+                                stringResource(R.string.setting_provider_page_visual_book_mode_bitmap_pdf)
+                            GoogleVisualBookMode.IMAGE ->
+                                stringResource(R.string.setting_provider_page_visual_book_mode_image)
                         },
-                    ) {
-                        ConnectedChoiceButtons(
-                            options = GoogleVisualTextPdfResolution.entries,
-                            selected = provider.visualTextPdfResolution,
-                            onSelect = { onEdit(provider.copy(visualTextPdfResolution = it)) },
-                        ) { res, selected ->
-                            ConnectedChoiceLabel(
-                                text = when (res) {
+                        selected = selected,
+                    )
+                }
+            }
+            if (googleVisualMode != GoogleVisualBookMode.OFF) {
+                formItem(
+                    headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_resolution)) },
+                    supportingContent = {
+                        Text(
+                            stringResource(
+                                when (provider.visualTextPdfResolution) {
                                     GoogleVisualTextPdfResolution.MEDIUM ->
-                                        stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_medium)
+                                        R.string.setting_provider_page_visual_text_pdf_resolution_medium_desc
                                     GoogleVisualTextPdfResolution.LOW ->
-                                        stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_low)
-                                },
-                                selected = selected,
+                                        R.string.setting_provider_page_visual_text_pdf_resolution_low_desc
+                                }
                             )
-                        }
+                        )
+                    },
+                ) {
+                    ConnectedChoiceButtons(
+                        options = GoogleVisualTextPdfResolution.entries,
+                        selected = provider.visualTextPdfResolution,
+                        onSelect = { onEdit(provider.copy(visualTextPdfResolution = it)) },
+                    ) { res, selected ->
+                        ConnectedChoiceLabel(
+                            text = when (res) {
+                                GoogleVisualTextPdfResolution.MEDIUM ->
+                                    stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_medium)
+                                GoogleVisualTextPdfResolution.LOW ->
+                                    stringResource(R.string.setting_provider_page_visual_text_pdf_resolution_low)
+                            },
+                            selected = selected,
+                        )
                     }
                 }
             }

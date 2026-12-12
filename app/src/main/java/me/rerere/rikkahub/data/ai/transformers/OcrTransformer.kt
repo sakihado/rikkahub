@@ -13,6 +13,7 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.common.cache.LruCache
 import me.rerere.common.cache.SingleFileCacheStore
 import me.rerere.rikkahub.data.ai.UsageRecorder
@@ -56,7 +57,9 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
         }
 
         val hasImages = messages.any { message ->
-            message.parts.any { it is UIMessagePart.Image && it.url.startsWith("file:") }
+            message.parts.any {
+                it is UIMessagePart.Image && !it.isVisualBookImagePart() && it.url.startsWith("file:")
+            }
         }
         if (!hasImages) return messages
 
@@ -67,7 +70,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                     message.copy(
                         parts = message.parts.map { part ->
                             when {
-                                part is UIMessagePart.Image && part.url.startsWith("file:") -> {
+                                part is UIMessagePart.Image && !part.isVisualBookImagePart() && part.url.startsWith("file:") -> {
                                     UIMessagePart.Text(performOcr(part))
                                 }
 

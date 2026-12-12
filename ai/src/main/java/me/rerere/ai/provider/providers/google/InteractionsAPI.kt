@@ -47,6 +47,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.VisualBookImageMetadata
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -443,19 +444,28 @@ internal class InteractionsAPI(
         dataProvider: () -> String?,
     ): JsonObject? {
         fun JsonObjectBuilder.addVisualDocumentOptions() {
-            if (type != "document" || visualTextPdf?.pageImageOnly != true) return
-            val res = when (visualTextPdf.mediaResolution) {
-                "MEDIA_RESOLUTION_LOW", "low" -> "low"
-                "MEDIA_RESOLUTION_HIGH", "high" -> "high"
-                else -> "medium"
+            val isVectorPageImage = visualTextPdf?.pageImageOnly == true
+            val isBitmapBookPdf = visualTextPdf?.visualBookPdf == true
+            if (type != "document" || (!isVectorPageImage && !isBitmapBookPdf)) return
+            val rawRes = visualTextPdf.mediaResolution
+            if (rawRes != null) {
+                val res = when (rawRes) {
+                    "MEDIA_RESOLUTION_LOW", "low" -> "low"
+                    "MEDIA_RESOLUTION_HIGH", "high" -> "high"
+                    else -> "medium"
+                }
+                put("resolution", res)
+            } else if (isVectorPageImage) {
+                put("resolution", "medium")
             }
-            put("resolution", res)
-            put("processing", buildJsonObject {
-                put("type", "static")
-                put("page_options", buildJsonObject {
-                    putJsonArray("content_layers") { add(JsonPrimitive("page_image")) }
+            if (isVectorPageImage) {
+                put("processing", buildJsonObject {
+                    put("type", "static")
+                    put("page_options", buildJsonObject {
+                        putJsonArray("content_layers") { add(JsonPrimitive("page_image")) }
+                    })
                 })
-            })
+            }
         }
 
         val mime = fileMeta?.mimeType ?: defaultMime
@@ -489,6 +499,7 @@ internal class InteractionsAPI(
         }
 
         is UIMessagePart.Image -> encodeBase64(false).getOrNull()?.let { encoded ->
+            val visualImgMeta = metadataAs<VisualBookImageMetadata>()
             buildJsonObject {
                 put("type", "image")
                 if (encoded.base64.startsWith("http")) {
@@ -497,6 +508,14 @@ internal class InteractionsAPI(
                     put("mime_type", encoded.mimeType)
                     // data URL 会原样返回，这里只取 base64 数据部分
                     put("data", encoded.base64.substringAfter(";base64,"))
+                }
+                visualImgMeta?.googleMediaResolution?.let { rawRes ->
+                    val res = when (rawRes) {
+                        "MEDIA_RESOLUTION_LOW", "low" -> "low"
+                        "MEDIA_RESOLUTION_HIGH", "high" -> "high"
+                        else -> "medium"
+                    }
+                    put("resolution", res)
                 }
             }
         }

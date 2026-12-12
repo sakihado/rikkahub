@@ -47,7 +47,7 @@ internal fun buildVisualBookPageTool(context: Context) = Tool(
     name = "book_read_page",
     description = """
         Read exact plain text for 1 to ${VisualTextPdfConverter.MAX_PAGES_PER_TOOL_CALL} consecutive pages of a long book
-        already attached as visual PDF pages, using its book_id and 1-indexed global page number (e.g. 120 for P.0120).
+        already attached as visual book pages (PDF or images), using its book_id and 1-indexed global page number (e.g. 120 for P.0120).
         Use ONLY when exact wording or a small detail needs verification; never scan or search pages in a loop.
     """.trimIndent(),
     parameters = {

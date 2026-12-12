@@ -8,6 +8,7 @@ import android.util.Base64
 import android.util.Base64OutputStream
 import androidx.core.net.toUri
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.isVisualBookImagePart
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
@@ -41,9 +42,14 @@ private fun imageCacheKey(
  * [exact] 为 true 时会真的编码一次（结果进缓存，随后的请求直接复用），
  * 用于发送前的体积校验；界面展示用 false，避免展开面板时卡顿。
  */
-fun estimateImageBase64Bytes(file: File, mimeType: String, exact: Boolean): Long {
+fun estimateImageBase64Bytes(
+    file: File,
+    mimeType: String,
+    exact: Boolean,
+    passthroughLossless: Boolean = false,
+): Long {
     if (!file.exists()) return 0
-    val rawBytes = if (mimeType == "image/gif") {
+    val rawBytes = if (passthroughLossless || mimeType == "image/gif") {
         file.length()
     } else {
         val key = imageCacheKey(file, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, IMAGE_JPEG_QUALITY)
@@ -106,8 +112,12 @@ fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<Encoded
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
             val mimeType = file.guessMimeType().getOrThrow()
-            // 统一进行压缩处理
-            val (encoded, outputMimeType) = file.compressAndEncode(mimeType)
+            // 视觉书页 1-bit PNG 直接无损流式编码，避免 JPEG 重编码导致体积暴涨与笔画振铃模糊
+            val (encoded, outputMimeType) = if (this.isVisualBookImagePart() && mimeType in supportedTypes) {
+                file.encodeToBase64Streaming() to mimeType
+            } else {
+                file.compressAndEncode(mimeType)
+            }
             EncodedImage(
                 base64 = if (withPrefix) "data:$outputMimeType;base64,$encoded" else encoded,
                 mimeType = outputMimeType
@@ -137,7 +147,12 @@ fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String>
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
             val encoded = file.encodeToBase64Streaming()
-            if (withPrefix) "data:video/mp4;base64,$encoded" else encoded
+            val mime = file.guessVideoMimeType()
+            if (withPrefix) "data:$mime;base64,$encoded" else encoded
+        }
+
+        this.url.startsWith("data:") -> {
+            if (withPrefix) this.url else this.url.substringAfter(";base64,")
         }
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
@@ -154,7 +169,12 @@ fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String>
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
             val encoded = file.encodeToBase64Streaming()
-            if (withPrefix) "data:audio/mp3;base64,$encoded" else encoded
+            val mime = file.guessAudioMimeType()
+            if (withPrefix) "data:$mime;base64,$encoded" else encoded
+        }
+
+        this.url.startsWith("data:") -> {
+            if (withPrefix) this.url else this.url.substringAfter(";base64,")
         }
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
@@ -176,8 +196,34 @@ fun UIMessagePart.Document.encodeBase64(withPrefix: Boolean = true): Result<Stri
             if (withPrefix) "data:$mime;base64,$encoded" else encoded
         }
 
+        this.url.startsWith("data:") -> {
+            if (withPrefix) this.url else this.url.substringAfter(";base64,")
+        }
+
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
     }
+}
+
+private fun File.guessVideoMimeType(): String = when (extension.lowercase()) {
+    "webm" -> "video/webm"
+    "mov" -> "video/quicktime"
+    "mkv" -> "video/x-matroska"
+    "avi" -> "video/x-msvideo"
+    "flv" -> "video/x-flv"
+    "mpg", "mpeg" -> "video/mpeg"
+    "3gp" -> "video/3gpp"
+    "wmv" -> "video/x-ms-wmv"
+    else -> "video/mp4"
+}
+
+private fun File.guessAudioMimeType(): String = when (extension.lowercase()) {
+    "wav" -> "audio/wav"
+    "aac" -> "audio/aac"
+    "ogg", "oga" -> "audio/ogg"
+    "flac" -> "audio/flac"
+    "m4a" -> "audio/mp4"
+    "opus" -> "audio/opus"
+    else -> "audio/mp3"
 }
 
 private fun File.compressAndEncode(

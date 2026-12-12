@@ -1,23 +1,32 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import me.rerere.ai.provider.GoogleVisualBookMode
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import javax.imageio.ImageIO
 
 class VisualTextPdfBookTest {
 
     private val gemini4Neon = Model(modelId = "gemini-4-neon", displayName = "Gemini 4 Neon")
     private val gemini25Pro = Model(modelId = "gemini-2.5-pro", displayName = "Gemini 2.5 Pro")
+    private val gpt63Astra = Model(modelId = "gpt-6.3-astra", displayName = "GPT-6.3 Astra")
+    private val claudeSonnet = Model(modelId = "claude-sonnet-4-6", displayName = "Claude Sonnet 4.6")
 
     @Test
     fun `shouldUseVisualTextPdf supports both native Files API and inline Base64 plus Interactions API`() {
@@ -50,6 +59,105 @@ class VisualTextPdfBookTest {
         assertFalse(shouldUseVisualTextPdf(noUploadProvider, gemini4Neon))
         assertFalse(shouldUseVisualTextPdf(nativeProvider.copy(vertexAI = true), gemini4Neon))
         assertFalse(shouldUseVisualTextPdf(nativeProvider, gemini25Pro))
+    }
+
+    @Test
+    fun `resolveVisualBookSpec routes Google OpenAI and Claude modes to optimal profiles`() {
+        // Google BITMAP_PDF works across Gemini 2.5 & 4 when file/inline upload is active, without Gemini-4-only pageImageLayer
+        val googleBitmap = ProviderSetting.Google(
+            useNativeFileUpload = false,
+            useInlineFileUpload = true,
+            visualBookMode = GoogleVisualBookMode.BITMAP_PDF,
+        )
+        val gBitmapSpec25 = resolveVisualBookSpec(googleBitmap, gemini25Pro)
+        assertNotNull(gBitmapSpec25)
+        assertEquals(VisualBookOutputFormat.BITMAP_PDF, gBitmapSpec25!!.profile.format)
+        assertFalse(gBitmapSpec25.useGemini4PageImageLayer)
+        assertNull(gBitmapSpec25.googleResolution)
+
+        // Google IMAGE works even when PDF upload toggles are disabled
+        val googleImage = ProviderSetting.Google(
+            useNativeFileUpload = false,
+            useInlineFileUpload = false,
+            visualBookMode = GoogleVisualBookMode.IMAGE,
+        )
+        val gImgSpec = resolveVisualBookSpec(googleImage, gemini4Neon)
+        assertNotNull(gImgSpec)
+        assertEquals(VisualBookOutputFormat.PNG_IMAGES, gImgSpec!!.profile.format)
+        assertEquals(3, gImgSpec.profile.columns)
+
+        // OpenAI Responses API uses 1536x2048 4-column original; Chat Completions uses 768x2048 2-column high
+        val oaiResponsesImg = ProviderSetting.OpenAI(useResponseApi = true, visualBookMode = VisualBookMode.IMAGE)
+        val oaiRespSpec = resolveVisualBookSpec(oaiResponsesImg, gpt63Astra)!!
+        assertEquals(1536, oaiRespSpec.profile.pageWidth)
+        assertEquals(4, oaiRespSpec.profile.columns)
+        assertEquals("original", oaiRespSpec.openAiDetail)
+
+        val oaiChatImg = ProviderSetting.OpenAI(useResponseApi = false, visualBookMode = VisualBookMode.IMAGE)
+        val oaiChatSpec = resolveVisualBookSpec(oaiChatImg, gpt63Astra)!!
+        assertEquals(768, oaiChatSpec.profile.pageWidth)
+        assertEquals(2, oaiChatSpec.profile.columns)
+        assertEquals("high", oaiChatSpec.openAiDetail)
+
+        val oaiBitmapPdf = ProviderSetting.OpenAI(visualBookMode = VisualBookMode.BITMAP_PDF)
+        val oaiPdfSpec = resolveVisualBookSpec(oaiBitmapPdf, gpt63Astra)!!
+        assertEquals(VisualBookOutputFormat.BITMAP_PDF, oaiPdfSpec.profile.format)
+        assertEquals(2.5f, oaiPdfSpec.profile.pdfDpiScale)
+
+        // Claude BITMAP_PDF caps volumes at <=95 pages to stay under Anthropic's 100-page PDF block limit
+        val claudePdf = ProviderSetting.Claude(visualBookMode = VisualBookMode.BITMAP_PDF)
+        val claudeSpec = resolveVisualBookSpec(claudePdf, claudeSonnet)!!
+        assertEquals(VisualBookOutputFormat.BITMAP_PDF, claudeSpec.profile.format)
+        assertTrue(claudeSpec.profile.maxPagesPerFile <= 100)
+    }
+
+    @Test
+    fun `MonochromeBookEncoder encodes valid 1-bit PNG and zero-text-layer 180-DPI MediaBox PDF`() {
+        val w = 10
+        val h = 2
+        val stride = (w + 7) ushr 3
+        val packed = ByteArray(stride * h)
+
+        val row0 = IntArray(w) { 0xFFFFFFFF.toInt() }
+        row0[0] = 0xFF000000.toInt()
+        row0[2] = 0xFF303030.toInt() // dark gray (<165) -> black
+        MonochromeBookEncoder.packArgbRowTo1Bit(row0, w, packed, 0)
+
+        val row1 = IntArray(w) { 0xFFFFFFFF.toInt() }
+        row1[9] = 0xFF000000.toInt()
+        MonochromeBookEncoder.packArgbRowTo1Bit(row1, w, packed, stride)
+
+        val pngBytes = MonochromeBookEncoder.encode1BitPngFromPackedRows(w, h, packed)
+        val decoded = ImageIO.read(ByteArrayInputStream(pngBytes))
+        assertNotNull(decoded)
+        assertEquals(w, decoded.width)
+        assertEquals(h, decoded.height)
+        assertEquals(0, decoded.getRGB(0, 0) and 0xFF)
+        assertEquals(255, decoded.getRGB(1, 0) and 0xFF)
+        assertEquals(0, decoded.getRGB(2, 0) and 0xFF)
+        assertEquals(255, decoded.getRGB(8, 1) and 0xFF)
+        assertEquals(0, decoded.getRGB(9, 1) and 0xFF)
+
+        val tmpPdf = Files.createTempFile("mono-book-", ".pdf").toFile()
+        try {
+            val largeW = 1152
+            val largeH = 1536
+            val largePacked = ByteArray(((largeW + 7) ushr 3) * largeH) { 0xFF.toByte() }
+            StreamingBitmapPdfWriter(tmpPdf, dpiScale = 2.5f).use { writer ->
+                writer.addPage(largeW, largeH, largePacked)
+                writer.addPage(largeW, largeH, largePacked)
+                assertEquals(2, writer.pageCount)
+            }
+            val ascii = String(tmpPdf.readBytes(), StandardCharsets.ISO_8859_1)
+            assertTrue(ascii.startsWith("%PDF-1.4\n"))
+            assertTrue(ascii.contains("/BitsPerComponent 1"))
+            assertTrue(ascii.contains("/Filter /FlateDecode"))
+            assertTrue(ascii.contains("/MediaBox [0 0 460.8 614.4]"))
+            assertTrue(ascii.contains("/Count 2"))
+            assertFalse(ascii.contains("/Font"))
+        } finally {
+            tmpPdf.delete()
+        }
     }
 
     @Test

@@ -143,7 +143,38 @@ data class GoogleVisualTextPdfMetadata(
     val pageImageOnly: Boolean? = null,
     @SerialName("media_resolution")
     val mediaResolution: String? = null,
+    @SerialName("visual_book_pdf")
+    val visualBookPdf: Boolean? = null,
 ) : PartMetadata
+
+/**
+ * Request-only hints for 1-bit monochrome PNG book pages generated from long TXT/EPUB files.
+ *
+ * Marks the image so [me.rerere.ai.util.encodeBase64] streams raw lossless PNG bytes instead of
+ * re-compressing to JPEG, and carries protocol-specific resolution hints (`detail` / `mediaResolution`).
+ */
+@Serializable
+data class VisualBookImageMetadata(
+    @SerialName("visual_book_page")
+    val visualBookPage: Boolean? = null,
+    @SerialName("openai_detail")
+    val openAiDetail: String? = null,
+    @SerialName("google_media_resolution")
+    val googleMediaResolution: String? = null,
+) : PartMetadata
+
+fun UIMessagePart.isVisualBookPdfPart(): Boolean =
+    this is UIMessagePart.Document &&
+        metadataAs<GoogleVisualTextPdfMetadata>()?.let {
+            it.pageImageOnly == true || it.visualBookPdf == true
+        } == true
+
+fun UIMessagePart.isVisualBookImagePart(): Boolean =
+    this is UIMessagePart.Image &&
+        metadataAs<VisualBookImageMetadata>()?.visualBookPage == true
+
+fun UIMessagePart.isVisualBookPart(): Boolean =
+    isVisualBookPdfPart() || isVisualBookImagePart()
 
 /**
  * 附件体积压缩：该部件已被「压缩附件」标记为省略，请求时替换成一行占位文本。

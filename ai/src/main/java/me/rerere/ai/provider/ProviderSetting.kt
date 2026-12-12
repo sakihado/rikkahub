@@ -72,6 +72,44 @@ enum class GoogleCrossChannelThoughtPolicy {
 }
 
 /**
+ * 长文本转视觉书页的传输格式（Google Gemini 协议）
+ */
+@Serializable
+enum class GoogleVisualBookMode {
+    @SerialName("off")
+    OFF,
+
+    /** 矢量双栏 PDF（体积最小，搭配 Gemini 4 PAGE_IMAGE 计费） */
+    @SerialName("vector_pdf")
+    VECTOR_PDF,
+
+    /** 1-bit 纯黑白零文字层位图 PDF（兼容不支持矢量抽取或抽错字体的第三方反代） */
+    @SerialName("bitmap_pdf")
+    BITMAP_PDF,
+
+    /** 1-bit 纯黑白多栏 PNG 图片（无损直通，兼容完全不支持 PDF 的反代） */
+    @SerialName("image")
+    IMAGE,
+}
+
+/**
+ * 长文本转视觉书页的传输格式（OpenAI / Claude 协议）
+ */
+@Serializable
+enum class VisualBookMode {
+    @SerialName("off")
+    OFF,
+
+    /** 1-bit 纯黑白多栏 PNG 图片（无损直通，穿透所有 image_url / input_image 接口） */
+    @SerialName("image")
+    IMAGE,
+
+    /** 1-bit 纯黑白零文字层位图 PDF（180 DPI 物理画框，单文件/分卷发送） */
+    @SerialName("bitmap_pdf")
+    BITMAP_PDF,
+}
+
+/**
  * 长文本转视觉 PDF 的服务端渲染分辨率档位
  */
 @Serializable
@@ -156,6 +194,7 @@ sealed class ProviderSetting {
         var useResponseApi: Boolean = false,
         var includeHistoryReasoning: Boolean = true,
         var responsesPath: String = "/responses",
+        var visualBookMode: VisualBookMode = VisualBookMode.OFF,
     ) : ApiKey() {
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
@@ -208,8 +247,9 @@ sealed class ProviderSetting {
         var useNativeFileUpload: Boolean = true,
         // 附件以 Base64 inlineData 直接塞进请求（无法访问上传接口的第三方反代用这个）
         var useInlineFileUpload: Boolean = false,
-        // 长 TXT/EPUB 在 Gemini 4（Files API 或 Inline Base64）下转为双栏页面图像 PDF
+        // 长 TXT/EPUB 在 Gemini 4（Files API 或 Inline Base64）下转为双栏页面图像 PDF（旧布尔字段保留做反序列化兼容）
         var compressLongTextAsVisualPdf: Boolean = false,
+        var visualBookMode: GoogleVisualBookMode? = null,
         var visualTextPdfResolution: GoogleVisualTextPdfResolution = GoogleVisualTextPdfResolution.MEDIUM,
         // 内置工具与函数工具（MCP / 本地工具等）同时启用时的请求兼容策略
         var builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
@@ -217,6 +257,12 @@ sealed class ProviderSetting {
         var crossChannelThoughtPolicy: GoogleCrossChannelThoughtPolicy =
             GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS,
     ) : ApiKey() {
+        val effectiveVisualBookMode: GoogleVisualBookMode
+            get() = visualBookMode ?: if (compressLongTextAsVisualPdf) {
+                GoogleVisualBookMode.VECTOR_PDF
+            } else {
+                GoogleVisualBookMode.OFF
+            }
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
         override fun copyProvider(
@@ -258,6 +304,7 @@ sealed class ProviderSetting {
         override var baseUrl: String = "https://api.anthropic.com/v1",
         var promptCaching: Boolean = false,
         var promptCacheTtl: ClaudePromptCacheTtl = ClaudePromptCacheTtl.FIVE_MINUTES,
+        var visualBookMode: VisualBookMode = VisualBookMode.OFF,
     ) : ApiKey() {
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 

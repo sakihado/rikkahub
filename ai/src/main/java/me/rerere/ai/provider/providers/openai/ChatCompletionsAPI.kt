@@ -46,6 +46,8 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.VisualBookImageMetadata
+import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -674,11 +676,13 @@ class ChatCompletionsAPI(
                             }
 
                             is UIMessagePart.Image -> {
+                                val detail = part.metadataAs<VisualBookImageMetadata>()?.openAiDetail
                                 add(buildJsonObject {
                                     part.encodeBase64().onSuccess { encodedImage ->
                                         put("type", "image_url")
                                         put("image_url", buildJsonObject {
                                             put("url", encodedImage.base64)
+                                            detail?.let { put("detail", it) }
                                         })
                                     }.onFailure {
                                         it.printStackTrace()
@@ -686,6 +690,35 @@ class ChatCompletionsAPI(
                                         put("text", "")
                                     }
                                 })
+                            }
+
+                            is UIMessagePart.Video -> {
+                                part.encodeBase64().onSuccess { encodedVideo ->
+                                    add(buildJsonObject {
+                                        put("type", "video_url")
+                                        put("video_url", buildJsonObject {
+                                            put("url", encodedVideo)
+                                        })
+                                    })
+                                }.onFailure {
+                                    it.printStackTrace()
+                                }
+                            }
+
+                            is UIMessagePart.Document -> {
+                                if (part.isVisualBookPdfPart()) {
+                                    part.encodeBase64().onSuccess { encodedDoc ->
+                                        add(buildJsonObject {
+                                            put("type", "file")
+                                            put("file", buildJsonObject {
+                                                put("filename", part.fileName.ifBlank { "book.pdf" })
+                                                put("file_data", encodedDoc)
+                                            })
+                                        })
+                                    }.onFailure {
+                                        it.printStackTrace()
+                                    }
+                                }
                             }
 
                             else -> {}
@@ -846,8 +879,13 @@ class ChatCompletionsAPI(
     }
 
     private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-        val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
-        val texts = filter { it is UIMessagePart.Text }.size
+        val gonnaSend = count {
+            it is UIMessagePart.Text ||
+                it is UIMessagePart.Image ||
+                it is UIMessagePart.Video ||
+                it.isVisualBookPdfPart()
+        }
+        val texts = count { it is UIMessagePart.Text }
         return gonnaSend == texts && texts == 1
     }
 }

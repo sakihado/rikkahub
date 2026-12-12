@@ -202,8 +202,12 @@ class ChatInputState {
     }
 
     fun addFiles(uris: List<UIMessagePart.Document>) {
+        addParts(uris)
+    }
+
+    fun addParts(parts: List<UIMessagePart>) {
         val newMessage = messageContent.toMutableList()
-        uris.forEach {
+        parts.forEach {
             newMessage.add(it)
         }
         messageContent = newMessage

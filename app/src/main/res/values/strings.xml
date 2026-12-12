@@ -993,6 +993,19 @@
   <string name="setting_provider_page_file_upload_inline_desc">Embed the file directly in the request body. Works with proxies that do not implement the upload endpoint; limited to about 15MB and re-sent on every turn.</string>
   <string name="setting_provider_page_visual_text_pdf">Compress long TXT/EPUB as visual book pages (Gemini 4)</string>
   <string name="setting_provider_page_visual_text_pdf_desc">Convert local TXT/EPUB files over 200k characters into dual-column PDFs with chapter headers and a table of contents, billing only rendered page images (works with both Files API and inline Base64) plus an on-demand page reader tool.</string>
+  <string name="setting_provider_page_visual_book_title">Long TXT/EPUB visual book compression</string>
+  <string name="setting_provider_page_visual_book_mode_off">Off</string>
+  <string name="setting_provider_page_visual_book_mode_vector_pdf">Vector PDF</string>
+  <string name="setting_provider_page_visual_book_mode_bitmap_pdf">Bitmap PDF</string>
+  <string name="setting_provider_page_visual_book_mode_image">Images</string>
+  <string name="setting_provider_page_visual_book_off_desc">Extract plain text normally without converting long books into visual pages.</string>
+  <string name="setting_provider_page_visual_book_google_vector_pdf_desc">Smallest size (~3–5 MB/1M chars). Dual-column vector PDF with Gemini 4 PAGE_IMAGE billing; best for official API or standard Files API (Gemini 4 only).</string>
+  <string name="setting_provider_page_visual_book_google_bitmap_pdf_desc">1-bit monochrome zero-text-layer PDF (~19 MB/1M chars). Prevents proxy servers from extracting garbled subset fonts while keeping single-PDF convenience.</string>
+  <string name="setting_provider_page_visual_book_google_image_desc">1-bit monochrome 3-column PNG sheets (~16 MB/1M chars, lossless passthrough). Works on vision proxies where PDF upload is blocked.</string>
+  <string name="setting_provider_page_visual_book_openai_image_desc">1-bit monochrome multi-column PNG sheets (~15–17 MB/1M chars, lossless passthrough; 4-column original on Responses API, 2-column zero-downscale high on Chat Completions).</string>
+  <string name="setting_provider_page_visual_book_openai_bitmap_pdf_desc">1-bit monochrome 3-column zero-text-layer PDF with 180 DPI MediaBox (~17 MB/1M chars). Saves ~22% tokens on endpoints supporting PDF file input.</string>
+  <string name="setting_provider_page_visual_book_claude_image_desc">1-bit monochrome 3-column PNG sheets (~16 MB / ~300 images per 1M chars, lossless passthrough), fitting within Claude\'s 600-image request limit.</string>
+  <string name="setting_provider_page_visual_book_claude_bitmap_pdf_desc">1-bit monochrome 3-column zero-text-layer PDF split into &lt;=95-page volumes (~17 MB/1M chars), avoiding dual text+image PDF token billing.</string>
   <string name="setting_provider_page_visual_text_pdf_resolution">Visual book page resolution</string>
   <string name="setting_provider_page_visual_text_pdf_resolution_medium">Medium (Recommended)</string>
   <string name="setting_provider_page_visual_text_pdf_resolution_medium_desc">~540 tokens/page with crisp CJK/Latin clarity; fits ~200k–2.2M character books in 1M context.</string>

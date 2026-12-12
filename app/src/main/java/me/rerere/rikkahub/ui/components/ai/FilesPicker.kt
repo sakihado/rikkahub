@@ -245,9 +245,11 @@ internal fun FilesPicker(
                         add(AttachmentAction(HugeIcons.Camera01, R.string.take_picture, onTakePic))
                         add(AttachmentAction(HugeIcons.Image02, R.string.photo, onPickImage))
                         add(AttachmentAction(HugeIcons.PaintBoard, R.string.sketch, onSketch))
-                        if (provider != null && provider is ProviderSetting.Google) {
+                        if (provider != null) {
                             add(AttachmentAction(HugeIcons.Video01, R.string.video, onPickVideo))
-                            add(AttachmentAction(HugeIcons.MusicNote03, R.string.audio, onPickAudio))
+                            if (provider is ProviderSetting.Google) {
+                                add(AttachmentAction(HugeIcons.MusicNote03, R.string.audio, onPickAudio))
+                            }
                         }
                         add(AttachmentAction(HugeIcons.Files02, R.string.upload_file, onPickFile))
                         onStartVoiceMode?.let { start ->

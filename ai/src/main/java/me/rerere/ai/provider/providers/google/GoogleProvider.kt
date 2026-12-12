@@ -58,6 +58,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.VisualBookImageMetadata
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -973,6 +974,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         is UIMessagePart.Image -> {
             encodeBase64(false).getOrNull()?.let { encoded ->
                 val thoughtMeta = metadataAs<GoogleThoughtMetadata>()
+                val visualImgMeta = metadataAs<VisualBookImageMetadata>()
                 val signature = thoughtMeta?.thoughtSignature?.takeIf {
                     !replayContext.isForeignOrUnknown(thoughtMeta.signatureOrigin)
                 }
@@ -981,6 +983,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         put("mimeType", encoded.mimeType)
                         put("data", encoded.base64)
                     })
+                    visualImgMeta?.googleMediaResolution?.let { resolution ->
+                        put("mediaResolution", buildJsonObject { put("level", resolution) })
+                    }
                     signature?.let { put("thoughtSignature", it) }
                 }
             }
@@ -1031,10 +1036,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         dataProvider: () -> String?,
     ): JsonObject? {
         fun JsonObjectBuilder.addVisualDocumentOptions() {
-            if (visualTextPdf?.pageImageOnly != true) return
-            put("documentMetadata", buildJsonObject {
-                putJsonArray("contentLayers") { add(JsonPrimitive("PAGE_IMAGE")) }
-            })
+            val isVectorPageImage = visualTextPdf?.pageImageOnly == true
+            val isBitmapBookPdf = visualTextPdf?.visualBookPdf == true
+            if (!isVectorPageImage && !isBitmapBookPdf) return
+            if (isVectorPageImage) {
+                put("documentMetadata", buildJsonObject {
+                    putJsonArray("contentLayers") { add(JsonPrimitive("PAGE_IMAGE")) }
+                })
+            }
             visualTextPdf.mediaResolution?.let { resolution ->
                 put("mediaResolution", buildJsonObject { put("level", resolution) })
             }

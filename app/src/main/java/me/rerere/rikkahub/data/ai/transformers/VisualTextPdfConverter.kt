@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.transformers
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -11,8 +13,11 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import kotlinx.coroutines.CancellationException
+import me.rerere.ai.provider.GoogleVisualBookMode
+import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.isOmitted
@@ -26,13 +31,241 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
-internal fun shouldUseVisualTextPdf(provider: ProviderSetting?, model: Model): Boolean {
-    val google = provider as? ProviderSetting.Google ?: return false
-    return !google.vertexAI &&
-        (google.useNativeFileUpload || google.useInlineFileUpload) &&
-        google.compressLongTextAsVisualPdf &&
-        ModelRegistry.GEMINI_4.match(model.modelId)
+internal enum class VisualBookOutputFormat {
+    VECTOR_PDF,
+    BITMAP_PDF,
+    PNG_IMAGES,
 }
+
+internal data class VisualBookLayoutProfile(
+    val id: String,
+    val format: VisualBookOutputFormat,
+    val pageWidth: Int,
+    val pageHeight: Int,
+    val columns: Int,
+    val bodyFontSize: Float,
+    val headingFontSize: Float,
+    val headerFontSize: Float,
+    val lineHeight: Float,
+    val marginX: Float,
+    val columnGap: Float,
+    val headerBaselineY: Float,
+    val headerRuleY: Float,
+    val bodyTopY: Float,
+    val bodyBottomY: Float,
+    val maxPagesPerFile: Int = 500,
+    val pdfDpiScale: Float = 1.0f,
+)
+
+internal data class VisualBookSpec(
+    val profile: VisualBookLayoutProfile,
+    val googleResolution: GoogleVisualTextPdfResolution? = null,
+    val openAiDetail: String? = null,
+    val useGemini4PageImageLayer: Boolean = false,
+)
+
+internal object VisualBookProfiles {
+    // Keep exact v2 layout ID so existing cached vector PDFs continue to hit cache seamlessly.
+    val GOOGLE_VECTOR_PDF = VisualBookLayoutProfile(
+        id = "dual-column-topdown-v2",
+        format = VisualBookOutputFormat.VECTOR_PDF,
+        pageWidth = 612,
+        pageHeight = 792,
+        columns = 2,
+        bodyFontSize = 11.2f,
+        headingFontSize = 11.8f,
+        headerFontSize = 10.4f,
+        lineHeight = 15.0f,
+        marginX = 20f,
+        columnGap = 20f,
+        headerBaselineY = 23f,
+        headerRuleY = 31f,
+        bodyTopY = 38f,
+        bodyBottomY = 774f,
+        maxPagesPerFile = 500,
+    )
+
+    // 768x1000 dual-column 1-bit zero-text-layer PDF (~240 pages/vol ≈ 7.5 MB < 15 MB inline limit).
+    val GOOGLE_BITMAP_PDF = VisualBookLayoutProfile(
+        id = "google-bitmap-pdf-768x1000-2col-v1",
+        format = VisualBookOutputFormat.BITMAP_PDF,
+        pageWidth = 768,
+        pageHeight = 1000,
+        columns = 2,
+        bodyFontSize = 14.2f,
+        headingFontSize = 15.0f,
+        headerFontSize = 13.0f,
+        lineHeight = 18.8f,
+        marginX = 22f,
+        columnGap = 22f,
+        headerBaselineY = 22f,
+        headerRuleY = 30f,
+        bodyTopY = 38f,
+        bodyBottomY = 980f,
+        maxPagesPerFile = 240,
+        pdfDpiScale = 1.25f,
+    )
+
+    // 1152x1536 3-column 1-bit PNG (~3,300 chars/image; 1M chars ≈ 300 images ≈ 16 MB; fits Claude 600-image cap).
+    val THREE_COL_PNG_1152 = VisualBookLayoutProfile(
+        id = "png-1bit-1152x1536-3col-v1",
+        format = VisualBookOutputFormat.PNG_IMAGES,
+        pageWidth = 1152,
+        pageHeight = 1536,
+        columns = 3,
+        bodyFontSize = 14.0f,
+        headingFontSize = 14.8f,
+        headerFontSize = 13.2f,
+        lineHeight = 18.2f,
+        marginX = 20f,
+        columnGap = 18f,
+        headerBaselineY = 22f,
+        headerRuleY = 30f,
+        bodyTopY = 38f,
+        bodyBottomY = 1516f,
+    )
+
+    // OpenAI Chat Completions zero-downscale tall dual-column 1-bit PNG (short side = 768px -> 0 scaling under detail:high).
+    val OPENAI_CHAT_PNG_768x2048 = VisualBookLayoutProfile(
+        id = "png-1bit-768x2048-2col-v1",
+        format = VisualBookOutputFormat.PNG_IMAGES,
+        pageWidth = 768,
+        pageHeight = 2048,
+        columns = 2,
+        bodyFontSize = 14.0f,
+        headingFontSize = 14.8f,
+        headerFontSize = 13.2f,
+        lineHeight = 18.0f,
+        marginX = 20f,
+        columnGap = 20f,
+        headerBaselineY = 22f,
+        headerRuleY = 30f,
+        bodyTopY = 38f,
+        bodyBottomY = 2028f,
+    )
+
+    // OpenAI Responses API 4-column 1-bit PNG paired with detail:"original" (~6,400 chars/image; 1M chars ≈ 155 images ≈ 15.3 MB).
+    val OPENAI_RESPONSES_PNG_1536x2048 = VisualBookLayoutProfile(
+        id = "png-1bit-1536x2048-4col-v1",
+        format = VisualBookOutputFormat.PNG_IMAGES,
+        pageWidth = 1536,
+        pageHeight = 2048,
+        columns = 4,
+        bodyFontSize = 13.5f,
+        headingFontSize = 14.2f,
+        headerFontSize = 13.0f,
+        lineHeight = 17.4f,
+        marginX = 20f,
+        columnGap = 16f,
+        headerBaselineY = 22f,
+        headerRuleY = 30f,
+        bodyTopY = 38f,
+        bodyBottomY = 2028f,
+    )
+
+    // OpenAI 1-bit zero-text-layer PDF with 180 DPI scaled MediaBox (460.8 x 614.4 pt) to prevent 4x raster oversampling.
+    val OPENAI_BITMAP_PDF_1152x1536 = VisualBookLayoutProfile(
+        id = "openai-bitmap-pdf-1152x1536-3col-v1",
+        format = VisualBookOutputFormat.BITMAP_PDF,
+        pageWidth = 1152,
+        pageHeight = 1536,
+        columns = 3,
+        bodyFontSize = 14.0f,
+        headingFontSize = 14.8f,
+        headerFontSize = 13.2f,
+        lineHeight = 18.2f,
+        marginX = 20f,
+        columnGap = 18f,
+        headerBaselineY = 22f,
+        headerRuleY = 30f,
+        bodyTopY = 38f,
+        bodyBottomY = 1516f,
+        maxPagesPerFile = 320,
+        pdfDpiScale = 2.5f,
+    )
+
+    // Claude 1-bit zero-text-layer PDF capped at 95 pages/volume to respect Anthropic's 100-page-per-PDF block limit.
+    val CLAUDE_BITMAP_PDF_1152x1536 = OPENAI_BITMAP_PDF_1152x1536.copy(
+        id = "claude-bitmap-pdf-1152x1536-3col-95p-v1",
+        maxPagesPerFile = 95,
+    )
+}
+
+internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): VisualBookSpec? {
+    return when (provider) {
+        is ProviderSetting.Google -> {
+            if (provider.vertexAI) return null
+            val isGemini4 = ModelRegistry.GEMINI_4.match(model.modelId)
+            val canUploadFiles = provider.useNativeFileUpload || provider.useInlineFileUpload
+            when (provider.effectiveVisualBookMode) {
+                GoogleVisualBookMode.OFF -> null
+                GoogleVisualBookMode.VECTOR_PDF -> {
+                    if (!canUploadFiles || !isGemini4) null
+                    else VisualBookSpec(
+                        profile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+                        googleResolution = provider.visualTextPdfResolution,
+                        useGemini4PageImageLayer = true,
+                    )
+                }
+                GoogleVisualBookMode.BITMAP_PDF -> {
+                    if (!canUploadFiles) null
+                    else VisualBookSpec(
+                        profile = VisualBookProfiles.GOOGLE_BITMAP_PDF,
+                        googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
+                        useGemini4PageImageLayer = false,
+                    )
+                }
+                GoogleVisualBookMode.IMAGE -> {
+                    VisualBookSpec(
+                        profile = VisualBookProfiles.THREE_COL_PNG_1152,
+                        googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
+                    )
+                }
+            }
+        }
+
+        is ProviderSetting.OpenAI -> {
+            when (provider.visualBookMode) {
+                VisualBookMode.OFF -> null
+                VisualBookMode.IMAGE -> {
+                    if (provider.useResponseApi) {
+                        VisualBookSpec(
+                            profile = VisualBookProfiles.OPENAI_RESPONSES_PNG_1536x2048,
+                            openAiDetail = "original",
+                        )
+                    } else {
+                        VisualBookSpec(
+                            profile = VisualBookProfiles.OPENAI_CHAT_PNG_768x2048,
+                            openAiDetail = "high",
+                        )
+                    }
+                }
+                VisualBookMode.BITMAP_PDF -> {
+                    VisualBookSpec(
+                        profile = VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536,
+                    )
+                }
+            }
+        }
+
+        is ProviderSetting.Claude -> {
+            when (provider.visualBookMode) {
+                VisualBookMode.OFF -> null
+                VisualBookMode.IMAGE -> VisualBookSpec(
+                    profile = VisualBookProfiles.THREE_COL_PNG_1152,
+                )
+                VisualBookMode.BITMAP_PDF -> VisualBookSpec(
+                    profile = VisualBookProfiles.CLAUDE_BITMAP_PDF_1152x1536,
+                )
+            }
+        }
+
+        else -> null
+    }
+}
+
+internal fun shouldUseVisualTextPdf(provider: ProviderSetting?, model: Model): Boolean =
+    resolveVisualBookSpec(provider, model) != null
 
 internal fun UIMessagePart.Document.isVisualBookCandidateFormat(): Boolean =
     !isOmitted() && (
@@ -43,9 +276,9 @@ internal fun UIMessagePart.Document.isVisualBookCandidateFormat(): Boolean =
         )
 
 /**
- * Renders long TXT/EPUB books (>=[MIN_SOURCE_CHARS] chars) into compact dual-column PDFs for Gemini 4's
- * `PAGE_IMAGE` document pipeline, paired with a zero-OOM random-access page text store (`pages.dat` +
- * `page_offsets.bin`) and a compact chapter-to-page Table of Contents.
+ * Renders long TXT/EPUB books (>=[MIN_SOURCE_CHARS] chars) into compact multi-column visual book pages
+ * (vector PDF, 1-bit zero-text-layer Flate PDF, or 1-bit monochrome PNG sheets), paired with a zero-OOM
+ * random-access page text store (`pages.dat` + `page_offsets.bin`) and a chapter-to-page Table of Contents.
  *
  * Original attachments in the conversation database remain completely untouched.
  */
@@ -53,27 +286,8 @@ internal object VisualTextPdfConverter {
     const val MIN_SOURCE_CHARS = 200_000
     const val MAX_SOURCE_BYTES = 32L * 1024 * 1024
     const val MAX_PAGES_PER_TOOL_CALL = 3
-    private const val MAX_PAGE_TOOL_CHARS = 6_000
-
-    // 500 pages/volume keeps each vector PDF around ~2.5-4.5 MB, safely below both
-    // GoogleFileManager's 15 MB inlineData limit and Gemini's 1,000-page / 50 MB PDF limit.
-    private const val MAX_PAGES_PER_FILE = 500
-
-    // Android PdfDocument Canvas uses TOP-DOWN coordinates: (0, 0) is top-left, Y increases downward.
-    private const val PAGE_WIDTH = 612
-    private const val PAGE_HEIGHT = 792
-    private const val MARGIN_X = 20f
-    private const val HEADER_BASELINE_Y = 23f
-    private const val HEADER_RULE_Y = 31f
-    private const val BODY_TOP_Y = 38f
-    private const val BODY_BOTTOM_Y = 774f
-    private const val BODY_FONT_SIZE = 11.2f
-    private const val HEADING_FONT_SIZE = 11.8f
-    private const val LINE_HEIGHT = 15.0f
-    private const val COLUMN_GAP = 20f
-    private const val COLUMNS = 2
+    private const val MAX_PAGE_TOOL_CHARS = 16_000
     private const val MAX_TOC_PROMPT_ENTRIES = 160
-    private const val LAYOUT_VERSION = "dual-column-topdown-v2"
 
     private val chapterHeadingRegex = Regex(
         "^(?:" +
@@ -90,11 +304,15 @@ internal object VisualTextPdfConverter {
 
     data class Result(
         val bookId: String,
-        val pdfFiles: List<File>,
+        val outputFiles: List<File>,
+        val format: VisualBookOutputFormat,
         val pageCount: Int,
         val charCount: Int,
         val tocSummary: String,
-    )
+    ) {
+        val pdfFiles: List<File>
+            get() = outputFiles
+    }
 
     private data class Line(
         val text: String,
@@ -111,14 +329,17 @@ internal object VisualTextPdfConverter {
      * Fast pre-check without parsing the full book when cached or clearly out of bounds.
      * Used before [convert] so non-qualifying short TXT/EPUB files are never hoisted out of their turn.
      */
-    fun isDefinitelyIneligible(context: Context, document: UIMessagePart.Document): Boolean {
+    fun isDefinitelyIneligible(
+        context: Context,
+        document: UIMessagePart.Document,
+        profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+    ): Boolean {
         if (!document.isVisualBookCandidateFormat()) return true
         val source = sourceFile(document.url) ?: return true
         if (!source.isFile || source.length() > MAX_SOURCE_BYTES) return true
         val isEpub = isEpubDocument(document.fileName, document.mime)
-        // Even pure 1-byte ASCII cannot reach MIN_SOURCE_CHARS if byte size is smaller.
         if (!isEpub && source.length() < MIN_SOURCE_CHARS) return true
-        val key = computeCacheKey(source)
+        val key = computeCacheKey(source, profile.id)
         val dir = File(context.cacheDir, "visual_text_pdf/$key")
         return File(dir, "ineligible.marker").isFile
     }
@@ -128,13 +349,14 @@ internal object VisualTextPdfConverter {
         source: File,
         displayName: String,
         mime: String = "",
+        profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
         onProgress: ((String) -> Unit)? = null,
     ): Result? {
         if (!source.isFile || source.length() > MAX_SOURCE_BYTES) return null
         val isEpub = isEpubDocument(displayName, mime)
         if (!isEpub && source.length() < MIN_SOURCE_CHARS) return null
 
-        val cacheKey = computeCacheKey(source)
+        val cacheKey = computeCacheKey(source, profile.id)
         val outputDir = File(context.cacheDir, "visual_text_pdf/$cacheKey")
         val ineligibleMarker = File(outputDir, "ineligible.marker")
         if (ineligibleMarker.isFile) return null
@@ -143,7 +365,7 @@ internal object VisualTextPdfConverter {
         val pagesFile = File(outputDir, "pages.dat")
         val offsetsFile = File(outputDir, "page_offsets.bin")
         if (metaFile.isFile && pagesFile.isFile && offsetsFile.isFile) {
-            val cached = loadCachedResult(cacheKey, outputDir, metaFile, offsetsFile)
+            val cached = loadCachedResult(cacheKey, outputDir, metaFile, offsetsFile, profile.format)
             if (cached != null) return cached
         }
 
@@ -172,67 +394,166 @@ internal object VisualTextPdfConverter {
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
-            textSize = BODY_FONT_SIZE
+            textSize = profile.bodyFontSize
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
         val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
-            textSize = HEADING_FONT_SIZE
+            textSize = profile.headingFontSize
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
-            textSize = 10.4f
+            textSize = profile.headerFontSize
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val headerRulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.DKGRAY
-            strokeWidth = 0.7f
+            strokeWidth = if (profile.format == VisualBookOutputFormat.VECTOR_PDF) 0.7f else 1.1f
         }
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFB8B8B8.toInt()
-            strokeWidth = 0.6f
+            // Keep divider dark enough (<165 luminance) in 1-bit monochrome modes so column borders stay visible
+            color = if (profile.format == VisualBookOutputFormat.VECTOR_PDF) 0xFFB8B8B8.toInt() else 0xFF787878.toInt()
+            strokeWidth = if (profile.format == VisualBookOutputFormat.VECTOR_PDF) 0.6f else 1.0f
         }
 
-        val columnWidth = (PAGE_WIDTH - 2 * MARGIN_X - COLUMN_GAP) / COLUMNS
+        val cols = profile.columns.coerceAtLeast(1)
+        val columnWidth = (profile.pageWidth - 2 * profile.marginX - (cols - 1) * profile.columnGap) / cols
         val columnWidthInt = columnWidth.toInt().coerceAtLeast(100)
-        val rowsPerColumn = ((BODY_BOTTOM_Y - BODY_TOP_Y) / LINE_HEIGHT).toInt().coerceAtLeast(10)
-        val maxLinesPerPage = rowsPerColumn * COLUMNS
+        val rowsPerColumn = ((profile.bodyBottomY - profile.bodyTopY) / profile.lineHeight).toInt().coerceAtLeast(10)
+        val maxLinesPerPage = rowsPerColumn * cols
         val bodyBaselineOffset = -bodyPaint.fontMetrics.ascent
         val headingBaselineOffset = -headingPaint.fontMetrics.ascent
-        val dividerX = MARGIN_X + columnWidth + COLUMN_GAP / 2f
-        val maxHeaderWidth = PAGE_WIDTH - 2 * MARGIN_X
+        val maxHeaderWidth = profile.pageWidth - 2 * profile.marginX
+
+        val safeBaseName = displayName.substringBeforeLast('.', displayName).ifBlank { "book" }
+            .replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
+            .take(80)
 
         val generatedFiles = mutableListOf<File>()
         val tocEntries = mutableListOf<TocEntry>()
         var lastRecordedTocTitle: String? = null
         var pageCount = 0
-        var pdf: PdfDocument? = null
-        var pagesInCurrentPdf = 0
-        var currentFile: File? = null
+
+        // Vector PDF state
+        var vectorPdf: PdfDocument? = null
+        var vectorPdfFile: File? = null
+        var pagesInCurrentVolume = 0
+
+        // Streaming 1-bit Bitmap PDF state
+        var bitmapPdfWriter: StreamingBitmapPdfWriter? = null
+        var bitmapPdfFile: File? = null
+
+        // Shared single reusable bitmap & row buffers for 1-bit PNG / 1-bit Bitmap PDF modes (prevents OOM)
+        val needBitmap = profile.format != VisualBookOutputFormat.VECTOR_PDF
+        val reusableBitmap: Bitmap? = if (needBitmap) {
+            Bitmap.createBitmap(profile.pageWidth, profile.pageHeight, Bitmap.Config.ARGB_8888)
+        } else {
+            null
+        }
+        val bitmapCanvas: Canvas? = reusableBitmap?.let(::Canvas)
+        val rowArgbBuffer = if (needBitmap) IntArray(profile.pageWidth) else IntArray(0)
+        val rowStride = (profile.pageWidth + 7) ushr 3
+        val packedPageBits = if (needBitmap) ByteArray(rowStride * profile.pageHeight) else ByteArray(0)
+
         var pageLines = mutableListOf<Line>()
         var currentChapter = "开头"
         var pageFallbackChapter = currentChapter
         var currentByteOffset = 0L
 
-        fun beginPdf() {
-            val index = generatedFiles.size + 1
-            val baseName = displayName.substringBeforeLast('.', displayName).ifBlank { "book" }
-                .replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
-                .take(80)
-            currentFile = File(outputDir, "%s-part%02d.pdf".format(baseName, index))
-            pdf = PdfDocument()
-            pagesInCurrentPdf = 0
+        fun finishVectorPdf() {
+            val doc = vectorPdf ?: return
+            val file = vectorPdfFile ?: return
+            FileOutputStream(file).use(doc::writeTo)
+            doc.close()
+            generatedFiles += file
+            vectorPdf = null
+            vectorPdfFile = null
+            pagesInCurrentVolume = 0
         }
 
-        fun finishPdf() {
-            val document = pdf ?: return
-            val file = currentFile ?: return
-            FileOutputStream(file).use(document::writeTo)
-            document.close()
+        fun beginVectorPdf() {
+            val index = generatedFiles.size + 1
+            vectorPdfFile = File(outputDir, "%s-part%02d.pdf".format(safeBaseName, index))
+            vectorPdf = PdfDocument()
+            pagesInCurrentVolume = 0
+        }
+
+        fun finishBitmapPdf() {
+            val writer = bitmapPdfWriter ?: return
+            val file = bitmapPdfFile ?: return
+            writer.close()
             generatedFiles += file
-            pdf = null
-            currentFile = null
+            bitmapPdfWriter = null
+            bitmapPdfFile = null
+            pagesInCurrentVolume = 0
+        }
+
+        fun beginBitmapPdf() {
+            val index = generatedFiles.size + 1
+            val file = File(outputDir, "%s-part%02d.pdf".format(safeBaseName, index))
+            bitmapPdfFile = file
+            bitmapPdfWriter = StreamingBitmapPdfWriter(file, dpiScale = profile.pdfDpiScale)
+            pagesInCurrentVolume = 0
+        }
+
+        fun drawPageOntoCanvas(canvas: Canvas, pageNumber: Int, lines: List<Line>): String {
+            val nonBlank = lines.filter { it.text.isNotBlank() }
+            val firstChap = nonBlank.firstOrNull()?.chapter ?: pageFallbackChapter
+            val lastChap = nonBlank.lastOrNull()?.chapter ?: firstChap
+            val rawChapLabel = if (firstChap == lastChap) {
+                firstChap
+            } else {
+                "${compactChapterTag(firstChap)} → $lastChap"
+            }
+            val prefix = "【P.%04d | ".format(pageNumber)
+            val suffix = "】"
+            val availForChap = (maxHeaderWidth - headerPaint.measureText(prefix + suffix)).coerceAtLeast(60f)
+            val clippedChap = TextUtils.ellipsize(
+                rawChapLabel,
+                headerPaint,
+                availForChap,
+                TextUtils.TruncateAt.END,
+            ).toString()
+
+            canvas.drawText(prefix + clippedChap + suffix, profile.marginX, profile.headerBaselineY, headerPaint)
+            canvas.drawLine(
+                profile.marginX,
+                profile.headerRuleY,
+                profile.pageWidth - profile.marginX,
+                profile.headerRuleY,
+                headerRulePaint,
+            )
+            for (c in 1 until cols) {
+                val dividerX = profile.marginX + c * columnWidth + (c - 1) * profile.columnGap + profile.columnGap / 2f
+                canvas.drawLine(dividerX, profile.bodyTopY, dividerX, profile.bodyBottomY, dividerPaint)
+            }
+
+            lines.forEachIndexed { index, line ->
+                if (line.text.isNotEmpty()) {
+                    val column = index / rowsPerColumn
+                    val row = index % rowsPerColumn
+                    val x = profile.marginX + column * (columnWidth + profile.columnGap)
+                    val rowTop = profile.bodyTopY + row * profile.lineHeight
+                    val paint = if (line.isHeading) headingPaint else bodyPaint
+                    val baseline = rowTop + if (line.isHeading) headingBaselineOffset else bodyBaselineOffset
+                    canvas.drawText(line.text, x, baseline, paint)
+                }
+            }
+            return lastChap
+        }
+
+        fun packCurrentBitmapTo1Bit() {
+            val bmp = reusableBitmap ?: return
+            for (y in 0 until profile.pageHeight) {
+                bmp.getPixels(rowArgbBuffer, 0, profile.pageWidth, 0, y, profile.pageWidth, 1)
+                MonochromeBookEncoder.packArgbRowTo1Bit(
+                    argbRow = rowArgbBuffer,
+                    width = profile.pageWidth,
+                    dest = packedPageBits,
+                    destOffset = y * rowStride,
+                )
+            }
         }
 
         try {
@@ -240,54 +561,60 @@ internal object VisualTextPdfConverter {
                 DataOutputStream(BufferedOutputStream(FileOutputStream(offsetsFile))).use { offsetsOut ->
 
                     fun writePage(lines: List<Line>) {
-                        if (pdf == null || pagesInCurrentPdf >= MAX_PAGES_PER_FILE) {
-                            finishPdf()
-                            beginPdf()
-                        }
-                        val document = pdf ?: return
                         val pageNumber = pageCount + 1
-                        if (pageNumber == 1 || pageNumber % 30 == 0) {
+                        if (pageNumber == 1 || pageNumber % 25 == 0) {
                             onProgress?.invoke("正在排版视觉书页：$displayName（第 $pageNumber 页）...")
                         }
 
-                        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                        val page = document.startPage(pageInfo)
-                        val canvas = page.canvas
+                        val lastChap: String = when (profile.format) {
+                            VisualBookOutputFormat.VECTOR_PDF -> {
+                                if (vectorPdf == null || pagesInCurrentVolume >= profile.maxPagesPerFile) {
+                                    finishVectorPdf()
+                                    beginVectorPdf()
+                                }
+                                val document = vectorPdf ?: return
+                                val pageInfo = PdfDocument.PageInfo.Builder(
+                                    profile.pageWidth,
+                                    profile.pageHeight,
+                                    pageNumber,
+                                ).create()
+                                val page = document.startPage(pageInfo)
+                                val lc = drawPageOntoCanvas(page.canvas, pageNumber, lines)
+                                document.finishPage(page)
+                                pagesInCurrentVolume++
+                                lc
+                            }
 
-                        val nonBlank = lines.filter { it.text.isNotBlank() }
-                        val firstChap = nonBlank.firstOrNull()?.chapter ?: pageFallbackChapter
-                        val lastChap = nonBlank.lastOrNull()?.chapter ?: firstChap
-                        val rawChapLabel = if (firstChap == lastChap) {
-                            firstChap
-                        } else {
-                            "${compactChapterTag(firstChap)} → $lastChap"
-                        }
-                        val prefix = "【P.%04d | ".format(pageNumber)
-                        val suffix = "】"
-                        val availForChap = (maxHeaderWidth - headerPaint.measureText(prefix + suffix)).coerceAtLeast(60f)
-                        val clippedChap = TextUtils.ellipsize(
-                            rawChapLabel,
-                            headerPaint,
-                            availForChap,
-                            TextUtils.TruncateAt.END,
-                        ).toString()
+                            VisualBookOutputFormat.BITMAP_PDF -> {
+                                if (bitmapPdfWriter == null || pagesInCurrentVolume >= profile.maxPagesPerFile) {
+                                    finishBitmapPdf()
+                                    beginBitmapPdf()
+                                }
+                                val canvas = bitmapCanvas ?: return
+                                canvas.drawColor(Color.WHITE)
+                                val lc = drawPageOntoCanvas(canvas, pageNumber, lines)
+                                packCurrentBitmapTo1Bit()
+                                bitmapPdfWriter?.addPage(profile.pageWidth, profile.pageHeight, packedPageBits)
+                                pagesInCurrentVolume++
+                                lc
+                            }
 
-                        canvas.drawText(prefix + clippedChap + suffix, MARGIN_X, HEADER_BASELINE_Y, headerPaint)
-                        canvas.drawLine(MARGIN_X, HEADER_RULE_Y, PAGE_WIDTH - MARGIN_X, HEADER_RULE_Y, headerRulePaint)
-                        canvas.drawLine(dividerX, BODY_TOP_Y, dividerX, BODY_BOTTOM_Y, dividerPaint)
-
-                        lines.forEachIndexed { index, line ->
-                            if (line.text.isNotEmpty()) {
-                                val column = index / rowsPerColumn
-                                val row = index % rowsPerColumn
-                                val x = MARGIN_X + column * (columnWidth + COLUMN_GAP)
-                                val rowTop = BODY_TOP_Y + row * LINE_HEIGHT
-                                val paint = if (line.isHeading) headingPaint else bodyPaint
-                                val baseline = rowTop + if (line.isHeading) headingBaselineOffset else bodyBaselineOffset
-                                canvas.drawText(line.text, x, baseline, paint)
+                            VisualBookOutputFormat.PNG_IMAGES -> {
+                                val canvas = bitmapCanvas ?: return
+                                canvas.drawColor(Color.WHITE)
+                                val lc = drawPageOntoCanvas(canvas, pageNumber, lines)
+                                packCurrentBitmapTo1Bit()
+                                val pngFile = File(outputDir, "%s-p%04d.png".format(safeBaseName, pageNumber))
+                                MonochromeBookEncoder.write1BitPngFile(
+                                    outputFile = pngFile,
+                                    width = profile.pageWidth,
+                                    height = profile.pageHeight,
+                                    packedPageBits,
+                                )
+                                generatedFiles += pngFile
+                                lc
                             }
                         }
-                        document.finishPage(page)
 
                         val pagePlainBytes = lines.joinToString("\n") { it.text }.toByteArray(Charsets.UTF_8)
                         pagesOut.write(pagePlainBytes)
@@ -296,7 +623,6 @@ internal object VisualTextPdfConverter {
                         currentByteOffset += pagePlainBytes.size
 
                         pageCount++
-                        pagesInCurrentPdf++
                         pageFallbackChapter = lastChap
                     }
 
@@ -348,7 +674,6 @@ internal object VisualTextPdfConverter {
                         val explicitTitle = section.title?.trim()?.takeIf { it.isNotEmpty() }
 
                         if (explicitTitle != null) {
-                            // Pad out bottom-of-column orphan slot so a heading is never stranded on the last 2 rows
                             val rowInCol = pageLines.size % rowsPerColumn
                             if (rowInCol >= rowsPerColumn - 2) {
                                 repeat(rowsPerColumn - rowInCol) { appendLine("", currentChapter) }
@@ -376,7 +701,6 @@ internal object VisualTextPdfConverter {
                             }
 
                             val normalized = paragraph.replace('\t', ' ').trim()
-                            // Skip duplicating the exact title line right at the start of an EPUB section
                             if (sectionHeadingEmitted && explicitTitle != null && normalized == explicitTitle) {
                                 sectionHeadingEmitted = false
                                 return@forEach
@@ -401,7 +725,8 @@ internal object VisualTextPdfConverter {
                     }
 
                     flushPage()
-                    finishPdf()
+                    finishVectorPdf()
+                    finishBitmapPdf()
                 }
             }
 
@@ -414,21 +739,26 @@ internal object VisualTextPdfConverter {
             val metaJson = JSONObject()
                 .put("pageCount", pageCount)
                 .put("charCount", totalChars)
+                .put("format", profile.format.name)
                 .put("tocSummary", tocSummary)
             metaFile.writeText(metaJson.toString())
 
             return Result(
                 bookId = cacheKey,
-                pdfFiles = generatedFiles,
+                outputFiles = generatedFiles,
+                format = profile.format,
                 pageCount = pageCount,
                 charCount = totalChars,
                 tocSummary = tocSummary,
             )
         } catch (error: Throwable) {
-            pdf?.close()
+            runCatching { vectorPdf?.close() }
+            runCatching { bitmapPdfWriter?.close() }
             outputDir.deleteRecursively()
             if (error is CancellationException) throw error
             throw error
+        } finally {
+            reusableBitmap?.recycle()
         }
     }
 
@@ -547,8 +877,11 @@ internal object VisualTextPdfConverter {
         return "Table of Contents$sampledNote:\n$items"
     }
 
-    private fun computeCacheKey(source: File): String = sha256(
-        "${source.absolutePath}|${source.lastModified()}|${source.length()}|$LAYOUT_VERSION".toByteArray()
+    internal fun computeCacheKey(
+        source: File,
+        profileId: String = VisualBookProfiles.GOOGLE_VECTOR_PDF.id,
+    ): String = sha256(
+        "${source.absolutePath}|${source.lastModified()}|${source.length()}|$profileId".toByteArray()
     )
 
     private fun loadCachedResult(
@@ -556,9 +889,11 @@ internal object VisualTextPdfConverter {
         outputDir: File,
         metaFile: File,
         offsetsFile: File,
+        expectedFormat: VisualBookOutputFormat,
     ): Result? = runCatching {
+        val ext = if (expectedFormat == VisualBookOutputFormat.PNG_IMAGES) ".png" else ".pdf"
         val files = outputDir.listFiles()
-            ?.filter { it.name.endsWith(".pdf") && it.isFile && it.length() > 0L }
+            ?.filter { it.name.endsWith(ext) && it.isFile && it.length() > 0L }
             ?.sortedBy { it.name }
             .orEmpty()
         if (files.isEmpty()) return null
@@ -567,9 +902,11 @@ internal object VisualTextPdfConverter {
         val charCount = meta.optInt("charCount", 0)
         val tocSummary = meta.optString("tocSummary", "")
         if (pageCount <= 0 || offsetsFile.length() != pageCount.toLong() * 12L) return null
+        if (expectedFormat == VisualBookOutputFormat.PNG_IMAGES && files.size != pageCount) return null
         Result(
             bookId = cacheKey,
-            pdfFiles = files,
+            outputFiles = files,
+            format = expectedFormat,
             pageCount = pageCount,
             charCount = charCount,
             tocSummary = tocSummary,

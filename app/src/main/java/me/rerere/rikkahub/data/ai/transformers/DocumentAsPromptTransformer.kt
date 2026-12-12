@@ -12,7 +12,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.VisualBookImageMetadata
+import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.document.DocxParser
 import me.rerere.document.EpubParser
@@ -26,12 +27,17 @@ private const val TAG = "DocumentAsPromptTransformer"
 internal fun buildVisualBookParts(
     originalFileName: String,
     converted: VisualTextPdfConverter.Result,
-    resolution: GoogleVisualTextPdfResolution,
+    spec: VisualBookSpec,
 ): List<UIMessagePart> = buildList {
+    val unitLabel = if (converted.format == VisualBookOutputFormat.PNG_IMAGES) {
+        "visual page images"
+    } else {
+        "PDF pages"
+    }
     val intro = buildString {
         append("Long book attachment \"$originalFileName\" ")
-        append("(${converted.charCount} chars, ${converted.pageCount} PDF pages) ")
-        append("is loaded in full as dual-column visual book pages. ")
+        append("(${converted.charCount} chars, ${converted.pageCount} $unitLabel) ")
+        append("is loaded in full as multi-column visual book pages. ")
         append("Book ID: ${converted.bookId}. ")
         append("Each page top header shows `【P.xxxx | Chapter】`. ")
         append("Discuss plot, characters, writing style, and foreshadowing directly from these full-book pages; ")
@@ -44,19 +50,36 @@ internal fun buildVisualBookParts(
     }
     add(UIMessagePart.Text(intro))
 
-    val metadata = GoogleVisualTextPdfMetadata(
-        pageImageOnly = true,
-        mediaResolution = resolution.generateContentLevel,
-    ).toMetadata()
-    converted.pdfFiles.forEach { pdf ->
-        add(
-            UIMessagePart.Document(
-                url = Uri.fromFile(pdf).toString(),
-                fileName = pdf.name,
-                mime = "application/pdf",
-                metadata = metadata,
+    if (converted.format == VisualBookOutputFormat.PNG_IMAGES) {
+        val imgMeta = VisualBookImageMetadata(
+            visualBookPage = true,
+            openAiDetail = spec.openAiDetail,
+            googleMediaResolution = spec.googleResolution?.generateContentLevel,
+        ).toMetadata()
+        converted.outputFiles.forEach { png ->
+            add(
+                UIMessagePart.Image(
+                    url = Uri.fromFile(png).toString(),
+                    metadata = imgMeta,
+                )
             )
-        )
+        }
+    } else {
+        val pdfMeta = GoogleVisualTextPdfMetadata(
+            pageImageOnly = spec.useGemini4PageImageLayer,
+            visualBookPdf = true,
+            mediaResolution = spec.googleResolution?.generateContentLevel,
+        ).toMetadata()
+        converted.outputFiles.forEach { pdf ->
+            add(
+                UIMessagePart.Document(
+                    url = Uri.fromFile(pdf).toString(),
+                    fileName = pdf.name,
+                    mime = "application/pdf",
+                    metadata = pdfMeta,
+                )
+            )
+        }
     }
 }
 
@@ -69,9 +92,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
         // 只有在「原生上传」或「inline 上传」任一开启时，PDF 才跳过本地纯文本提取，交给 GoogleProvider 原样发送
         val useGeminiFileParts = provider is ProviderSetting.Google && !provider.vertexAI &&
             (provider.useNativeFileUpload || provider.useInlineFileUpload)
-        val useVisualTextPdf = shouldUseVisualTextPdf(provider, ctx.model)
-        val visualResolution = (provider as? ProviderSetting.Google)?.visualTextPdfResolution
-            ?: GoogleVisualTextPdfResolution.MEDIUM
+        val visualSpec = resolveVisualBookSpec(provider, ctx.model)
 
         return withContext(Dispatchers.IO) {
             try {
@@ -85,16 +106,16 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                         }
 
                         // 已由前置置顶步骤转换为视觉书页 PDF 的部件直接放行，避免二次解析提取文本
-                        if (part.metadataAs<GoogleVisualTextPdfMetadata>()?.pageImageOnly == true) {
+                        if (part.isVisualBookPdfPart()) {
                             transformedParts += part
                             return@forEach
                         }
 
-                        if (useVisualTextPdf && part.isVisualBookCandidateFormat()) {
+                        if (visualSpec != null && part.isVisualBookCandidateFormat()) {
                             val source = VisualTextPdfConverter.sourceFile(part.url)
                             if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
                                 throw IllegalStateException(
-                                    "长文本附件超过视觉 PDF 转换上限（32 MB）：${part.fileName}"
+                                    "长文本附件超过视觉书页转换上限（32 MB）：${part.fileName}"
                                 )
                             }
                             if (source != null && source.isFile) {
@@ -104,19 +125,20 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                                         source = source,
                                         displayName = part.fileName,
                                         mime = part.mime,
+                                        profile = visualSpec.profile,
                                         onProgress = { ctx.processingStatus.value = it },
                                     )
                                 } catch (error: CancellationException) {
                                     throw error
                                 } catch (error: Exception) {
-                                    Log.e(TAG, "Failed to convert ${part.fileName} to visual PDF", error)
+                                    Log.e(TAG, "Failed to convert ${part.fileName} to visual book", error)
                                     throw IllegalStateException(
-                                        "长文本转视觉 PDF 失败：${part.fileName}（${error.message ?: "未知错误"}）",
+                                        "长文本转视觉书页失败：${part.fileName}（${error.message ?: "未知错误"}）",
                                         error,
                                     )
                                 }
                                 if (converted != null) {
-                                    buildVisualBookParts(part.fileName, converted, visualResolution).forEach { built ->
+                                    buildVisualBookParts(part.fileName, converted, visualSpec).forEach { built ->
                                         if (built is UIMessagePart.Text) {
                                             prefixPrompts += built
                                         } else {

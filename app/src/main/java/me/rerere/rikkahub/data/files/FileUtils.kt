@@ -111,20 +111,33 @@ object FileUtils {
         if (header.startsWithBytes(0x50, 0x4B, 0x03, 0x04)) return "application/zip"
         if (header.startsWithBytes(0x50, 0x4B, 0x05, 0x06)) return "application/zip"
         if (header.startsWithBytes(0x50, 0x4B, 0x07, 0x08)) return "application/zip"
-        if (header.startsWithBytes(0x52, 0x49, 0x46, 0x46) && header.sliceArray(8..11)
-                .contentEquals(byteArrayOf(0x57, 0x45, 0x42, 0x50))
-        ) {
-            return "image/webp"
+        if (header.startsWithBytes(0x52, 0x49, 0x46, 0x46) && read >= 12) {
+            val riffType = header.sliceArray(8..11).toString(Charsets.US_ASCII)
+            when (riffType) {
+                "WEBP" -> return "image/webp"
+                "WAVE" -> return "audio/wav"
+                "AVI " -> return "video/x-msvideo"
+            }
         }
-        // HEIF/HEIC/AVIF: ISO-BMFF 容器，"ftyp" box 位于字节 4..8，主品牌码位于 8..12
+        if (header.startsWithBytes(0x1A, 0x45, 0xDF, 0xA3)) return "video/webm"
+        if (header.startsWithBytes(0x4F, 0x67, 0x67, 0x53)) return "audio/ogg"
+        if (header.startsWithBytes(0x66, 0x4C, 0x61, 0x43)) return "audio/flac"
+        if (header.startsWithBytes(0x49, 0x44, 0x33) || header.startsWithBytes(0xFF, 0xFB)) return "audio/mpeg"
+        // ISO-BMFF 容器（MP4/MOV/M4A/3GP/HEIC/AVIF），"ftyp" box 位于字节 4..8，主品牌码位于 8..12
         if (read >= 12 && header.sliceArray(4..7).toString(Charsets.US_ASCII) == "ftyp") {
-            when (header.sliceArray(8..11).toString(Charsets.US_ASCII)) {
-                "heic", "heix", "heim", "heis",
-                "hevc", "hevx", "hevm", "hevs",
-                "mif1", "msf1", "heif",
-                    -> return "image/heic"
+            val brand = header.sliceArray(8..11).toString(Charsets.US_ASCII)
+            when {
+                brand in setOf(
+                    "heic", "heix", "heim", "heis",
+                    "hevc", "hevx", "hevm", "hevs",
+                    "mif1", "msf1", "heif",
+                ) -> return "image/heic"
 
-                "avif", "avis" -> return "image/avif"
+                brand == "avif" || brand == "avis" -> return "image/avif"
+                brand == "qt  " -> return "video/quicktime"
+                brand == "M4A " || brand == "M4B " -> return "audio/mp4"
+                brand.startsWith("3gp") || brand.startsWith("3g2") -> return "video/3gpp"
+                else -> return "video/mp4"
             }
         }
 

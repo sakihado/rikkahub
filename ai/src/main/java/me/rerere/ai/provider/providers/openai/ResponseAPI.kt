@@ -48,6 +48,8 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.VisualBookImageMetadata
+import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -536,7 +538,9 @@ class ResponseAPI(
     }
 
     private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
-        val contentParts = message.parts.filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
+        val contentParts = message.parts.filter {
+            it is UIMessagePart.Text || it is UIMessagePart.Image || it.isVisualBookPdfPart()
+        }
         if (contentParts.isNotEmpty()) {
             addContentItem(message.role, contentParts)
         }
@@ -562,16 +566,32 @@ class ResponseAPI(
                             }
 
                             is UIMessagePart.Image -> {
+                                val detail = part.metadataAs<VisualBookImageMetadata>()?.openAiDetail
                                 add(buildJsonObject {
                                     part.encodeBase64().onSuccess { encodedImage ->
                                         put("type", "input_image")
                                         put("image_url", encodedImage.base64)
+                                        detail?.let { put("detail", it) }
                                     }.onFailure {
                                         it.printStackTrace()
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
                                     }
                                 })
+                            }
+
+                            is UIMessagePart.Document -> {
+                                if (part.isVisualBookPdfPart()) {
+                                    part.encodeBase64().onSuccess { encodedDoc ->
+                                        add(buildJsonObject {
+                                            put("type", "input_file")
+                                            put("filename", part.fileName.ifBlank { "book.pdf" })
+                                            put("file_data", encodedDoc)
+                                        })
+                                    }.onFailure {
+                                        it.printStackTrace()
+                                    }
+                                }
                             }
 
                             else -> {}
@@ -770,8 +790,8 @@ private fun isModelAllowTemperature(model: Model): Boolean {
 }
 
 private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
-    val texts = filter { it is UIMessagePart.Text }.size
+    val gonnaSend = count { it is UIMessagePart.Text || it is UIMessagePart.Image || it.isVisualBookPdfPart() }
+    val texts = count { it is UIMessagePart.Text }
     return gonnaSend == texts && texts == 1
 }
 

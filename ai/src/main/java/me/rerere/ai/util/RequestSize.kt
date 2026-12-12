@@ -7,6 +7,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.metadataAs
 import java.io.File
 import kotlin.uuid.Uuid
@@ -179,7 +180,8 @@ private fun UIMessagePart.estimateBytes(
             } else {
                 val file = File(part.url.toUri().path ?: return 0L to false)
                 val mime = file.guessImageMimeTypeOrNull() ?: "image/jpeg"
-                estimateImageBase64Bytes(file, mime, exact) to !exact
+                val passthrough = part.isVisualBookImagePart()
+                estimateImageBase64Bytes(file, mime, exact, passthroughLossless = passthrough) to (!exact && !passthrough)
             }
         }
 

@@ -37,6 +37,7 @@ import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
 import me.rerere.rikkahub.data.ai.transformers.buildVisualBookParts
 import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
+import me.rerere.rikkahub.data.ai.transformers.resolveVisualBookSpec
 import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -262,9 +263,8 @@ class ChatRequestFactory(
         val pinnedBookParts = mutableListOf<UIMessagePart>()
         var pinnedOriginCreatedAt = sourceMessages.firstOrNull()?.createdAt
 
-        if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
-            val visualResolution = (turn.providerSetting as? ProviderSetting.Google)?.visualTextPdfResolution
-                ?: GoogleVisualTextPdfResolution.MEDIUM
+        val visualSpec = resolveVisualBookSpec(turn.providerSetting, turn.model)
+        if (visualSpec != null) {
             val seenUrls = mutableSetOf<String>()
             val candidates = mutableListOf<Pair<UIMessage, UIMessagePart.Document>>()
             for (msg in sourceMessages) {
@@ -272,9 +272,9 @@ class ChatRequestFactory(
                     if (part is UIMessagePart.Document && part.isVisualBookCandidateFormat() && seenUrls.add(part.url)) {
                         val source = VisualTextPdfConverter.sourceFile(part.url)
                         if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
-                            throw IllegalStateException("长文本附件超过视觉 PDF 转换上限（32 MB）：${part.fileName}")
+                            throw IllegalStateException("长文本附件超过视觉书页转换上限（32 MB）：${part.fileName}")
                         }
-                        if (!VisualTextPdfConverter.isDefinitelyIneligible(context, part)) {
+                        if (!VisualTextPdfConverter.isDefinitelyIneligible(context, part, visualSpec.profile)) {
                             candidates += msg to part
                         }
                     }
@@ -292,14 +292,15 @@ class ChatRequestFactory(
                                     source = source,
                                     displayName = doc.fileName,
                                     mime = doc.mime,
+                                    profile = visualSpec.profile,
                                     onProgress = { processingStatus.value = it },
                                 )
                             } catch (error: kotlinx.coroutines.CancellationException) {
                                 throw error
                             } catch (error: Exception) {
-                                Log.e(TAG, "Failed to convert ${doc.fileName} to visual PDF", error)
+                                Log.e(TAG, "Failed to convert ${doc.fileName} to visual book", error)
                                 throw IllegalStateException(
-                                    "长文本转视觉 PDF 失败：${doc.fileName}（${error.message ?: "未知错误"}）",
+                                    "长文本转视觉书页失败：${doc.fileName}（${error.message ?: "未知错误"}）",
                                     error,
                                 )
                             }
@@ -308,7 +309,7 @@ class ChatRequestFactory(
                                     pinnedOriginCreatedAt = originMsg.createdAt
                                 }
                                 pinnedBookUrls += doc.url
-                                pinnedBookParts += buildVisualBookParts(doc.fileName, converted, visualResolution)
+                                pinnedBookParts += buildVisualBookParts(doc.fileName, converted, visualSpec)
                             }
                         }
                     } finally {

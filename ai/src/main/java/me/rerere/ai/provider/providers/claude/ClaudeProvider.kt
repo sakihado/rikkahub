@@ -59,6 +59,7 @@ import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.handleTextGenerationResult
+import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
@@ -759,6 +760,21 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 Log.w(TAG, "encode image failed: $url", it)
                 put("type", "text")
                 put("text", "")
+            }
+        }
+
+        is UIMessagePart.Document -> if (!isVisualBookPdfPart()) {
+            null
+        } else {
+            encodeBase64(withPrefix = false).getOrNull()?.let { data ->
+                buildJsonObject {
+                    put("type", "document")
+                    put("source", buildJsonObject {
+                        put("type", "base64")
+                        put("media_type", mime.ifBlank { "application/pdf" })
+                        put("data", data)
+                    })
+                }
             }
         }
 
