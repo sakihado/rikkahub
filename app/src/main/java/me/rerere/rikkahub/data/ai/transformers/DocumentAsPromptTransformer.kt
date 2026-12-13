@@ -29,10 +29,10 @@ internal fun buildVisualBookParts(
     converted: VisualTextPdfConverter.Result,
     spec: VisualBookSpec,
 ): List<UIMessagePart> = buildList {
-    val unitLabel = if (converted.format == VisualBookOutputFormat.PNG_IMAGES) {
-        "visual page images"
-    } else {
-        "PDF pages"
+    val unitLabel = when {
+        converted.format == VisualBookOutputFormat.PNG_IMAGES -> "visual page images"
+        converted.outputFiles.size > 1 -> "PDF pages split across ${converted.outputFiles.size} sequential PDF volumes"
+        else -> "PDF pages"
     }
     val intro = buildString {
         append("Long book attachment \"$originalFileName\" ")
@@ -70,11 +70,21 @@ internal fun buildVisualBookParts(
             visualBookPdf = true,
             mediaResolution = spec.googleResolution?.generateContentLevel,
         ).toMetadata()
-        converted.outputFiles.forEach { pdf ->
+        val friendlyBase = originalFileName.substringBeforeLast('.', originalFileName)
+            .ifBlank { "book" }
+            .replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
+            .take(64)
+        val totalVolumes = converted.outputFiles.size
+        converted.outputFiles.forEachIndexed { index, pdf ->
+            val partName = if (totalVolumes <= 1) {
+                "$friendlyBase.pdf"
+            } else {
+                "%s-part%02dof%02d.pdf".format(java.util.Locale.US, friendlyBase, index + 1, totalVolumes)
+            }
             add(
                 UIMessagePart.Document(
                     url = Uri.fromFile(pdf).toString(),
-                    fileName = pdf.name,
+                    fileName = partName,
                     mime = "application/pdf",
                     metadata = pdfMeta,
                 )
@@ -126,6 +136,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                                         displayName = part.fileName,
                                         mime = part.mime,
                                         profile = visualSpec.profile,
+                                        minSourceChars = visualSpec.minSourceChars,
                                         onProgress = { ctx.processingStatus.value = it },
                                     )
                                 } catch (error: CancellationException) {

@@ -10,6 +10,7 @@ import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.GoogleVisualBookMode
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.google.GoogleProvider
 import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
@@ -42,6 +43,12 @@ class VisualBookProviderEncodingTest {
 
         val explicitOff = decoded.copy(visualBookMode = GoogleVisualBookMode.OFF, compressLongTextAsVisualPdf = false)
         assertEquals(GoogleVisualBookMode.OFF, explicitOff.effectiveVisualBookMode)
+        assertEquals(VisualBookMinChars.CHARS_200K, decoded.visualBookMinChars)
+
+        val oai50kJson = """{"type":"openai","visualBookMode":"bitmap_pdf","visualBookMinChars":"50k"}"""
+        val decodedOai = json.decodeFromString<ProviderSetting>(oai50kJson) as ProviderSetting.OpenAI
+        assertEquals(VisualBookMinChars.CHARS_50K, decodedOai.visualBookMinChars)
+        assertEquals(50_000, decodedOai.visualBookMinChars.minChars)
     }
 
     @Test

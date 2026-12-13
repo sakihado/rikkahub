@@ -39,6 +39,7 @@ import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.UsageWindow
+import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.provider.supportsQuota
 import me.rerere.rikkahub.R
@@ -390,6 +391,12 @@ private fun ProviderConfigureOpenAI(
                 )
             }
         }
+        if (provider.visualBookMode != VisualBookMode.OFF) {
+            visualBookMinCharsItem(
+                selected = provider.visualBookMinChars,
+                onSelect = { onEdit(provider.copy(visualBookMinChars = it)) },
+            )
+        }
     }
 }
 
@@ -612,6 +619,12 @@ private fun ProviderConfigureClaude(
                 )
             }
         }
+        if (provider.visualBookMode != VisualBookMode.OFF) {
+            visualBookMinCharsItem(
+                selected = provider.visualBookMinChars,
+                onSelect = { onEdit(provider.copy(visualBookMinChars = it)) },
+            )
+        }
     }
 }
 
@@ -762,6 +775,10 @@ private fun ProviderConfigureGoogle(
                 }
             }
             if (googleVisualMode != GoogleVisualBookMode.OFF) {
+                visualBookMinCharsItem(
+                    selected = provider.visualBookMinChars,
+                    onSelect = { onEdit(provider.copy(visualBookMinChars = it)) },
+                )
                 formItem(
                     headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_text_pdf_resolution)) },
                     supportingContent = {
@@ -901,6 +918,43 @@ private fun ProviderConfigureGoogle(
                     selected = selected,
                 )
             }
+        }
+    }
+}
+
+private fun CardGroupScope.visualBookMinCharsItem(
+    selected: VisualBookMinChars,
+    onSelect: (VisualBookMinChars) -> Unit,
+) {
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_book_min_chars)) },
+        supportingContent = {
+            Text(
+                stringResource(
+                    when (selected) {
+                        VisualBookMinChars.CHARS_50K ->
+                            R.string.setting_provider_page_visual_book_min_chars_50k_desc
+                        VisualBookMinChars.CHARS_200K ->
+                            R.string.setting_provider_page_visual_book_min_chars_200k_desc
+                    }
+                )
+            )
+        },
+    ) {
+        ConnectedChoiceButtons(
+            options = VisualBookMinChars.entries,
+            selected = selected,
+            onSelect = onSelect,
+        ) { option, isSelected ->
+            ConnectedChoiceLabel(
+                text = when (option) {
+                    VisualBookMinChars.CHARS_50K ->
+                        stringResource(R.string.setting_provider_page_visual_book_min_chars_50k)
+                    VisualBookMinChars.CHARS_200K ->
+                        stringResource(R.string.setting_provider_page_visual_book_min_chars_200k)
+                },
+                selected = isSelected,
+            )
         }
     }
 }

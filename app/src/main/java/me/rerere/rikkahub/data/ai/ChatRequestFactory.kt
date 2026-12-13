@@ -274,7 +274,13 @@ class ChatRequestFactory(
                         if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
                             throw IllegalStateException("长文本附件超过视觉书页转换上限（32 MB）：${part.fileName}")
                         }
-                        if (!VisualTextPdfConverter.isDefinitelyIneligible(context, part, visualSpec.profile)) {
+                        if (!VisualTextPdfConverter.isDefinitelyIneligible(
+                                context = context,
+                                document = part,
+                                profile = visualSpec.profile,
+                                minSourceChars = visualSpec.minSourceChars,
+                            )
+                        ) {
                             candidates += msg to part
                         }
                     }
@@ -293,6 +299,7 @@ class ChatRequestFactory(
                                     displayName = doc.fileName,
                                     mime = doc.mime,
                                     profile = visualSpec.profile,
+                                    minSourceChars = visualSpec.minSourceChars,
                                     onProgress = { processingStatus.value = it },
                                 )
                             } catch (error: kotlinx.coroutines.CancellationException) {

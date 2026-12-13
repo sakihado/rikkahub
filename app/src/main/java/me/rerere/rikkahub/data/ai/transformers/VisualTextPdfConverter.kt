@@ -55,10 +55,22 @@ internal data class VisualBookLayoutProfile(
     val bodyBottomY: Float,
     val maxPagesPerFile: Int = 500,
     val pdfDpiScale: Float = 1.0f,
-)
+) {
+    /**
+     * Exact rendering & packaging signature used alongside source file MD5 for deduplicated caching,
+     * ensuring different output formats (vector PDF vs bitmap PDF vs PNG), layouts, or volume page caps
+     * never collide on disk.
+     */
+    fun cacheSignature(): String =
+        "$id|${format.name}|${pageWidth}x$pageHeight|cols=$columns|" +
+            "fonts=$bodyFontSize/$headingFontSize/$headerFontSize/$lineHeight|" +
+            "box=$marginX/$columnGap/$headerBaselineY/$headerRuleY/$bodyTopY/$bodyBottomY|" +
+            "maxPages=$maxPagesPerFile|dpi=$pdfDpiScale"
+}
 
 internal data class VisualBookSpec(
     val profile: VisualBookLayoutProfile,
+    val minSourceChars: Int = VisualTextPdfConverter.DEFAULT_MIN_SOURCE_CHARS,
     val googleResolution: GoogleVisualTextPdfResolution? = null,
     val openAiDetail: String? = null,
     val useGemini4PageImageLayer: Boolean = false,
@@ -164,8 +176,9 @@ internal object VisualBookProfiles {
     )
 
     // OpenAI 1-bit zero-text-layer PDF with 180 DPI scaled MediaBox (460.8 x 614.4 pt) to prevent 4x raster oversampling.
+    // Split into <=120-page volumes because OpenAI's server-side PDF pipeline renders at most 150 page images per single PDF file.
     val OPENAI_BITMAP_PDF_1152x1536 = VisualBookLayoutProfile(
-        id = "openai-bitmap-pdf-1152x1536-3col-v1",
+        id = "openai-bitmap-pdf-1152x1536-3col-120p-v2",
         format = VisualBookOutputFormat.BITMAP_PDF,
         pageWidth = 1152,
         pageHeight = 1536,
@@ -180,7 +193,7 @@ internal object VisualBookProfiles {
         headerRuleY = 30f,
         bodyTopY = 38f,
         bodyBottomY = 1516f,
-        maxPagesPerFile = 320,
+        maxPagesPerFile = 120,
         pdfDpiScale = 2.5f,
     )
 
@@ -197,12 +210,14 @@ internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): Vi
             if (provider.vertexAI) return null
             val isGemini4 = ModelRegistry.GEMINI_4.match(model.modelId)
             val canUploadFiles = provider.useNativeFileUpload || provider.useInlineFileUpload
+            val minChars = provider.visualBookMinChars.minChars
             when (provider.effectiveVisualBookMode) {
                 GoogleVisualBookMode.OFF -> null
                 GoogleVisualBookMode.VECTOR_PDF -> {
                     if (!canUploadFiles || !isGemini4) null
                     else VisualBookSpec(
                         profile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+                        minSourceChars = minChars,
                         googleResolution = provider.visualTextPdfResolution,
                         useGemini4PageImageLayer = true,
                     )
@@ -211,6 +226,7 @@ internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): Vi
                     if (!canUploadFiles) null
                     else VisualBookSpec(
                         profile = VisualBookProfiles.GOOGLE_BITMAP_PDF,
+                        minSourceChars = minChars,
                         googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
                         useGemini4PageImageLayer = false,
                     )
@@ -218,6 +234,7 @@ internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): Vi
                 GoogleVisualBookMode.IMAGE -> {
                     VisualBookSpec(
                         profile = VisualBookProfiles.THREE_COL_PNG_1152,
+                        minSourceChars = minChars,
                         googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
                     )
                 }
@@ -225,17 +242,20 @@ internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): Vi
         }
 
         is ProviderSetting.OpenAI -> {
+            val minChars = provider.visualBookMinChars.minChars
             when (provider.visualBookMode) {
                 VisualBookMode.OFF -> null
                 VisualBookMode.IMAGE -> {
                     if (provider.useResponseApi) {
                         VisualBookSpec(
                             profile = VisualBookProfiles.OPENAI_RESPONSES_PNG_1536x2048,
+                            minSourceChars = minChars,
                             openAiDetail = "original",
                         )
                     } else {
                         VisualBookSpec(
                             profile = VisualBookProfiles.OPENAI_CHAT_PNG_768x2048,
+                            minSourceChars = minChars,
                             openAiDetail = "high",
                         )
                     }
@@ -243,19 +263,23 @@ internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): Vi
                 VisualBookMode.BITMAP_PDF -> {
                     VisualBookSpec(
                         profile = VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536,
+                        minSourceChars = minChars,
                     )
                 }
             }
         }
 
         is ProviderSetting.Claude -> {
+            val minChars = provider.visualBookMinChars.minChars
             when (provider.visualBookMode) {
                 VisualBookMode.OFF -> null
                 VisualBookMode.IMAGE -> VisualBookSpec(
                     profile = VisualBookProfiles.THREE_COL_PNG_1152,
+                    minSourceChars = minChars,
                 )
                 VisualBookMode.BITMAP_PDF -> VisualBookSpec(
                     profile = VisualBookProfiles.CLAUDE_BITMAP_PDF_1152x1536,
+                    minSourceChars = minChars,
                 )
             }
         }
@@ -283,11 +307,18 @@ internal fun UIMessagePart.Document.isVisualBookCandidateFormat(): Boolean =
  * Original attachments in the conversation database remain completely untouched.
  */
 internal object VisualTextPdfConverter {
-    const val MIN_SOURCE_CHARS = 200_000
+    const val DEFAULT_MIN_SOURCE_CHARS = 200_000
+    const val MIN_SOURCE_CHARS = DEFAULT_MIN_SOURCE_CHARS
     const val MAX_SOURCE_BYTES = 32L * 1024 * 1024
     const val MAX_PAGES_PER_TOOL_CALL = 3
     private const val MAX_PAGE_TOOL_CHARS = 16_000
     private const val MAX_TOC_PROMPT_ENTRIES = 160
+    private const val MAX_MD5_MEMO_ENTRIES = 256
+
+    private val sourceMd5Memo = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_MD5_MEMO_ENTRIES
+    }
 
     private val chapterHeadingRegex = Regex(
         "^(?:" +
@@ -333,15 +364,19 @@ internal object VisualTextPdfConverter {
         context: Context,
         document: UIMessagePart.Document,
         profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+        minSourceChars: Int = DEFAULT_MIN_SOURCE_CHARS,
     ): Boolean {
         if (!document.isVisualBookCandidateFormat()) return true
         val source = sourceFile(document.url) ?: return true
         if (!source.isFile || source.length() > MAX_SOURCE_BYTES) return true
         val isEpub = isEpubDocument(document.fileName, document.mime)
-        if (!isEpub && source.length() < MIN_SOURCE_CHARS) return true
-        val key = computeCacheKey(source, profile.id)
+        if (!isEpub && source.length() < minSourceChars) return true
+        val key = computeCacheKey(source, profile)
         val dir = File(context.cacheDir, "visual_text_pdf/$key")
-        return File(dir, "ineligible.marker").isFile
+        readKnownCharCount(dir)?.let { knownChars ->
+            return knownChars < minSourceChars
+        }
+        return false
     }
 
     fun convert(
@@ -350,23 +385,30 @@ internal object VisualTextPdfConverter {
         displayName: String,
         mime: String = "",
         profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+        minSourceChars: Int = DEFAULT_MIN_SOURCE_CHARS,
         onProgress: ((String) -> Unit)? = null,
     ): Result? {
         if (!source.isFile || source.length() > MAX_SOURCE_BYTES) return null
         val isEpub = isEpubDocument(displayName, mime)
-        if (!isEpub && source.length() < MIN_SOURCE_CHARS) return null
+        if (!isEpub && source.length() < minSourceChars) return null
 
-        val cacheKey = computeCacheKey(source, profile.id)
+        val cacheKey = computeCacheKey(source, profile)
         val outputDir = File(context.cacheDir, "visual_text_pdf/$cacheKey")
         val ineligibleMarker = File(outputDir, "ineligible.marker")
-        if (ineligibleMarker.isFile) return null
+        readIneligibleCharCount(ineligibleMarker)?.let { knownChars ->
+            if (knownChars < minSourceChars) return null
+        }
 
         val metaFile = File(outputDir, "meta.json")
         val pagesFile = File(outputDir, "pages.dat")
         val offsetsFile = File(outputDir, "page_offsets.bin")
         if (metaFile.isFile && pagesFile.isFile && offsetsFile.isFile) {
-            val cached = loadCachedResult(cacheKey, outputDir, metaFile, offsetsFile, profile.format)
-            if (cached != null) return cached
+            val cached = loadCachedResult(cacheKey, outputDir, metaFile, offsetsFile, profile)
+            if (cached != null) {
+                if (cached.charCount < minSourceChars) return null
+                runCatching { outputDir.setLastModified(System.currentTimeMillis()) }
+                return cached
+            }
         }
 
         onProgress?.invoke("正在解析书籍文本：$displayName...")
@@ -387,7 +429,7 @@ internal object VisualTextPdfConverter {
         if (!outputDir.mkdirs() && !outputDir.isDirectory) return null
         pruneOldCache(File(context.cacheDir, "visual_text_pdf"), keepDir = outputDir)
 
-        if (totalChars < MIN_SOURCE_CHARS) {
+        if (totalChars < minSourceChars) {
             runCatching { ineligibleMarker.writeText(totalChars.toString()) }
             return null
         }
@@ -426,9 +468,8 @@ internal object VisualTextPdfConverter {
         val headingBaselineOffset = -headingPaint.fontMetrics.ascent
         val maxHeaderWidth = profile.pageWidth - 2 * profile.marginX
 
-        val safeBaseName = displayName.substringBeforeLast('.', displayName).ifBlank { "book" }
-            .replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
-            .take(80)
+        // Canonical display-name-independent artifact names inside content-MD5 cache directory
+        val safeBaseName = "book"
 
         val generatedFiles = mutableListOf<File>()
         val tocEntries = mutableListOf<TocEntry>()
@@ -474,7 +515,7 @@ internal object VisualTextPdfConverter {
 
         fun beginVectorPdf() {
             val index = generatedFiles.size + 1
-            vectorPdfFile = File(outputDir, "%s-part%02d.pdf".format(safeBaseName, index))
+            vectorPdfFile = File(outputDir, "%s-part%02d.pdf".format(java.util.Locale.US, safeBaseName, index))
             vectorPdf = PdfDocument()
             pagesInCurrentVolume = 0
         }
@@ -491,7 +532,7 @@ internal object VisualTextPdfConverter {
 
         fun beginBitmapPdf() {
             val index = generatedFiles.size + 1
-            val file = File(outputDir, "%s-part%02d.pdf".format(safeBaseName, index))
+            val file = File(outputDir, "%s-part%02d.pdf".format(java.util.Locale.US, safeBaseName, index))
             bitmapPdfFile = file
             bitmapPdfWriter = StreamingBitmapPdfWriter(file, dpiScale = profile.pdfDpiScale)
             pagesInCurrentVolume = 0
@@ -604,7 +645,7 @@ internal object VisualTextPdfConverter {
                                 canvas.drawColor(Color.WHITE)
                                 val lc = drawPageOntoCanvas(canvas, pageNumber, lines)
                                 packCurrentBitmapTo1Bit()
-                                val pngFile = File(outputDir, "%s-p%04d.png".format(safeBaseName, pageNumber))
+                                val pngFile = File(outputDir, "%s-p%04d.png".format(java.util.Locale.US, safeBaseName, pageNumber))
                                 MonochromeBookEncoder.write1BitPngFile(
                                     outputFile = pngFile,
                                     width = profile.pageWidth,
@@ -738,8 +779,10 @@ internal object VisualTextPdfConverter {
             val tocSummary = buildCompactTocSummary(tocEntries, pageCount)
             val metaJson = JSONObject()
                 .put("pageCount", pageCount)
+                .put("volumeCount", generatedFiles.size)
                 .put("charCount", totalChars)
                 .put("format", profile.format.name)
+                .put("profileSignature", profile.cacheSignature())
                 .put("tocSummary", tocSummary)
             metaFile.writeText(metaJson.toString())
 
@@ -877,20 +920,60 @@ internal object VisualTextPdfConverter {
         return "Table of Contents$sampledNote:\n$items"
     }
 
+    internal fun computeSourceMd5(source: File): String {
+        val statKey = "${source.absolutePath}|${source.lastModified()}|${source.length()}"
+        synchronized(sourceMd5Memo) {
+            sourceMd5Memo[statKey]?.let { return it }
+        }
+        val digest = MessageDigest.getInstance("MD5")
+        val buffer = ByteArray(64 * 1024)
+        source.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val md5Hex = digest.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
+        if (source.isFile) {
+            synchronized(sourceMd5Memo) {
+                sourceMd5Memo[statKey] = md5Hex
+            }
+        }
+        return md5Hex
+    }
+
     internal fun computeCacheKey(
         source: File,
-        profileId: String = VisualBookProfiles.GOOGLE_VECTOR_PDF.id,
-    ): String = sha256(
-        "${source.absolutePath}|${source.lastModified()}|${source.length()}|$profileId".toByteArray()
-    )
+        profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+    ): String = computeCacheKeyFromMd5(computeSourceMd5(source), profile)
+
+    internal fun computeCacheKeyFromMd5(
+        contentMd5: String,
+        profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
+    ): String = sha256("md5:$contentMd5|spec:${profile.cacheSignature()}".toByteArray(Charsets.UTF_8))
+
+    private fun readIneligibleCharCount(marker: File): Int? =
+        if (!marker.isFile) null
+        else runCatching { marker.readText().trim().toIntOrNull() }.getOrNull()
+
+    private fun readKnownCharCount(dir: File): Int? {
+        readIneligibleCharCount(File(dir, "ineligible.marker"))?.let { return it }
+        val metaFile = File(dir, "meta.json")
+        if (!metaFile.isFile) return null
+        return runCatching {
+            JSONObject(metaFile.readText()).optInt("charCount", -1).takeIf { it >= 0 }
+        }.getOrNull()
+    }
 
     private fun loadCachedResult(
         cacheKey: String,
         outputDir: File,
         metaFile: File,
         offsetsFile: File,
-        expectedFormat: VisualBookOutputFormat,
+        profile: VisualBookLayoutProfile,
     ): Result? = runCatching {
+        val expectedFormat = profile.format
         val ext = if (expectedFormat == VisualBookOutputFormat.PNG_IMAGES) ".png" else ".pdf"
         val files = outputDir.listFiles()
             ?.filter { it.name.endsWith(ext) && it.isFile && it.length() > 0L }
@@ -898,11 +981,19 @@ internal object VisualTextPdfConverter {
             .orEmpty()
         if (files.isEmpty()) return null
         val meta = JSONObject(metaFile.readText())
+        val cachedFormat = meta.optString("format", "")
+        if (cachedFormat.isNotEmpty() && cachedFormat != expectedFormat.name) return null
         val pageCount = meta.optInt("pageCount", -1)
         val charCount = meta.optInt("charCount", 0)
         val tocSummary = meta.optString("tocSummary", "")
         if (pageCount <= 0 || offsetsFile.length() != pageCount.toLong() * 12L) return null
-        if (expectedFormat == VisualBookOutputFormat.PNG_IMAGES && files.size != pageCount) return null
+        val expectedFileCount = if (expectedFormat == VisualBookOutputFormat.PNG_IMAGES) {
+            pageCount
+        } else {
+            val maxPerVol = profile.maxPagesPerFile.coerceAtLeast(1)
+            (pageCount + maxPerVol - 1) / maxPerVol
+        }
+        if (files.size != expectedFileCount) return null
         Result(
             bookId = cacheKey,
             outputFiles = files,

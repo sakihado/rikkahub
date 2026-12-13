@@ -3,12 +3,14 @@ package me.rerere.rikkahub.data.ai.transformers
 import me.rerere.ai.provider.GoogleVisualBookMode
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -99,16 +101,76 @@ class VisualTextPdfBookTest {
         assertEquals(2, oaiChatSpec.profile.columns)
         assertEquals("high", oaiChatSpec.openAiDetail)
 
-        val oaiBitmapPdf = ProviderSetting.OpenAI(visualBookMode = VisualBookMode.BITMAP_PDF)
+        val oaiBitmapPdf = ProviderSetting.OpenAI(
+            visualBookMode = VisualBookMode.BITMAP_PDF,
+            visualBookMinChars = VisualBookMinChars.CHARS_50K,
+        )
         val oaiPdfSpec = resolveVisualBookSpec(oaiBitmapPdf, gpt63Astra)!!
         assertEquals(VisualBookOutputFormat.BITMAP_PDF, oaiPdfSpec.profile.format)
         assertEquals(2.5f, oaiPdfSpec.profile.pdfDpiScale)
+        assertEquals(50_000, oaiPdfSpec.minSourceChars)
+        // OpenAI renders at most 150 page images per single PDF file, so volumes must split well below 150 pages
+        assertTrue(oaiPdfSpec.profile.maxPagesPerFile <= 120)
 
         // Claude BITMAP_PDF caps volumes at <=95 pages to stay under Anthropic's 100-page PDF block limit
         val claudePdf = ProviderSetting.Claude(visualBookMode = VisualBookMode.BITMAP_PDF)
         val claudeSpec = resolveVisualBookSpec(claudePdf, claudeSonnet)!!
         assertEquals(VisualBookOutputFormat.BITMAP_PDF, claudeSpec.profile.format)
+        assertEquals(200_000, claudeSpec.minSourceChars)
         assertTrue(claudeSpec.profile.maxPagesPerFile <= 100)
+    }
+
+    @Test
+    fun `computeCacheKey deduplicates identical file content across conversations while isolating output formats`() {
+        val dir = Files.createTempDirectory("vtc-md5-test").toFile()
+        try {
+            val chat1Copy = File(dir, "11111111-aaaa-bbbb-cccc-000000000001.txt").apply {
+                writeText("第一章 游廊审判\n林思之推开了囚室的门。".repeat(200))
+                setLastModified(1_700_000_000_000L)
+            }
+            val chat2Copy = File(dir, "22222222-dddd-eeee-ffff-999999999999.txt").apply {
+                writeText("第一章 游廊审判\n林思之推开了囚室的门。".repeat(200))
+                setLastModified(1_750_000_999_000L)
+            }
+            val editedCopy = File(dir, "33333333.txt").apply {
+                writeText("第一章 游廊审判\n林思之推开了囚室的门。".repeat(200) + "\n尾声")
+            }
+
+            assertEquals(
+                VisualTextPdfConverter.computeSourceMd5(chat1Copy),
+                VisualTextPdfConverter.computeSourceMd5(chat2Copy),
+            )
+
+            // Identical content in different conversations / paths / timestamps shares exact cache key
+            val k1OpenAiPdf = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536)
+            val k2OpenAiPdf = VisualTextPdfConverter.computeCacheKey(chat2Copy, VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536)
+            assertEquals(k1OpenAiPdf, k2OpenAiPdf)
+
+            // Different target output formats / layouts / volume splits must NEVER collide
+            val kGoogleVector = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.GOOGLE_VECTOR_PDF)
+            val kGoogleBitmap = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.GOOGLE_BITMAP_PDF)
+            val kClaudePdf = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.CLAUDE_BITMAP_PDF_1152x1536)
+            val kOpenAiRespPng = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.OPENAI_RESPONSES_PNG_1536x2048)
+            val kOpenAiChatPng = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.OPENAI_CHAT_PNG_768x2048)
+            val kThreeColPng = VisualTextPdfConverter.computeCacheKey(chat1Copy, VisualBookProfiles.THREE_COL_PNG_1152)
+
+            val distinctFormatKeys = setOf(
+                k1OpenAiPdf,
+                kGoogleVector,
+                kGoogleBitmap,
+                kClaudePdf,
+                kOpenAiRespPng,
+                kOpenAiChatPng,
+                kThreeColPng,
+            )
+            assertEquals(7, distinctFormatKeys.size)
+
+            // Modified file content produces a new cache key
+            val kEdited = VisualTextPdfConverter.computeCacheKey(editedCopy, VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536)
+            assertNotEquals(k1OpenAiPdf, kEdited)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -223,6 +285,37 @@ class VisualTextPdfBookTest {
             assertTrue(oob.contains("1..5"))
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildVisualBookParts labels multi-volume PDFs sequentially for split OpenAI and Claude books`() {
+        val dir = Files.createTempDirectory("vtc-parts-test").toFile()
+        try {
+            val vol1 = File(dir, "book-part01.pdf").apply { writeText("%PDF-1.4 vol1") }
+            val vol2 = File(dir, "book-part02.pdf").apply { writeText("%PDF-1.4 vol2") }
+            val result = VisualTextPdfConverter.Result(
+                bookId = "b".repeat(64),
+                outputFiles = listOf(vol1, vol2),
+                format = VisualBookOutputFormat.BITMAP_PDF,
+                pageCount = 215,
+                charCount = 720_000,
+                tocSummary = "Table of Contents (2 chapters, P.0001..P.0215):\nP.0001 第一章 | P.0180 终章",
+            )
+            val spec = VisualBookSpec(
+                profile = VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536,
+                minSourceChars = 50_000,
+            )
+            val parts = buildVisualBookParts("神的模仿犯1.txt", result, spec)
+            assertEquals(3, parts.size)
+            val intro = (parts[0] as UIMessagePart.Text).text
+            assertTrue(intro.contains("215 PDF pages split across 2 sequential PDF volumes"))
+            val doc1 = parts[1] as UIMessagePart.Document
+            val doc2 = parts[2] as UIMessagePart.Document
+            assertEquals("神的模仿犯1-part01of02.pdf", doc1.fileName)
+            assertEquals("神的模仿犯1-part02of02.pdf", doc2.fileName)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

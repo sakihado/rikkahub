@@ -110,6 +110,18 @@ enum class VisualBookMode {
 }
 
 /**
+ * 长文本转视觉书页的触发字符数阈值
+ */
+@Serializable
+enum class VisualBookMinChars(val minChars: Int) {
+    @SerialName("50k")
+    CHARS_50K(50_000),
+
+    @SerialName("200k")
+    CHARS_200K(200_000),
+}
+
+/**
  * 长文本转视觉 PDF 的服务端渲染分辨率档位
  */
 @Serializable
@@ -195,6 +207,7 @@ sealed class ProviderSetting {
         var includeHistoryReasoning: Boolean = true,
         var responsesPath: String = "/responses",
         var visualBookMode: VisualBookMode = VisualBookMode.OFF,
+        var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
     ) : ApiKey() {
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
@@ -251,6 +264,7 @@ sealed class ProviderSetting {
         var compressLongTextAsVisualPdf: Boolean = false,
         var visualBookMode: GoogleVisualBookMode? = null,
         var visualTextPdfResolution: GoogleVisualTextPdfResolution = GoogleVisualTextPdfResolution.MEDIUM,
+        var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
         // 内置工具与函数工具（MCP / 本地工具等）同时启用时的请求兼容策略
         var builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
         // 对话中切换不同 Google 渠道（尤其切到 Vertex AI）时对历史思考签名的处理策略
@@ -305,6 +319,7 @@ sealed class ProviderSetting {
         var promptCaching: Boolean = false,
         var promptCacheTtl: ClaudePromptCacheTtl = ClaudePromptCacheTtl.FIVE_MINUTES,
         var visualBookMode: VisualBookMode = VisualBookMode.OFF,
+        var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
     ) : ApiKey() {
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
