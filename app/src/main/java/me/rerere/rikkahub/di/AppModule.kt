@@ -3,6 +3,7 @@ package me.rerere.rikkahub.di
 import com.google.firebase.Firebase
 import com.google.firebase.analytics.analytics
 import com.google.firebase.crashlytics.crashlytics
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
@@ -76,11 +77,9 @@ val appModule = module {
     }
 
     single {
-        val context: android.content.Context = get()
-        ChatDiagnostics(
-            diagnosticsDir = File(context.noBackupFilesDir, "diagnostics"),
-            scope = get(),
-        )
+        ChatDiagnostics(scope = get<CoroutineScope>()) {
+            File(get<android.content.Context>().noBackupFilesDir, "diagnostics")
+        }
     }
 
     single {
@@ -94,9 +93,8 @@ val appModule = module {
         )
     }
 
-    single {
-        AppScope()
-    }
+    single { AppScope() }
+    single<CoroutineScope> { get<AppScope>() }
 
     single<EmojiData> {
         EmojiUtils.loadEmoji(get())

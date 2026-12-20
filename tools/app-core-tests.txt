@@ -5,4 +5,6 @@ me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
 me.rerere.rikkahub.data.ai.transformers.AutoHistoryTrimTest
 me.rerere.rikkahub.service.ConversationSessionTest.only interrupted tail*
 me.rerere.rikkahub.service.ChatDraftManagerTest
+me.rerere.rikkahub.service.ChatDiagnosticsTest
+me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest

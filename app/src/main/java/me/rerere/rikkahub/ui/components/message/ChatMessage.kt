@@ -199,6 +199,16 @@ fun ChatMessage(
             LocalTextStyle provides textStyle,
             LocalWorkspaceId provides assistant?.workspaceId?.toString(),
         ) {
+            if (message.role == MessageRole.USER && message.parts.any { part ->
+                    part is UIMessagePart.Text && part.metadata?.get("source")?.jsonPrimitive?.content == "debug_send"
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_message_debug_send_source),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,

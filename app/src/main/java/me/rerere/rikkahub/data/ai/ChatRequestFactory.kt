@@ -160,11 +160,14 @@ class ChatRequestFactory(
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         pauseAfterTools: suspend (UIMessage) -> Boolean = { false },
+        allowRequestRetry: Boolean = true,
+        excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
+        val enabledTools = turn.tools.filterNot { it.name in excludedToolNames }
         val executorTools = if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
-            turn.tools + buildVisualBookPageTool(context)
+            enabledTools + buildVisualBookPageTool(context)
         } else {
-            turn.tools
+            enabledTools
         }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
@@ -175,7 +178,7 @@ class ChatRequestFactory(
             messages = messages,
             tools = executorTools,
             stream = turn.assistant.streamOutput,
-            retry = turn.settings.retryPolicy(),
+            retry = if (allowRequestRetry) turn.settings.retryPolicy() else RetryPolicy.NONE,
         )
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {

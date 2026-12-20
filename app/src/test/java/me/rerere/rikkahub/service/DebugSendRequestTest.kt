@@ -1,0 +1,130 @@
+package me.rerere.rikkahub.service
+
+import java.io.File
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.runAgent
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.UIMessage
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class DebugSendRequestTest {
+    @Test
+    fun `only a valid consumed proposal reaches the fake provider once`() = runTest {
+        val observer = Uuid.random()
+        val target = Uuid.random()
+        val diagnostics = ChatDiagnostics(this) { File("unused") }
+        val snapshot = DebugTargetSnapshot(target, "", model = "fake", version = 9)
+        diagnostics.authorize(observer, target, snapshot)
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false)
+        val consumed = diagnostics.consumeProposal(observer, "tool-1", false)
+        assertEquals(proposal.copy(shareReply = false), consumed)
+
+        val provider = CountingProvider()
+        var starts = 0
+        val dispatched = dispatchApprovedDebugRequest(
+            proposal = consumed!!,
+            actualTargetId = target,
+            authorized = true,
+            persisted = true,
+            modelAvailable = true,
+            busy = false,
+            currentVersion = snapshot.version,
+        ) {
+            starts++
+            launch {
+                val request = AgentRequest(
+                    provider = provider,
+                    providerSetting = ProviderSetting.OpenAI(),
+                    messages = listOf(UIMessage.user(consumed.text)),
+                    tools = emptyList(),
+                    stream = false,
+                    retry = me.rerere.ai.agent.RetryPolicy.NONE,
+                )
+                val hooks = object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) =
+                        StepRequest(messages, TextGenerationParams(model = Model(modelId = "fake")))
+                }
+                val result = runAgent(request, hooks).last() as AgentEvent.Finished
+                assertEquals("PONG", result.message.toText())
+            }
+        }
+        runCurrent()
+
+        assertEquals(DebugDispatchResult.Accepted, dispatched)
+        assertEquals(1, starts)
+        assertEquals(1, provider.calls)
+        assertEquals("PING", provider.lastMessages.single().toText())
+    }
+
+    @Test
+    fun `denied stale busy and unavailable targets never dispatch`() = runTest {
+        val observer = Uuid.random()
+        val target = Uuid.random()
+        val snapshot = DebugTargetSnapshot(target, "", model = "fake", version = 9)
+        val diagnostics = ChatDiagnostics(this) { File("unused") }
+        diagnostics.authorize(observer, target, snapshot)
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false)
+        var dispatches = 0
+
+        val results = listOf(
+            dispatchApprovedDebugRequest(proposal, target, false, true, true, false, 9) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, false, true, false, 9) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, false, false, 9) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, true, true, 9) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, true, false, 10) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, Uuid.random(), true, true, true, false, 9) { dispatches++ },
+        )
+
+        assertEquals(0, dispatches)
+        assertEquals(
+            listOf(
+                DebugRequestStatus.DENIED,
+                DebugRequestStatus.UNKNOWN,
+                DebugRequestStatus.UNKNOWN,
+                DebugRequestStatus.BUSY,
+                DebugRequestStatus.STALE,
+                DebugRequestStatus.DENIED,
+            ),
+            results.map { (it as DebugDispatchResult.Rejected).status },
+        )
+    }
+
+    private class CountingProvider : Provider<ProviderSetting> {
+        var calls = 0
+        var lastMessages: List<UIMessage> = emptyList()
+
+        override suspend fun listModels(providerSetting: ProviderSetting): List<Model> = emptyList()
+
+        override suspend fun generateText(
+            providerSetting: ProviderSetting,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ): TextGenerationResult {
+            calls++
+            lastMessages = messages
+            return TextGenerationResult(id = "fake", model = "fake", message = UIMessage.assistant("PONG"))
+        }
+
+        override suspend fun streamText(
+            providerSetting: ProviderSetting,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ): Flow<StreamChunk> = flow { error("Unexpected streaming request") }
+    }
+}

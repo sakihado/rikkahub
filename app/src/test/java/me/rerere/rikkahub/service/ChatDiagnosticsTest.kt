@@ -18,7 +18,7 @@ class ChatDiagnosticsTest {
         val root = File(System.getProperty("java.io.tmpdir"), "chat-diagnostics-${Uuid.random()}")
         val scope = CoroutineScope(Dispatchers.Unconfined)
         try {
-            val diagnostics = ChatDiagnostics(root, scope)
+            val diagnostics = ChatDiagnostics(scope) { root }
             val observer = Uuid.random()
             val target = Uuid.random()
             val other = Uuid.random()
@@ -49,7 +49,7 @@ class ChatDiagnosticsTest {
         val root = File(System.getProperty("java.io.tmpdir"), "chat-diagnostics-${Uuid.random()}")
         val scope = CoroutineScope(Dispatchers.Unconfined)
         try {
-            val diagnostics = ChatDiagnostics(root, scope)
+            val diagnostics = ChatDiagnostics(scope) { root }
             val observer = Uuid.random()
             val target = Uuid.random()
             diagnostics.authorize(observer, target, DebugTargetSnapshot(target, ""))
@@ -66,11 +66,26 @@ class ChatDiagnosticsTest {
     }
 
     @Test
+    fun `proposal can only be consumed once`() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val diagnostics = ChatDiagnostics(scope) { File("unused") }
+        val observer = Uuid.random()
+        val target = Uuid.random()
+        diagnostics.authorize(observer, target, DebugTargetSnapshot(target, "", version = 7))
+        val proposal = diagnostics.ensureProposal(observer, "tool-race", "d1", "PING", "test", false)
+
+        assertNotNull(diagnostics.consumeProposal(observer, "tool-race", false))
+        assertNull(diagnostics.consumeProposal(observer, "tool-race", false))
+        assertEquals(DebugRequestStatus.CONSUMED, diagnostics.request(proposal.requestId)?.status)
+        scope.cancel()
+    }
+
+    @Test
     fun `a proposal can be consumed only once and revocation invalidates it`() {
         val root = File(System.getProperty("java.io.tmpdir"), "chat-diagnostics-${Uuid.random()}")
         val scope = CoroutineScope(Dispatchers.Unconfined)
         try {
-            val diagnostics = ChatDiagnostics(root, scope)
+            val diagnostics = ChatDiagnostics(scope) { root }
             val observer = Uuid.random()
             val target = Uuid.random()
             diagnostics.authorize(

@@ -189,11 +189,6 @@ class ChatService(
         data object Failed : TurnResult
     }
 
-    private sealed interface DebugDispatchResult {
-        data object Accepted : DebugDispatchResult
-        data class Rejected(val status: DebugRequestStatus, val message: String) : DebugDispatchResult
-    }
-
     private val conversationStore = object : ConversationStore {
         override suspend fun prepareWrite(): (Conversation) -> Conversation {
             // 会话落库即视为开始，此时把助手的配置固定到会话上
@@ -657,6 +652,9 @@ class ChatService(
                 session.submittingMessage = null
 
                 val result = if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
+                if (queued.debugRequestId != null && result == TurnResult.Failed) {
+                    diagnostics.updateRequest(queued.debugRequestId, DebugRequestStatus.FAILED)
+                }
 
                 queued.reply?.completeWith(runCatching {
                     check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
@@ -678,6 +676,9 @@ class ChatService(
                     requestId = queued.debugRequestId,
                     error = e,
                 )
+                queued.debugRequestId?.let { requestId ->
+                    diagnostics.updateRequest(requestId, DebugRequestStatus.UNKNOWN, error = e)
+                }
                 refreshDiagnostics(session, phase = "error")
                 queued.reply?.completeExceptionally(e)
                 e.printStackTrace()
@@ -857,52 +858,49 @@ class ChatService(
     }
 
     private suspend fun dispatchDebugRequest(proposal: DebugSendProposal): DebugDispatchResult {
-        val targetId = proposal.targetId
-            ?: return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Target is not authorized or no longer exists")
-        if (!diagnostics.isAuthorized(proposal.observerId, targetId)) {
-            return DebugDispatchResult.Rejected(DebugRequestStatus.DENIED, "Diagnostic authorization is no longer valid")
-        }
+        val targetId = proposal.targetId ?: return DebugDispatchResult.Rejected(
+            DebugRequestStatus.UNKNOWN,
+            "Target is not authorized or no longer exists",
+        )
         if (!conversationRepo.existsConversationById(targetId)) {
             return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Target conversation no longer exists")
         }
+        val settings = settingsStore.awaitLoaded()
         return sessionManager.withSession(targetId) { target ->
             ensureInitialized(target)
             synchronized(target) {
-                if (!target.existsInDatabase) {
-                    return@synchronized DebugDispatchResult.Rejected(
-                        DebugRequestStatus.UNKNOWN,
-                        "Target conversation is not persisted",
-                    )
-                }
-                if (target.isGenerating || target.submittingMessage != null ||
-                    target.inbox.state.value.items.isNotEmpty() ||
-                    target.state.value.isAwaitingToolApproval || target.inbox.state.value.paused
+                dispatchApprovedDebugRequest(
+                    proposal = proposal,
+                    actualTargetId = target.state.value.id,
+                    authorized = diagnostics.isAuthorized(proposal.observerId, target.id),
+                    persisted = target.existsInDatabase,
+                    modelAvailable = settings.getChatModelOf(target.state.value) != null,
+                    busy = target.isGenerating || target.submittingMessage != null ||
+                        target.inbox.state.value.items.isNotEmpty() ||
+                        target.state.value.isAwaitingToolApproval || target.inbox.state.value.paused,
+                    currentVersion = buildDiagnosticSnapshot(target).version,
                 ) {
-                    return@synchronized DebugDispatchResult.Rejected(
-                        DebugRequestStatus.BUSY,
-                        "Target is busy, paused, queued, or awaiting approval",
+                    sendQueuedMessage(
+                        target,
+                        QueuedMessage(
+                            parts = listOf(
+                                UIMessagePart.Text(
+                                    proposal.text,
+                                    metadata = buildJsonObject {
+                                        put("source", "debug_send")
+                                        put("request_id", proposal.requestId)
+                                    },
+                                )
+                            ),
+                            debugRequestId = proposal.requestId,
+                        ),
+                    )
+                    diagnostics.updateRequest(
+                        requestId = proposal.requestId,
+                        status = DebugRequestStatus.ACCEPTED,
+                        targetRequestId = proposal.requestId,
                     )
                 }
-                val currentVersion = buildDiagnosticSnapshot(target).version
-                if (proposal.targetVersion == null || currentVersion != proposal.targetVersion) {
-                    return@synchronized DebugDispatchResult.Rejected(
-                        DebugRequestStatus.STALE,
-                        "Target state changed after the approval card was prepared",
-                    )
-                }
-                sendQueuedMessage(
-                    target,
-                    QueuedMessage(
-                        parts = listOf(UIMessagePart.Text(proposal.text)),
-                        debugRequestId = proposal.requestId,
-                    ),
-                )
-                diagnostics.updateRequest(
-                    requestId = proposal.requestId,
-                    status = DebugRequestStatus.ACCEPTED,
-                    targetRequestId = proposal.requestId,
-                )
-                DebugDispatchResult.Accepted
             }
         }
     }
@@ -1170,6 +1168,8 @@ class ChatService(
                         messages = target.history,
                         processingStatus = session.processingStatus,
                         takePendingParts = session.inbox::takeNotices,
+                        allowRequestRetry = debugRequestId == null,
+                        excludedToolNames = if (debugRequestId == null) emptySet() else setOf(DEBUG_SEND_REQUEST_TOOL_NAME),
                         pauseAfterTools = pause@{ message ->
                             if (!canCompress) return@pause false
                             // 先试本地自动裁剪：毫秒级、不打断这一轮回复，命中就直接停在这里
@@ -1233,8 +1233,7 @@ class ChatService(
                                     }
                                     // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
                                     session.processingStatus.value = null
-                                    val visibleMessage = registerDebugProposals(conversationId, event.message)
-                                    session.update { it.upsertMessage(replyNodeId, visibleMessage) }
+                                    session.update { it.upsertMessage(replyNodeId, event.message) }
                                     session.replyMessageId.value = event.message.id
                                     // 通知等边缘副作用由 ChatNotificationManager 消费；
                                     // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
@@ -1323,7 +1322,7 @@ class ChatService(
             val reason = checkNotNull(finishReason)
             // 等待审批时这一轮还没结束，标题、建议和记忆整理等审批之后再做
             if (reason == AgentFinishReason.StepLimitReached || reason == AgentFinishReason.Truncated) session.inbox.pause()
-            if (reason == AgentFinishReason.Completed) {
+            if (reason == AgentFinishReason.Completed && debugRequestId == null) {
                 sessionManager.launchWithSession(conversationId) { generateTitle(conversationId) }
                 sessionManager.launchWithSession(conversationId) { generateSuggestion(conversationId) }
                 if (turn.assistant.enableMemory) memoryConsolidationScheduler.onTurnFinished(session.state.value)
@@ -1334,6 +1333,7 @@ class ChatService(
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             throw e
         } catch (e: InvalidMcpServerNamesException) {
+            diagnostics.record(conversationId, "error", "context_failed", turnToken, debugRequestId, error = e)
             session.persistInterruption(AssistantStopReason.ERROR)
             session.inbox.pause()
             addError(
@@ -1344,6 +1344,7 @@ class ChatService(
             )
             return TurnResult.Failed
         } catch (e: Exception) {
+            diagnostics.record(conversationId, "error", "request_failed", turnToken, debugRequestId, error = e)
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             session.inbox.pause()
@@ -1356,6 +1357,7 @@ class ChatService(
             Logging.log(TAG, e.stackTraceToString())
             return TurnResult.Failed
         } catch (e: OutOfMemoryError) {
+            diagnostics.record(conversationId, "error", "request_failed", turnToken, debugRequestId, error = e)
             // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
             // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
             // 抛出后那块大分配已随栈展开释放，可以继续运行

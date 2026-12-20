@@ -19,6 +19,7 @@ private const val MAX_TARGETS = 32
 private const val MAX_REQUESTS = 128
 private const val MAX_SEND_TEXT_LENGTH = 32 * 1024
 private const val MAX_SHARED_REPLY_LENGTH = 8 * 1024
+private const val DEBUG_PROPOSAL_TTL_MS = 10 * 60 * 1000L
 
 const val DEBUG_SESSIONS_TOOL_NAME = "debug_sessions"
 const val DEBUG_CONVERSATION_TOOL_NAME = "debug_conversation"
@@ -68,6 +69,44 @@ enum class DebugRequestStatus {
     FAILED,
 }
 
+internal sealed interface DebugDispatchResult {
+    data object Accepted : DebugDispatchResult
+    data class Rejected(val status: DebugRequestStatus, val message: String) : DebugDispatchResult
+}
+
+/** Revalidate the approved snapshot immediately before invoking the real target scheduler. */
+internal fun dispatchApprovedDebugRequest(
+    proposal: DebugSendProposal,
+    actualTargetId: Uuid?,
+    authorized: Boolean,
+    persisted: Boolean,
+    modelAvailable: Boolean,
+    busy: Boolean,
+    currentVersion: Long?,
+    dispatch: () -> Unit,
+): DebugDispatchResult {
+    val targetId = actualTargetId
+        ?: return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Target no longer exists")
+    if (proposal.targetId != targetId || proposal.observerId == targetId || !authorized) {
+        return DebugDispatchResult.Rejected(DebugRequestStatus.DENIED, "Diagnostic authorization is no longer valid")
+    }
+    if (!persisted || !modelAvailable) {
+        return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Target conversation or model is unavailable")
+    }
+    if (busy) {
+        return DebugDispatchResult.Rejected(DebugRequestStatus.BUSY, "Target is busy, paused, queued, or awaiting approval")
+    }
+    if (proposal.targetVersion == null || currentVersion != proposal.targetVersion) {
+        return DebugDispatchResult.Rejected(DebugRequestStatus.STALE, "Target state changed after approval")
+    }
+    return try {
+        dispatch()
+        DebugDispatchResult.Accepted
+    } catch (e: Exception) {
+        DebugDispatchResult.Rejected(DebugRequestStatus.FAILED, "Target rejected the approved debug input")
+    }
+}
+
 data class DebugSendProposal(
     val requestId: String,
     val observerId: Uuid,
@@ -79,6 +118,7 @@ data class DebugSendProposal(
     val shareReply: Boolean,
     val targetSnapshot: DebugTargetSnapshot?,
     val createdAt: Long,
+    val expiresAt: Long,
     val targetVersion: Long?,
 )
 
@@ -105,9 +145,10 @@ data class DebugRequestRecord(
  * snapshots/events; local tools only read this registry. Grants are process-scoped by design.
  */
 class ChatDiagnostics(
-    private val diagnosticsDir: File,
     private val scope: CoroutineScope,
+    diagnosticsDir: () -> File,
 ) {
+    private val diagnosticsDir by lazy(diagnosticsDir)
     private val lock = Any()
     private val grants = mutableMapOf<Uuid, MutableSet<Uuid>>()
     private val shortIds = mutableMapOf<Uuid, String>()
@@ -257,6 +298,7 @@ class ChatDiagnostics(
                 shareReply = shareReply,
                 targetSnapshot = snapshot,
                 createdAt = System.currentTimeMillis(),
+                expiresAt = System.currentTimeMillis() + DEBUG_PROPOSAL_TTL_MS,
                 targetVersion = snapshot?.version,
             )
             proposals[key] = proposal
@@ -290,13 +332,14 @@ class ChatDiagnostics(
         val proposal = proposals[key] ?: return@synchronized null
         if (requests[proposal.requestId]?.status != DebugRequestStatus.PROPOSED) return@synchronized null
         proposals.remove(key)
-        val now = System.currentTimeMillis()
+        val timestamp = System.currentTimeMillis()
+        val status = if (timestamp >= proposal.expiresAt) DebugRequestStatus.STALE else DebugRequestStatus.CONSUMED
         requests[proposal.requestId] = requests.getValue(proposal.requestId).copy(
-            status = DebugRequestStatus.CONSUMED,
+            status = status,
             shareReply = shareReply,
-            updatedAt = now,
+            updatedAt = timestamp,
         )
-        proposal.copy(shareReply = shareReply)
+        proposal.takeUnless { status == DebugRequestStatus.STALE }?.copy(shareReply = shareReply)
     }
 
     fun updateRequest(
@@ -339,8 +382,18 @@ class ChatDiagnostics(
             ?: return@synchronized errorJson("unknown_target", "Target has no diagnostic snapshot")
         val request = requestId?.let(requests::get)
             ?.takeIf { it.observerId == observerId && it.targetId == targetId }
+        val lastError = traces[targetId].orEmpty().lastOrNull { it.errorClass != null }
         buildJsonObject {
             put("target", snapshotJson(snapshot))
+            if (lastError != null) {
+                putJsonObject("lastError") {
+                    put("seq", lastError.seq)
+                    put("phase", lastError.phase)
+                    put("kind", lastError.kind)
+                    put("errorClass", lastError.errorClass!!)
+                    if (lastError.errorCode == null) put("errorCode", JsonNull) else put("errorCode", lastError.errorCode!!)
+                }
+            }
             if (request != null) put("request", requestJson(request, includeObserver = false))
         }.toString()
     }
@@ -457,6 +510,7 @@ class ChatDiagnostics(
         while (requests.size > MAX_REQUESTS) {
             val first = requests.entries.firstOrNull() ?: return
             requests.remove(first.key)
+            proposals.entries.removeIf { it.value.requestId == first.key }
         }
     }
 

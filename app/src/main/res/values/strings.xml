@@ -230,6 +230,7 @@
   <string name="chat_message_remove_favorite">Remove Favorite</string>
   <string name="chat_message_tool_approve">Approve</string>
   <string name="chat_message_debug_send_title">Debug send request</string>
+  <string name="chat_message_debug_send_source">Debug request</string>
   <string name="chat_message_debug_send_target">Target: %1$s (%2$s)</string>
   <string name="chat_message_debug_send_model">Model: %s</string>
   <string name="chat_message_debug_send_workspace">Workspace: %s</string>
