@@ -13,6 +13,7 @@ import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
+import me.rerere.rikkahub.service.ChatDiagnostics
 import me.rerere.tts.provider.TTSManager
 import java.io.File
 import kotlin.uuid.Uuid
@@ -27,6 +28,7 @@ class LocalTools(
     private val hostPrivilegeManager: HostPrivilegeManager,
     private val hostShellExecutor: HostShellExecutor,
     private val shellApprovalStore: ShellApprovalStore,
+    private val diagnostics: ChatDiagnostics,
 ) {
     private val toolOutputsDir by lazy {
         File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
@@ -108,6 +110,14 @@ class LocalTools(
                     toolOutputsDir = toolOutputsDir,
                     conversationId = conversationId,
                 )
+            )
+        }
+        if (options.contains(LocalToolOption.SessionDiagnostics)) {
+            tools += listOf(
+                buildDebugSessionsTool(diagnostics, conversationId),
+                buildDebugConversationTool(diagnostics, conversationId),
+                buildDebugTraceTool(diagnostics, conversationId),
+                buildDebugSendRequestTool(),
             )
         }
         return tools

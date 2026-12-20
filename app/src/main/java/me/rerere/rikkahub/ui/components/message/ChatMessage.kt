@@ -131,6 +131,8 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -206,6 +208,8 @@ fun ChatMessage(
                 model = model,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
+                onDebugSendApproval = onDebugSendApproval,
+                onDebugSendCardShown = onDebugSendCardShown,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
                 onRestoreAttachment = onRestoreAttachment,
                 onRestoreTrimmedTool = onRestoreTrimmedTool,
@@ -353,6 +357,8 @@ private fun MessagePartsBlock(
     loading: Boolean,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,
     onRestoreTrimmedTool: ((toolCallId: String) -> Unit)? = null,
@@ -446,6 +452,8 @@ private fun MessagePartsBlock(
                                         assistant = assistant,
                                         onToolApproval = onToolApproval,
                                         onToolAnswer = onToolAnswer,
+                                        onDebugSendApproval = onDebugSendApproval,
+                                        onDebugSendCardShown = onDebugSendCardShown,
                                         onRestoreTrimmed = onRestoreTrimmedTool?.let { callback ->
                                             { callback(step.tool.toolCallId) }
                                         },

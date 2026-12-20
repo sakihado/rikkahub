@@ -22,6 +22,8 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    // Set only for an already-approved cross-conversation debug request.
+    val debugRequestId: String? = null,
 ) : InboxItem
 
 /**

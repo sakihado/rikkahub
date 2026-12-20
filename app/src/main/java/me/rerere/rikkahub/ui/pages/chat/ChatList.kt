@@ -108,6 +108,8 @@ fun ChatList(
     onJumpToMessage: (Int) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
 ) {
@@ -174,6 +176,8 @@ fun ChatList(
                 onClearTranslation = onClearTranslation,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
+                onDebugSendApproval = onDebugSendApproval,
+                onDebugSendCardShown = onDebugSendCardShown,
                 onToggleFavorite = onToggleFavorite,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 selectionState = selectionState,
@@ -251,6 +255,8 @@ private fun ChatListNormal(
     onClearTranslation: (UIMessage) -> Unit,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     selectionState: ChatSelectionState,
@@ -438,6 +444,8 @@ private fun ChatListNormal(
                             onClearTranslation = onClearTranslation,
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
+                            onDebugSendApproval = onDebugSendApproval,
+                            onDebugSendCardShown = onDebugSendCardShown,
                             lastMessage = index == lastMessageIndex,
                         )
                     }

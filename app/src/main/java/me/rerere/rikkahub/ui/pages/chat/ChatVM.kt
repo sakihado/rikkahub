@@ -14,6 +14,7 @@ import com.google.firebase.analytics.FirebaseAnalytics
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,7 @@ import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
@@ -78,6 +80,7 @@ class ChatVM(
     private val filesManager: FilesManager,
     private val favoriteRepository: FavoriteRepository,
     private val backgroundShellManager: BackgroundShellManager,
+    private val conversationRepository: ConversationRepository,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(args.id)
     // 会话还不存在时用这个助手新建，为空则用当前助手（兼容上游 IM 模式选助手新建会话）
@@ -90,6 +93,10 @@ class ChatVM(
     private var draftInitialized: Boolean = false
     private var conversationDeleted: Boolean = false
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    private val _diagnosticCandidates = MutableStateFlow<List<Conversation>>(emptyList())
+    val diagnosticCandidates: StateFlow<List<Conversation>> = _diagnosticCandidates
+    private val _diagnosticRevision = MutableStateFlow(0)
+    val diagnosticRevision: StateFlow<Int> = _diagnosticRevision
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
@@ -509,6 +516,36 @@ class ChatVM(
     ) {
         analytics.logEvent("ai_tool_answer", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
+    }
+
+    fun handleDebugSendApproval(toolCallId: String, approved: Boolean, shareReply: Boolean) {
+        chatService.handleDebugSendApproval(_conversationId, toolCallId, approved, shareReply)
+    }
+
+    fun handleDebugSendCardShown(toolCallId: String) {
+        chatService.handleDebugSendCardShown(_conversationId, toolCallId)
+    }
+
+    fun loadDiagnosticCandidates() {
+        viewModelScope.launch {
+            _diagnosticCandidates.value = conversationRepository.getRecentConversations()
+                .filterNot { it.id == _conversationId }
+        }
+    }
+
+    fun isDiagnosticAuthorized(targetId: Uuid): Boolean =
+        chatService.isDiagnosticsAuthorized(_conversationId, targetId)
+
+    fun authorizeDiagnostic(targetId: Uuid) {
+        viewModelScope.launch {
+            chatService.authorizeDiagnostics(_conversationId, targetId)
+            _diagnosticRevision.value++
+        }
+    }
+
+    fun revokeDiagnostic(targetId: Uuid) {
+        chatService.revokeDiagnostics(_conversationId, targetId)
+        _diagnosticRevision.value++
     }
 
     fun stopGeneration() {

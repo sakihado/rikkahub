@@ -66,6 +66,10 @@ class ConversationSession(
     var existsInDatabase = false
         private set
 
+    @Volatile
+    var lastFlushedAt: Long? = null
+        private set
+
     // 每次 [replace] 加一：跨挂起点的操作据此发现会话已经被删除或整条换掉，不再把结果写进去
     @Volatile
     var incarnation = 0
@@ -89,6 +93,7 @@ class ConversationSession(
             writeMutex.withLock {
                 lastWritten = conversation
                 existsInDatabase = loaded != null
+                lastFlushedAt = loaded?.let { System.currentTimeMillis() }
             }
             synchronized(this) {
                 _state.value = conversation
@@ -127,6 +132,7 @@ class ConversationSession(
             store.write(previous = lastWritten.takeIf { existsInDatabase }, current = current)
             lastWritten = current
             existsInDatabase = true
+            lastFlushedAt = System.currentTimeMillis()
             current
         }
     }
@@ -193,6 +199,7 @@ class ConversationSession(
                 }
                 lastWritten = conversation
                 this.existsInDatabase = existsInDatabase
+                lastFlushedAt = if (existsInDatabase) System.currentTimeMillis() else null
             }
         }
         processingStatus.value = null

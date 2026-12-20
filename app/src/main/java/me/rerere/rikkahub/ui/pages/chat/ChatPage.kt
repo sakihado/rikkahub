@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,6 +74,7 @@ import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
@@ -314,8 +316,11 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
+    val diagnosticCandidates by vm.diagnosticCandidates.collectAsStateWithLifecycle()
+    val diagnosticRevision by vm.diagnosticRevision.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
+    var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
@@ -389,6 +394,10 @@ private fun ChatPageContent(
                     },
                     onDelete = {
                         showDeleteConfirm = true
+                    },
+                    onSelectDiagnosticTarget = {
+                        vm.loadDiagnosticCandidates()
+                        showDiagnosticTargetDialog = true
                     },
                     onUpdateTitle = {
                         vm.updateTitle(it)
@@ -544,6 +553,10 @@ private fun ChatPageContent(
                 onToolAnswer = { toolCallId, answer ->
                     vm.handleToolAnswer(toolCallId, answer)
                 },
+                onDebugSendApproval = { toolCallId, approved, shareReply ->
+                    vm.handleDebugSendApproval(toolCallId, approved, shareReply)
+                },
+                onDebugSendCardShown = vm::handleDebugSendCardShown,
                 onToggleFavorite = { node ->
                     vm.toggleMessageFavorite(node)
                 },
@@ -582,6 +595,63 @@ private fun ChatPageContent(
                 onStartVoiceMode = onStartVoiceMode,
                 onDismiss = { showFilesSheet = false },
             )
+        }
+
+        if (showDiagnosticTargetDialog) {
+            androidx.compose.runtime.key(diagnosticRevision) {
+                AlertDialog(
+                    onDismissRequest = { showDiagnosticTargetDialog = false },
+                    title = { Text(stringResource(R.string.chat_page_diagnostic_target_title)) },
+                    text = {
+                        if (diagnosticCandidates.isEmpty()) {
+                            Text(stringResource(R.string.chat_page_diagnostic_target_empty))
+                        } else {
+                            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                                diagnosticCandidates.take(20).forEach { candidate ->
+                                    val authorized = vm.isDiagnosticAuthorized(candidate.id)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = candidate.title.ifBlank {
+                                                stringResource(R.string.chat_page_new_chat)
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                if (authorized) {
+                                                    vm.revokeDiagnostic(candidate.id)
+                                                } else {
+                                                    vm.authorizeDiagnostic(candidate.id)
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                stringResource(
+                                                    if (authorized) {
+                                                        R.string.chat_page_diagnostic_target_revoke
+                                                    } else {
+                                                        R.string.chat_page_diagnostic_target_select
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showDiagnosticTargetDialog = false }) {
+                            Text(stringResource(R.string.chat_page_cancel))
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -676,6 +746,7 @@ private fun TopBar(
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onSelectDiagnosticTarget: () -> Unit,
     onUpdateTitle: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -768,6 +839,7 @@ private fun TopBar(
                     onShowOverview = onShowOverview,
                     onExport = onExport,
                     onDelete = onDelete,
+                    onSelectDiagnosticTarget = onSelectDiagnosticTarget,
                 )
             }
         },
@@ -817,6 +889,7 @@ private fun ChatPageMenu(
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onSelectDiagnosticTarget: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -827,6 +900,7 @@ private fun ChatPageMenu(
         index: Int,
         count: Int,
         destructive: Boolean = false,
+        itemEnabled: Boolean = enabled,
         onClick: () -> Unit,
     ) {
         DropdownMenuItem(
@@ -837,7 +911,7 @@ private fun ChatPageMenu(
             },
             shape = MenuDefaults.itemShape(index = index, count = count).shape,
             leadingIcon = { Icon(icon, contentDescription = null) },
-            enabled = enabled,
+            enabled = itemEnabled,
             colors = if (destructive) {
                 val errorColor = MaterialTheme.colorScheme.error
                 MenuDefaults.itemColors(textColor = errorColor, leadingIconColor = errorColor)
@@ -872,7 +946,18 @@ private fun ChatPageMenu(
                 )
             }
             Spacer(Modifier.height(MenuDefaults.GroupSpacing))
-            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 2)) {
+            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 3)) {
+                MenuItem(
+                    text = stringResource(R.string.chat_page_diagnostic_target),
+                    icon = HugeIcons.Tools,
+                    index = 0,
+                    count = 1,
+                    itemEnabled = true,
+                    onClick = onSelectDiagnosticTarget,
+                )
+            }
+            Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 2, count = 3)) {
                 MenuItem(
                     text = stringResource(R.string.delete),
                     icon = HugeIcons.Delete01,

@@ -15,6 +15,7 @@ import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.RootPhoneController
 import me.rerere.rikkahub.service.BackgroundShellManager
+import me.rerere.rikkahub.service.ChatDiagnostics
 import me.rerere.rikkahub.service.ChatDraftManager
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ChatNotificationManager
@@ -75,7 +76,15 @@ val appModule = module {
     }
 
     single {
-        LocalTools(get(), get(), get(), get(), get(), get(), get(), get(), get())
+        val context: android.content.Context = get()
+        ChatDiagnostics(
+            diagnosticsDir = File(context.noBackupFilesDir, "diagnostics"),
+            scope = get(),
+        )
+    }
+
+    single {
+        LocalTools(get(), get(), get(), get(), get(), get(), get(), get(), get(), get())
     }
 
     single {
@@ -204,6 +213,7 @@ val appModule = module {
             chatDraftManager = get(),
             hostPrivilegeManager = get(),
             shellApprovalStore = get(),
+            diagnostics = get(),
         )
     }
 

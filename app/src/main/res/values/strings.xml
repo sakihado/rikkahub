@@ -74,6 +74,8 @@
   <string name="assistant_page_invalid_json">Invalid JSON: %s</string>
   <string name="assistant_page_local_tools_ask_user_desc">Allow the AI to ask you questions for clarification</string>
   <string name="assistant_page_local_tools_ask_user_title">Ask User</string>
+  <string name="assistant_page_local_tools_session_diagnostics_title">Session Diagnostics</string>
+  <string name="assistant_page_local_tools_session_diagnostics_desc">Let this assistant inspect explicitly authorized conversations and request one real debug input after your approval</string>
   <string name="assistant_page_local_tools_clipboard_desc">Read or write plain text from the device clipboard</string>
   <string name="assistant_page_local_tools_clipboard_title">Clipboard</string>
   <string name="assistant_page_local_tools_javascript_engine_desc">Execute JavaScript code with QuickJS engine for calculations and scripting</string>
@@ -227,6 +229,15 @@
   <string name="chat_message_add_favorite">Add Favorite</string>
   <string name="chat_message_remove_favorite">Remove Favorite</string>
   <string name="chat_message_tool_approve">Approve</string>
+  <string name="chat_message_debug_send_title">Debug send request</string>
+  <string name="chat_message_debug_send_target">Target: %1$s (%2$s)</string>
+  <string name="chat_message_debug_send_model">Model: %s</string>
+  <string name="chat_message_debug_send_workspace">Workspace: %s</string>
+  <string name="chat_message_debug_send_reason">Purpose: %s</string>
+  <string name="chat_message_debug_send_input">Complete input</string>
+  <string name="chat_message_debug_send_share_reply">Share this visible reply with the developer assistant</string>
+  <string name="chat_message_debug_send_reject">Reject</string>
+  <string name="chat_message_debug_send_approve">Send once</string>
   <string name="chat_message_tool_ask_questions">Ask %d questions</string>
   <string name="chat_message_tool_call_generic">Called tool %1$s</string>
   <string name="chat_message_tool_call_label">Called tool %1$s</string>
@@ -283,6 +294,11 @@
   <string name="chat_page_message_count">%d messages</string>
   <string name="chat_page_move_to_assistant">Move to Assistant</string>
   <string name="chat_page_new_chat">New Chat</string>
+  <string name="chat_page_diagnostic_target">Session diagnostics target</string>
+  <string name="chat_page_diagnostic_target_title">Choose a conversation to diagnose</string>
+  <string name="chat_page_diagnostic_target_empty">No saved conversations are available.</string>
+  <string name="chat_page_diagnostic_target_select">Allow</string>
+  <string name="chat_page_diagnostic_target_revoke">Revoke</string>
   <string name="chat_page_new_message">New message</string>
   <string name="chat_page_nickname_placeholder">Please enter nickname</string>
   <string name="chat_page_no_conversations">No conversations</string>

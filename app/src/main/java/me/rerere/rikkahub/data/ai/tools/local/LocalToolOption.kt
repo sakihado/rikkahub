@@ -44,4 +44,8 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("android_shell")
     data object AndroidShell : LocalToolOption()
+
+    @Serializable
+    @SerialName("session_diagnostics")
+    data object SessionDiagnostics : LocalToolOption()
 }

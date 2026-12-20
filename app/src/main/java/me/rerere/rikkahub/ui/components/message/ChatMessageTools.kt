@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -28,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,7 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.service.DEBUG_SEND_REQUEST_TOOL_NAME
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.message.tools.DefaultToolPreview
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
@@ -163,8 +166,19 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     assistant: Assistant? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
+    if (tool.toolName == DEBUG_SEND_REQUEST_TOOL_NAME) {
+        DebugSendRequestToolStep(
+            tool = tool,
+            loading = loading,
+            onApproval = onDebugSendApproval,
+            onShown = onDebugSendCardShown,
+        )
+        return
+    }
     // ask_user 是交互式问答流程, 不走注册式渲染框架
     if (tool.toolName == ASK_USER_TOOL_NAME) {
         AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
@@ -397,6 +411,93 @@ private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Du
         running -> now - startedAt
         else -> null
     }
+}
+
+@Composable
+private fun ChainOfThoughtScope.DebugSendRequestToolStep(
+    tool: UIMessagePart.Tool,
+    loading: Boolean,
+    onApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)?,
+    onShown: ((toolCallId: String) -> Unit)?,
+) {
+    LaunchedEffect(tool.toolCallId) { onShown?.invoke(tool.toolCallId) }
+    val arguments = tool.inputAsJson()
+    val metadata = tool.metadata
+    val target = metadata?.get("debug_target")?.jsonPrimitive?.contentOrNull
+        ?: arguments.jsonObject["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val targetTitle = metadata?.get("debug_target_title")?.jsonPrimitive?.contentOrNull ?: "unknown"
+    val model = metadata?.get("debug_model")?.jsonPrimitive?.contentOrNull ?: "unknown"
+    val workspace = metadata?.get("debug_workspace")?.jsonPrimitive?.contentOrNull ?: "none"
+    val reason = metadata?.get("debug_reason")?.jsonPrimitive?.contentOrNull
+        ?: arguments.jsonObject["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val text = arguments.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val isPending = tool.isPending
+    var shareReply by remember(tool.toolCallId) { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
+
+    ControlledChainOfThoughtStep(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        icon = {
+            if (loading) DotLoading(size = 10.dp) else Icon(
+                imageVector = HugeIcons.Tools,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = stepIconTint(),
+            )
+        },
+        label = {
+            Text(
+                text = stringResource(R.string.chat_message_debug_send_title),
+                style = stepLabelTextStyle,
+                color = stepLabelColor(),
+                modifier = Modifier.shimmer(isLoading = loading),
+            )
+        },
+        content = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.chat_message_debug_send_target, targetTitle, target))
+                Text(stringResource(R.string.chat_message_debug_send_model, model))
+                Text(stringResource(R.string.chat_message_debug_send_workspace, workspace))
+                if (reason.isNotBlank()) {
+                    Text(stringResource(R.string.chat_message_debug_send_reason, reason))
+                }
+                Text(
+                    text = stringResource(R.string.chat_message_debug_send_input),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                StepContentBlock {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+                if (isPending && onApproval != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = shareReply, onCheckedChange = { shareReply = it })
+                        Text(stringResource(R.string.chat_message_debug_send_share_reply))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onApproval(tool.toolCallId, false, false) }) {
+                            Text(stringResource(R.string.chat_message_debug_send_reject))
+                        }
+                        FilledTonalButton(onClick = { onApproval(tool.toolCallId, true, shareReply) }) {
+                            Text(stringResource(R.string.chat_message_debug_send_approve))
+                        }
+                    }
+                } else if (tool.isExecuted) {
+                    Text(
+                        text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\\n") { it.text },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

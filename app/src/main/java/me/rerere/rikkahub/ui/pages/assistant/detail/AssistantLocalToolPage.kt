@@ -41,6 +41,7 @@ import me.rerere.hugeicons.stroke.JavaScript
 import me.rerere.hugeicons.stroke.MessageQuestion
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Tap01
+import me.rerere.hugeicons.stroke.Tools
 import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
@@ -302,6 +303,12 @@ private fun AssistantLocalToolContent(
                 icon = HugeIcons.MessageQuestion,
                 title = R.string.assistant_page_local_tools_ask_user_title,
                 description = R.string.assistant_page_local_tools_ask_user_desc,
+            )
+            toolItem(
+                option = LocalToolOption.SessionDiagnostics,
+                icon = HugeIcons.Tools,
+                title = R.string.assistant_page_local_tools_session_diagnostics_title,
+                description = R.string.assistant_page_local_tools_session_diagnostics_desc,
             )
             toolItem(
                 option = LocalToolOption.ScreenTime,
