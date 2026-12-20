@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import me.rerere.ai.ui.activeContext
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -20,16 +19,16 @@ import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.BYTES_PER_TOKEN_ESTIMATE
-import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
+import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
@@ -48,7 +47,6 @@ import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
 import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
-import me.rerere.rikkahub.data.ai.transformers.RequestSizeGuardTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
@@ -124,8 +122,6 @@ class ChatRequestFactory(
         OcrTransformer,
         templateTransformer,
         WorkspaceReminderTransformer(workspaceRepository),
-        // 体积校验放最后：前面的转换器会改变最终内容
-        RequestSizeGuardTransformer,
     )
 
     private val outputTransformers: List<OutputMessageTransformer> = listOf(
@@ -170,48 +166,15 @@ class ChatRequestFactory(
     }
 
     /**
-     * 估算下一次输入上下文的 token 数，用于在第一次模型请求前做维护。
-     * 这是保守估计，不替代 provider 返回的 prompt usage；真正请求完成后仍以实际 usage 为准。
-     */
-    suspend fun estimateContextTokens(
-        turn: ChatTurnContext,
-        messages: List<UIMessage>,
-    ): Int {
-        val active = messages.activeContext().map { it.withoutUncommittedPreview() }
-        val messageBytes = active.estimateRequestBytes(turn.providerSetting).bytes
-        val effectiveSystemPrompt =
-            if (turn.assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
-                turn.conversationSystemPrompt
-            } else {
-                turn.assistant.systemPrompt
-            }
-        val fixedBytes = (
-            effectiveSystemPrompt.orEmpty().toByteArray().size +
-                turn.memories.sumOf { it.toString().toByteArray().size } +
-                turn.tools.sumOf { tool ->
-                    tool.name.toByteArray().size + tool.description.toByteArray().size +
-                        tool.parameters().toString().toByteArray().size +
-                        tool.systemPrompt(turn.model, active).toByteArray().size
-                } +
-                // provider 包装、角色字段、附件转换和安全余量；避免估算刚好卡在窗口边界。
-                16_384
-            ).toLong()
-        return ((messageBytes + fixedBytes) / BYTES_PER_TOKEN_ESTIMATE)
-            .coerceAtMost(Int.MAX_VALUE.toLong())
-            .toInt()
-    }
-
-    /**
      * 本轮交给 runAgent 的请求和钩子。[messages] 的最后一条是助手消息时从它继续，否则新建一条助手消息。
      * [processingStatus] 用来显示 OCR 这类输入转换的进度；[takePendingParts] 取出要在请求模型前写进助手消息的通知。
-     * [pauseAfterTools] 在一批工具执行完之后调用，返回 true 时这次运行以 Paused 结束。
      */
-    fun createAgent(
+    internal fun createAgent(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
-        pauseAfterTools: suspend (UIMessage) -> Boolean = { false },
+        prepareContext: suspend (List<UIMessage>, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         allowRequestRetry: Boolean = true,
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
@@ -235,7 +198,9 @@ class ChatRequestFactory(
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
-                return buildStep(turn, messages, processingStatus)
+                return prepareContext(messages) { projection ->
+                    buildStep(turn, projection.render(), executorTools, processingStatus).measure(turn.providerSetting)
+                }
             }
 
             override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
@@ -251,8 +216,6 @@ class ChatRequestFactory(
                 }
 
             override suspend fun pendingParts() = takePendingParts()
-
-            override suspend fun shouldPause(message: UIMessage) = pauseAfterTools(message)
         }
         return request to hooks
     }
@@ -283,7 +246,9 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         compressPrompt: String,
     ): String {
-        val (requestMessages, params) = buildCompressionStep(turn, messages, compressPrompt)
+        val prepared = buildCompressionStep(turn, messages, compressPrompt).measure(turn.providerSetting)
+        prepared.budget.requireFits()
+        val (requestMessages, params) = prepared.step
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
@@ -320,14 +285,12 @@ class ChatRequestFactory(
             "Do not call tools or answer the old requests. Follow the final handoff instructions."
         val requestMessages = buildList {
             add(UIMessage.system(system).copy(isSynthetic = true))
-            // 不调用 limitContext：调用方已经明确选择了本次压缩范围，不能在这里再次静默丢历史。
             addAll(sourceMessages)
             add(UIMessage.user(compressPrompt))
         }.expandNotices().transforms(
             transformers = listOf(
                 HistoryTrimTransformer,
                 AttachmentOmitTransformer,
-                RequestSizeGuardTransformer,
             ),
             context = context,
             model = turn.model,
@@ -342,9 +305,12 @@ class ChatRequestFactory(
             model = turn.model.copy(tools = emptySet()),
             temperature = assistant.temperature,
             topP = assistant.topP,
-            maxTokens = COMPRESSION_MAX_TOKENS,
+            maxTokens = turn.model.contextLength.takeIf { it > 0 }
+                ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS,
             tools = emptyList(),
-            reasoningLevel = ReasoningLevel.OFF,
+            // OFF serializes as effort=none, which reasoning models such as gpt-6.3-astra reject.
+            // AUTO lets the provider use its default instead of sending an unsupported explicit effort.
+            reasoningLevel = ReasoningLevel.AUTO,
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(turn.model.customHeaders)
@@ -362,10 +328,11 @@ class ChatRequestFactory(
     private suspend fun buildStep(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
-        processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
+        stepTools: List<Tool>,
+        processingStatus: MutableStateFlow<String?>,
     ): StepRequest {
         val assistant = turn.assistant
-        val sourceMessages = messages.activeContext().map { it.withoutUncommittedPreview() }
+        val sourceMessages = messages
         val pinnedBookUrls = mutableSetOf<String>()
         val pinnedBookParts = mutableListOf<UIMessagePart>()
         var pinnedOriginCreatedAt = sourceMessages.firstOrNull()?.createdAt
@@ -433,16 +400,7 @@ class ChatRequestFactory(
             }
         }
 
-        val stepTools = if (pinnedBookParts.isNotEmpty()) {
-            turn.tools + buildVisualBookPageTool(context)
-        } else {
-            turn.tools
-        }
-
-        // 正常请求不再由 contextMessageLimit 静默删除历史；上下文维护在 ChatService 的 preflight 和工具批次暂停点完成。
-        // 检查点仍是 active context 的边界；移除的是消息数量上限，不是 checkpoint 语义。
         val retainedMessages = sourceMessages
-            .withContinuationHint()
             .mapNotNull { message ->
                 if (pinnedBookUrls.isEmpty()) {
                     message
@@ -520,26 +478,6 @@ class ChatRequestFactory(
             sessionId = turn.conversationId.toString(),
         )
         return StepRequest(requestMessages, params)
-    }
-}
-
-private const val CONTINUATION_HINT =
-    "The conversation history before this point was replaced by the summary above. " +
-        "If a task was in progress, continue it from where it left off: do not reply to the summary itself, " +
-        "and do not ask the user to repeat anything."
-
-/**
- * 检查点后面不是用户消息时（一轮中途压缩，后面直接是助手的回复或什么都没有），告诉模型接着干活，
- * 否则它会把摘要当成用户发来的内容去回应。
- *
- * 按"后面不是用户消息"而不是"在末尾"判断：这一轮之后的请求里检查点仍然带着这段话，前缀不变，不影响提示词缓存。
- */
-internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
-    val index = indexOfLast { it.isContextCheckpoint }
-    if (index < 0 || getOrNull(index + 1)?.role == MessageRole.USER) return this
-    val checkpoint = this[index]
-    return toMutableList().also {
-        it[index] = checkpoint.copy(parts = checkpoint.parts + UIMessagePart.Text(CONTINUATION_HINT))
     }
 }
 

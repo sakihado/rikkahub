@@ -109,7 +109,7 @@ internal fun Modifier.chatAnchorMessage(state: ChatScrollAnchorState): Modifier 
 
 private fun MessageNode.isAnchorable(): Boolean {
     val message = currentMessage
-    return role == MessageRole.USER && !message.isNoticeOnly && !message.isContextCheckpoint
+    return role == MessageRole.USER && !message.isNoticeOnly
 }
 
 /**

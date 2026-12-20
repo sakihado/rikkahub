@@ -1321,13 +1321,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_folder_add">新建</string>
   <string name="chat_page_delete_folder_confirm">删除文件夹 "%1$s"？其中的对话不会被删除，只会从文件夹中移除。</string>
   <string name="chat_page_delete_folder_generating">此文件夹中有对话仍在生成中，请停止后再删除。</string>
-  <string name="assistant_page_context_message_limit">上下文消息限制</string>
-  <string name="assistant_page_context_message_limit_desc">限制发送给模型的最近消息数量</string>
-  <string name="assistant_page_context_message_limit_count">上下文消息限制: %d</string>
-  <string name="assistant_page_context_message_limit_unlimited">无限上下文消息</string>
-  <string name="assistant_page_context_message_limit_hint">输入 0 表示不限制，否则越大越好，推荐设置为 0 或者 20 以上</string>
-  <string name="assistant_page_context_message_limit_too_small">上下文消息限制不能小于 %1$d，已自动重置为 %1$d。</string>
-  <string name="assistant_page_context_message_limit_warning">限制上下文会在每次上下文被修剪时使提示词缓存失效。更大的限制修剪频率更低；无限制则从不修剪，并保持缓存完全完好。</string>
   <string name="setting_update_reminder_enabled">更新提醒已启用</string>
   <string name="setting_update_reminder_paused_until">已暂停至 %1$s</string>
   <string name="setting_update_reminder_pause_title">暂停更新提醒</string>
@@ -1593,7 +1586,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="search_picker_status_off">已关闭</string>
   <string name="search_picker_off_description">模型只根据已有知识回答，不会访问网络。</string>
   <string name="chat_page_compress_checkpoint_title">以上内容已压缩为摘要</string>
-  <string name="chat_page_compress_checkpoint_hint">分隔线以上的消息仍保存在本地，但默认不再发送给模型。这份交接摘要用于延续当前工作；需要旧细节时，模型可以搜索或读取原始历史。删除摘要即可恢复发送完整历史。</string>
+  <string name="chat_page_compress_checkpoint_hint">这份交接摘要在请求中替代上方消息，本地原文不变。编辑或删除它时，后续依赖它的摘要也会移除。</string>
   <string name="chat_page_compress_blocked_generating">请先停止生成再压缩上下文</string>
   <string name="chat_page_compress_conversation_changed">对话在压缩期间发生变化，请重试</string>
   <string name="sketch">草图</string>
@@ -1662,7 +1655,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_input_reasoning_placeholder">思维过程</string>
   <string name="chat_page_compress_nothing_to_compress">自上次摘要以来没有新消息可压缩</string>
   <string name="chat_page_compress_keep_recent">保留最近的消息数</string>
-  <string name="chat_page_compress_keep_recent_desc">这些消息会保留在交接摘要之后，继续作为原文发送。较早消息仍保存在本地，需要时模型可以搜索或读取。</string>
+  <string name="chat_page_compress_keep_recent_desc">至少保留指定条数，自动向前对齐到完整对话，避免拆开提问和回复。</string>
   <string name="chat_page_compress_not_enough_messages">可压缩的消息不足，请减少保留的消息数</string>
   <string name="chat_page_compress_handle_pending_tools">压缩前请先处理待处理的工具调用</string>
   <string name="chat_page_compress_tool_call_response">模型试图调用工具，而不是编写摘要。请重试。</string>
@@ -1890,11 +1883,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_phone_use_restart_service">请在无障碍设置中将 \"RikkaHub Phone Use\" 关闭再重新打开</string>
   <string name="assistant_page_local_tools_phone_use_floating_window_required">请先开启后台悬浮窗</string>
   <string name="phone_use_accessibility_description">启用 Phone Use 工具后，允许 AI 助手读取屏幕并为您执行点按、滑动和文本输入。除非助手正在运行您请求的任务，否则不会执行任何操作。</string>
-  <string name="setting_display_page_auto_compress_title">自动压缩上下文</string>
-  <string name="setting_display_page_auto_compress_desc">新请求或长任务接近上下文上限时，自动先裁剪较早的工具输出；仍然超限时再生成工作状态交接。旧细节可通过会话历史读取。</string>
-  <string name="setting_display_page_auto_compress_threshold_title">触发比例</string>
-  <string name="setting_display_page_auto_compress_threshold_desc">相对于聊天模型的上下文窗口</string>
-  <string name="error_title_auto_compress">自动压缩失败</string>
   <string name="chat_message_tool_phone_use_observe">读取屏幕</string>
   <string name="chat_message_tool_phone_use_screenshot">截图</string>
   <string name="chat_message_tool_phone_use_tap">点击</string>
@@ -1934,17 +1922,14 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="tool_ui_android_shell_blocked">已被安全策略拦截</string>
 
   <!-- 自动裁剪历史工具输出 -->
-  <string name="auto_trim_title">自动裁剪历史工具输出</string>
-  <string name="auto_trim_hint">上下文达到水位后，较早的工具输出会自动替换为带历史引用的占位说明；需要旧结果时模型可以读取，不会重新执行工具。任一滑块在最左端即关闭。</string>
-  <string name="auto_trim_off">关</string>
+  <string name="auto_trim_title">自动维护上下文</string>
+  <string name="auto_trim_hint">仅影响当前会话。发送前先移出较早的工具输出，仍达阈值时再交接已完成的对话。原始记录可按需回读。</string>
   <string name="auto_trim_keep_steps">保留最近 Agent 步骤</string>
   <string name="auto_trim_keep_steps_desc">最近这么多个模型请求步骤里的工具输出保持完整；同一步调用的多个工具算作一组。</string>
   <string name="auto_trim_keep_steps_value">%1$d 个 Agent 步骤</string>
-  <string name="auto_trim_min_free">最小释放体积</string>
-  <string name="auto_trim_min_free_desc">一次至少能省下这么多才动手，避免为一点体积反复让提示词缓存失效。</string>
-  <string name="auto_trim_context">上下文水位</string>
-  <string name="auto_trim_context_desc">实际输入上下文达到此水位后，在工具批次结束的间隙批量裁剪较早的工具输出。</string>
-  <string name="auto_trim_context_value">%1$d K</string>
+  <string name="auto_trim_context">触发阈值</string>
+  <string name="auto_trim_context_desc">按预计输入 token 数触发，1K = 1,000。模型窗口或请求体积限制较小时会提前维护。</string>
+  <string name="auto_trim_context_value">%1$dK token</string>
 
   <!-- Google 提供商兼容设置 -->
   <string name="setting_provider_google_builtin_tool_compat">内置工具与函数工具兼容</string>

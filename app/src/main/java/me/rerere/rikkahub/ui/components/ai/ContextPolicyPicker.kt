@@ -30,35 +30,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import me.rerere.ai.util.AutoTrimConfig
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.utils.formatBytes
+import androidx.compose.material3.Switch
 import me.rerere.ui.components.ToggleSurface
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 保留最近步数的可选档位，最左端 0 表示关闭 */
-private val keepStepsTicks = listOf(0, 4, 8, 12, 16, 20, 24, 32, 40)
-
-/** 最小释放体积的可选档位（KB），最左端 0 表示关闭 */
-private val minFreeKbTicks = listOf(0, 16, 32, 48, 64, 96, 128, 192, 256, 384, 512)
-
-/** 上下文水位的可选档位（K token），最左端 0 表示关闭 */
-private val contextKTicks = listOf(0, 32, 64, 96, 128, 160, 200, 256, 320, 400, 512, 768, 1024)
+private val keepStepsTicks = listOf(1, 2, 4, 8, 12, 16, 20, 24, 32, 40)
+private val contextKTicks = listOf(4, 8, 16, 32, 64, 96, 128, 160, 200, 256, 272, 320, 400, 512, 544, 768, 1000)
 
 @Composable
-fun AutoTrimButton(
+fun ContextPolicyButton(
     modifier: Modifier = Modifier,
     onlyIcon: Boolean = false,
-    config: AutoTrimConfig,
-    onUpdateConfig: (AutoTrimConfig) -> Unit,
+    config: ConversationContextPolicy,
+    onUpdateConfig: (ConversationContextPolicy) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
     if (showPicker) {
-        AutoTrimPicker(
+        ContextPolicyPicker(
             config = config,
             onDismissRequest = { showPicker = false },
             onUpdateConfig = onUpdateConfig,
@@ -66,7 +60,7 @@ fun AutoTrimButton(
     }
 
     ToggleSurface(
-        checked = config.isEnabled,
+        checked = config.enabled,
         onClick = { showPicker = true },
         modifier = modifier,
     ) {
@@ -79,27 +73,21 @@ fun AutoTrimButton(
                 modifier = Modifier.size(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(HugeIcons.Clean, null)
+                Icon(HugeIcons.Clean, stringResource(R.string.auto_trim_title))
             }
             if (!onlyIcon) Text(stringResource(R.string.auto_trim_title))
         }
     }
 }
 
-/**
- * 自动裁剪设置：三个滑块分别对应保留步数、最小释放体积和上下文水位。
- *
- * 任一滑块划到最左端（值为 0）整体就不触发，与 [AutoTrimConfig.isEnabled] 一致。
- */
 @Composable
-fun AutoTrimPicker(
-    config: AutoTrimConfig,
+fun ContextPolicyPicker(
+    config: ConversationContextPolicy,
     onDismissRequest: () -> Unit = {},
-    onUpdateConfig: (AutoTrimConfig) -> Unit,
+    onUpdateConfig: (ConversationContextPolicy) -> Unit,
 ) {
-    val keepIndex = keepStepsTicks.indexOfNearest(config.keepRecentSteps)
-    val minFreeIndex = minFreeKbTicks.indexOfNearest((config.minFreeBytes / 1024L).toInt())
-    val contextIndex = contextKTicks.indexOfNearest(config.contextTokens / 1024)
+    val keepIndex = keepStepsTicks.indexOfNearest(config.keepRecentAgentSteps)
+    val contextIndex = contextKTicks.indexOfNearest(config.triggerTokens / 1000)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -119,48 +107,35 @@ fun AutoTrimPicker(
                 title = stringResource(R.string.auto_trim_title),
                 hint = stringResource(R.string.auto_trim_hint),
                 hero = {
-                    AutoTrimHero(
-                        enabled = config.isEnabled,
+                    ContextPolicyHero(
+                        enabled = config.enabled,
                         modifier = Modifier.size(64.dp),
                     )
                 },
             )
 
-            TrimSlider(
-                title = stringResource(R.string.auto_trim_keep_steps),
-                desc = stringResource(R.string.auto_trim_keep_steps_desc),
-                ticks = keepStepsTicks,
-                index = keepIndex,
-                label = { value ->
-                    if (value == 0) stringResource(R.string.auto_trim_off)
-                    else stringResource(R.string.auto_trim_keep_steps_value, value)
-                },
-                onSelect = { value -> onUpdateConfig(config.copy(keepRecentSteps = value)) },
-            )
-
-            TrimSlider(
-                title = stringResource(R.string.auto_trim_min_free),
-                desc = stringResource(R.string.auto_trim_min_free_desc),
-                ticks = minFreeKbTicks,
-                index = minFreeIndex,
-                label = { value ->
-                    if (value == 0) stringResource(R.string.auto_trim_off)
-                    else (value * 1024L).formatBytes()
-                },
-                onSelect = { value -> onUpdateConfig(config.copy(minFreeBytes = value * 1024L)) },
-            )
-
-            TrimSlider(
-                title = stringResource(R.string.auto_trim_context),
-                desc = stringResource(R.string.auto_trim_context_desc),
-                ticks = contextKTicks,
-                index = contextIndex,
-                label = { value ->
-                    if (value == 0) stringResource(R.string.auto_trim_off)
-                    else stringResource(R.string.auto_trim_context_value, value)
-                },
-                onSelect = { value -> onUpdateConfig(config.copy(contextTokens = value * 1024)) },
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.auto_trim_title), Modifier.weight(1f))
+                Switch(checked = config.enabled, onCheckedChange = { onUpdateConfig(config.copy(enabled = it)) })
+            }
+            if (config.enabled) {
+                TrimSlider(
+                    title = stringResource(R.string.auto_trim_context),
+                    desc = stringResource(R.string.auto_trim_context_desc),
+                    ticks = contextKTicks,
+                    index = contextIndex,
+                    label = { stringResource(R.string.auto_trim_context_value, it) },
+                    onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
+                )
+                TrimSlider(
+                    title = stringResource(R.string.auto_trim_keep_steps),
+                    desc = stringResource(R.string.auto_trim_keep_steps_desc),
+                    ticks = keepStepsTicks,
+                    index = keepIndex,
+                    label = { stringResource(R.string.auto_trim_keep_steps_value, it) },
+                    onSelect = { onUpdateConfig(config.copy(keepRecentAgentSteps = it)) },
+                )
+            }
         }
     }
 }
@@ -240,7 +215,7 @@ private fun TrimSlider(
 }
 
 @Composable
-private fun AutoTrimHero(enabled: Boolean, modifier: Modifier = Modifier) {
+private fun ContextPolicyHero(enabled: Boolean, modifier: Modifier = Modifier) {
     PickerHero(
         shapes = listOf(MaterialShapes.Circle, MaterialShapes.Cookie9Sided),
         index = if (enabled) 1 else 0,

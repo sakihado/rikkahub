@@ -40,7 +40,6 @@ fun CompressContextDialog(
     onConfirm: (additionalPrompt: String, keepRecentMessages: Int) -> Unit
 ) {
     var additionalPrompt by remember { mutableStateOf("") }
-    // 默认全部压缩，请求前缀与对话一致，缓存命中最好
     var keepRecentText by remember { mutableStateOf("0") }
     val keepRecentMessages = keepRecentText.toIntOrNull() ?: 0
 

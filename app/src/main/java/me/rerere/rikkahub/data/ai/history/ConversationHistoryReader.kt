@@ -16,7 +16,7 @@ internal fun historyRef(messageId: Uuid, toolCallId: String, partIndex: Int): St
     if (toolCallId.isBlank()) "${REF_PREFIX}$messageId/part/$partIndex"
     else "${REF_PREFIX}$messageId/tool/$toolCallId"
 
-private fun UIMessagePart.Tool.archive() = output.asSequence()
+internal fun UIMessagePart.Tool.archive() = output.asSequence()
     .filterIsInstance<UIMessagePart.Text>()
     .mapNotNull { it.metadataAs<ToolOutputArchiveMetadata>() }
     .firstOrNull { it.archiveId != null && it.totalChars != null }

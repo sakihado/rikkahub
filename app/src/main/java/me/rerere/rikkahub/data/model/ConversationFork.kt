@@ -27,6 +27,10 @@ internal fun Conversation.fork(
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
+    val copiedIds = messageNodes.take(nodeIndex + 1).flatMap { it.messages }.mapTo(mutableSetOf()) { it.id }
+    val retained = contextState.checkpoints.filter { entry ->
+        entry.anchorId in copiedIds && entry.covered.all { it.id in copiedIds }
+    }
     return Conversation(
         id = Uuid.random(),
         assistantId = assistantId,
@@ -43,6 +47,10 @@ internal fun Conversation.fork(
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
         config = config,
+        contextState = contextState.copy(
+            checkpoints = retained,
+            trimmed = contextState.trimmed.filterTo(mutableSetOf()) { it.messageId in copiedIds },
+        ),
         workspaceCwd = workspaceCwd,
         workspaceHostAccess = workspaceHostAccess,
         folderId = folderId,

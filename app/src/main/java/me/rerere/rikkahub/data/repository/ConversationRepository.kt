@@ -12,7 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerializationException
 import me.rerere.ai.ui.UIMessage
@@ -29,6 +28,8 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
 import me.rerere.rikkahub.utils.JsonInstant
@@ -363,6 +364,13 @@ class ConversationRepository(
         }.toMap()
     }
 
+    suspend fun insertFork(sourceId: Uuid, fork: Conversation) {
+        val archiveIds = fork.messageNodes.asSequence().flatMap { it.messages }.flatMap { it.getTools() }
+            .mapNotNull { it.archive()?.archiveId }.toSet()
+        toolOutputStore.copyReferenced(sourceId, fork.id, archiveIds)
+        insertConversation(fork)
+    }
+
     suspend fun insertConversation(conversation: Conversation) {
         database.withTransaction {
             conversationDAO.insert(
@@ -456,6 +464,7 @@ class ConversationRepository(
             folderId = conversation.folderId?.toString() ?: "",
             // [FORK-MERGE-POLICY: HOST-SHELL] Persist syncedConfig (keeps workspaceHostAccess in sync) + upstream surrogate sanitization.
             config = syncedConfig?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
+            contextState = JsonInstant.encodeToString(conversation.contextState).replaceLoneSurrogates(),
             preview = conversation.computePreview().replaceLoneSurrogates(),
         )
     }
@@ -482,6 +491,8 @@ class ConversationRepository(
             workspaceHostAccess = parsedConfig?.workspaceHostAccess ?: false,
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = parsedConfig,
+            contextState = conversationEntity.contextState.takeIf { it.isNotBlank() }
+                ?.let { JsonInstant.decodeFromString<ConversationContext>(it) } ?: ConversationContext(),
             preview = conversationEntity.preview,
         )
     }

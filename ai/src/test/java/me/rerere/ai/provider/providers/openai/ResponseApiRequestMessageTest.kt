@@ -408,6 +408,21 @@ class ResponseApiRequestMessageTest {
     }
 
     @Test
+    fun `openai response api should omit reasoning effort in auto mode`() {
+        val providerSetting = ProviderSetting.OpenAI(
+            baseUrl = "https://api.openai.com/v1"
+        )
+        val requestBody = invokeBuildRequestBody(
+            providerSetting = providerSetting,
+            params = createReasoningParams(reasoningLevel = ReasoningLevel.AUTO)
+        )
+
+        val reasoning = requestBody["reasoning"]?.jsonObject
+        assertTrue("reasoning should exist", reasoning != null)
+        assertFalse("AUTO should omit explicit reasoning.effort", reasoning!!.containsKey("effort"))
+    }
+
+    @Test
     fun `volc response api should keep reasoning effort when non auto`() {
         val providerSetting = ProviderSetting.OpenAI(
             baseUrl = "https://ark.cn-beijing.volces.com/api/v3"

@@ -13,16 +13,14 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.limitContext
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isHistoryTrimmed
-import me.rerere.rikkahub.data.model.hasTrimmableHistory
-import me.rerere.rikkahub.data.model.restoreTrimmedHistory
-import me.rerere.rikkahub.data.model.selectTrimHistoryCandidates
-import me.rerere.rikkahub.data.model.trimHistoryOutputs
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.model.ConversationContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,7 +59,8 @@ class HistoryTrimTransformerTest {
             ),
         )
 
-        val trimmedMsg = message.trimHistoryOutputs(provider = null)
+        val history = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0)
+        val trimmedMsg = history.active.single()
         val readTool = trimmedMsg.parts[1] as UIMessagePart.Tool
         val editTool = trimmedMsg.parts[2] as UIMessagePart.Tool
 
@@ -87,7 +86,8 @@ class HistoryTrimTransformerTest {
         assertEquals("All set!", (transformed.parts[3] as UIMessagePart.Text).text)
 
         // Restoring clears trim flag while retaining provider signature metadata
-        val restoredRead = readTool.restoreTrimmedHistory() as UIMessagePart.Tool
+        val restored = ContextHistory(history.original, history.state.restore(message.id, "call_1"))
+        val restoredRead = restored.active.single().parts[1] as UIMessagePart.Tool
         assertFalse(restoredRead.isHistoryTrimmed())
         assertEquals("sig-gemini-123", restoredRead.metadataAs<GoogleThoughtMetadata>()?.thoughtSignature)
     }
@@ -119,7 +119,7 @@ class HistoryTrimTransformerTest {
         )
 
         val beforeEstimate = listOf(message).estimateRequestBytes(provider = null)
-        val trimmed = message.trimHistoryOutputs(provider = null)
+        val trimmed = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0).active.single()
         val afterEstimate = listOf(trimmed).estimateRequestBytes(provider = null)
         assertTrue(afterEstimate.bytes < beforeEstimate.bytes - 7000)
 
@@ -158,12 +158,11 @@ class HistoryTrimTransformerTest {
             ),
         )
 
-        assertFalse(message.hasTrimmableHistory(provider = null))
         val stats = listOf(message).inspectHistoryTrim(provider = null)
         assertEquals(0, stats.totalCount)
         assertEquals(0L, stats.activeBytes)
 
-        val afterTrim = message.trimHistoryOutputs(provider = null)
+        val afterTrim = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0).active.single()
         assertEquals(message, afterTrim)
 
         // Even if legacy metadata had trimmed=true on ask_user, transformer must keep user answer intact
@@ -177,8 +176,7 @@ class HistoryTrimTransformerTest {
     }
 
     @Test
-    fun `selectTrimHistoryCandidates matches stepped limitContext window and preview`() = runTest {
-        // 21 messages (1..21), contextMessageLimit = 20 -> stepped limitContext keeps messages 11..21 (indices 10..20)
+    fun `manual trim uses the same post-handoff tail as preview`() = runTest {
         val messages = (1..21).map { number ->
             if (number % 2 == 1) {
                 UIMessage.user("question $number")
@@ -198,23 +196,15 @@ class HistoryTrimTransformerTest {
         }
 
         val keepRecent = 4
-        val window = messages.limitContext(20)
+        val history = ContextHistory(messages, ConversationContext()).compacted(10, "prior work")
+        val window = history.active
         val previewStats = window.inspectHistoryTrim(provider = null)
         val cutoffIndex = (window.size - keepRecent).coerceAtLeast(0)
         val previewTargetIds = previewStats.steps
             .filter { it.messageIndex < cutoffIndex && !it.trimmed }
             .map { it.messageId }
 
-        val candidates = messages.selectTrimHistoryCandidates(
-            contextMessageLimit = 20,
-            keepRecentMessages = keepRecent,
-        )
-        val actualTrimmedIds = candidates
-            .filter { it.hasTrimmableHistory(provider = null) }
-            .map { it.id }
-
-        // Window candidates are messages 11..17 (indices 10..16); messages 2..10 outside stepped window stay untouched
-        assertEquals(messages.subList(10, 17).map { it.id }, candidates.map { it.id })
+        val actualTrimmedIds = history.manualTrim(null, keepRecent).state.trimmed.map { it.messageId }
         assertEquals(listOf(messages[11].id, messages[13].id, messages[15].id), actualTrimmedIds)
         assertEquals(previewTargetIds, actualTrimmedIds)
     }

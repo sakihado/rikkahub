@@ -4,25 +4,18 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.AutoTrimConfig
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isHistoryTrimmed
-import me.rerere.ai.util.planAutoTrim
-import me.rerere.rikkahub.data.model.applyAutoTrim
-import me.rerere.rikkahub.data.model.trimHistoryOutputs
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.ai.context.ContextPlanner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoHistoryTrimTest {
-
-    private val config = AutoTrimConfig(
-        keepRecentSteps = 2,
-        minFreeBytes = 1024L,
-        contextTokens = 100_000,
-    )
 
     private fun toolMessage(
         vararg sizes: Int,
@@ -42,37 +35,16 @@ class AutoHistoryTrimTest {
     )
 
     @Test
-    fun `disabled when any slider is at the far left`() = runTest {
-        val messages = listOf(toolMessage(4096, 4096, 4096, 4096))
-        val stats = messages.inspectHistoryTrim(provider = null)
-
-        assertNull(stats.planAutoTrim(AutoTrimConfig(0, 2048L, 1000), contextTokens = 200_000))
-        assertNull(stats.planAutoTrim(AutoTrimConfig(2, 0L, 1000), contextTokens = 200_000))
-        assertNull(stats.planAutoTrim(AutoTrimConfig(2, 2048L, 0), contextTokens = 200_000))
-        assertNull(stats.planAutoTrim(AutoTrimConfig.Disabled, contextTokens = 200_000))
-    }
-
-    @Test
-    fun `does not trigger below the context watermark`() = runTest {
-        val messages = listOf(toolMessage(4096, 4096, 4096, 4096))
-        val stats = messages.inspectHistoryTrim(provider = null)
-
-        assertNull(stats.planAutoTrim(config, contextTokens = 99_999))
-        // 拿不到 usage 时同样不触发，避免在无从判断时乱裁
-        assertNull(stats.planAutoTrim(config, contextTokens = null))
-    }
-
-    @Test
     fun `keeps the most recent legacy tool results and trims the rest`() = runTest {
         val message = toolMessage(4096, 4096, 4096, 4096, 4096)
         val stats = listOf(message).inspectHistoryTrim(provider = null)
 
-        val plan = requireNotNull(stats.planAutoTrim(config, contextTokens = 200_000))
-        assertEquals(3, plan.targets.size)
-        assertEquals(listOf("call-0", "call-1", "call-2"), plan.targets.map { it.toolCallId })
-        assertTrue(plan.freedBytes > 0)
+        val plan = ContextPlanner.trim(stats, 2)
+        assertEquals(3, plan.size)
+        assertEquals(listOf("call-0", "call-1", "call-2"), plan.map { it.toolCallId })
+        assertTrue(plan.sumOf { it.savedBytes } > 0)
 
-        val trimmed = listOf(message).applyAutoTrim(plan).single()
+        val trimmed = ContextHistory(listOf(message), ConversationContext()).trimmed(plan).active.single()
         val tools = trimmed.parts.filterIsInstance<UIMessagePart.Tool>()
         assertTrue(tools[0].isHistoryTrimmed())
         assertTrue(tools[1].isHistoryTrimmed())
@@ -91,11 +63,11 @@ class AutoHistoryTrimTest {
         )
         val stats = listOf(message).inspectHistoryTrim(provider = null)
 
-        val plan = requireNotNull(stats.planAutoTrim(config, contextTokens = 200_000))
+        val plan = ContextPlanner.trim(stats, 2)
 
         // keepRecentSteps=2 保留 step 2 和 3；step 1 中的两个工具结果一起裁剪。
-        assertEquals(listOf("call-0", "call-1"), plan.targets.map { it.toolCallId })
-        val trimmed = listOf(message).applyAutoTrim(plan).single()
+        assertEquals(listOf("call-0", "call-1"), plan.map { it.toolCallId })
+        val trimmed = ContextHistory(listOf(message), ConversationContext()).trimmed(plan).active.single()
         val tools = trimmed.parts.filterIsInstance<UIMessagePart.Tool>()
         assertTrue(tools[0].isHistoryTrimmed())
         assertTrue(tools[1].isHistoryTrimmed())
@@ -104,39 +76,11 @@ class AutoHistoryTrimTest {
     }
 
     @Test
-    fun `does not trim when fewer steps than the keep window`() = runTest {
-        val messages = listOf(toolMessage(4096, 4096))
-        val stats = messages.inspectHistoryTrim(provider = null)
-
-        assertNull(stats.planAutoTrim(config, contextTokens = 200_000))
-    }
-
-    @Test
-    fun `does not trigger when the batch would free too little`() = runTest {
-        // 只多出一步且体积很小：释放量低于门槛，宁可不裁也不破坏提示词缓存
-        val messages = listOf(toolMessage(600, 4096, 4096))
-        val stats = messages.inspectHistoryTrim(provider = null)
-
-        assertNull(
-            stats.planAutoTrim(
-                config.copy(minFreeBytes = 4096L),
-                contextTokens = 200_000,
-            )
-        )
-    }
-
-    @Test
-    fun `already trimmed steps are never counted again`() = runTest {
-        val message = toolMessage(4096, 4096, 4096, 4096)
-        val stats = listOf(message).inspectHistoryTrim(provider = null)
-        val plan = requireNotNull(stats.planAutoTrim(config, contextTokens = 200_000))
-        val once = listOf(message).applyAutoTrim(plan)
-
-        val secondStats = once.inspectHistoryTrim(provider = null)
-        // 已裁的 2 步被排除，剩余未裁步骤不超过保留窗口
-        val secondPlan = secondStats.planAutoTrim(config, contextTokens = 200_000)
-        assertNull(secondPlan)
-        assertEquals(2, secondStats.trimmedCount)
+    fun `a repeated preparation does not trim another group unless a new step arrived`() = runTest {
+        val before = ContextHistory(listOf(toolMessage(4096, 4096, 4096)), ConversationContext())
+        val next = before.trimmed(ContextPlanner.trim(before.active.inspectHistoryTrim(null), 2))
+        assertEquals(1, next.state.trimmed.size)
+        assertTrue(ContextPlanner.trim(next.active.inspectHistoryTrim(null), 2).isEmpty())
     }
 
     @Test
@@ -158,7 +102,7 @@ class AutoHistoryTrimTest {
                 ),
             ),
         )
-        val trimmed = message.trimHistoryOutputs(provider = null)
+        val trimmed = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0).active.single()
         val transformed = applyHistoryTrim(listOf(trimmed)).single()
 
         val shellText = (transformed.parts[0] as UIMessagePart.Tool)

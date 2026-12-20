@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -30,11 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -337,77 +333,6 @@ internal fun AssistantBasicContent(
                         supportingText = {
                             Text("0 - 1")
                         }
-                    )
-                }
-            }
-            formItem(
-                headlineContent = { Text(stringResource(R.string.assistant_page_context_message_limit)) },
-                supportingContent = { Text(stringResource(R.string.assistant_page_context_message_limit_desc)) },
-            ) {
-                var contextMessageLimitInput by remember(
-                    assistant.id,
-                    assistant.contextMessageLimit
-                ) {
-                    mutableStateOf(assistant.contextMessageLimit.toString())
-                }
-                var contextMessageLimitFocused by remember(assistant.id) {
-                    mutableStateOf(false)
-                }
-                val focusManager = LocalFocusManager.current
-
-                fun commitContextMessageLimit() {
-                    val value = contextMessageLimitInput.toIntOrNull()
-                    if (value == null) {
-                        contextMessageLimitInput = assistant.contextMessageLimit.toString()
-                        return
-                    }
-
-                    contextMessageLimitInput = value.toString()
-                    if (value != assistant.contextMessageLimit) {
-                        onUpdate(assistant.copy(contextMessageLimit = value))
-                    }
-                }
-
-                OutlinedTextField(
-                    value = contextMessageLimitInput,
-                    onValueChange = { input ->
-                        if (input.all(Char::isDigit) &&
-                            (input.isEmpty() || input.toIntOrNull() != null)
-                        ) {
-                            contextMessageLimitInput = input
-                            input.toIntOrNull()
-                                ?.takeIf { it != assistant.contextMessageLimit }
-                                ?.let { onUpdate(assistant.copy(contextMessageLimit = it)) }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focusState ->
-                            if (contextMessageLimitFocused && !focusState.isFocused) {
-                                commitContextMessageLimit()
-                            }
-                            contextMessageLimitFocused = focusState.isFocused
-                        },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { focusManager.clearFocus() }
-                    ),
-                    singleLine = true,
-                    supportingText = {
-                        Text(
-                            stringResource(R.string.assistant_page_context_message_limit_hint)
-                        )
-                    }
-                )
-
-                if (assistant.contextMessageLimit > 0) {
-                    Text(
-                        text = stringResource(R.string.assistant_page_context_message_limit_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }

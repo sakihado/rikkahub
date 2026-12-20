@@ -34,8 +34,10 @@
     "step_count": "{{count}} 步",
     "total_prompt_tokens": "累计输入 {{value}} tokens",
     "context_checkpoint": "以上内容已压缩为摘要",
-    "context_checkpoint_hint": "分隔线以上的消息不再发送给模型，由这份摘要代替。删除摘要即可恢复发送完整历史。",
-    "context_checkpoint_delete_confirm": "确认删除这份摘要吗？删除后会重新向模型发送完整历史。"
+    "save": "保存",
+    "cancel": "取消",
+    "context_checkpoint_hint": "这份交接摘要在请求中替代上方消息。编辑或删除它会移除依赖它的后续摘要，不影响原文。",
+    "context_checkpoint_delete_confirm": "确认删除这份交接和依赖它的后续摘要吗？"
   },
   "tool_part": {
     "memory_create": "创建记忆",

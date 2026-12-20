@@ -32,5 +32,4 @@ export interface UIMessage {
   /** 这条消息累计请求了多少次模型 */
   stepCount?: number | null;
   translation?: string | null;
-  isContextCheckpoint?: boolean;
 }

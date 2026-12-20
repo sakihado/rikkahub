@@ -14,7 +14,6 @@ import com.google.firebase.analytics.FirebaseAnalytics
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +58,7 @@ import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.web.ApiException
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
@@ -625,6 +625,16 @@ class ChatVM(
         viewModelScope.launch {
             chatService.updateWorkspaceCwd(_conversationId, workspaceCwd)
         }
+    }
+
+    fun updateContextPolicy(policy: ConversationContextPolicy) {
+        val id = _conversationId
+        viewModelScope.launch { chatService.updateContextPolicy(id, policy) }
+    }
+
+    fun reviseCheckpoint(checkpointId: Uuid, text: String?) {
+        val id = _conversationId
+        viewModelScope.launch { chatService.reviseCheckpoint(id, checkpointId, text) }
     }
 
     fun updateWorkspaceHostAccess(enabled: Boolean) {

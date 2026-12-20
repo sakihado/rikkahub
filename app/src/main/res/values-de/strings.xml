@@ -1245,13 +1245,6 @@
   <string name="chat_page_folder_add">Neu</string>
   <string name="chat_page_delete_folder_confirm">Ordner \"%1$s\" löschen? Die enthaltenen Unterhaltungen werden nicht gelöscht, sondern nur aus dem Ordner entfernt.</string>
   <string name="chat_page_delete_folder_generating">Einige Unterhaltungen in diesem Ordner generieren noch. Bitte stoppe sie, bevor du den Ordner löschst.</string>
-  <string name="assistant_page_context_message_limit">Kontext-Nachrichtenlimit</string>
-  <string name="assistant_page_context_message_limit_desc">Begrenzt die Anzahl der zuletzt an das Modell gesendeten Nachrichten</string>
-  <string name="assistant_page_context_message_limit_count">Limit für Kontextnachrichten: %d</string>
-  <string name="assistant_page_context_message_limit_unlimited">Unbegrenzte Kontextnachrichten</string>
-  <string name="assistant_page_context_message_limit_hint">Gib 0 für unbegrenzt ein; ansonsten sind größere Werte besser. Empfohlen sind 0 oder mindestens 20.</string>
-  <string name="assistant_page_context_message_limit_too_small">Das Limit für Kontextnachrichten darf nicht kleiner als %1$d sein. Es wurde auf %1$d zurückgesetzt.</string>
-  <string name="assistant_page_context_message_limit_warning">Eine Begrenzung des Kontexts macht den Prompt-Cache jedes Mal ungültig, wenn der Kontext gekürzt wird. Ein größeres Limit kürzt seltener; unbegrenzt kürzt nie und lässt den Cache vollständig intakt.</string>
   <string name="setting_update_reminder_enabled">Update-Erinnerungen sind aktiviert</string>
   <string name="setting_update_reminder_paused_until">Pausiert bis %1$s</string>
   <string name="setting_update_reminder_pause_title">Update-Erinnerungen pausieren</string>
@@ -1481,7 +1474,6 @@
   <string name="search_picker_status_off">Ausgeschaltet</string>
   <string name="search_picker_off_description">Das Modell antwortet nur aus seinem vorhandenen Wissen und greift nicht auf das Web zu.</string>
   <string name="chat_page_compress_checkpoint_title">Frühere Nachrichten zu einer Zusammenfassung komprimiert</string>
-  <string name="chat_page_compress_checkpoint_hint">Nachrichten oberhalb dieser Linie werden nicht mehr an das Modell gesendet; diese Zusammenfassung ersetzt sie. Lösche die Zusammenfassung, um den vollständigen Verlauf erneut zu senden.</string>
   <string name="chat_page_compress_blocked_generating">Stoppe die Generierung, bevor du den Kontext komprimierst</string>
   <string name="chat_page_compress_nothing_to_compress">Keine neuen Nachrichten seit der letzten Zusammenfassung zum Komprimieren</string>
   <string name="chat_page_compress_keep_recent">Aktuelle Nachrichten behalten</string>
@@ -1555,7 +1547,6 @@
   <string name="stats_page_by_model">Nach Modell</string>
   <string name="stats_page_by_source">Nach Quelle</string>
   <string name="stats_page_other">Sonstige</string>
-  <string name="chat_page_compress_keep_recent_desc">Diese Nachrichten werden nicht komprimiert und bleiben nach der Zusammenfassung. 0 komprimiert alles und nutzt den Prompt-Cache am besten; wenn die Unterhaltung zu lang zum Komprimieren ist, behalte mehr Nachrichten.</string>
   <string name="chat_page_compress_not_enough_messages">Nicht genug Nachrichten zum Komprimieren. Verringere die Anzahl der beizubehaltenden Nachrichten.</string>
   <string name="chat_page_compress_handle_pending_tools">Bearbeite die ausstehenden Tool-Aufrufe vor dem Komprimieren</string>
   <string name="chat_page_compress_tool_call_response">Das Modell hat versucht, ein Tool aufzurufen, statt die Zusammenfassung zu schreiben. Bitte versuche es erneut.</string>
@@ -1827,11 +1818,6 @@
   <string name="workspace_ssh_editor_jump_host_key_confirm">Jump-Host-Schlüssel bestätigen</string>
   <string name="workspace_ssh_editor_jump_host_key_changed">Jump-Host-Schlüssel geändert</string>
   <string name="workspace_ssh_editor_missing_jump_fields">Gib Host, Port und Benutzername des Jump-Hosts ein</string>
-  <string name="setting_display_page_auto_compress_title">Kontext automatisch komprimieren</string>
-  <string name="setting_display_page_auto_compress_desc">Komprimiert nach einer Antwort den Verlauf automatisch zu einer Zusammenfassung, wenn die Kontextauslastung den festgelegten Anteil überschreitet</string>
-  <string name="setting_display_page_auto_compress_threshold_title">Auslöseverhältnis</string>
-  <string name="setting_display_page_auto_compress_threshold_desc">Relativ zum Kontextfenster des Chatmodells</string>
-  <string name="error_title_auto_compress">Automatische Komprimierung fehlgeschlagen</string>
   <string name="chat_message_tool_phone_use_observe">Bildschirm lesen</string>
   <string name="chat_message_tool_phone_use_screenshot">Screenshot aufnehmen</string>
   <string name="chat_message_tool_phone_use_tap">Tippen</string>

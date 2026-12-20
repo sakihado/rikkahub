@@ -6,7 +6,6 @@ package me.rerere.rikkahub.data.ai.prompts
 internal fun buildCompressPrompt(
     additionalPrompt: String,
     locale: String,
-    midTurn: Boolean = false,
 ): String = buildString {
     appendLine(
         """
@@ -52,16 +51,6 @@ internal fun buildCompressPrompt(
         - Do not add commentary outside the handoff
         """.trimIndent()
     )
-    if (midTurn) {
-        appendLine()
-        appendLine(
-            """
-            This handoff is being generated in the middle of the latest agent run because the context is almost full.
-            State exactly which tool/model steps already completed, which work remains, and the immediate next action.
-            The model will continue automatically after this handoff without asking the user to repeat anything.
-            """.trimIndent()
-        )
-    }
     if (additionalPrompt.isNotBlank()) {
         appendLine()
         appendLine("Additional instructions from user: $additionalPrompt")

@@ -5,7 +5,6 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -40,7 +39,7 @@ class ConversationContextTokensTest {
             ),
         )
 
-        assertEquals(7_500, conversation.lastContextTokens())
+        assertEquals(7_500, conversation.currentMessages.last { it.role == MessageRole.ASSISTANT }.inputContextTokens())
     }
 
     @Test
@@ -49,32 +48,7 @@ class ConversationContextTokensTest {
             assistantMessage(1, usage = TokenUsage(promptTokens = 7_000, completionTokens = 100)),
         )
 
-        assertEquals(7_000, conversation.lastContextTokens())
+        assertEquals(7_000, conversation.currentMessages.last { it.role == MessageRole.ASSISTANT }.inputContextTokens())
     }
 
-    @Test
-    fun `returns null when compressed after the last reply`() {
-        val conversation = conversation(
-            assistantMessage(1, lastUsage = TokenUsage(promptTokens = 7_500, completionTokens = 100)),
-            UIMessage.user("summary").copy(createdAt = at(2), isContextCheckpoint = true),
-        )
-
-        assertNull(conversation.lastContextTokens())
-    }
-
-    @Test
-    fun `reply after the checkpoint is used`() {
-        val conversation = conversation(
-            UIMessage.user("summary").copy(createdAt = at(1), isContextCheckpoint = true),
-            UIMessage.user("hi").copy(createdAt = at(2)),
-            assistantMessage(3, lastUsage = TokenUsage(promptTokens = 1_900, completionTokens = 100)),
-        )
-
-        assertEquals(1_900, conversation.lastContextTokens())
-    }
-
-    @Test
-    fun `returns null without any reply`() {
-        assertNull(conversation(UIMessage.user("hi")).lastContextTokens())
-    }
 }

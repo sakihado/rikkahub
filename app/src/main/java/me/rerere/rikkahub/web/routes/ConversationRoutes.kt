@@ -27,6 +27,7 @@ import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.ConversationNodeUpdateEvent
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.EditMessageRequest
+import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
 import me.rerere.rikkahub.web.dto.ErrorEvent
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
 import me.rerere.rikkahub.web.dto.ForkConversationResponse
@@ -298,6 +299,15 @@ fun Route.conversationRoutes(
             chatService.sendMessage(uuid, request.parts, answer = true)
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+        }
+
+        post("/{id}/checkpoints/{checkpointId}") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            val checkpointId = call.parameters["checkpointId"].toUuid("checkpoint id")
+            val request = call.receive<ReviseCheckpointRequest>()
+            chatService.initializeConversation(uuid)
+            chatService.reviseCheckpoint(uuid, checkpointId, request.text)
+            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
         // POST /api/conversations/{id}/messages/{messageId}/edit - Edit a message as a new branch version

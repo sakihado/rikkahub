@@ -82,18 +82,17 @@ class MemoryConsolidatorTest {
     }
 
     @Test
-    fun `turns without user text and compression checkpoints are skipped`() {
+    fun `turns without user text are skipped`() {
         val imageOnly = UIMessage(
             role = MessageRole.USER,
             parts = listOf(UIMessagePart.Image(url = "file:///a.png")),
             createdAt = minute(1),
         )
-        val checkpoint = user(3, "summary of earlier messages").copy(isContextCheckpoint = true)
-        val messages = listOf(imageOnly, assistant(2), checkpoint, user(4), assistant(5))
+        val messages = listOf(imageOnly, assistant(2), user(4), assistant(5))
 
         val result = pending(messages, consolidatedAt = 0)
 
-        assertEquals(listOf(3), result.turns.map { it.position })
+        assertEquals(listOf(2), result.turns.map { it.position })
         assertEquals(listOf("user 4", "reply 5"), result.turns.single().messages.map { it.value.toText() })
     }
 

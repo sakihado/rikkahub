@@ -14,8 +14,7 @@ import {
   ConversationScrollButton,
 } from "~/components/extended/conversation";
 import { ChatInput } from "~/components/input/chat-input";
-import { ChatMessage } from "~/components/message/chat-message";
-import { Button } from "~/components/ui/button";
+import { ChatMessage, ChatMessageContextCheckpoint } from "~/components/message/chat-message";
 import { Drawer, DrawerContent } from "~/components/ui/drawer";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
@@ -660,6 +659,15 @@ const ConversationTimeline = React.memo(
                     onSelectBranch={onSelectBranch}
                     onToolApproval={onToolApproval}
                   />
+                  {node.checkpoint && (
+                    <ChatMessageContextCheckpoint
+                      key={node.checkpoint.id}
+                      handoff={node.checkpoint.handoff}
+                      onRevise={isGenerating ? undefined : async (text) => {
+                        await api.post(`conversations/${activeId}/checkpoints/${node.checkpoint?.id}`, { text });
+                      }}
+                    />
+                  )}
                 </div>
               );
             })}

@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -416,6 +415,8 @@ private fun ChatPageContent(
                     )
                 }
                 ChatInput(
+                    contextPolicy = conversation.contextState.policy,
+                    onUpdateContextPolicy = vm::updateContextPolicy,
                     onStartVoiceMode = onStartVoiceMode,
                     voiceState = voiceState,
                     onStopVoiceMode = vm.voiceSession::stop,
@@ -480,6 +481,7 @@ private fun ChatPageContent(
             containerColor = Color.Transparent,
         ) { innerPadding ->
             ChatList(
+                onReviseCheckpoint = vm::reviseCheckpoint,
                 innerPadding = innerPadding,
                 conversation = conversation,
                 state = chatListState,

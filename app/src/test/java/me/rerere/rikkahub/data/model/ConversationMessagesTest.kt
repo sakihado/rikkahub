@@ -58,18 +58,6 @@ class ConversationMessagesTest {
     }
 
     @Test
-    fun `editing a checkpoint rewrites it in place`() {
-        val checkpoint = UIMessage.user("summary").copy(isContextCheckpoint = true)
-        val conversation = conversationOf(checkpoint.toMessageNode())
-
-        val node = conversation.editMessage(checkpoint.id, listOf(UIMessagePart.Text("edited"))).messageNodes.single()
-
-        assertEquals(listOf(checkpoint.id), node.messages.map { it.id })
-        assertTrue(node.currentMessage.isContextCheckpoint)
-        assertEquals("edited", node.currentMessage.toText())
-    }
-
-    @Test
     fun `translation is set on the matching message without switching branches`() {
         val first = UIMessage.assistant("first")
         val second = UIMessage.assistant("second")

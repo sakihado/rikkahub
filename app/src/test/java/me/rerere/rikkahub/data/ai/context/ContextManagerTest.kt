@@ -1,0 +1,151 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.isHistoryTrimmed
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ContextManagerTest {
+    private val policy = ConversationContextPolicy(triggerTokens = 500, keepRecentAgentSteps = 1)
+    private val state = ConversationContext(policy = policy)
+    private val history = ContextHistory(listOf(UIMessage.user("a"), UIMessage.assistant("b"), UIMessage.user("c")), state)
+    private val params = TextGenerationParams(model = Model(contextLength = 2048), maxTokens = 512)
+    private fun ContextProjection.request(input: Int) = PreparedModelRequest(
+        StepRequest(render(), params), RequestBudget(input, 1536, 0, Long.MAX_VALUE),
+    )
+
+    @Test
+    fun `single conversation policy and output reserve are independent of model window percentages`() = runTest {
+        val defaults = ConversationContext().policy
+        assertEquals(272_000, defaults.triggerTokens)
+        val step = StepRequest(listOf(UIMessage.system("x".repeat(2000))), params)
+        val measured = step.measure(null)
+        assertSame(step, measured.step)
+        assertEquals(1536, measured.budget.inputLimit)
+        assertTrue(ContextPlanner.needsMaintenance(policy, measured.budget))
+        assertFalse(ContextPlanner.needsMaintenance(defaults, measured.budget))
+        assertTrue(ContextPlanner.needsMaintenance(defaults, measured.budget.copy(inputTokens = 1537)))
+        assertTrue(ContextPlanner.needsMaintenance(defaults, measured.budget.copy(bodyLimit = 1024)))
+        assertFalse(ContextPlanner.needsMaintenance(policy.copy(enabled = false), measured.budget))
+    }
+
+    @Test
+    fun `same long assistant turn trims old groups before any summary and sends the measured request`() = runTest {
+        val tools = listOf(1, 1, 2).mapIndexed { i, step ->
+            UIMessagePart.Tool(
+                toolCallId = "id-$i", toolName = "workspace_read_file", stepIndex = step, input = "{}",
+                output = listOf(UIMessagePart.Text("x".repeat(5000))),
+            )
+        }
+        val reply = UIMessage(role = MessageRole.ASSISTANT, parts = tools)
+        val source = ContextHistory(history.original + reply, state)
+        val manager = ContextManager(null) { _, _ -> error("unnecessary handoff") }
+        var builds = 0
+        var last: StepRequest? = null
+        val prepared = manager.prepare(source, { throw it }) { projection ->
+            builds++
+            val trimmed = projection.messages.last().parts.count { it.isHistoryTrimmed() }
+            projection.request(if (trimmed == 2) 400 else 1800).also { last = it.step }
+        }
+        assertEquals(2, builds)
+        assertSame(last, prepared.request)
+        assertEquals(2, prepared.state.trimmed.size)
+        assertTrue(prepared.state.checkpoints.isEmpty())
+        assertFalse(source.original.last().parts.any { it.isHistoryTrimmed() })
+        val next = ContextHistory(history.original + reply.copy(parts = tools + UIMessagePart.Text("next")), prepared.state)
+        assertEquals(2, next.active.last().parts.count { it.isHistoryTrimmed() })
+    }
+
+    @Test
+    fun `compaction rolls previous handoff forward and preserves the current user and reply`() = runTest {
+        val source = ContextHistory(history.original + UIMessage.assistant("in progress"), state)
+        val manager = ContextManager(null) { projection, _ ->
+            assertEquals(listOf("a", "b"), projection.messages.map { it.toText() })
+            "summary one"
+        }
+        val result = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 600 else 420) }
+        assertEquals(listOf("c", "in progress"), result.request.messages.drop(1).map { it.toText() })
+        val extended = ContextHistory(source.original + UIMessage.user("d"), result.state)
+        val second = ContextManager(null) { projection, _ ->
+            assertEquals("summary one", projection.checkpoint?.handoff)
+            assertEquals(listOf("c", "in progress"), projection.messages.map { it.toText() })
+            "summary two"
+        }.compact(extended, 1, "")
+        assertEquals("summary two", second.checkpoint?.handoff)
+        assertEquals(1, second.active.size)
+    }
+
+    @Test
+    fun `failed handoff keeps original when possible but never dispatches an oversized request`() = runTest {
+        val manager = ContextManager(null) { _, _ -> error("handoff failed") }
+        var failure: Exception? = null
+        val result = manager.prepare(history, { failure = it }) { it.request(500) }
+        assertEquals("handoff failed", failure?.message)
+        assertSame(state, result.state)
+        assertEquals(history.original, result.request.messages)
+        assertTrue(runCatching { manager.prepare(history, {}) { it.request(1700) } }.isFailure)
+        assertNull(history.checkpoint)
+    }
+
+    @Test
+    fun `no safe cut protects the user and open tool and cannot spin`() = runTest {
+        val pending = UIMessagePart.Tool(toolCallId = "pending", toolName = "read", input = "{}")
+        val source = ContextHistory(listOf(UIMessage.user("keep"), UIMessage.assistant("").copy(parts = listOf(pending))), state)
+        assertEquals(0, ContextPlanner.compactableCount(source.active, 0))
+        val manager = ContextManager(null) { _, _ -> error("no safe range") }
+        assertSame(state, manager.prepare(source, { throw it }) { it.request(510) }.state)
+        assertTrue(runCatching { manager.prepare(source, {}) { it.request(2000) } }.isFailure)
+    }
+
+    @Test
+    fun `single long turn hands off full batches and keeps original request and subsequent steps`() = runTest {
+        val user = UIMessage.user("never lose this instruction")
+        fun call(id: String, step: Int, following: Int = 0) = UIMessagePart.Tool(
+            toolCallId = id, toolName = "test", input = "{}", stepIndex = step,
+            followingPartCount = following, output = listOf(UIMessagePart.Text("done")),
+        )
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            committedPartCount = 5,
+            parts = listOf(call("a", 1), call("b", 1, 1), UIMessagePart.Text("signature"), UIMessagePart.Text("recent"), call("c", 2)),
+        )
+        val source = ContextHistory(listOf(user, reply), state)
+        val manager = ContextManager(null) { projection, _ ->
+            assertEquals(user, projection.messages.first())
+            assertEquals(reply.parts.take(3), projection.messages.last().parts)
+            "step one complete"
+        }
+        val next = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 700 else 300) }
+        assertEquals(user, next.request.messages[1])
+        assertEquals(reply.parts.drop(3), next.request.messages.last().parts)
+        val extended = reply.copy(parts = reply.parts + call("d", 3), committedPartCount = 6)
+        val resumed = ContextHistory(listOf(user, extended), next.state)
+        assertEquals(5, ContextPlanner.completedPrefix(resumed)?.throughParts)
+        assertEquals(3, resumed.active.last().parts.size)
+        assertNull(ContextHistory(listOf(UIMessage.user("different"), extended), next.state).checkpoint)
+        val full = ContextHistory(resumed.original + UIMessage.user("next"), next.state).compacted(2, "finished")
+        assertEquals("finished", full.checkpoint?.handoff)
+        assertEquals(listOf("next"), full.active.map { it.toText() })
+    }
+
+    @Test
+    fun `cancelled summary cannot fall through to a provider call`() = runTest {
+        val manager = ContextManager(null) { _, _ -> throw CancellationException() }
+        val error = runCatching { manager.prepare(history, {}) { it.request(510) } }.exceptionOrNull()
+        assertTrue(error is CancellationException)
+        assertTrue(history.state.checkpoints.isEmpty())
+    }
+}

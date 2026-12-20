@@ -56,7 +56,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.ui.limitContext
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.RequestSizeEstimate
@@ -89,7 +90,6 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.lastContextTokens
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.ui.ExtensionSelector
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -163,13 +163,14 @@ internal fun FilesPicker(
     val attachmentStats by produceState(
         initialValue = RequestAttachmentStats.Empty,
         conversation.messageNodes,
-        assistant.contextMessageLimit,
+        conversation.contextState,
         provider,
     ) {
         value = withContext(Dispatchers.IO) {
-            val messages = conversation.currentMessages.limitContext(assistant.contextMessageLimit)
+            val history = ContextHistory(conversation)
+            val messages = history.active
             RequestAttachmentStats(
-                estimate = messages.estimateRequestBytes(provider),
+                estimate = ContextProjection(history).render().estimateRequestBytes(provider),
                 attachments = messages.listAttachments(provider),
                 trimStats = messages.inspectHistoryTrim(provider),
                 windowMessageCount = messages.size,
@@ -261,15 +262,11 @@ internal fun FilesPicker(
                 // 分段列表：各项按显示条件依次占位，首尾项才有大圆角
                 val showWorkspace = workspaces.isNotEmpty()
                 val showMcp = settings.mcpServers.isNotEmpty()
-                // 限制了上下文消息数就是滚动上下文，旧消息会自动移出，不需要压缩
-                val showCompress = assistant.contextMessageLimit <= 0
-                // 压缩附件、裁剪历史和滚动上下文无关：窗口内的附件或大工具输出一样可能撑爆上下文与体积
-                val itemCount = 4 + listOf(
+                val itemCount = 5 + listOf(
                     showWorkspace,
                     showWorkspace && showCwd,
                     showWorkspace && showHostAccess,
                     showMcp,
-                    showCompress,
                 ).count { it }
                 var itemIndex = 0
                 Column(
@@ -393,49 +390,48 @@ internal fun FilesPicker(
                     }
 
                     // Compress History Button
-                    if (showCompress) {
-                        SegmentedListItem(
-                            onClick = { onShowCompressDialogChange(true) },
-                            shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
-                            leadingContent = {
-                                Icon(
-                                    imageVector = HugeIcons.Package01,
-                                    contentDescription = null,
-                                )
-                            },
-                            trailingContent = {
-                                val contextTokens = remember(conversation.messageNodes) {
-                                    conversation.lastContextTokens()
-                                }
-                                val contextLength = chatModel?.contextLength?.takeIf { it > 0 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        if (conversation.messageNodes.isNotEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.chat_page_message_count, conversation.messageNodes.size),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (contextTokens != null && contextLength != null) {
-                                            Text(
-                                                text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
+                    SegmentedListItem(
+                        onClick = { onShowCompressDialogChange(true) },
+                        shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
+                        leadingContent = {
+                            Icon(
+                                imageVector = HugeIcons.Package01,
+                                contentDescription = null,
+                            )
+                        },
+                        trailingContent = {
+                            val contextTokens = remember(conversation.messageNodes, conversation.contextState) {
+                                ContextHistory(conversation).active.lastOrNull { it.inputContextTokens() != null }
+                                    ?.inputContextTokens()
+                            }
+                            val contextLength = chatModel?.contextLength?.takeIf { it > 0 }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (conversation.messageNodes.isNotEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.chat_page_message_count, conversation.messageNodes.size),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                     if (contextTokens != null && contextLength != null) {
-                                        ContextUsageRing(fraction = contextTokens.toFloat() / contextLength)
+                                        Text(
+                                            text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
-                            },
-                        ) {
-                            Text(stringResource(R.string.chat_page_compress_context))
-                        }
+                                if (contextTokens != null && contextLength != null) {
+                                    ContextUsageRing(fraction = contextTokens.toFloat() / contextLength)
+                                }
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.chat_page_compress_context))
                     }
 
                     // 压缩附件：省略较早的图片/文档，降低单次请求体积

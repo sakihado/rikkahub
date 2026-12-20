@@ -32,6 +32,7 @@ data class Conversation(
     val lorebookIds: Set<Uuid> = emptySet(),
     // 会话开始后固定的配置，null 表示尚未开始、跟随助手
     val config: ConversationConfig? = null,
+    val contextState: ConversationContext = ConversationContext(),
     // Absolute path inside the workspace rootfs
     val workspaceCwd: String? = null,
     // 当前会话是否启用本地工作区的本机只读存储 (/sdcard) 与只读状态探针 (host-sh)，默认关闭
@@ -157,18 +158,6 @@ data class MessageNode(
     }
 }
 
-/**
- * 最近一次回复结束时实际发送的输入 token 数，取不到时返回 null。
- * 之后又插入了压缩检查点的话，记录的占用已经过时，同样返回 null。
- */
-fun Conversation.lastContextTokens(): Int? {
-    val messages = currentMessages
-    val message = messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
-    val checkpoint = messages.lastOrNull { it.isContextCheckpoint }
-    if (checkpoint != null && checkpoint.createdAt > message.createdAt) return null
-    return message.inputContextTokens()
-}
-
 /** 按 messageId 替换当前选中的那条消息的内容；找不到时原样返回。 */
 internal fun Conversation.updateMessageById(
     messageId: Uuid,
@@ -191,24 +180,6 @@ internal fun Conversation.updateMessageById(
         }
     }
     return if (changed) copy(messageNodes = nodes) else this
-}
-
-/** 在 [afterNodeId] 节点之后插入压缩检查点；该节点已不存在时返回 null。 */
-internal fun Conversation.insertContextCheckpoint(
-    afterNodeId: Uuid,
-    summary: String,
-    checkpointInfo: me.rerere.ai.ui.ContextCheckpointInfo? = null,
-): Conversation? {
-    val index = messageNodes.indexOfFirst { it.id == afterNodeId }
-    if (index == -1) return null
-    val checkpoint = UIMessage.user(summary).copy(
-        isContextCheckpoint = true,
-        contextCheckpoint = checkpointInfo,
-    ).toMessageNode()
-    return copy(
-        messageNodes =
-        messageNodes.subList(0, index + 1) + checkpoint + messageNodes.subList(index + 1, messageNodes.size),
-    )
 }
 
 /** 有工具调用在等待用户审批：这一轮还没结束，排队的消息要等审批完成后再发 */
@@ -309,7 +280,7 @@ private val PreviewWhitespace = Regex("""\s+""")
  * 去掉常见的 Markdown 标记并压成一行。还在思考、只有工具调用或图片的消息会被跳过。
  */
 fun conversationPreview(messagesNewestFirst: Sequence<UIMessage>): String = messagesNewestFirst
-    .filter { (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) && !it.isContextCheckpoint }
+    .filter { (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) }
     .map { it.toText().toPreviewLine() }
     .firstOrNull { it.isNotEmpty() }
     .orEmpty()

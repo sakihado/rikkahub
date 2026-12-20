@@ -32,7 +32,7 @@ class ConversationPreviewTest {
     }
 
     @Test
-    fun `skips messages without text, tool messages, system prompts and checkpoints`() {
+    fun `skips messages without text, tool messages, and system prompts`() {
         val conversation = conversation(
             UIMessage.system("system prompt").toMessageNode(),
             UIMessage.user("画一只猫").toMessageNode(),
@@ -41,7 +41,6 @@ class ConversationPreviewTest {
                 role = MessageRole.ASSISTANT,
                 parts = listOf(UIMessagePart.Reasoning("thinking"), UIMessagePart.Image("file:///cat.png")),
             ).toMessageNode(),
-            UIMessage.user("summary").copy(isContextCheckpoint = true).toMessageNode(),
         )
         assertEquals("画一只猫", conversation.computePreview())
     }

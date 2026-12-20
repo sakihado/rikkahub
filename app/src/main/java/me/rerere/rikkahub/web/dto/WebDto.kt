@@ -7,6 +7,7 @@ import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
@@ -213,7 +214,14 @@ data class ConversationDto(
 )
 
 @Serializable
+data class CheckpointDto(val id: String, val handoff: String)
+
+@Serializable
+data class ReviseCheckpointRequest(val text: String?)
+
+@Serializable
 data class MessageNodeDto(
+    val checkpoint: CheckpointDto? = null,
     val id: String,
     val messages: List<MessageDto>,
     val selectIndex: Int
@@ -235,7 +243,6 @@ data class MessageDto(
     val lastUsage: TokenUsage? = null,
     val stepCount: Int? = null,
     val translation: String? = null,
-    val isContextCheckpoint: Boolean = false,
 )
 
 @Serializable
@@ -346,7 +353,13 @@ fun Conversation.toDto(isGenerating: Boolean = false) = ConversationDto(
     id = id.toString(),
     assistantId = assistantId.toString(),
     title = title,
-    messages = messageNodes.map { it.toDto() },
+    messages = ContextHistory(this).let { history ->
+        val byMessage = history.checkpoints.associateBy { it.anchorId }
+        messageNodes.map { node ->
+            val checkpoint = byMessage[node.currentMessage.id]
+            node.toDto().copy(checkpoint = checkpoint?.let { CheckpointDto(it.id.toString(), it.handoff) })
+        }
+    },
     chatSuggestions = chatSuggestions,
     isPinned = isPinned,
     customSystemPrompt = customSystemPrompt,
@@ -380,5 +393,4 @@ fun UIMessage.toDto() = MessageDto(
     lastUsage = lastUsage,
     stepCount = stepCount,
     translation = translation,
-    isContextCheckpoint = isContextCheckpoint,
 )

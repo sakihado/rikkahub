@@ -28,23 +28,17 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
 }
 
 /**
- * 用 [parts] 替换消息的内容，作为原节点的新分支；压缩检查点原地改写。消息不存在时原样返回。
+ * 用 [parts] 替换消息的内容，作为原节点的新分支。消息不存在时原样返回。
  */
 internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart>): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
-    val edited = if (original.isContextCheckpoint) {
-        // 摘要原地改写：新建分支会丢掉检查点标记，删除摘要时还会露出旧版本。
-        original.copy(parts = parts)
-    } else {
-        UIMessage(
-            role = node.role,
-            parts = parts,
-            // 编辑的是原消息的内容，来源仍是生成它的模型
-            modelId = original.modelId,
-            modelSnapshot = original.modelSnapshot,
-        )
-    }
+    val edited = UIMessage(
+        role = node.role,
+        parts = parts,
+        modelId = original.modelId,
+        modelSnapshot = original.modelSnapshot,
+    )
     return upsertMessage(node.id, edited)
 }
 

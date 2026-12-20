@@ -4,6 +4,9 @@ me.rerere.rikkahub.data.model.Conversation*Test
 me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
 me.rerere.rikkahub.data.ai.transformers.AutoHistoryTrimTest
 me.rerere.rikkahub.data.ai.CompressionSummaryTest
+me.rerere.rikkahub.data.ai.context.*Test
+me.rerere.rikkahub.data.ai.MemoryConsolidatorTest
+me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
 me.rerere.rikkahub.service.ConversationSessionTest.only interrupted tail*
 me.rerere.rikkahub.service.ChatDraftManagerTest

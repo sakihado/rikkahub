@@ -1353,13 +1353,6 @@
   <string name="chat_page_folder_add">New</string>
   <string name="chat_page_delete_folder_confirm">Delete folder "%1$s"? Conversations inside will not be deleted, only removed from the folder.</string>
   <string name="chat_page_delete_folder_generating">Some conversations in this folder are still generating. Please stop them before deleting.</string>
-  <string name="assistant_page_context_message_limit">Context Message Limit</string>
-  <string name="assistant_page_context_message_limit_desc">Limits the number of recent messages sent to the model</string>
-  <string name="assistant_page_context_message_limit_count">Context message limit: %d</string>
-  <string name="assistant_page_context_message_limit_unlimited">Unlimited context messages</string>
-  <string name="assistant_page_context_message_limit_hint">Enter 0 for unlimited; otherwise, larger values are better. Setting it to 0 or at least 20 is recommended.</string>
-  <string name="assistant_page_context_message_limit_too_small">The context message limit cannot be less than %1$d. It has been reset to %1$d.</string>
-  <string name="assistant_page_context_message_limit_warning">Limiting context invalidates the prompt cache each time the context is trimmed. A larger limit trims less often; unlimited never trims and keeps the cache fully intact.</string>
   <string name="setting_update_reminder_enabled">Update reminders are enabled</string>
   <string name="setting_update_reminder_paused_until">Paused until %1$s</string>
   <string name="setting_update_reminder_pause_title">Pause update reminders</string>
@@ -1603,11 +1596,11 @@
   <string name="search_picker_status_off">Turned off</string>
   <string name="search_picker_off_description">The model answers only from what it already knows and will not access the web.</string>
   <string name="chat_page_compress_checkpoint_title">Earlier messages compressed into a summary</string>
-  <string name="chat_page_compress_checkpoint_hint">Messages above this line remain stored locally but are no longer sent to the model. This handoff summarizes the work state; when exact older details are needed, the model can read the original history. Delete this handoff to send the full history again.</string>
+  <string name="chat_page_compress_checkpoint_hint">This handoff replaces earlier messages in requests, not in local history. Editing or deleting it also removes later handoffs that depend on it.</string>
   <string name="chat_page_compress_blocked_generating">Stop the generation before compressing the context</string>
   <string name="chat_page_compress_nothing_to_compress">No new messages to compress since the last summary</string>
   <string name="chat_page_compress_keep_recent">Keep recent messages</string>
-  <string name="chat_page_compress_keep_recent_desc">These messages stay in the active context after the handoff. The original messages remain stored and can be searched or read when needed.</string>
+  <string name="chat_page_compress_keep_recent_desc">Keep at least this many recent messages. The boundary moves back to keep requests and replies together.</string>
   <string name="chat_page_compress_not_enough_messages">Not enough messages to compress. Reduce the number of messages to keep.</string>
   <string name="chat_page_compress_handle_pending_tools">Handle the pending tool calls before compressing</string>
   <string name="chat_page_compress_tool_call_response">The model tried to call a tool instead of writing the summary. Please try again.</string>
@@ -1903,11 +1896,6 @@
   <string name="assistant_page_local_tools_phone_use_restart_service">Turn \"RikkaHub Phone Use\" off and on again in the accessibility settings</string>
   <string name="assistant_page_local_tools_phone_use_floating_window_required">Turn on the background floating window first</string>
   <string name="phone_use_accessibility_description">Lets the AI assistant read the screen and perform taps, swipes and text input for you when you enable the Phone Use tool. Nothing is done unless the assistant is running a task you asked for.</string>
-  <string name="setting_display_page_auto_compress_title">Auto-compress Context</string>
-  <string name="setting_display_page_auto_compress_desc">Before a new request or when a long agent run approaches the context limit, preserve a handoff of the current work state. Older details remain available through conversation history.</string>
-  <string name="setting_display_page_auto_compress_threshold_title">Trigger Ratio</string>
-  <string name="setting_display_page_auto_compress_threshold_desc">Relative to the chat model\'s context window</string>
-  <string name="error_title_auto_compress">Auto-compression failed</string>
   <string name="chat_message_tool_phone_use_observe">Read screen</string>
   <string name="chat_message_tool_phone_use_screenshot">Take screenshot</string>
   <string name="chat_message_tool_phone_use_tap">Tap</string>
@@ -1947,17 +1935,14 @@
   <string name="tool_ui_android_shell_blocked">Blocked by safety policy</string>
 
   <!-- Auto trim history tool output -->
-  <string name="auto_trim_title">Auto-trim tool output</string>
-  <string name="auto_trim_hint">Once the context reaches its threshold, older tool outputs are replaced with placeholders that include history refs. The model can read old results without re-running tools. Any slider at the far left turns it off.</string>
-  <string name="auto_trim_off">Off</string>
+  <string name="auto_trim_title">Automatic context maintenance</string>
+  <string name="auto_trim_hint">Only for this chat. Before each request, trim older tool outputs first. If still above the threshold, summarize completed turns. Original history remains available.</string>
   <string name="auto_trim_keep_steps">Keep recent Agent steps</string>
   <string name="auto_trim_keep_steps_desc">Tool outputs from this many recent model-request steps stay intact; multiple tools called in one step count as a group.</string>
   <string name="auto_trim_keep_steps_value">%1$d Agent steps</string>
-  <string name="auto_trim_min_free">Minimum freed size</string>
-  <string name="auto_trim_min_free_desc">Only trim when at least this much can be freed, so prompt cache is not invalidated for tiny gains.</string>
-  <string name="auto_trim_context">Context watermark</string>
-  <string name="auto_trim_context_desc">Batch-trim older tool outputs between tool batches after actual input context reaches this threshold.</string>
-  <string name="auto_trim_context_value">%1$d K</string>
+  <string name="auto_trim_context">Start at</string>
+  <string name="auto_trim_context_desc">Estimated input tokens (1K = 1,000). The model window or request size limit may require earlier maintenance.</string>
+  <string name="auto_trim_context_value">%1$dK tokens</string>
 
   <!-- Google Provider compatibility -->
   <string name="setting_provider_google_builtin_tool_compat">Built-in &amp; function tools</string>

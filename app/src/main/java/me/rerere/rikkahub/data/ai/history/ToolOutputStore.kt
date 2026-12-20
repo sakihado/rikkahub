@@ -82,6 +82,16 @@ class ToolOutputStore private constructor(
         null
     }
 
+    /** Keep refs stable, but make the fork independent of the source conversation's lifetime. */
+    suspend fun copyReferenced(source: Uuid, destination: Uuid, archiveIds: Set<String>) = withContext(Dispatchers.IO) {
+        require(source != destination)
+        for (id in archiveIds) {
+            ensureActive()
+            val file = archiveFile(source.toString(), id)
+            if (file.isFile) file.copyTo(archiveFile(destination.toString(), id))
+        }
+    }
+
     suspend fun deleteConversation(conversationId: Uuid) = withContext(Dispatchers.IO) {
         conversationDirectory(conversationId.toString()).deleteRecursively()
     }

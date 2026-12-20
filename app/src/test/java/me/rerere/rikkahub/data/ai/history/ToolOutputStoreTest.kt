@@ -6,7 +6,9 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
-import me.rerere.rikkahub.data.model.trimHistoryOutputs
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.model.ConversationContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +20,19 @@ import kotlin.uuid.Uuid
 class ToolOutputStoreTest {
     @get:Rule
     val temporary = TemporaryFolder()
+
+    @Test
+    fun `fork owns only its archived results even after deleting the source`() = runTest {
+        val store = ToolOutputStore.inDirectory(temporary.root)
+        val source = Uuid.random()
+        val destination = Uuid.random()
+        val included = store.write(source, "saved output")
+        val future = store.write(source, "later message")
+        store.copyReferenced(source, destination, setOf(included.archiveId))
+        store.deleteConversation(source)
+        assertEquals("saved output", store.read(destination, included.archiveId, 0, 100))
+        assertTrue(runCatching { store.read(destination, future.archiveId, 0, 100) }.isFailure)
+    }
 
     @Test
     fun `archives can be read searched and deleted by conversation`() = runTest {
@@ -50,8 +65,8 @@ class ToolOutputStoreTest {
             output = listOf(UIMessagePart.Text("preview", metadata = archive.metadata)),
         )
         val original = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
-        val checkpoint = UIMessage.user("handoff").copy(isContextCheckpoint = true)
-        var selected = listOf(original, checkpoint)
+        val history = ContextHistory(listOf(original), ConversationContext()).compacted(1, "handoff")
+        var selected = history.original
         val reopened = ToolOutputStore.inDirectory(temporary.root)
         val reader = ConversationHistoryReader(reopened, id) { selected }
         assertTrue(createConversationHistoryTool(reader).isReadOnly)
@@ -85,12 +100,12 @@ class ToolOutputStoreTest {
             output = listOf(UIMessagePart.Text(output)),
         )
         val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("old reply"), tool))
-            .trimHistoryOutputs(null)
-        val marker = applyHistoryTrim(listOf(message)).single().parts[1] as UIMessagePart.Tool
+        val history = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0)
+        val marker = applyHistoryTrim(history.active).single().parts[1] as UIMessagePart.Tool
         val ref = historyRef(message.id, "", 1)
         assertTrue((marker.output.single() as UIMessagePart.Text).text.contains(ref))
         val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temporary.root), Uuid.random()) {
-            listOf(message, UIMessage.user("handoff").copy(isContextCheckpoint = true))
+            history.compacted(1, "handoff").original
         }
         assertEquals(ref, reader.search("saved result").single().ref)
         assertTrue(reader.read(ref).content.endsWith(output))

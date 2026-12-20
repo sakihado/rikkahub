@@ -17,10 +17,10 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.HistoryArchive
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
-import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -34,12 +34,6 @@ import me.rerere.workspace.WorkspaceShellStatus
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatToolFactory"
-private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
-private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
-
-// 搜索结果的体积由用户设置的结果数决定，且结果列表 UI 与引用跳转都依赖完整的 JSON 结构，不参与截断
-private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web", "conversation_history", "ask_user")
-
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
 }
@@ -179,46 +173,7 @@ class ChatToolFactory(
                 addAll(createSearchTools(settings))
             }
         }
-        // 大输出统一保存为当前会话的持久化归档。模型优先通过 conversation_history 读取，
-        // 只接受归档引用，不从工具输出中解析文件路径。
-        return tools.map { tool -> withOutputTruncation(tool, conversationId) }
-    }
-
-    private fun withOutputTruncation(tool: Tool, conversationId: Uuid): Tool {
-        if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION) return tool
-        val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it), conversationId) })
-    }
-
-    private suspend fun truncateOutput(
-        output: List<UIMessagePart>,
-        conversationId: Uuid,
-    ): List<UIMessagePart> {
-        val textParts = output.filterIsInstance<UIMessagePart.Text>()
-        val totalChars = textParts.sumOf { it.text.length }
-        if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
-
-        val fullText = textParts.joinToString("\n") { it.text }
-        val archive = try {
-            toolOutputStore.write(conversationId, fullText)
-        } catch (error: java.io.IOException) {
-            // The tool already ran. A storage failure must not turn a successful operation into a retry.
-            Log.w(TAG, "Cannot archive tool output; retaining original", error)
-            return output
-        }
-        Log.i(TAG, "truncateOutput: saved $totalChars chars to ${archive.archiveId}")
-        return listOf(
-            UIMessagePart.Text(
-                text = buildString {
-                    appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("History ref: history://archive/${archive.archiveId}")
-                    appendLine("Use conversation_history to read the previous result without re-running the tool")
-                    appendLine()
-                    append(fullText.take(TOOL_OUTPUT_PREVIEW_CHARS))
-                },
-                metadata = archive.metadata,
-            )
-        ) + output.filter { it !is UIMessagePart.Text }
+        return tools.map(HistoryArchive(toolOutputStore, conversationId)::wrap)
     }
 
     private suspend fun createWorkspaceToolsIfReady(

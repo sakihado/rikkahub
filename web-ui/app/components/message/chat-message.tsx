@@ -535,32 +535,28 @@ const ChatMessageNerdLineRow = React.memo(({
 
 // Messages above the divider stay readable but are no longer sent to the model;
 // this summary replaces them. Collapsed by default so it does not interrupt the history.
-const ChatMessageContextCheckpoint = React.memo(({
-  message,
-  onEdit,
-  onDelete,
+export const ChatMessageContextCheckpoint = React.memo(({
+  handoff,
+  onRevise,
 }: {
-  message: MessageDto;
-  onEdit?: (message: MessageDto) => void | Promise<void>;
-  onDelete?: (messageId: string) => void | Promise<void>;
+  handoff: string;
+  onRevise?: (text: string | null) => Promise<void>;
 }) => {
   const { t } = useTranslation("message");
   const [expanded, setExpanded] = React.useState(false);
-  const [deleting, setDeleting] = React.useState(false);
-
-  const handleDelete = React.useCallback(async () => {
-    if (!onDelete) return;
-
-    const confirmed = window.confirm(t("chat_message.context_checkpoint_delete_confirm"));
-    if (!confirmed) return;
-
-    setDeleting(true);
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const revise = async (text: string | null) => {
+    if (!onRevise || saving) return;
+    if (text === null && !window.confirm(t("chat_message.context_checkpoint_delete_confirm"))) return;
+    setSaving(true);
     try {
-      await onDelete(message.id);
+      await onRevise(text);
+      setDraft(null);
     } finally {
-      setDeleting(false);
+      setSaving(false);
     }
-  }, [message.id, onDelete, t]);
+  };
 
   return (
     <div className="flex w-full flex-col gap-2" data-message-role="context-checkpoint">
@@ -580,37 +576,35 @@ const ChatMessageContextCheckpoint = React.memo(({
       {expanded && (
         <div className="flex flex-col gap-2 rounded-lg bg-muted px-4 py-3 text-sm">
           <p className="text-xs text-muted-foreground">{t("chat_message.context_checkpoint_hint")}</p>
-          <MessageParts parts={message.parts} />
-          {(onEdit || onDelete) && (
+          {draft === null ? (
+            <MessageParts parts={[{ type: "text", text: handoff }]} />
+          ) : (
+            <textarea
+              className="min-h-48 rounded border p-2"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          )}
+          {onRevise && (
             <div className="flex justify-end gap-1">
-              {onEdit && (
-                <Button
-                  disabled={deleting}
-                  onClick={() => {
-                    void onEdit(message);
-                  }}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Pencil className="size-3.5" />
-                  {t("chat_message.edit")}
-                </Button>
-              )}
-              {onDelete && (
-                <Button
-                  className="text-destructive hover:text-destructive"
-                  disabled={deleting}
-                  onClick={() => {
-                    void handleDelete();
-                  }}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Trash2 className="size-3.5" />
-                  {t("chat_message.delete")}
-                </Button>
+              {draft === null ? (
+                <>
+                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => setDraft(handoff)}>
+                    <Pencil className="size-3.5" />{t("chat_message.edit")}
+                  </Button>
+                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => void revise(null)}>
+                    <Trash2 className="size-3.5" />{t("chat_message.delete")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => setDraft(null)}>
+                    {t("chat_message.cancel")}
+                  </Button>
+                  <Button disabled={saving || !draft.trim()} size="xs" onClick={() => void revise(draft)}>
+                    {t("chat_message.save")}
+                  </Button>
+                </>
               )}
             </div>
           )}
@@ -646,10 +640,6 @@ export const ChatMessage = React.memo(({
     },
     [citationUrlMap],
   );
-
-  if (message.isContextCheckpoint) {
-    return <ChatMessageContextCheckpoint message={message} onEdit={onEdit} onDelete={onDelete} />;
-  }
 
   // 运行时通知单独开一轮时存成 user 消息，网页端不展示通知，这里不留空气泡
   if (isUser && message.parts.length > 0 && !hasMessageContent) {

@@ -63,7 +63,9 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.components.message.ChatMessageContextCheckpoint
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
@@ -96,6 +98,7 @@ fun ChatList(
     onClearAllErrors: () -> Unit = {},
     onRegenerate: (UIMessage) -> Unit = {},
     onContinue: (Uuid) -> Unit = {},
+    onReviseCheckpoint: (Uuid, String?) -> Unit,
     onEdit: (UIMessage) -> Unit = {},
     onForkMessage: (UIMessage) -> Unit = {},
     onDelete: (UIMessage) -> Unit = {},
@@ -165,6 +168,7 @@ fun ChatList(
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = onRegenerate,
                 onContinue = onContinue,
+                onReviseCheckpoint = onReviseCheckpoint,
                 onEdit = onEdit,
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
@@ -244,6 +248,7 @@ private fun ChatListNormal(
     onClearAllErrors: () -> Unit,
     onRegenerate: (UIMessage) -> Unit,
     onContinue: (Uuid) -> Unit,
+    onReviseCheckpoint: (Uuid, String?) -> Unit,
     onEdit: (UIMessage) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
@@ -331,6 +336,8 @@ private fun ChatListNormal(
             .flatMap { it.models }
             .associateBy { it.id }
     }
+    val history = remember(conversation.messageNodes, conversation.contextState) { ContextHistory(conversation) }
+    val checkpoints = remember(history) { history.checkpoints.associateBy { it.anchorId } }
     val lastMessageIndex = conversation.messageNodes.lastIndex
 
     Box(
@@ -396,8 +403,11 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selectionState.selecting,
                     ) {
+                        val display = history.display(node.currentMessage)
                         ChatMessage(
-                            node = node,
+                            node = if (display === node.currentMessage) node else node.copy(
+                                messages = node.messages.toMutableList().also { it[node.selectIndex] = display },
+                            ),
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
@@ -448,6 +458,13 @@ private fun ChatListNormal(
                             onDebugSendApproval = onDebugSendApproval,
                             onDebugSendCardShown = onDebugSendCardShown,
                             lastMessage = index == lastMessageIndex,
+                        )
+                    }
+                    checkpoints[node.currentMessage.id]?.let { entry ->
+                        ChatMessageContextCheckpoint(
+                            checkpoint = entry,
+                            onRevise = { onReviseCheckpoint(entry.id, it) },
+                            editable = !loading && !compressing,
                         )
                     }
                     // 加载行放在最后一条消息的 item 里，置顶补的空白才会在它下面，而不是把它挤到输入框上面

@@ -1254,9 +1254,6 @@
   <string name="chat_page_folder_add">ใหม่</string>
   <string name="chat_page_delete_folder_confirm">ลบโฟลเดอร์ \"%1$s\" หรือไม่? บทสนทนาที่อยู่ภายในจะไม่ถูกลบ เพียงแต่จะถูกนำออกจากโฟลเดอร์เท่านั้น</string>
   <string name="chat_page_delete_folder_generating">บทสนทนาบางรายการในโฟลเดอร์นี้ยังคงกำลังสร้างอยู่ โปรดหยุดก่อนลบ</string>
-  <string name="assistant_page_context_message_limit">จำนวนข้อความบริบทสูงสุด</string>
-  <string name="assistant_page_context_message_limit_desc">จำกัดจำนวนข้อความล่าสุดที่ส่งไปยังโมเดล</string>
-  <string name="assistant_page_context_message_limit_count">จำนวนข้อความบริบทสูงสุด: %d</string>
   <string name="workspace_terminal_exited">เทอร์มินัลสิ้นสุดการทำงานแล้ว</string>
   <string name="workspace_terminal_tab">เทอร์มินัล %1$d</string>
   <string name="workspace_terminal_new_tab">แท็บเทอร์มินัลใหม่</string>
@@ -1317,10 +1314,6 @@
   <string name="chat_page_voice_resume_queue">คิวข้อความถูกหยุดชั่วคราว โปรดดำเนินการต่อก่อน</string>
   <string name="chat_page_voice_pending_tools">โปรดจัดการคำขออนุมัติเครื่องมือที่ค้างอยู่ก่อน</string>
   <string name="chat_page_voice_configure_key">กำหนดค่าคีย์ API ของ ASR ก่อน</string>
-  <string name="assistant_page_context_message_limit_unlimited">ข้อความบริบทไม่จำกัด</string>
-  <string name="assistant_page_context_message_limit_hint">ป้อน 0 เพื่อไม่จำกัด มิฉะนั้นค่าที่มากกว่าจะดีกว่า แนะนำให้ตั้งเป็น 0 หรืออย่างน้อย 20</string>
-  <string name="assistant_page_context_message_limit_too_small">ขีดจำกัดข้อความบริบทต้องไม่น้อยกว่า %1$d และได้ถูกรีเซ็ตเป็น %1$d แล้ว</string>
-  <string name="assistant_page_context_message_limit_warning">การจำกัดบริบทจะทำให้แคชพรอมต์ใช้งานไม่ได้ทุกครั้งที่มีการตัดบริบท ขีดจำกัดที่มากขึ้นจะตัดน้อยครั้งลง ส่วนแบบไม่จำกัดจะไม่ตัดเลยและรักษาแคชไว้ได้อย่างสมบูรณ์</string>
   <string name="setting_update_reminder_enabled">เปิดการแจ้งเตือนการอัปเดตอยู่</string>
   <string name="setting_update_reminder_paused_until">หยุดชั่วคราวจนถึง %1$s</string>
   <string name="setting_update_reminder_pause_title">หยุดการแจ้งเตือนการอัปเดตชั่วคราว</string>
@@ -1570,11 +1563,9 @@
   <string name="search_picker_status_off">ปิดอยู่</string>
   <string name="search_picker_off_description">โมเดลจะตอบจากสิ่งที่รู้อยู่แล้วเท่านั้น และจะไม่เข้าถึงเว็บ</string>
   <string name="chat_page_compress_checkpoint_title">ข้อความก่อนหน้าถูกบีบอัดเป็นบทสรุป</string>
-  <string name="chat_page_compress_checkpoint_hint">ข้อความที่อยู่เหนือเส้นนี้จะไม่ถูกส่งไปยังโมเดลอีกต่อไป บทสรุปนี้จะแทนที่ข้อความเหล่านั้น ลบบทสรุปเพื่อส่งประวัติทั้งหมดอีกครั้ง</string>
   <string name="chat_page_compress_blocked_generating">หยุดการสร้างก่อนบีบอัดบริบท</string>
   <string name="chat_page_compress_nothing_to_compress">ไม่มีข้อความใหม่ให้บีบอัดตั้งแต่บทสรุปครั้งล่าสุด</string>
   <string name="chat_page_compress_keep_recent">เก็บข้อความล่าสุดไว้</string>
-  <string name="chat_page_compress_keep_recent_desc">ข้อความเหล่านี้จะไม่ถูกบีบอัดและจะอยู่หลังบทสรุป ค่า 0 จะบีบอัดทุกอย่างและใช้แคชพรอมต์ได้ดีที่สุด; หากบทสนทนายาวเกินไปสำหรับการบีบอัด ให้เก็บข้อความไว้มากขึ้น</string>
   <string name="chat_page_compress_not_enough_messages">ข้อความไม่พอสำหรับการบีบอัด ลดจำนวนข้อความที่ต้องเก็บไว้</string>
   <string name="chat_page_compress_handle_pending_tools">จัดการการเรียกเครื่องมือที่ค้างอยู่ก่อนบีบอัด</string>
   <string name="chat_message_usage_total_input">อินพุตรวม</string>
@@ -1840,11 +1831,6 @@
   <string name="assistant_page_local_tools_phone_use_restart_service">ปิดและเปิด \"RikkaHub Phone Use\" อีกครั้งในการตั้งค่าการช่วยเหลือพิเศษ</string>
   <string name="assistant_page_local_tools_phone_use_floating_window_required">เปิดหน้าต่างลอยเบื้องหลังก่อน</string>
   <string name="phone_use_accessibility_description">อนุญาตให้ผู้ช่วย AI อ่านหน้าจอและแตะ ปัด และป้อนข้อความแทนคุณเมื่อคุณเปิดใช้เครื่องมือ Phone Use โดยระบบจะไม่ดำเนินการใดๆ เว้นแต่ผู้ช่วยกำลังทำงานที่คุณขอ</string>
-  <string name="setting_display_page_auto_compress_title">บีบอัดบริบทอัตโนมัติ</string>
-  <string name="setting_display_page_auto_compress_desc">หลังจากการตอบกลับ ระบบจะบีบอัดประวัติเป็นบทสรุปโดยอัตโนมัติเมื่อการใช้บริบทเกินสัดส่วนที่กำหนด</string>
-  <string name="setting_display_page_auto_compress_threshold_title">สัดส่วนที่เริ่มบีบอัด</string>
-  <string name="setting_display_page_auto_compress_threshold_desc">เทียบกับหน้าต่างบริบทของโมเดลแชท</string>
-  <string name="error_title_auto_compress">การบีบอัดอัตโนมัติล้มเหลว</string>
   <string name="chat_message_tool_phone_use_observe">อ่านหน้าจอ</string>
   <string name="chat_message_tool_phone_use_screenshot">จับภาพหน้าจอ</string>
   <string name="quick_start_page_tts_title">การอ่านออกเสียง (TTS)</string>

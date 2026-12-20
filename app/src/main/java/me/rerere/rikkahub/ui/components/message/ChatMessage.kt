@@ -136,15 +136,6 @@ fun ChatMessage(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
 ) {
     val message = node.messages[node.selectIndex]
-    if (message.isContextCheckpoint) {
-        ChatMessageContextCheckpoint(
-            message = message,
-            onEdit = onEdit,
-            onDelete = onDelete,
-            modifier = modifier,
-        )
-        return
-    }
     // 助手消息在第一个 token 之前也可能只有 Notice，那时要走下面的流程才有加载状态和操作栏
     if (message.role == MessageRole.USER && message.isNoticeOnly) {
         ChatMessageNotices(

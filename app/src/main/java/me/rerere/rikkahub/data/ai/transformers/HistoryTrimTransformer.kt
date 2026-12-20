@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.HistoryTrimMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -62,7 +63,8 @@ private fun trimHistoryPart(
             } else {
                 "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
             }
-            listOf(part.copy(output = listOf(UIMessagePart.Text(text = text))))
+            val retained = part.metadata?.let { JsonObject(it - "trimmed" - "trimmed_bytes") }
+            listOf(part.copy(output = listOf(UIMessagePart.Text(text)), metadata = retained))
         }
 
         is UIMessagePart.ServerTool -> {

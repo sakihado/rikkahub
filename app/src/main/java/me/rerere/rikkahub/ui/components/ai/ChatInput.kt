@@ -118,6 +118,7 @@ import me.rerere.rikkahub.utils.SoundEffectPlayer
 import org.koin.compose.koinInject
 import me.rerere.rikkahub.ui.pages.chat.VoicePhase
 import me.rerere.rikkahub.ui.pages.chat.VoiceSessionState
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import kotlin.uuid.Uuid
 
 @Composable
@@ -133,6 +134,8 @@ fun ChatInput(
     completionProviders: List<ChatCompletionProvider> = emptyList(),
     onUpdateChatModel: (Model) -> Unit,
     onUpdateAssistant: (Assistant) -> Unit,
+    contextPolicy: ConversationContextPolicy,
+    onUpdateContextPolicy: (ConversationContextPolicy) -> Unit,
     onMoreClick: () -> Unit,
     onCancelClick: () -> Unit,
     onSendClick: () -> Unit,
@@ -344,18 +347,9 @@ fun ChatInput(
                                     )
                                 }
 
-                                // 自动裁剪历史工具输出
-                                AutoTrimButton(
-                                    config = assistant.autoTrimConfig(),
-                                    onUpdateConfig = { config ->
-                                        onUpdateAssistant(
-                                            assistant.copy(
-                                                autoTrimKeepSteps = config.keepRecentSteps,
-                                                autoTrimMinFreeKb = (config.minFreeBytes / 1024L).toInt(),
-                                                autoTrimContextK = config.contextTokens / 1024,
-                                            )
-                                        )
-                                    },
+                                ContextPolicyButton(
+                                    config = contextPolicy,
+                                    onUpdateConfig = onUpdateContextPolicy,
                                     onlyIcon = true,
                                 )
                             }

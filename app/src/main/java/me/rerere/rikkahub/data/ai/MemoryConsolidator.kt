@@ -265,7 +265,7 @@ class MemoryConsolidator(
 
 private class Batch(val conversation: Conversation, val pending: PendingMemoryTurns) {
     val input: MemoryConsolidationConversation by lazy {
-        val messages = conversation.dialogueMessages().withIndex().filterNot { it.value.isContextCheckpoint }
+        val messages = conversation.dialogueMessages().withIndex()
         val firstPosition = pending.turns.first().position
         MemoryConsolidationConversation(
             id = conversation.id.toString(),
@@ -347,10 +347,10 @@ internal class PendingMemoryTurns(
     val consolidatedThrough: Long?,
 )
 
-// 按用户消息切成轮；压缩检查点是模型写的摘要，不是用户说的话。
+// 只整理真实对话，交接摘要独立保存在会话上下文状态中。
 // 通知单独成一轮，没有用户文字所以不会交给整理器；并进上一轮的话，没等到回复的通知会让上一轮一直算没结束
 private fun memoryTurnsOf(messages: List<UIMessage>): List<MemoryTurn> {
-    val indexed = messages.withIndex().filterNot { it.value.isContextCheckpoint }
+    val indexed = messages.withIndex().toList()
     val starts = indexed.indices.filter { indexed[it].value.role == MessageRole.USER }
     return starts.mapIndexed { i, start ->
         MemoryTurn(indexed.subList(start, starts.getOrElse(i + 1) { indexed.size }))
