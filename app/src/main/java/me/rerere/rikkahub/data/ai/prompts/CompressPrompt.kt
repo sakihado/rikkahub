@@ -1,10 +1,7 @@
 package me.rerere.rikkahub.data.ai.prompts
 
 /**
- * 压缩指令，作为一条 user 消息追加在对话末尾，模型直接总结上方的对话历史。
- * 摘要会替代之前的全部历史，按固定的结构输出，避免遗漏继续对话需要的信息。
- *
- * [midTurn] 表示压缩发生在一轮回复的中途：压缩完模型只凭摘要接着干活，摘要得写清楚做到哪了。
+ * 生成内部工作状态交接，而不是对整个聊天记录做泛化摘要。
  */
 internal fun buildCompressPrompt(
     additionalPrompt: String,
@@ -13,44 +10,55 @@ internal fun buildCompressPrompt(
 ): String = buildString {
     appendLine(
         """
-        Stop the current task and write a structured summary of the conversation so far. The summary will replace the conversation history as the context for continuing it, so anything not in the summary will be lost.
+        Write an internal context handoff for continuing the current task. This is not a reply to the user.
+        The handoff will replace the older active context, while the original conversation remains available through
+        the conversation_history tool when exact details are needed.
 
-        Do not call any tools. Respond with the summary only, using exactly the following Markdown structure. Omit a section if there is nothing to put in it.
+        Do not call tools. Do not invent facts. Only record information supported by the messages above.
+        Preserve exact paths, identifiers, commands, error messages, numbers, and user wording when they matter.
+        Clearly distinguish user requirements, confirmed facts, decisions, assumptions, and unresolved questions.
+        If an important detail is only in an omitted or truncated tool result, record that it exists and preserve its
+        history ref instead of guessing its contents.
 
-        [Summary of previous conversation]
+        Respond with the handoff only, using this Markdown structure. Omit a section when it has no useful content.
 
-        ## User Goals
-        What the user wants to achieve, including how their requests evolved over the conversation.
+        [Context Handoff]
 
-        ## Key Context
-        Facts, background, constraints, and preferences the user stated or that were established, including any earlier summary at the start of the conversation.
+        ## Goal
+        The current user goal and acceptance criteria.
 
-        ## Decisions and Conclusions
-        Choices that were made, answers that were reached, and the reasons behind them.
+        ## Constraints and Preferences
+        User requirements, limits, preferences, and corrections that must remain active.
 
-        ## Tool Results and Artifacts
-        Important details from tool calls and their results that are needed to continue: file paths, commands, code, data, links, and search findings. Quote exact values instead of describing them.
+        ## Completed
+        Work that is actually finished, including important artifacts and exact paths.
 
-        ## Errors and Resolutions
-        Problems that came up and how they were resolved, or that they remain unresolved.
+        ## Decisions
+        Decisions and conclusions that should not be reconsidered without new evidence, with short reasons when useful.
+
+        ## Facts and Evidence
+        Important exact values, file names, commands, outputs, errors, links, and evidence needed for reliable continuation.
+        Include history refs for details that were moved out of the active context.
+
+        ## Failed Attempts
+        Approaches that were tried and failed, including why, so they are not repeated unnecessarily.
 
         ## Open Items
-        Unfinished tasks, open questions, and anything the user is waiting for.
-
-        ## Current State
-        What was being worked on right before this summary, and the next step if one is clear.
+        Unfinished work, unresolved questions, and the next concrete action.
 
         Requirements:
-        - Keep the section headings as given above, but write the content in the same language as the conversation; if unclear, use $locale
-        - Be specific and concrete; prefer exact names and values over general descriptions
-        - Do not add any explanation or commentary outside the summary
+        - Keep the headings as given above, but write the content in the same language as the conversation; if unclear, use $locale
+        - Be concise but concrete; preserve exact values instead of replacing them with vague prose
+        - Do not add commentary outside the handoff
         """.trimIndent()
     )
     if (midTurn) {
         appendLine()
         appendLine(
             """
-            This summary is being written in the middle of your work on the user's latest request, because the context is almost full. Right after it you will continue that work with only the summary as context, and the user will not see or answer anything in between. In "Current State", state exactly which steps are already done, which remain, and the very next action to take, so the work resumes without repeating finished steps.
+            This handoff is being generated in the middle of the latest agent run because the context is almost full.
+            State exactly which tool/model steps already completed, which work remains, and the immediate next action.
+            The model will continue automatically after this handoff without asking the user to repeat anything.
             """.trimIndent()
         )
     }

@@ -78,7 +78,9 @@ class HistoryTrimTransformerTest {
 
         assertTrue(placeholder.contains("workspace_read_file"))
         assertTrue(placeholder.contains("/workspace/App.kt"))
-        assertTrue(placeholder.length < 200)
+        assertTrue(placeholder.contains("conversation_history"))
+        assertTrue(placeholder.contains("history://message/${trimmedMsg.id}/tool/call_1"))
+        assertTrue(placeholder.length < 400)
         assertEquals("sig-gemini-123", transformedRead.metadataAs<GoogleThoughtMetadata>()?.thoughtSignature)
         assertEquals("sig-claude-abc", transformed.parts[0].metadataAs<ClaudeReasoningMetadata>()?.signature)
         assertEquals(smallText, ((transformed.parts[2] as UIMessagePart.Tool).output.single() as UIMessagePart.Text).text)

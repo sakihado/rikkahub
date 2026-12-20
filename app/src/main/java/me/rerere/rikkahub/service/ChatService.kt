@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ContextCheckpointInfo
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.rikkahub.BuildConfig
@@ -57,9 +58,8 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
-import me.rerere.ai.ui.limitContext
+import me.rerere.ai.ui.activeContext
 import me.rerere.ai.util.AutoTrimPlan
-import me.rerere.ai.util.BYTES_PER_TOKEN_ESTIMATE
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.planAutoTrim
 import me.rerere.common.android.Logging
@@ -125,6 +125,7 @@ import me.rerere.rikkahub.web.NotFoundException
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
+private const val AUTO_COMPRESSION_KEEP_RECENT_MESSAGES = 2
 
 data class ChatError(
     val id: Uuid = Uuid.random(),
@@ -1214,7 +1215,17 @@ class ChatService(
             // 中途压缩把检查点插在回复之后；重新生成较早的消息时后面还有别的节点，不压缩
             val canCompress = regenerateNodeId == null || conversation.messageNodes.lastOrNull()?.id == regenerateNodeId
 
-            val turn = requestFactory.createContext(settings, conversation)
+            val turn = requestFactory.createContext(settings, conversation) {
+                val live = session.state.value
+                // A regenerated response may only recall its own prefix, not later turns or alternatives.
+                if (regenerateNodeId == null) live.currentMessages else {
+                    val index = live.messageNodes.indexOfFirst { it.id == regenerateNodeId }
+                    val reply = live.messageNodes.getOrNull(index)?.currentMessage
+                    live.currentMessages.take(index.coerceAtLeast(0)) + listOfNotNull(
+                        reply?.takeIf { it.id == session.replyMessageId.value }
+                    )
+                }
+            }
             diagnostics.record(
                 targetId = conversationId,
                 phase = "state_created",
@@ -1231,18 +1242,43 @@ class ChatService(
             warnIfToolsUnavailable(turn, conversationId)
 
             var finishReason: AgentFinishReason? = null
-            // 上一段是压缩后新开的；摘要加系统提示词本身就超过阈值时再压也没用，这一轮不再压缩
-            var afterCompression = false
-            var compressionUseless = false
-            // 本轮已经因自动裁剪释放的字节：裁剪后上一步请求返回的 usage 还停留在裁剪前的大小，
-            // 判定自动压缩阈值时要把这部分扣掉，否则会立刻再触发一次没必要的摘要压缩
-            var autoTrimmedBytes = 0L
             // 本次暂停是因为自动裁剪而不是自动压缩
             var pendingAutoTrim: AutoTrimPlan? = null
+            val maintainContext = canCompress && (turn.assistant.autoTrimConfig().isEnabled || settings.enableAutoCompress)
+            // Preflight only the initial user request, never a retry/continuation or the handoff itself.
+            var preflightPending = maintainContext && regenerateNodeId == null && target.continuedMessageId == null
+            var justCompressed = false
             try {
                 while (true) {
+                    if (preflightPending) {
+                        preflightPending = false
+                        var estimate = requestFactory.estimateContextTokens(turn, target.history)
+                        val plan = planAutoTrimForStep(session, turn, estimate)
+                        if (plan != null) {
+                            applyAutoTrimPlan(session, plan)
+                            diagnostics.record(conversationId, "context", "trimming", turnToken, debugRequestId,
+                                count = plan.targets.size, bytes = plan.freedBytes)
+                            target = replyTargetOf(session.state.value, regenerateNodeId = null)
+                            estimate = requestFactory.estimateContextTokens(turn, target.history)
+                        }
+                        val keep = autoKeepCount(target.history)
+                        if (keep != null && reachesAutoCompressThreshold(turn.model, estimate)) {
+                            diagnostics.record(conversationId, "context", "preflight_compress", turnToken, debugRequestId,
+                                count = estimate)
+                            try {
+                                insertCompressionCheckpoint(session, "", keep, clearSuggestions = false)
+                                target = replyTargetOf(session.state.value, regenerateNodeId = null)
+                                justCompressed = true
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                Log.w(TAG, "Preflight compression skipped", error)
+                                diagnostics.record(conversationId, "context", "compression_failed", turnToken, debugRequestId,
+                                    error = error)
+                            }
+                        }
+                    }
+
                     val replyNodeId = target.nodeId
-                    val freshReply = afterCompression
                     var answeredAutomatically = false
                     val (request, hooks) = requestFactory.createAgent(
                         turn = turn,
@@ -1252,26 +1288,34 @@ class ChatService(
                         allowRequestRetry = debugRequestId == null,
                         excludedToolNames = if (debugRequestId == null) emptySet() else setOf(DEBUG_SEND_REQUEST_TOOL_NAME),
                         pauseAfterTools = pause@{ message ->
-                            if (!canCompress) return@pause false
-                            // 先试本地自动裁剪：毫秒级、不打断这一轮回复，命中就直接停在这里
+                            if (!maintainContext) return@pause false
+                            // Usage 来自模型请求，早于这一批工具输出；结合当前会话投影估算，
+                            // 让一个刚产生的大工具结果能在下一次模型请求前就触发维护。
+                            val estimatedCurrentTokens = requestFactory.estimateContextTokens(
+                                turn = turn,
+                                messages = session.state.value.currentMessages,
+                            )
+                            val currentContextTokens = maxOf(message.inputContextTokens() ?: 0, estimatedCurrentTokens)
+                            // 先试本地自动裁剪：不打断这一轮回复，命中就直接停在这里
                             val plan = planAutoTrimForStep(
                                 session = session,
                                 turn = turn,
-                                contextTokens = message.contextTokens(),
-                                trimmedBytes = autoTrimmedBytes,
+                                contextTokens = currentContextTokens,
                             )
                             if (plan != null) {
                                 pendingAutoTrim = plan
                                 return@pause true
                             }
-                            if (compressionUseless) return@pause false
+                            // If even a fresh handoff crosses the watermark, summarizing it again will not help.
+                            if (justCompressed) {
+                                justCompressed = false
+                                if (reachesAutoCompressThreshold(turn.model, currentContextTokens)) {
+                                    session.autoCompressedReplyId = message.id
+                                }
+                            }
                             // 同一条回复只试一次，压缩失败后接着它写时不再重试
                             if (message.id == session.autoCompressedReplyId) return@pause false
-                            if (!reachesAutoCompressThreshold(turn.model, message.contextTokens())) return@pause false
-                            if (freshReply && (message.stepCount ?: 0) <= 1) {
-                                compressionUseless = true
-                                return@pause false
-                            }
+                            if (!reachesAutoCompressThreshold(turn.model, currentContextTokens)) return@pause false
                             true
                         },
                     )
@@ -1366,22 +1410,26 @@ class ChatService(
 
                     stage = if (pendingAutoTrim != null) "trimming" else "compressing"
                     diagnostics.progress(debugRequestId, stage)
-                    diagnostics.record(conversationId, "context", stage, turnToken, debugRequestId)
                     val trimPlan = pendingAutoTrim
+                    diagnostics.record(conversationId, "context", stage, turnToken, debugRequestId,
+                        count = trimPlan?.targets?.size, bytes = trimPlan?.freedBytes)
                     pendingAutoTrim = null
                     if (trimPlan != null) {
                         // 本地标记 + 落库：标记写在消息 metadata 里，水位线随会话持久化，只会前进不会回退。
                         // 不插检查点，下一次运行接着同一条回复继续写
                         applyAutoTrimPlan(session, trimPlan)
-                        autoTrimmedBytes += trimPlan.freedBytes
-                        afterCompression = false
                         target = replyTargetOf(session.state.value, regenerateNodeId = null)
                         session.replyMessageId.value = target.continuedMessageId
-                        continue
+                        // Previous provider usage includes the removed outputs; check the new projection instead.
+                        if (!settings.enableAutoCompress || justCompressed ||
+                            target.continuedMessageId == session.autoCompressedReplyId ||
+                            !reachesAutoCompressThreshold(turn.model, requestFactory.estimateContextTokens(turn, target.history))
+                        ) continue
+                        diagnostics.record(conversationId, "context", "compressing", turnToken, debugRequestId)
                     }
 
-                    afterCompression = compressMidTurn(session)
                     // 压缩成功：检查点在末尾，新开一条回复；失败：接着刚才那条回复写
+                    justCompressed = compressMidTurn(session)
                     target = replyTargetOf(session.state.value, regenerateNodeId = null)
                     session.replyMessageId.value = target.continuedMessageId
                 }
@@ -1802,12 +1850,13 @@ class ChatService(
             val model = settings.getChatModelOf(conversation) ?: return null
             if (!reachesAutoCompressThreshold(model, conversation.lastContextTokens())) return null
 
+            val keep = autoKeepCount(conversation.currentMessages) ?: return null
             session.autoCompressedReplyId = reply.id
             return launchCompressionJob(
                 session = session,
                 additionalPrompt = "",
-                keepRecentMessages = 0,
-                // 建议是这一轮刚生成的，自动压缩不清掉
+                // 自动压缩保留最近一整轮用户请求 + 助手回复，避免下一轮只能依赖摘要继续。
+                keepRecentMessages = keep,
                 clearSuggestions = false,
             ) { result ->
                 result.onFailure { e ->
@@ -1860,31 +1909,28 @@ class ChatService(
         return contextTokens >= model.contextLength * settings.autoCompressThreshold
     }
 
-    /**
-     * 判断这一批工具执行完之后是否该做一次批量自动裁剪。
-     *
-     * 只看当前请求窗口（与真实请求、预览用同一套 [limitContext]），并跳过上下文检查点。
-     * 上一步请求返回的 usage 记的是裁剪前的体积，这里按已释放量扣掉，
-     * 避免刚裁完就误判为仍然超标、紧接着又跑一次 LLM 摘要压缩。
-     */
+    /** Auto handoffs leave the most recent exchange intact, including its user message. */
+    private fun autoKeepCount(messages: List<UIMessage>): Int? {
+        val active = messages.activeContext()
+        var cut = active.size - AUTO_COMPRESSION_KEEP_RECENT_MESSAGES
+        while (cut > 0 && active[cut].role != MessageRole.USER) cut--
+        if (cut <= 0 || active[cut].isContextCheckpoint || active.take(cut).all { it.isContextCheckpoint }) return null
+        return active.size - cut
+    }
+
     private suspend fun planAutoTrimForStep(
         session: ConversationSession,
         turn: ChatTurnContext,
         contextTokens: Int?,
-        trimmedBytes: Long,
     ): AutoTrimPlan? {
         val config = turn.assistant.autoTrimConfig()
-        if (!config.isEnabled) return null
-        val effectiveContext = contextTokens
-            ?.let { (it - trimmedBytes / BYTES_PER_TOKEN_ESTIMATE).toInt().coerceAtLeast(0) }
-        val window = session.state.value.currentMessages
-            .limitContext(turn.assistant.contextMessageLimit)
-            .filterNot { it.isContextCheckpoint }
+        if (!config.isEnabled || contextTokens == null || contextTokens < config.contextTokens) return null
+        val window = session.state.value.currentMessages.activeContext().filterNot { it.isContextCheckpoint }
         // 统计要遍历大文本，放到 IO 线程算
         val stats = withContext(Dispatchers.IO) {
             window.inspectHistoryTrim(turn.providerSetting)
         }
-        return stats.planAutoTrim(config = config, contextTokens = effectiveContext)
+        return stats.planAutoTrim(config = config, contextTokens = contextTokens)
     }
 
     /** 把一次自动裁剪计划写进会话并落库 */
@@ -1974,24 +2020,39 @@ class ChatService(
             node.currentMessage.getTools().any { it.isPending || it.canResumeExecution }
         }) { context.getString(R.string.chat_page_compress_handle_pending_tools) }
 
-        // 必须和对话用同一个模型、同一套请求组装，才能命中提示词缓存
-        val turn = requestFactory.createContext(settingsStore.awaitLoaded(), conversation)
+        // 压缩请求只接收上一个检查点和本次明确选择的历史范围，不能在请求构造器里再按消息数静默截断。
+        val currentMessages = conversation.currentMessages
+        val previousCheckpoint = currentMessages.getOrNull(checkpointIndex)
+        val sourceMessages = buildList {
+            previousCheckpoint?.let(::add)
+            addAll(currentMessages.subList(checkpointIndex + 1, endIndex))
+        }
+        val turn = requestFactory.createContext(settingsStore.awaitLoaded(), conversation, forCompression = true)
         val summary = requestFactory.generateCompressionSummary(
             turn = turn,
-            messages = conversation.currentMessages.take(endIndex),
+            messages = sourceMessages,
             compressPrompt = buildCompressPrompt(
                 additionalPrompt = additionalPrompt,
                 locale = Locale.getDefault().displayName,
                 midTurn = midTurn,
             ),
         )
+        val checkpointInfo = ContextCheckpointInfo(
+            fromMessageId = currentMessages.getOrNull(checkpointIndex + 1)?.id,
+            toMessageId = currentMessages.getOrNull(endIndex - 1)?.id,
+            sourceMessageCount = (endIndex - checkpointIndex - 1).coerceAtLeast(0),
+        )
 
         // 原消息原样保留，摘要插在压缩范围的最后一条消息之后。摘要生成期间对话可能已变化，
         // 因此按节点定位插入到最新状态。
         session.update { latest ->
+            check(latest.currentMessages.take(endIndex) == currentMessages.take(endIndex)) {
+                context.getString(R.string.chat_page_compress_conversation_changed)
+            }
             val updated = latest.insertContextCheckpoint(
                 afterNodeId = nodes[endIndex - 1].id,
                 summary = summary,
+                checkpointInfo = checkpointInfo,
             ) ?: throw IllegalStateException(
                 context.getString(R.string.chat_page_compress_conversation_changed)
             )

@@ -9,6 +9,7 @@ import me.rerere.ai.util.canTrimServerTool
 import me.rerere.ai.util.hasSideEffectTool
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.ai.util.toolBriefHint
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.utils.formatBytes
 
 /**
@@ -31,40 +32,50 @@ internal fun applyHistoryTrim(messages: List<UIMessage>): List<UIMessage> = mess
     if (message.parts.none { it.isHistoryTrimmed() }) {
         message
     } else {
-        message.copy(parts = message.parts.flatMap { trimHistoryPart(it) })
+        message.copy(
+            parts = message.parts.flatMapIndexed { partIndex, part ->
+                trimHistoryPart(message.id, partIndex, part)
+            }
+        )
     }
 }
 
-private fun trimHistoryPart(part: UIMessagePart): List<UIMessagePart> {
-        if (!part.isHistoryTrimmed()) return listOf(part)
+private fun trimHistoryPart(
+    messageId: kotlin.uuid.Uuid,
+    partIndex: Int,
+    part: UIMessagePart,
+): List<UIMessagePart> {
+    if (!part.isHistoryTrimmed()) return listOf(part)
 
-        val bytes = part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes
-        val sizeText = bytes?.takeIf { it > 0 }?.let { "，原输出约 ${it.formatBytes()}" }.orEmpty()
-        val hint = part.toolBriefHint().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+    val bytes = part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes
+    val sizeText = bytes?.takeIf { it > 0 }?.let { "，原输出约 ${it.formatBytes()}" }.orEmpty()
+    val hint = part.toolBriefHint().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
 
-        return when (part) {
-            is UIMessagePart.Tool -> {
-                if (!part.canTrimClientTool()) return listOf(part)
-                // 有副作用的工具（执行命令、改文件、写记忆）不能提示模型重新调用，
-                // 否则它为了确认输出会把命令再跑一遍
-                val text = if (part.hasSideEffectTool()) {
-                    "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。结果已过期，请勿重复执行同一操作]"
-                } else {
-                    "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。若需最新或完整内容，请重新调用工具读取]"
-                }
-                listOf(part.copy(output = listOf(UIMessagePart.Text(text = text))))
+    return when (part) {
+        is UIMessagePart.Tool -> {
+            if (!part.canTrimClientTool()) return listOf(part)
+            // 有副作用的工具（执行命令、改文件、写记忆）不能提示模型重新调用，
+            // 否则它为了确认输出会把命令再跑一遍
+            val ref = historyRef(messageId, part.toolCallId, partIndex)
+            val text = if (part.hasSideEffectTool()) {
+                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。ref=$ref。该操作已经执行过；如需上次实际输出，请使用 conversation_history 读取，不要重复执行]"
+            } else {
+                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
             }
-
-            is UIMessagePart.ServerTool -> {
-                if (!part.canTrimServerTool()) return listOf(part)
-                val name = part.toolName.ifBlank { "server_tool" }
-                listOf(
-                    UIMessagePart.Text(
-                        text = "[历史联网搜索结果已裁剪: $name$hint$sizeText]"
-                    )
-                )
-            }
-
-            else -> listOf(part)
+            listOf(part.copy(output = listOf(UIMessagePart.Text(text = text))))
         }
+
+        is UIMessagePart.ServerTool -> {
+            if (!part.canTrimServerTool()) return listOf(part)
+            val name = part.toolName.ifBlank { "server_tool" }
+            val ref = historyRef(messageId, part.toolCallId, partIndex)
+            listOf(
+                UIMessagePart.Text(
+                    text = "[历史服务端工具结果已裁剪: $name$hint$sizeText。ref=$ref。如需上次实际结果，请使用 conversation_history 读取]"
+                )
+            )
+        }
+
+        else -> listOf(part)
     }
+}

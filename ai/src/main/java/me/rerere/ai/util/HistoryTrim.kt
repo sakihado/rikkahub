@@ -26,8 +26,10 @@ data class TrimmableStepSize(
     val messageId: Uuid,
     val messageIndex: Int,
     val partIndex: Int,
-    /** 工具调用 id：自动裁剪按它精确定位要标记的部件，不依赖下标 */
+    /** 同一消息中可能有空或重复的工具 ID，与 partIndex 一起定位。 */
     val toolCallId: String,
+    /** AgentLoop 中一次模型请求的步号；同一步的多个工具结果必须作为一组处理 */
+    val stepIndex: Int?,
     val toolName: String,
     /** 工具输出原始体积（字节） */
     val bytes: Long,
@@ -122,6 +124,7 @@ suspend fun List<UIMessage>.inspectHistoryTrim(provider: ProviderSetting?): Hist
                             messageIndex = messageIndex,
                             partIndex = partIndex,
                             toolCallId = part.toolCallId,
+                            stepIndex = part.stepIndex,
                             toolName = part.toolName,
                             bytes = effectiveRaw,
                             savedBytes = saved,
@@ -150,6 +153,7 @@ suspend fun List<UIMessage>.inspectHistoryTrim(provider: ProviderSetting?): Hist
                             messageIndex = messageIndex,
                             partIndex = partIndex,
                             toolCallId = part.toolCallId,
+                            stepIndex = null,
                             toolName = part.toolName.ifBlank { "server_tool" },
                             bytes = effectiveRaw,
                             savedBytes = saved,
@@ -200,6 +204,7 @@ fun UIMessagePart.ServerTool.canTrimServerTool(): Boolean {
         protocol == ServerToolProtocol.OPENAI_RESPONSES
 }
 
+// Archived bytes are on disk, not in the prompt. Only the transmitted preview can be freed.
 suspend fun UIMessagePart.Tool.estimateToolOutputBytes(provider: ProviderSetting?): Long =
     output.sumOf { part ->
         when (part) {
@@ -253,5 +258,11 @@ internal fun UIMessagePart.trimmedPlaceholderBytes(): Long {
         is UIMessagePart.ServerTool -> toolName
         else -> ""
     }
-    return name.toByteArray().size.toLong() + toolBriefHint().toByteArray().size.toLong() + 96L
+    val id = when (this) {
+        is UIMessagePart.Tool -> toolCallId
+        is UIMessagePart.ServerTool -> toolCallId
+        else -> ""
+    }
+    // Includes the history ref, message UUID and recovery instructions.
+    return name.toByteArray().size.toLong() + toolBriefHint().toByteArray().size + id.toByteArray().size + 256L
 }

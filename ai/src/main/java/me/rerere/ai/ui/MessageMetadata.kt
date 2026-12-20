@@ -202,6 +202,22 @@ data class HistoryTrimMetadata(
 ) : PartMetadata
 
 /**
+ * 大型工具输出的持久化归档信息。
+ *
+ * 工具执行时可能只把预览写入消息，把完整文本放在应用私有目录。该元数据让历史读取工具
+ * 能在不重新执行工具的情况下读取完整的上一次输出。
+ */
+@Serializable
+data class ToolOutputArchiveMetadata(
+    @SerialName("tool_output_archive_id")
+    val archiveId: String? = null,
+    @SerialName("tool_output_total_chars")
+    val totalChars: Int? = null,
+    @SerialName("tool_output_total_bytes")
+    val totalBytes: Long? = null,
+) : PartMetadata
+
+/**
  * 文件编辑类工具(如 workspace_edit_file)输出部件的元数据,
  * 携带 unified diff 文本供 UI 渲染 diff view, 不会发送给 API
  */

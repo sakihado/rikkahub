@@ -21,7 +21,7 @@ private const val TRIMMED_BYTES_KEY = "trimmed_bytes"
 /**
  * 选出「裁剪历史」实际要处理的候选消息列表。
  *
- * 与请求构建（[limitContext] 阶梯式窗口 + 工具边界对齐）及弹窗预览使用同一套上下文窗口，
+ * 与手动裁剪弹窗预览使用同一套 [limitContext] 窗口，
  * 避免修改已经滑出当前上下文窗口、未计入预览的更早消息。
  */
 internal fun List<UIMessage>.selectTrimHistoryCandidates(
@@ -113,20 +113,20 @@ fun UIMessagePart.restoreTrimmedHistory(): UIMessagePart {
  */
 fun List<UIMessage>.applyAutoTrim(plan: AutoTrimPlan): List<UIMessage> {
     if (plan.targets.isEmpty()) return this
-    // 消息 id → (工具调用 id → 原始体积)，体积用统计时算好的值，这里不再重复估算
     val targets = plan.targets.groupBy { it.messageId }
-        .mapValues { (_, steps) -> steps.associate { it.toolCallId to it.bytes } }
+        .mapValues { (_, steps) -> steps.associateBy { it.partIndex } }
     return map { message ->
-        val byToolCall = targets[message.id] ?: return@map message
+        val byIndex = targets[message.id] ?: return@map message
         var changed = false
-        val parts = message.parts.map { part ->
+        val parts = message.parts.mapIndexed { index, part ->
+            val target = byIndex[index] ?: return@mapIndexed part
             val toolCallId = when (part) {
                 is UIMessagePart.Tool -> part.toolCallId
                 is UIMessagePart.ServerTool -> part.toolCallId
                 else -> null
             }
-            val bytes = toolCallId?.let { byToolCall[it] }
-            if (bytes == null || part.isHistoryTrimmed()) return@map part
+            if (target.toolCallId != toolCallId || part.isHistoryTrimmed()) return@mapIndexed part
+            val bytes = target.bytes
             changed = true
             when (part) {
                 is UIMessagePart.Tool -> part.withHistoryTrim(bytes)

@@ -40,6 +40,8 @@ data class UIMessage(
     val translation: String? = null,
     // 压缩检查点：此消息是它之前全部历史的摘要，组装请求时从最后一个检查点开始取
     val isContextCheckpoint: Boolean = false,
+    // 新版检查点的范围元数据；旧会话没有该字段时仍按 isContextCheckpoint 工作
+    val contextCheckpoint: ContextCheckpointInfo? = null,
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
@@ -99,8 +101,11 @@ data class UIMessage(
      */
     fun lastRequestUsage(): TokenUsage? = lastUsage ?: usage
 
-    /** 最后一次请求结束时的上下文占用（prompt + completion） */
+    /** 最后一次请求结束时的上下文占用（prompt + completion），用于旧版 UI 展示。 */
     fun contextTokens(): Int? = lastRequestUsage()?.let { it.promptTokens + it.completionTokens }
+
+    /** 最后一次请求实际发送的输入 token 数，用于上下文预算判断。 */
+    fun inputContextTokens(): Int? = lastRequestUsage()?.promptTokens
 
     /**
      * 用快照还原出一个只用于展示名称和图标的 [Model]
@@ -130,6 +135,20 @@ data class UIMessage(
         )
     }
 }
+
+/**
+ * 压缩检查点覆盖的原始消息范围。
+ *
+ * 该字段是可选的，以兼容已有只保存 isContextCheckpoint 的旧会话。
+ */
+@Serializable
+data class ContextCheckpointInfo(
+    val checkpointId: Uuid = Uuid.random(),
+    val fromMessageId: Uuid? = null,
+    val toMessageId: Uuid? = null,
+    val sourceMessageCount: Int = 0,
+    val version: Int = 1,
+)
 
 /**
  * 消息上保存的模型名称快照, 对应 [Model.modelId] 与 [Model.displayName]
@@ -188,18 +207,17 @@ fun List<UIMessagePart>.isEmptyUIMessage(): Boolean {
  */
 private const val CONTEXT_KEEP_RATIO = 0.5f
 
-/**
- * 截取实际发送给模型的上下文
- *
- * 先丢弃最后一个压缩检查点之前的消息(它们只保留给用户查看), 再按 [limit] 限制条数。
- * 检查点本身是被压缩历史的唯一来源, 始终保留, 条数限制只作用于它之后的消息。
- *
- * @param limit 触发截断的消息条数上限, 小于等于 0 表示不限制
- */
-fun List<UIMessage>.limitContext(limit: Int): List<UIMessage> {
+/** 最新检查点及之后的全部消息，供正常请求和预估共用。 */
+fun List<UIMessage>.activeContext(): List<UIMessage> {
     val checkpointIndex = indexOfLast { it.isContextCheckpoint }
-    if (checkpointIndex < 0) return limitMessageCount(limit)
-    return listOf(this[checkpointIndex]) + subList(checkpointIndex + 1, size).limitMessageCount(limit)
+    return if (checkpointIndex < 0) this else subList(checkpointIndex, size)
+}
+
+/** 手动裁剪等旧窗口只限制检查点之后的条数，永远保留检查点本身。 */
+fun List<UIMessage>.limitContext(limit: Int): List<UIMessage> {
+    val active = activeContext()
+    if (active.firstOrNull()?.isContextCheckpoint != true) return active.limitMessageCount(limit)
+    return listOf(active.first()) + active.subList(1, active.size).limitMessageCount(limit)
 }
 
 /**

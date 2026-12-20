@@ -5,6 +5,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class CompressionSummaryTest {
@@ -12,6 +14,15 @@ class CompressionSummaryTest {
         role = MessageRole.ASSISTANT,
         parts = parts.toList(),
     )
+
+    @Test
+    fun `never accept partial summaries from providers`() {
+        listOf("length", "MAX_TOKENS", "max_output_tokens", "incomplete: limit").forEach {
+            assertTrue(isIncompleteHandoff(it))
+        }
+        assertFalse(isIncompleteHandoff("stop"))
+        assertFalse(isIncompleteHandoff(null))
+    }
 
     @Test
     fun `plain text reply is the summary`() {
@@ -50,7 +61,7 @@ class CompressionSummaryTest {
     }
 
     @Test
-    fun `reply without text gives a blank summary`() {
-        assertEquals("", reply().compressionSummaryOrNull())
+    fun `reply without text is rejected`() {
+        assertNull(reply().compressionSummaryOrNull())
     }
 }

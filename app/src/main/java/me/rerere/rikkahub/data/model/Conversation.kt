@@ -158,7 +158,7 @@ data class MessageNode(
 }
 
 /**
- * 最近一次回复结束时的上下文占用（token），取不到时返回 null。
+ * 最近一次回复结束时实际发送的输入 token 数，取不到时返回 null。
  * 之后又插入了压缩检查点的话，记录的占用已经过时，同样返回 null。
  */
 fun Conversation.lastContextTokens(): Int? {
@@ -166,7 +166,7 @@ fun Conversation.lastContextTokens(): Int? {
     val message = messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
     val checkpoint = messages.lastOrNull { it.isContextCheckpoint }
     if (checkpoint != null && checkpoint.createdAt > message.createdAt) return null
-    return message.contextTokens()
+    return message.inputContextTokens()
 }
 
 /** 按 messageId 替换当前选中的那条消息的内容；找不到时原样返回。 */
@@ -194,10 +194,17 @@ internal fun Conversation.updateMessageById(
 }
 
 /** 在 [afterNodeId] 节点之后插入压缩检查点；该节点已不存在时返回 null。 */
-internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String): Conversation? {
+internal fun Conversation.insertContextCheckpoint(
+    afterNodeId: Uuid,
+    summary: String,
+    checkpointInfo: me.rerere.ai.ui.ContextCheckpointInfo? = null,
+): Conversation? {
     val index = messageNodes.indexOfFirst { it.id == afterNodeId }
     if (index == -1) return null
-    val checkpoint = UIMessage.user(summary).copy(isContextCheckpoint = true).toMessageNode()
+    val checkpoint = UIMessage.user(summary).copy(
+        isContextCheckpoint = true,
+        contextCheckpoint = checkpointInfo,
+    ).toMessageNode()
     return copy(
         messageNodes =
         messageNodes.subList(0, index + 1) + checkpoint + messageNodes.subList(index + 1, messageNodes.size),

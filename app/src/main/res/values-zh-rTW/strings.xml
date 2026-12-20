@@ -1528,7 +1528,7 @@
   <string name="search_picker_status_off">已關閉</string>
   <string name="search_picker_off_description">模型僅根據自身已知的內容回答，不會存取網路。</string>
   <string name="chat_page_compress_checkpoint_title">先前的訊息已壓縮為摘要</string>
-  <string name="chat_page_compress_checkpoint_hint">此線以上的訊息將不再傳送給模型；此摘要會取代它們。刪除摘要即可再次傳送完整歷史記錄。</string>
+  <string name="chat_page_compress_checkpoint_hint">此線以上的訊息仍保存在本機，但預設不再傳送給模型。這份交接摘要用於延續目前工作；需要舊細節時，模型可以搜尋或讀取原始歷史。刪除摘要即可再次傳送完整歷史記錄。</string>
   <string name="chat_page_compress_blocked_generating">請先停止生成，再壓縮上下文</string>
   <string name="chat_page_compress_conversation_changed">對話在壓縮期間已變更。請再試一次。</string>
   <string name="sketch">草圖</string>
@@ -1818,7 +1818,7 @@
   <string name="permission_notification_card_desc">允許通知，以便在通知欄查看 AI 生成、Web 伺服器等背景任務的進度</string>
   <string name="workspace_ssh_editor_missing_jump_fields">請輸入跳板主機的主機、連接埠及使用者名稱</string>
   <string name="chat_page_compress_keep_recent">保留最近訊息</string>
-  <string name="chat_page_compress_keep_recent_desc">這些訊息不會被壓縮，並保留在摘要之後。設為 0 會壓縮全部內容，最能有效重用提示詞快取；如果對話太長而無法壓縮，請保留更多訊息。</string>
+  <string name="chat_page_compress_keep_recent_desc">這些訊息會保留在交接摘要之後，繼續以原文傳送。較早訊息仍保存在本機，需要時模型可以搜尋或讀取。</string>
   <string name="chat_page_compress_not_enough_messages">訊息不足，無法壓縮。請減少要保留的訊息數量。</string>
   <string name="workspace_ssh_editor_jump_host">跳板主機</string>
   <string name="workspace_ssh_editor_jump_host_enable">透過跳板主機連線</string>
@@ -1828,7 +1828,12 @@
   <string name="workspace_ssh_editor_jump_host_key_confirm">確認跳板主機金鑰</string>
   <string name="workspace_ssh_editor_jump_host_key_changed">跳板主機金鑰已變更</string>
   <string name="setting_display_page_auto_compress_title">自動壓縮上下文</string>
-  <string name="setting_display_page_auto_compress_desc">回覆後，當上下文使用量超過設定比例時，自動將歷史記錄壓縮為摘要</string>
+  <string name="setting_display_page_auto_compress_desc">新請求或長任務接近上下文上限時，先自動裁剪較早的工具輸出；仍超限時再產生工作狀態交接。舊細節可透過會話歷史讀取。</string>
+  <string name="auto_trim_hint">上下文達到水位後，較早的工具輸出會自動替換為帶歷史參照的佔位說明；需要舊結果時模型可以讀取，不會重新執行工具。任一滑桿在最左端即關閉。</string>
+  <string name="auto_trim_keep_steps">保留最近 Agent 步驟</string>
+  <string name="auto_trim_keep_steps_desc">最近這麼多個模型請求步驟中的工具輸出會保持完整；同一步呼叫的多個工具算作一組。</string>
+  <string name="auto_trim_keep_steps_value">%1$d 個 Agent 步驟</string>
+  <string name="auto_trim_context_desc">實際輸入上下文達到此水位後，在工具批次結束的間隙批次裁剪較早的工具輸出。</string>
   <string name="setting_display_page_auto_compress_threshold_title">觸發比例</string>
   <string name="setting_display_page_auto_compress_threshold_desc">相對於聊天模型的上下文視窗</string>
   <string name="error_title_auto_compress">自動壓縮失敗</string>

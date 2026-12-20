@@ -1,0 +1,99 @@
+package me.rerere.rikkahub.data.ai.history
+
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
+import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
+import me.rerere.rikkahub.data.model.trimHistoryOutputs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.uuid.Uuid
+
+class ToolOutputStoreTest {
+    @get:Rule
+    val temporary = TemporaryFolder()
+
+    @Test
+    fun `archives can be read searched and deleted by conversation`() = runTest {
+        val store = ToolOutputStore.inDirectory(temporary.root)
+        val conversationId = Uuid.random()
+        val archive = store.write(conversationId, "header\nneedle\nfooter")
+
+        assertEquals("header\nneedle\nfooter", store.read(conversationId, archive.archiveId, 0, 100))
+        assertEquals("needle", store.read(conversationId, archive.archiveId, 7, 6))
+        assertTrue(store.search(conversationId, archive.archiveId, "needle")!!.snippet.contains("needle"))
+
+        val large = "a".repeat(20_000) + "needle" + "z".repeat(20_000)
+        val largeArchive = store.write(conversationId, large)
+        assertEquals("needle", store.read(conversationId, largeArchive.archiveId, 20_000, 6))
+        assertEquals(large.takeLast(7), store.read(conversationId, largeArchive.archiveId, large.length - 7, 20))
+        assertEquals("", store.read(conversationId, largeArchive.archiveId, large.length, 20))
+
+        store.deleteConversation(conversationId)
+        assertFalse(temporary.root.resolve(conversationId.toString()).exists())
+    }
+
+    @Test
+    fun `archive recall survives reopening but never follows a path or another branch`() = runTest {
+        val store = ToolOutputStore.inDirectory(temporary.root)
+        val id = Uuid.random()
+        val data = "a".repeat(32_766) + "UniqueNeedle" + "b".repeat(5000)
+        val archive = store.write(id, data)
+        val tool = UIMessagePart.Tool(
+            toolCallId = "call_1", toolName = "workspace_shell", input = "{}",
+            output = listOf(UIMessagePart.Text("preview", metadata = archive.metadata)),
+        )
+        val original = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
+        val checkpoint = UIMessage.user("handoff").copy(isContextCheckpoint = true)
+        var selected = listOf(original, checkpoint)
+        val reopened = ToolOutputStore.inDirectory(temporary.root)
+        val reader = ConversationHistoryReader(reopened, id) { selected }
+        assertTrue(createConversationHistoryTool(reader).isReadOnly)
+        val hit = reader.search("uniqueneedle").single()
+        assertEquals("history://archive/${archive.archiveId}", hit.ref)
+        assertTrue(reader.read(hit.ref, hit.offset).content.contains("UniqueNeedle"))
+        val ref = historyRef(original.id, tool.toolCallId, 0)
+        val pages = StringBuilder()
+        do {
+            val page = reader.read(ref, pages.length, 12_000)
+            pages.append(page.content)
+            assertTrue(page.content.isNotEmpty())
+        } while (page.hasMore)
+        assertEquals(data, pages.toString().substringAfter("output:\n"))
+        val fakePath = "/tool_outputs/$id/${archive.archiveId}.txt"
+        val other = original.copy(id = Uuid.random(), parts = listOf(tool.copy(output = listOf(UIMessagePart.Text(fakePath)))))
+        selected = listOf(other)
+        assertTrue(reader.search("UniqueNeedle").isEmpty())
+        assertTrue(reader.read(historyRef(other.id, tool.toolCallId, 0)).content.endsWith(fakePath))
+        assertTrue(runCatching { reader.read(hit.ref) }.isFailure)
+        assertTrue(runCatching { reader.read(ref) }.isFailure)
+        assertTrue(runCatching { reopened.read(Uuid.random(), archive.archiveId) }.isFailure)
+        assertTrue(runCatching { reopened.read(id, "../invalid") }.isFailure)
+    }
+
+    @Test
+    fun `trim marker with no tool id resolves to original before checkpoint`() = runTest {
+        val output = "saved result".repeat(128)
+        val tool = UIMessagePart.Tool(
+            toolCallId = "", toolName = "workspace_shell", input = "{}",
+            output = listOf(UIMessagePart.Text(output)),
+        )
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("old reply"), tool))
+            .trimHistoryOutputs(null)
+        val marker = applyHistoryTrim(listOf(message)).single().parts[1] as UIMessagePart.Tool
+        val ref = historyRef(message.id, "", 1)
+        assertTrue((marker.output.single() as UIMessagePart.Text).text.contains(ref))
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temporary.root), Uuid.random()) {
+            listOf(message, UIMessage.user("handoff").copy(isContextCheckpoint = true))
+        }
+        assertEquals(ref, reader.search("saved result").single().ref)
+        assertTrue(reader.read(ref).content.endsWith(output))
+        assertEquals("old reply", reader.read(reader.search("old reply").single().ref).content)
+    }
+}

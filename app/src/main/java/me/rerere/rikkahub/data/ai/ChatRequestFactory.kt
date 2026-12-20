@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import me.rerere.ai.ui.activeContext
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -26,7 +27,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.limitContext
+import me.rerere.ai.util.BYTES_PER_TOKEN_ESTIMATE
+import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
@@ -69,12 +71,24 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatRequestFactory"
+private const val COMPRESSION_MAX_TOKENS = 4096
+private val HANDOFF_RESERVED_KEYS = setOf(
+    "tools", "tool_choice", "toolchoice", "toolconfig", "functions", "function_call", "parallel_tool_calls",
+    "max_tokens", "max_completion_tokens", "max_output_tokens", "messages", "input", "contents",
+)
+
+internal fun isIncompleteHandoff(reason: String?): Boolean {
+    val stop = reason?.lowercase() ?: return false
+    return stop.startsWith("incomplete") || stop in setOf(
+        "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded", "content_filter", "safety",
+    )
+}
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
  *
- * 正常对话和压缩用同一份上下文组装请求，系统提示词、工具定义、参数和 sessionId 都相同，
- * 压缩请求的前缀才能和上一轮对话一致，命中提示词缓存。
+ * 正常对话和压缩请求共享模型、会话 ID 和基础助手配置，但压缩请求使用独立的无工具构造路径，
+ * 避免普通工具定义和动态输入转换破坏摘要请求的可靠性。
  */
 class ChatTurnContext(
     val settings: Settings,
@@ -121,7 +135,12 @@ class ChatRequestFactory(
     )
 
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
-    suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
+    suspend fun createContext(
+        settings: Settings,
+        conversation: Conversation,
+        forCompression: Boolean = false,
+        currentMessages: () -> List<UIMessage> = { conversation.currentMessages },
+    ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
         val assistant = settings.getAssistantOf(conversation)
         val model = settings.getChatModelOf(conversation)
@@ -136,8 +155,9 @@ class ChatRequestFactory(
             conversationSystemPrompt = conversation.customSystemPrompt,
             workspaceCwd = conversation.workspaceCwd,
             workspaceHostAccess = conversation.workspaceHostAccess,
-            memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
-            tools = chatToolFactory.createTools(
+            memories = if (!forCompression && assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
+            tools = if (forCompression) emptyList() else chatToolFactory.createTools(
+                currentMessages = currentMessages,
                 settings = settings,
                 assistant = assistant,
                 model = model,
@@ -147,6 +167,38 @@ class ChatRequestFactory(
                 providerSetting = provider,
             ),
         )
+    }
+
+    /**
+     * 估算下一次输入上下文的 token 数，用于在第一次模型请求前做维护。
+     * 这是保守估计，不替代 provider 返回的 prompt usage；真正请求完成后仍以实际 usage 为准。
+     */
+    suspend fun estimateContextTokens(
+        turn: ChatTurnContext,
+        messages: List<UIMessage>,
+    ): Int {
+        val active = messages.activeContext().map { it.withoutUncommittedPreview() }
+        val messageBytes = active.estimateRequestBytes(turn.providerSetting).bytes
+        val effectiveSystemPrompt =
+            if (turn.assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
+                turn.conversationSystemPrompt
+            } else {
+                turn.assistant.systemPrompt
+            }
+        val fixedBytes = (
+            effectiveSystemPrompt.orEmpty().toByteArray().size +
+                turn.memories.sumOf { it.toString().toByteArray().size } +
+                turn.tools.sumOf { tool ->
+                    tool.name.toByteArray().size + tool.description.toByteArray().size +
+                        tool.parameters().toString().toByteArray().size +
+                        tool.systemPrompt(turn.model, active).toByteArray().size
+                } +
+                // provider 包装、角色字段、附件转换和安全余量；避免估算刚好卡在窗口边界。
+                16_384
+            ).toLong()
+        return ((messageBytes + fixedBytes) / BYTES_PER_TOKEN_ESTIMATE)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     }
 
     /**
@@ -206,11 +258,9 @@ class ChatRequestFactory(
     }
 
     /**
-     * 生成压缩摘要。
+     * 生成内部工作状态 handoff。
      *
-     * 请求按正常对话组装（系统提示词、工具定义、参数和 sessionId 都相同），只在末尾追加压缩指令，
-     * 前缀与上一轮对话一致，可以命中提示词缓存，模型也能看到工具调用和结果。
-     * 工具定义必须保留：它属于请求前缀，去掉或改动 tool_choice 都会让缓存失效。
+     * 该请求使用独立的无工具构造路径。历史范围由调用方明确选择，不能在这里再次按消息数量静默丢弃。
      */
     suspend fun generateCompressionSummary(
         turn: ChatTurnContext,
@@ -233,8 +283,7 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         compressPrompt: String,
     ): String {
-        val (requestMessages, params) = buildStep(turn, messages)
-        // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
+        val (requestMessages, params) = buildCompressionStep(turn, messages, compressPrompt)
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
@@ -244,24 +293,79 @@ class ChatRequestFactory(
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
             ).generateText(
                 providerSetting = turn.providerSetting,
-                messages = requestMessages + UIMessage.user(compressPrompt),
-                // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
-                params = params.copy(maxTokens = null),
+                messages = requestMessages,
+                params = params,
             )
         }
+        check(!isIncompleteHandoff(result.finishReason)) { "Incomplete handoff: ${result.finishReason}" }
         val summary = result.message.compressionSummaryOrNull()
             ?: error(context.getString(R.string.chat_page_compress_tool_call_response))
         return summary.ifBlank { error("Failed to generate compressed summary") }
     }
 
-    /** 一步请求实际发出的消息和参数；正常对话和压缩共用，二者的请求前缀必须一致才能命中提示词缓存 */
+    /**
+     * 构造内部压缩请求。
+     *
+     * 这里故意不复用普通聊天的 buildStep：普通请求会注册工具、做工作区提醒、文档解析、OCR 和模板转换，
+     * 这些行为会让摘要请求变得不确定，甚至让模型发起工具调用。压缩只保留安全的历史裁剪、附件省略和最终体积检查。
+     */
+    private suspend fun buildCompressionStep(
+        turn: ChatTurnContext,
+        messages: List<UIMessage>,
+        compressPrompt: String,
+    ): StepRequest {
+        val assistant = turn.assistant
+        val sourceMessages = messages.map { it.withoutUncommittedPreview() }
+        val system = "Generate an internal context handoff using only the supplied history. " +
+            "Do not call tools or answer the old requests. Follow the final handoff instructions."
+        val requestMessages = buildList {
+            add(UIMessage.system(system).copy(isSynthetic = true))
+            // 不调用 limitContext：调用方已经明确选择了本次压缩范围，不能在这里再次静默丢历史。
+            addAll(sourceMessages)
+            add(UIMessage.user(compressPrompt))
+        }.expandNotices().transforms(
+            transformers = listOf(
+                HistoryTrimTransformer,
+                AttachmentOmitTransformer,
+                RequestSizeGuardTransformer,
+            ),
+            context = context,
+            model = turn.model,
+            assistant = assistant,
+            settings = turn.settings,
+            processingStatus = MutableStateFlow(null),
+            workspaceCwd = turn.workspaceCwd,
+            workspaceHostAccess = turn.workspaceHostAccess,
+        )
+
+        val params = TextGenerationParams(
+            model = turn.model.copy(tools = emptySet()),
+            temperature = assistant.temperature,
+            topP = assistant.topP,
+            maxTokens = COMPRESSION_MAX_TOKENS,
+            tools = emptyList(),
+            reasoningLevel = ReasoningLevel.OFF,
+            customHeaders = buildList {
+                addAll(assistant.customHeaders)
+                addAll(turn.model.customHeaders)
+            },
+            customBody = buildList {
+                addAll(assistant.customBodies)
+                addAll(turn.model.customBodies)
+            }.filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
+            sessionId = turn.conversationId.toString(),
+        )
+        return StepRequest(requestMessages, params)
+    }
+
+    /** 一步请求实际发出的消息和参数；普通聊天保留现有 transformer 链 */
     private suspend fun buildStep(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     ): StepRequest {
         val assistant = turn.assistant
-        val sourceMessages = messages.map { it.withoutUncommittedPreview() }
+        val sourceMessages = messages.activeContext().map { it.withoutUncommittedPreview() }
         val pinnedBookUrls = mutableSetOf<String>()
         val pinnedBookParts = mutableListOf<UIMessagePart>()
         var pinnedOriginCreatedAt = sourceMessages.firstOrNull()?.createdAt
@@ -335,8 +439,9 @@ class ChatRequestFactory(
             turn.tools
         }
 
+        // 正常请求不再由 contextMessageLimit 静默删除历史；上下文维护在 ChatService 的 preflight 和工具批次暂停点完成。
+        // 检查点仍是 active context 的边界；移除的是消息数量上限，不是 checkpoint 语义。
         val retainedMessages = sourceMessages
-            .limitContext(assistant.contextMessageLimit)
             .withContinuationHint()
             .mapNotNull { message ->
                 if (pinnedBookUrls.isEmpty()) {
@@ -369,7 +474,7 @@ class ChatRequestFactory(
                 // 工具prompt
                 stepTools.forEach { tool ->
                     appendLine()
-                    append(tool.systemPrompt(turn.model, messages))
+                    append(tool.systemPrompt(turn.model, sourceMessages))
                 }
             }
             if (system.isNotBlank()) {
@@ -446,12 +551,13 @@ internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
  * 压缩请求不经过输出转换器，正文开头的 <think> 思考内容也要在这里剥掉，否则会存进摘要。
  */
 internal fun UIMessage.compressionSummaryOrNull(): String? {
-    if (getTools().isNotEmpty()) return null
+    if (parts.any { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool }) return null
     return listOf(this)
         .transformThinkTags(now = Clock.System.now(), generationFinished = true)
         .single()
         .toText()
         .trim()
+        .takeIf(String::isNotBlank)
 }
 
 /**

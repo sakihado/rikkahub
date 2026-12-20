@@ -166,10 +166,18 @@ class MessageContextLimitTest {
     }
 
     @Test
-    fun `limitContext should start from the last checkpoint`() {
-        val messages = createTestMessages(10).withCheckpointsAt(2, 6)
+    fun `activeContext should keep the latest checkpoint and everything after it without a count limit`() {
+        val messages = createTestMessages(30).withCheckpointsAt(4, 24)
 
-        assertEquals(messages.subList(6, 10), messages.limitContext(0))
+        assertEquals(messages.subList(24, 30), messages.activeContext())
+        assertEquals(messages.subList(24, 30), messages.limitContext(0))
+    }
+
+    @Test
+    fun `activeContext without checkpoint should keep the full history`() {
+        val messages = createTestMessages(30)
+
+        assertEquals(messages, messages.activeContext())
     }
 
     /**

@@ -24,7 +24,11 @@ class AutoHistoryTrimTest {
         contextTokens = 100_000,
     )
 
-    private fun toolMessage(vararg sizes: Int, prefix: String = "call"): UIMessage = UIMessage(
+    private fun toolMessage(
+        vararg sizes: Int,
+        prefix: String = "call",
+        stepIndices: List<Int?>? = null,
+    ): UIMessage = UIMessage(
         role = MessageRole.ASSISTANT,
         parts = sizes.mapIndexed { index, size ->
             UIMessagePart.Tool(
@@ -32,6 +36,7 @@ class AutoHistoryTrimTest {
                 toolName = "workspace_read_file",
                 input = """{"path":"/workspace/File$index.kt"}""",
                 output = listOf(UIMessagePart.Text("x".repeat(size))),
+                stepIndex = stepIndices?.get(index),
             )
         },
     )
@@ -58,7 +63,7 @@ class AutoHistoryTrimTest {
     }
 
     @Test
-    fun `keeps the most recent steps and trims the rest`() = runTest {
+    fun `keeps the most recent legacy tool results and trims the rest`() = runTest {
         val message = toolMessage(4096, 4096, 4096, 4096, 4096)
         val stats = listOf(message).inspectHistoryTrim(provider = null)
 
@@ -76,6 +81,26 @@ class AutoHistoryTrimTest {
         assertFalse(tools[4].isHistoryTrimmed())
         // 本地原始输出保留，界面预览与引用不受影响
         assertEquals(4096L, (tools[0].output.single() as UIMessagePart.Text).text.length.toLong())
+    }
+
+    @Test
+    fun `groups multiple tool outputs from the same Agent step`() = runTest {
+        val message = toolMessage(
+            4096, 4096, 4096, 4096,
+            stepIndices = listOf(1, 1, 2, 3),
+        )
+        val stats = listOf(message).inspectHistoryTrim(provider = null)
+
+        val plan = requireNotNull(stats.planAutoTrim(config, contextTokens = 200_000))
+
+        // keepRecentSteps=2 保留 step 2 和 3；step 1 中的两个工具结果一起裁剪。
+        assertEquals(listOf("call-0", "call-1"), plan.targets.map { it.toolCallId })
+        val trimmed = listOf(message).applyAutoTrim(plan).single()
+        val tools = trimmed.parts.filterIsInstance<UIMessagePart.Tool>()
+        assertTrue(tools[0].isHistoryTrimmed())
+        assertTrue(tools[1].isHistoryTrimmed())
+        assertFalse(tools[2].isHistoryTrimmed())
+        assertFalse(tools[3].isHistoryTrimmed())
     }
 
     @Test
@@ -142,7 +167,9 @@ class AutoHistoryTrimTest {
             .output.single().let { it as UIMessagePart.Text }.text
 
         // 有副作用的命令不能被提示“重新调用”，只读工具才允许
-        assertFalse(shellText.contains("请重新调用"))
-        assertTrue(readText.contains("请重新调用"))
+        assertFalse(shellText.contains("重新执行"))
+        assertTrue(shellText.contains("conversation_history"))
+        assertTrue(readText.contains("conversation_history"))
+        assertTrue(readText.contains("history://message/"))
     }
 }

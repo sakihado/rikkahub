@@ -1,10 +1,6 @@
 package me.rerere.ai.util
 
-/**
- * 按字节估算 token 数的经验系数：英文约 4 字节 / token，中文更省。
- *
- * 只用来把「已释放多少字节」折算成上下文占用的减少量，精度要求不高。
- */
+/** Approximate input size when provider usage for the next request is not yet available. */
 const val BYTES_PER_TOKEN_ESTIMATE = 4L
 
 /**
@@ -13,7 +9,7 @@ const val BYTES_PER_TOKEN_ESTIMATE = 4L
  * 三个值都是 0 表示关闭；任一为 0（滑块在最左端）同样视为关闭，不会触发自动裁剪。
  */
 data class AutoTrimConfig(
-    /** 保留最近多少个工具步骤的完整输出，更早的才裁剪 */
+    /** 保留最近多少个 Agent step 组的完整输出；同一步的多个工具结果算一组 */
     val keepRecentSteps: Int,
     /** 本次至少能释放多少字节才动手，避免为一点点体积破坏提示词缓存 */
     val minFreeBytes: Long,
@@ -37,14 +33,22 @@ data class AutoTrimPlan(
 )
 
 /**
+ * 一次自动裁剪的分组键。
+ *
+ * 同一个 Agent step 可能同时产生多个工具结果，不能把它们当成多个独立 step 计算。
+ * 旧消息没有 stepIndex 时退回到 partIndex，保证旧会话仍然可以稳定处理。
+ */
+private data class AutoTrimGroupKey(
+    val messageId: kotlin.uuid.Uuid,
+    val stepIndex: Int?,
+    val fallbackPartIndex: Int,
+)
+
+/**
  * 判断这一步工具执行完之后是否该做一次批量自动裁剪。
  *
- * 只在 [HistoryTrimStats] 的未裁剪步骤里取，保留最近 [AutoTrimConfig.keepRecentSteps] 步不动，
- * 更早的步骤一次性全部标记。批量而非每次滑一格，是为了让裁剪后的请求前缀保持稳定，
- * 后续几十步都能继续命中提示词缓存。
- *
- * @param contextTokens 当前上下文占用；多步长任务里来自上一步请求返回的 usage，拿不到时为 null
- * @return 需要裁剪时返回计划，否则返回 null
+ * 保留最近 [AutoTrimConfig.keepRecentSteps] 个 Agent step 组不动，更早的完整组一次性标记。
+ * 批量而非每次滑一格，是为了让裁剪后的请求前缀保持稳定。
  */
 fun HistoryTrimStats.planAutoTrim(
     config: AutoTrimConfig,
@@ -54,9 +58,27 @@ fun HistoryTrimStats.planAutoTrim(
     if (contextTokens == null || contextTokens < config.contextTokens) return null
 
     val untrimmed = steps.filter { !it.trimmed }
-    if (untrimmed.size <= config.keepRecentSteps) return null
+    if (untrimmed.isEmpty()) return null
 
-    val targets = untrimmed.dropLast(config.keepRecentSteps)
+    val groups = untrimmed
+        .groupBy { step ->
+            AutoTrimGroupKey(
+                messageId = step.messageId,
+                stepIndex = step.stepIndex,
+                fallbackPartIndex = if (step.stepIndex == null) step.partIndex else 0,
+            )
+        }
+        .values
+        .sortedWith(
+            compareBy<List<TrimmableStepSize>> { group -> group.minOf { it.messageIndex } }
+                .thenBy { group -> group.minOf { it.partIndex } }
+        )
+
+    if (groups.size <= config.keepRecentSteps) return null
+
+    val targets = groups
+        .dropLast(config.keepRecentSteps)
+        .flatten()
     val freed = targets.sumOf { it.savedBytes }
     if (freed < config.minFreeBytes) return null
     return AutoTrimPlan(targets = targets, freedBytes = freed)

@@ -14,13 +14,15 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
 import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -29,7 +31,6 @@ import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.workspace.WorkspaceShellStatus
-import java.io.File
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatToolFactory"
@@ -37,7 +38,7 @@ private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
 
 // 搜索结果的体积由用户设置的结果数决定，且结果列表 UI 与引用跳转都依赖完整的 JSON 结构，不参与截断
-private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web")
+private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web", "conversation_history", "ask_user")
 
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
@@ -95,6 +96,7 @@ class ChatToolFactory(
     private val context: Context,
     private val memoryRepository: MemoryRepository,
     private val conversationRepository: ConversationRepository,
+    private val toolOutputStore: ToolOutputStore,
     private val localTools: LocalTools,
     private val mcpManager: McpManager,
     private val skillManager: SkillManager,
@@ -108,12 +110,24 @@ class ChatToolFactory(
         conversationId: Uuid,
         workspaceCwd: String? = null,
         workspaceHostAccess: Boolean = false,
+        currentMessages: () -> List<UIMessage>,
         providerSetting: ProviderSetting? = null,
     ): List<Tool> {
         val workspaceTools =
             createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess)
         val useExternalSearch = shouldUseExternalWebSearch(assistant, model)
         val tools = buildList {
+            // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
+            // Rebuilding the tool set mid-loop would make the request prefix unstable and is harder to resume.
+            add(
+                createConversationHistoryTool(
+                    ConversationHistoryReader(
+                        currentMessages = currentMessages,
+                        toolOutputStore = toolOutputStore,
+                        conversationId = conversationId,
+                    )
+                )
+            )
             if (assistant.enableMemory) {
                 addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
             }
@@ -165,40 +179,44 @@ class ChatToolFactory(
                 addAll(createSearchTools(settings))
             }
         }
-        // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
-        // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
-        val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
-        return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
+        // 大输出统一保存为当前会话的持久化归档。模型优先通过 conversation_history 读取，
+        // 只接受归档引用，不从工具输出中解析文件路径。
+        return tools.map { tool -> withOutputTruncation(tool, conversationId) }
     }
 
-    private fun withOutputTruncation(tool: Tool): Tool {
+    private fun withOutputTruncation(tool: Tool, conversationId: Uuid): Tool {
         if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION) return tool
         val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it)) })
+        return tool.copy(execute = { truncateOutput(execute(it), conversationId) })
     }
 
-    private fun truncateOutput(output: List<UIMessagePart>): List<UIMessagePart> {
+    private suspend fun truncateOutput(
+        output: List<UIMessagePart>,
+        conversationId: Uuid,
+    ): List<UIMessagePart> {
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val totalChars = textParts.sumOf { it.text.length }
         if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
 
-        val fileName = "${Uuid.random()}.txt"
-        Log.i(TAG, "truncateOutput: saving $totalChars chars to $fileName")
         val fullText = textParts.joinToString("\n") { it.text }
-        val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
-        File(outputDir, fileName).writeText(fullText)
-
+        val archive = try {
+            toolOutputStore.write(conversationId, fullText)
+        } catch (error: java.io.IOException) {
+            // The tool already ran. A storage failure must not turn a successful operation into a retry.
+            Log.w(TAG, "Cannot archive tool output; retaining original", error)
+            return output
+        }
+        Log.i(TAG, "truncateOutput: saved $totalChars chars to ${archive.archiveId}")
         return listOf(
             UIMessagePart.Text(
-                buildString {
+                text = buildString {
                     appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
-                    appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
-                    appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
+                    appendLine("History ref: history://archive/${archive.archiveId}")
+                    appendLine("Use conversation_history to read the previous result without re-running the tool")
                     appendLine()
                     append(fullText.take(TOOL_OUTPUT_PREVIEW_CHARS))
-                }
+                },
+                metadata = archive.metadata,
             )
         ) + output.filter { it !is UIMessagePart.Text }
     }

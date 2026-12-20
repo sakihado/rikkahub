@@ -40,7 +40,7 @@ class ConversationContextTokensTest {
             ),
         )
 
-        assertEquals(7_600, conversation.lastContextTokens())
+        assertEquals(7_500, conversation.lastContextTokens())
     }
 
     @Test
@@ -49,7 +49,7 @@ class ConversationContextTokensTest {
             assistantMessage(1, usage = TokenUsage(promptTokens = 7_000, completionTokens = 100)),
         )
 
-        assertEquals(7_100, conversation.lastContextTokens())
+        assertEquals(7_000, conversation.lastContextTokens())
     }
 
     @Test
@@ -70,7 +70,7 @@ class ConversationContextTokensTest {
             assistantMessage(3, lastUsage = TokenUsage(promptTokens = 1_900, completionTokens = 100)),
         )
 
-        assertEquals(2_000, conversation.lastContextTokens())
+        assertEquals(1_900, conversation.lastContextTokens())
     }
 
     @Test
