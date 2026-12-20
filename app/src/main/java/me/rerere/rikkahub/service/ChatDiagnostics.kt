@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -10,6 +13,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import me.rerere.ai.agent.AgentFinishReason
 import java.io.File
 import java.util.ArrayDeque
 import kotlin.uuid.Uuid
@@ -39,12 +43,12 @@ data class DebugTargetSnapshot(
     val task: String? = null,
     val queueSize: Int = 0,
     val awaitingApproval: Boolean = false,
-    val connection: String = "local-provider",
+    val connection: String = "unknown",
     val lastPersistedAt: Long? = null,
-    val version: Long = 0,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+@Serializable
 data class DebugTraceEvent(
     val seq: Long,
     val at: Long,
@@ -82,7 +86,7 @@ internal fun dispatchApprovedDebugRequest(
     persisted: Boolean,
     modelAvailable: Boolean,
     busy: Boolean,
-    currentVersion: Long?,
+    currentVersion: String?,
     dispatch: () -> Unit,
 ): DebugDispatchResult {
     val targetId = actualTargetId
@@ -119,8 +123,21 @@ data class DebugSendProposal(
     val targetSnapshot: DebugTargetSnapshot?,
     val createdAt: Long,
     val expiresAt: Long,
-    val targetVersion: Long?,
+    val targetVersion: String?,
+    val originalText: String = text,
 )
+
+enum class DebugExecution { NOT_STARTED, RUNNING, WAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, TRUNCATED, STEP_LIMIT }
+
+internal fun AgentFinishReason.debugExecution(): DebugExecution = when (this) {
+    AgentFinishReason.Completed -> DebugExecution.COMPLETED
+    is AgentFinishReason.AwaitingApproval -> DebugExecution.WAITING_APPROVAL
+    AgentFinishReason.Truncated -> DebugExecution.TRUNCATED
+    AgentFinishReason.StepLimitReached -> DebugExecution.STEP_LIMIT
+    AgentFinishReason.Paused -> DebugExecution.RUNNING
+}
+
+internal fun AgentFinishReason.debugStage(): String = if (this == AgentFinishReason.Paused) "paused" else debugExecution().name.lowercase()
 
 data class DebugRequestRecord(
     val requestId: String,
@@ -136,6 +153,14 @@ data class DebugRequestRecord(
     val errorClass: String? = null,
     val replyPreview: String? = null,
     val replyTruncated: Boolean = false,
+    val execution: DebugExecution = DebugExecution.NOT_STARTED,
+    val stage: String? = null,
+    val startedAt: Long? = null,
+    val firstOutputAt: Long? = null,
+    val replyId: Uuid? = null,
+    val toolCalls: Int = 0,
+    val persisted: Boolean = false,
+    val shown: Boolean = false,
 )
 
 /**
@@ -145,10 +170,19 @@ data class DebugRequestRecord(
  * snapshots/events; local tools only read this registry. Grants are process-scoped by design.
  */
 class ChatDiagnostics(
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     diagnosticsDir: () -> File,
 ) {
-    private val diagnosticsDir by lazy(diagnosticsDir)
+    private val journal = DiagnosticJournal(scope, diagnosticsDir)
+    private val revisions = MutableStateFlow(0L)
+    private val pendingCards = MutableStateFlow<Map<String, Long>>(emptyMap())
+    internal val cardDeadlines = pendingCards.asStateFlow()
+
+    private fun publishCardsLocked() {
+        pendingCards.value = proposals.values.associate { it.requestId to it.expiresAt }
+    }
+
+    private val processTag = Uuid.random().toString().take(8)
     private val lock = Any()
     private val grants = mutableMapOf<Uuid, MutableSet<Uuid>>()
     private val shortIds = mutableMapOf<Uuid, String>()
@@ -160,8 +194,19 @@ class ChatDiagnostics(
     private val requests = LinkedHashMap<String, DebugRequestRecord>()
     private var shortIdCounter = 0
     private var requestCounter = 0
-    private var traceCounter = 0L
     private var turnCounter = 0L
+
+    suspend fun authorizeWithHistory(observerId: Uuid, targetId: Uuid, snapshot: DebugTargetSnapshot): String? {
+        val history = journal.load(targetId)
+        return synchronized(lock) {
+            val id = authorize(observerId, targetId, snapshot) ?: return@synchronized null
+            if (history.isNotEmpty() && targetId !in traces) {
+                traces[targetId] = ArrayDeque(history)
+                traceStarts[targetId] = history.first().at
+            }
+            id
+        }
+    }
 
     fun authorize(observerId: Uuid, targetId: Uuid, snapshot: DebugTargetSnapshot? = null): String? = synchronized(lock) {
         if (observerId == targetId) return@synchronized null
@@ -183,12 +228,17 @@ class ChatDiagnostics(
                 targets.remove(targetId)
                 if (targets.isEmpty()) grants.remove(observerId)
             }
+            proposals.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
+            requests.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
             removeUntrackedTargetLocked(targetId)
+            publishCardsLocked()
+            revisions.value++
         }
     }
 
     fun revokeConversation(conversationId: Uuid) {
         synchronized(lock) {
+            val observed = grants.remove(conversationId).orEmpty()
             grants.entries.removeIf { (_, targets) ->
                 targets.remove(conversationId)
                 targets.isEmpty()
@@ -199,7 +249,11 @@ class ChatDiagnostics(
             requests.entries.removeIf { (_, request) ->
                 request.observerId == conversationId || request.targetId == conversationId
             }
+            observed.forEach(::removeUntrackedTargetLocked)
             removeUntrackedTargetLocked(conversationId)
+            journal.delete(conversationId)
+            publishCardsLocked()
+            revisions.value++
         }
     }
 
@@ -225,13 +279,18 @@ class ChatDiagnostics(
         synchronized(lock) {
             if (!isTrackedLocked(snapshot.conversationId)) return
             val shortId = shortIds[snapshot.conversationId] ?: return
-            snapshots[snapshot.conversationId] = snapshot.copy(shortId = shortId)
+            snapshots[snapshot.conversationId] = snapshot.copy(
+                shortId = shortId,
+                lastPersistedAt = snapshot.lastPersistedAt ?: snapshots[snapshot.conversationId]?.lastPersistedAt,
+            )
         }
     }
 
+    fun isTracked(id: Uuid): Boolean = synchronized(lock) { id in shortIds }
+
     fun nextTurnToken(): String = synchronized(lock) {
         turnCounter += 1
-        "t$turnCounter"
+        "t$processTag-$turnCounter"
     }
 
     fun record(
@@ -245,14 +304,13 @@ class ChatDiagnostics(
         error: Throwable? = null,
         errorCode: String? = null,
     ) {
-        val event = synchronized(lock) {
+        synchronized(lock) {
             if (!isTrackedLocked(targetId)) return
-            traceCounter += 1
             val now = System.currentTimeMillis()
             val start = traceStarts.getOrPut(targetId) { now }
             val targetTrace = traces.getOrPut(targetId) { ArrayDeque() }
             val next = DebugTraceEvent(
-                seq = traceCounter,
+                seq = (targetTrace.peekLast()?.seq ?: 0L) + 1,
                 at = now,
                 phase = phase,
                 kind = kind,
@@ -267,9 +325,8 @@ class ChatDiagnostics(
             while (targetTrace.size > MAX_TRACE_EVENTS) targetTrace.removeFirst()
             // Keep the relative origin alive even if the first event is evicted.
             traceStarts[targetId] = start
-            next
+            journal.schedule(targetId) { synchronized(lock) { traces[targetId]?.toList() } }
         }
-        appendEventAsync(targetId, event)
     }
 
     fun ensureProposal(
@@ -279,14 +336,19 @@ class ChatDiagnostics(
         text: String,
         reason: String,
         shareReply: Boolean,
+        targetVersion: String,
+        originalText: String = text,
     ): DebugSendProposal {
-        require(text.length <= MAX_SEND_TEXT_LENGTH) { "Debug request is too long" }
+        require(text.isNotBlank() && text.length <= MAX_SEND_TEXT_LENGTH && originalText.length <= MAX_SEND_TEXT_LENGTH) { "Debug request is too long" }
         synchronized(lock) {
             val key = observerId to toolCallId
-            proposals[key]?.let { return it }
+            proposals[key]?.let {
+                require(it.originalText == originalText && it.target == target)
+                return it
+            }
             val targetId = reverseShortIds[target]
                 ?.takeIf { it in grants[observerId].orEmpty() && it != observerId }
-            val snapshot = targetId?.let(snapshots::get)
+            val snapshot = requireNotNull(targetId?.let(snapshots::get))
             val proposal = DebugSendProposal(
                 requestId = nextRequestId(),
                 observerId = observerId,
@@ -299,7 +361,8 @@ class ChatDiagnostics(
                 targetSnapshot = snapshot,
                 createdAt = System.currentTimeMillis(),
                 expiresAt = System.currentTimeMillis() + DEBUG_PROPOSAL_TTL_MS,
-                targetVersion = snapshot?.version,
+                targetVersion = targetVersion,
+                originalText = originalText,
             )
             proposals[key] = proposal
             requests[proposal.requestId] = DebugRequestRecord(
@@ -309,11 +372,12 @@ class ChatDiagnostics(
                 target = target,
                 status = DebugRequestStatus.PROPOSED,
                 reason = reason,
-                shareReply = shareReply,
+                shareReply = false,
                 createdAt = proposal.createdAt,
                 updatedAt = proposal.createdAt,
             )
             trimRequestsLocked()
+            publishCardsLocked()
             return proposal
         }
     }
@@ -332,6 +396,7 @@ class ChatDiagnostics(
         val proposal = proposals[key] ?: return@synchronized null
         if (requests[proposal.requestId]?.status != DebugRequestStatus.PROPOSED) return@synchronized null
         proposals.remove(key)
+        publishCardsLocked()
         val timestamp = System.currentTimeMillis()
         val status = if (timestamp >= proposal.expiresAt) DebugRequestStatus.STALE else DebugRequestStatus.CONSUMED
         requests[proposal.requestId] = requests.getValue(proposal.requestId).copy(
@@ -339,6 +404,7 @@ class ChatDiagnostics(
             shareReply = shareReply,
             updatedAt = timestamp,
         )
+        revisions.value++
         proposal.takeUnless { status == DebugRequestStatus.STALE }?.copy(shareReply = shareReply)
     }
 
@@ -347,20 +413,82 @@ class ChatDiagnostics(
         status: DebugRequestStatus,
         targetRequestId: String? = null,
         error: Throwable? = null,
-        replyPreview: String? = null,
     ): DebugRequestRecord? = synchronized(lock) {
         val current = requests[requestId] ?: return@synchronized null
-        val normalizedReply = replyPreview?.take(MAX_SHARED_REPLY_LENGTH)
         val updated = current.copy(
             status = status,
             updatedAt = System.currentTimeMillis(),
             targetRequestId = targetRequestId ?: current.targetRequestId,
             errorClass = error?.javaClass?.simpleName ?: current.errorClass,
-            replyPreview = normalizedReply ?: current.replyPreview,
-            replyTruncated = (replyPreview?.length?.let { it > MAX_SHARED_REPLY_LENGTH } == true) || current.replyTruncated,
         )
         requests[requestId] = updated
+        revisions.value++
         updated
+    }
+
+    fun markShown(observerId: Uuid, toolCallId: String) = synchronized(lock) {
+        val proposal = proposals[observerId to toolCallId] ?: return@synchronized
+        val current = requests[proposal.requestId] ?: return@synchronized
+        if (current.shown) return@synchronized
+        requests[current.requestId] = current.copy(shown = true)
+        current.targetId?.let { record(it, "approval", "ui_shown", requestId = current.requestId) }
+    }
+
+    /** Only resume the exact assistant message which paused this request. */
+    fun continuation(targetId: Uuid, replyId: Uuid?): String? = synchronized(lock) {
+        if (replyId == null) return@synchronized null
+        requests.values.firstOrNull {
+            it.targetId == targetId && it.replyId == replyId && it.execution == DebugExecution.WAITING_APPROVAL
+        }?.requestId
+    }
+
+    fun progress(
+        requestId: String?,
+        stage: String,
+        execution: DebugExecution = DebugExecution.RUNNING,
+        replyId: Uuid? = null,
+        reply: String? = null,
+        persisted: Boolean = false,
+        error: Throwable? = null,
+    ) {
+        if (requestId == null) return
+        synchronized(lock) {
+            val old = requests[requestId] ?: return
+            if (old.execution !in setOf(DebugExecution.NOT_STARTED, DebugExecution.RUNNING, DebugExecution.WAITING_APPROVAL)) return
+            val now = System.currentTimeMillis()
+            val visible = reply?.takeIf { old.shareReply && replyId != null && execution == DebugExecution.COMPLETED }
+            requests[requestId] = old.copy(
+                execution = execution,
+                stage = stage,
+                updatedAt = now,
+                startedAt = old.startedAt ?: now,
+                firstOutputAt = old.firstOutputAt ?: now.takeIf { stage == "first_chunk" || stage == "provider_result" },
+                toolCalls = old.toolCalls + if (stage == "tool_started") 1 else 0,
+                replyId = replyId ?: old.replyId,
+                persisted = persisted,
+                errorClass = error?.javaClass?.simpleName ?: old.errorClass,
+                replyPreview = visible?.take(MAX_SHARED_REPLY_LENGTH),
+                replyTruncated = (visible?.length ?: 0) > MAX_SHARED_REPLY_LENGTH,
+            )
+            revisions.value++
+        }
+    }
+
+    suspend fun awaitConversation(observerId: Uuid, target: String, requestId: String?, waitSeconds: Int): String {
+        if (requestId != null && waitSeconds > 0) {
+            withTimeoutOrNull(waitSeconds.coerceAtMost(30) * 1000L) {
+                revisions.first {
+                    synchronized(lock) {
+                        val id = authorizedTargetIdLocked(observerId, target)
+                        val r = requests[requestId]
+                        id == null || r == null || r.observerId != observerId || r.targetId != id ||
+                            r.status != DebugRequestStatus.ACCEPTED ||
+                            (r.execution != DebugExecution.RUNNING && r.execution != DebugExecution.NOT_STARTED)
+                    }
+                }
+            }
+        }
+        return conversationJson(observerId, target, requestId)
     }
 
     fun request(requestId: String): DebugRequestRecord? = synchronized(lock) { requests[requestId] }
@@ -382,7 +510,9 @@ class ChatDiagnostics(
             ?: return@synchronized errorJson("unknown_target", "Target has no diagnostic snapshot")
         val request = requestId?.let(requests::get)
             ?.takeIf { it.observerId == observerId && it.targetId == targetId }
-        val lastError = traces[targetId].orEmpty().lastOrNull { it.errorClass != null }
+        val lastError = traces[targetId].orEmpty().lastOrNull {
+            it.errorClass != null && (requestId == null || (request != null && it.requestId == request.requestId))
+        }
         buildJsonObject {
             put("target", snapshotJson(snapshot))
             if (lastError != null) {
@@ -395,6 +525,7 @@ class ChatDiagnostics(
                 }
             }
             if (request != null) put("request", requestJson(request, includeObserver = false))
+            else if (requestId != null) put("error", "unknown_request")
         }.toString()
     }
 
@@ -447,7 +578,17 @@ class ChatDiagnostics(
     private fun requestJson(request: DebugRequestRecord, includeObserver: Boolean): JsonObject = buildJsonObject {
         put("requestId", request.requestId)
         put("target", request.target)
-        put("status", request.status.name.lowercase())
+        put("status", request.status.name.lowercase()) // legacy dispatch field
+        put("dispatch", request.status.name.lowercase())
+        put("execution", request.execution.name.lowercase())
+        put("stage", request.stage)
+        put("persisted", request.persisted)
+        put("toolCalls", request.toolCalls)
+        request.startedAt?.let { start ->
+            val end = if (request.execution == DebugExecution.RUNNING) System.currentTimeMillis() else request.updatedAt
+            put("elapsedMs", (end - start).coerceAtLeast(0))
+            request.firstOutputAt?.let { put("firstOutputMs", (it - start).coerceAtLeast(0)) }
+        }
         put("reason", request.reason)
         put("shareReply", request.shareReply)
         put("createdAt", request.createdAt)
@@ -489,7 +630,7 @@ class ChatDiagnostics(
 
     private fun nextRequestId(): String {
         requestCounter += 1
-        return "debug-$requestCounter"
+        return "debug-$processTag-$requestCounter"
     }
 
     private fun isTrackedLocked(targetId: Uuid): Boolean =
@@ -503,7 +644,7 @@ class ChatDiagnostics(
         traces.remove(targetId)
         traceStarts.remove(targetId)
         proposals.entries.removeIf { (_, proposal) -> proposal.targetId == targetId }
-        File(diagnosticsDir, "$shortId.jsonl").delete()
+        journal.delete(targetId)
     }
 
     private fun trimRequestsLocked() {
@@ -513,16 +654,4 @@ class ChatDiagnostics(
             proposals.entries.removeIf { it.value.requestId == first.key }
         }
     }
-
-    private fun appendEventAsync(targetId: Uuid, event: DebugTraceEvent) {
-        val shortId = synchronized(lock) { shortIds[targetId] } ?: return
-        val line = traceJson(event, synchronized(lock) { traceStarts[targetId] ?: event.at }).toString()
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                diagnosticsDir.mkdirs()
-                File(diagnosticsDir, "$shortId.jsonl").appendText(line + "\n")
-            }
-        }
-    }
 }
-

@@ -28,6 +28,9 @@ data class AgentRequest(
 
 /** 调用方在循环各个节点上的介入点 */
 interface AgentHooks {
+    /** Local boundaries only: a provider call is not proof of a successful network write. */
+    fun onProgress(progress: AgentProgress) {}
+
     /**
      * 每次请求模型之前调用，返回这一步实际发出的消息和参数，系统提示词、上下文裁剪、输入转换都在这里做。
      *
@@ -66,6 +69,11 @@ interface AgentHooks {
      * 这时 [message] 上的工具调用都已经有结果，调用方可以在这里改写历史（比如压缩上下文）再开始下一次运行。
      */
     suspend fun shouldPause(message: UIMessage): Boolean = false
+}
+
+enum class AgentProgress {
+    PREPARING_INPUT, PROVIDER_CALL, FIRST_CHUNK, PROVIDER_RESULT,
+    TOOL_STARTED, TOOL_RETURNED, TOOL_FAILED, TOOL_DENIED, TOOL_ANSWERED,
 }
 
 data class StepRequest(

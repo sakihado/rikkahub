@@ -93,10 +93,6 @@ class ChatVM(
     private var draftInitialized: Boolean = false
     private var conversationDeleted: Boolean = false
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
-    private val _diagnosticCandidates = MutableStateFlow<List<Conversation>>(emptyList())
-    val diagnosticCandidates: StateFlow<List<Conversation>> = _diagnosticCandidates
-    private val _diagnosticRevision = MutableStateFlow(0)
-    val diagnosticRevision: StateFlow<Int> = _diagnosticRevision
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
@@ -526,26 +522,14 @@ class ChatVM(
         chatService.handleDebugSendCardShown(_conversationId, toolCallId)
     }
 
-    fun loadDiagnosticCandidates() {
-        viewModelScope.launch {
-            _diagnosticCandidates.value = conversationRepository.getRecentConversations()
-                .filterNot { it.id == _conversationId }
-        }
-    }
+    suspend fun loadDiagnosticCandidates() = conversationRepository.diagnosticCandidates(_conversationId)
 
-    fun isDiagnosticAuthorized(targetId: Uuid): Boolean =
-        chatService.isDiagnosticsAuthorized(_conversationId, targetId)
+    fun diagnosticTargets() = chatService.diagnosticTargets(_conversationId).associate { it.conversationId to it.shortId }
 
-    fun authorizeDiagnostic(targetId: Uuid) {
-        viewModelScope.launch {
-            chatService.authorizeDiagnostics(_conversationId, targetId)
-            _diagnosticRevision.value++
-        }
-    }
+    suspend fun authorizeDiagnostic(targetId: Uuid) = chatService.authorizeDiagnostics(_conversationId, targetId) != null
 
     fun revokeDiagnostic(targetId: Uuid) {
         chatService.revokeDiagnostics(_conversationId, targetId)
-        _diagnosticRevision.value++
     }
 
     fun stopGeneration() {

@@ -32,13 +32,17 @@ internal fun buildDebugConversationTool(
     observerId: Uuid,
 ): Tool = Tool(
     name = DEBUG_CONVERSATION_TOOL_NAME,
-    description = "Read the safe runtime snapshot of one authorized target conversation. Use the short target id from debug_sessions.",
+    description = "Read the authorized snapshot. With requestId, check execution separately from dispatch. Optionally wait for completion, failure or tool approval.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 put("target", buildJsonObject {
                     put("type", "string")
                     put("description", "Authorized short target id, for example d1")
+                })
+                put("waitSeconds", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "With requestId wait up to 30 seconds; default 0. Timeout only stops waiting.")
                 })
                 put("requestId", buildJsonObject {
                     put("type", "string")
@@ -53,7 +57,8 @@ internal fun buildDebugConversationTool(
         val args = input.jsonObject
         val target = args["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val requestId = args["requestId"]?.jsonPrimitive?.contentOrNull
-        listOf(UIMessagePart.Text(diagnostics.conversationJson(observerId, target, requestId)))
+        val wait = args["waitSeconds"]?.jsonPrimitive?.intOrNull ?: 0
+        listOf(UIMessagePart.Text(diagnostics.awaitConversation(observerId, target, requestId, wait)))
     },
 )
 

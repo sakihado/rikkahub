@@ -45,6 +45,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
@@ -301,7 +302,8 @@ class ChatService(
         if (observerId == targetId) return null
         return sessionManager.withSession(targetId) { target ->
             ensureInitialized(target)
-            diagnostics.authorize(observerId, targetId, buildDiagnosticSnapshot(target))
+            if (!target.existsInDatabase) return@withSession null
+            diagnostics.authorizeWithHistory(observerId, targetId, buildDiagnosticSnapshot(target))
         }
     }
 
@@ -314,9 +316,6 @@ class ChatService(
 
     fun diagnosticTargets(observerId: Uuid): List<DebugTargetSnapshot> =
         diagnostics.snapshotsFor(observerId)
-
-    suspend fun diagnosticCandidates(limit: Int = 40): List<Conversation> =
-        conversationRepo.getRecentConversations(limit)
 
     fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> =
         sessionManager.getGenerationJobStateFlow(conversationId)
@@ -343,6 +342,7 @@ class ChatService(
         val effectivePhase = phase ?: when {
             session.isGenerating -> "running"
             conversation.isAwaitingToolApproval -> "awaiting_approval"
+            session.inbox.state.value.paused -> "paused"
             session.inbox.state.value.items.isNotEmpty() -> "queued"
             else -> "idle"
         }
@@ -354,15 +354,15 @@ class ChatService(
             model = model?.displayName ?: "unknown",
             workspace = conversation.workspaceCwd,
             phase = effectivePhase,
-            task = session.processingStatus.value,
+            task = if (session.processingStatus.value != null) "processing" else null,
             queueSize = session.inbox.state.value.items.size + if (session.submittingMessage != null) 1 else 0,
             awaitingApproval = conversation.isAwaitingToolApproval,
             lastPersistedAt = session.lastFlushedAt,
-            version = conversation.hashCode().toLong(),
         )
     }
 
     private fun refreshDiagnostics(session: ConversationSession, phase: String? = null) {
+        if (!diagnostics.isTracked(session.id)) return
         diagnostics.updateSnapshot(buildDiagnosticSnapshot(session, phase))
     }
 
@@ -438,7 +438,7 @@ class ChatService(
                 newConversation(conversationId, newConversationAssistantId)
             },
         )
-        block(session)
+        block(session).also { if (!session.isGenerating) refreshDiagnostics(session) }
     }
 
     // 带上助手的预设消息；[assistantId] 为空或助手已被删除时用当前助手
@@ -625,7 +625,8 @@ class ChatService(
                 finishInterruptedPendingTools(session)
 
                 val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
-                val processedContent = queued.parts.replaceUserRegexes(assistant)
+                // Debug input is already transformed, displayed and revalidated. Never apply a regex twice.
+                val processedContent = if (queued.debugRequestId != null) queued.parts else queued.parts.replaceUserRegexes(assistant)
 
                 val previousIds = session.state.value.currentMessages.mapTo(HashSet()) { it.id }
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
@@ -652,9 +653,6 @@ class ChatService(
                 session.submittingMessage = null
 
                 val result = if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
-                if (queued.debugRequestId != null && result == TurnResult.Failed) {
-                    diagnostics.updateRequest(queued.debugRequestId, DebugRequestStatus.FAILED)
-                }
 
                 queued.reply?.completeWith(runCatching {
                     check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
@@ -677,7 +675,7 @@ class ChatService(
                     error = e,
                 )
                 queued.debugRequestId?.let { requestId ->
-                    diagnostics.updateRequest(requestId, DebugRequestStatus.UNKNOWN, error = e)
+                    diagnostics.progress(requestId, "submit", if (e is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED, error = e)
                 }
                 refreshDiagnostics(session, phase = "error")
                 queued.reply?.completeExceptionally(e)
@@ -686,7 +684,10 @@ class ChatService(
             }
         }
         job.invokeOnCompletion { cause ->
-            if (cause != null) queued.reply?.completeExceptionally(cause)
+            if (cause != null) {
+                queued.reply?.completeExceptionally(cause)
+                diagnostics.progress(queued.debugRequestId, "job_ended", if (cause is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED, error = cause)
+            }
             synchronized(session) {
                 if (session.submittingMessage?.id == queued.id) session.submittingMessage = null
             }
@@ -803,7 +804,7 @@ class ChatService(
         }
     }
 
-    private fun registerDebugProposals(observerId: Uuid, message: UIMessage): UIMessage {
+    private suspend fun registerDebugProposals(observerId: Uuid, message: UIMessage): UIMessage {
         var changed = false
         val parts = message.parts.map { part ->
             if (part !is UIMessagePart.Tool || part.toolName != DEBUG_SEND_REQUEST_TOOL_NAME || !part.isPending) {
@@ -814,9 +815,22 @@ class ChatService(
                 val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val reason = args["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val shareReply = args["share_reply"]?.jsonPrimitive?.booleanOrNull == true
-                val proposal = runCatching {
-                    diagnostics.ensureProposal(observerId, part.toolCallId, target, text, reason, shareReply)
-                }.getOrNull()
+                val proposal = try {
+                    // The short ID resolves authority, not the contents of the approval.
+                    val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
+                    withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
+                        val current = session.state.value
+                        val settings = settingsStore.awaitLoaded()
+                        val input = settings.getStoredAssistantOf(current).debugInput(text)
+                        val version = current.debugApprovalKey(settings.getChatModelOf(current), input)
+                        refreshDiagnostics(session)
+                        diagnostics.ensureProposal(observerId, part.toolCallId, target, input, reason, shareReply, version, text)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 val metadata = buildJsonObject {
                     put("debug_request_id", proposal?.requestId ?: "")
                     put("debug_target", target)
@@ -824,6 +838,7 @@ class ChatService(
                     put("debug_model", proposal?.targetSnapshot?.model ?: "unknown")
                     put("debug_workspace", proposal?.targetSnapshot?.workspace ?: "none")
                     put("debug_reason", reason)
+                    if (proposal != null && proposal.text != text) put("debug_input", proposal.text)
                     put("debug_share_reply", shareReply)
                     if (proposal == null) put("debug_proposal_error", "invalid_or_expired")
                 }
@@ -868,18 +883,28 @@ class ChatService(
         val settings = settingsStore.awaitLoaded()
         return sessionManager.withSession(targetId) { target ->
             ensureInitialized(target)
+            val current = target.state.value
+            val isBusy = target.isGenerating || target.submittingMessage != null ||
+                target.inbox.state.value.items.isNotEmpty() || current.isAwaitingToolApproval || target.inbox.state.value.paused
+            val model = settings.getChatModelOf(current)
+            val version = if (isBusy) null else withContext(Dispatchers.Default) {
+                val input = settings.getStoredAssistantOf(current).debugInput(proposal.originalText)
+                current.debugApprovalKey(model, input)
+            }
             synchronized(target) {
                 dispatchApprovedDebugRequest(
                     proposal = proposal,
                     actualTargetId = target.state.value.id,
-                    authorized = diagnostics.isAuthorized(proposal.observerId, target.id),
+                    authorized = diagnostics.isAuthorized(proposal.observerId, target.id) &&
+                        diagnostics.request(proposal.requestId)?.status == DebugRequestStatus.CONSUMED,
                     persisted = target.existsInDatabase,
                     modelAvailable = settings.getChatModelOf(target.state.value) != null,
-                    busy = target.isGenerating || target.submittingMessage != null ||
+                    busy = isBusy || target.isGenerating || target.submittingMessage != null ||
                         target.inbox.state.value.items.isNotEmpty() ||
                         target.state.value.isAwaitingToolApproval || target.inbox.state.value.paused,
-                    currentVersion = buildDiagnosticSnapshot(target).version,
+                    currentVersion = version.takeIf { target.state.value === current },
                 ) {
+                    diagnostics.progress(proposal.requestId, "submitting")
                     sendQueuedMessage(
                         target,
                         QueuedMessage(
@@ -906,15 +931,7 @@ class ChatService(
     }
 
     fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) {
-        val proposal = diagnostics.proposal(observerId, toolCallId) ?: return
-        proposal.targetId?.let { targetId ->
-            diagnostics.record(
-                targetId = targetId,
-                phase = "approval",
-                kind = "ui_shown",
-                requestId = proposal.requestId,
-            )
-        }
+        diagnostics.markShown(observerId, toolCallId)
     }
 
     /** Dedicated approval route. Generic tool approval deliberately refuses this tool. */
@@ -936,7 +953,10 @@ class ChatService(
                             .firstOrNull { it.toolCallId == toolCallId && it.isPending }
                         if (pending == null || pending.toolName != DEBUG_SEND_REQUEST_TOOL_NAME) return@afterPreviousGeneration
 
-                        val proposal = diagnostics.consumeProposal(observerId, toolCallId, shareReply)
+                        val cardId = pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull
+                        val proposal = diagnostics.proposal(observerId, toolCallId)?.takeIf { it.requestId == cardId }?.let {
+                            diagnostics.consumeProposal(observerId, toolCallId, approved && shareReply)
+                        }
                         proposal?.targetId?.let { targetId ->
                             diagnostics.record(
                                 targetId = targetId,
@@ -953,7 +973,7 @@ class ChatService(
                             val denied = session.tryUpdate {
                                 it.withToolApproval(
                                     toolCallId,
-                                    ToolApprovalState.Denied("The developer rejected this one-time debug request"),
+                                    ToolApprovalState.Denied("Debug request $cardId rejected"),
                                 )
                             } ?: return@afterPreviousGeneration
                             session.flush()
@@ -966,7 +986,7 @@ class ChatService(
                             val denied = session.tryUpdate {
                                 it.withToolApproval(
                                     toolCallId,
-                                    ToolApprovalState.Denied("This approval card expired; create a new request"),
+                                    ToolApprovalState.Denied("Debug request $cardId expired; create a new request"),
                                 )
                             } ?: return@afterPreviousGeneration
                             session.flush()
@@ -998,10 +1018,17 @@ class ChatService(
                             throw e
                         }
 
-                        val dispatch = dispatchDebugRequest(proposal)
+                        val dispatch = try {
+                            dispatchDebugRequest(proposal)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            diagnostics.updateRequest(proposal.requestId, DebugRequestStatus.UNKNOWN, error = e)
+                            DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Could not verify dispatch; do not retry automatically")
+                        }
                         val (status, message) = when (dispatch) {
                             DebugDispatchResult.Accepted ->
-                                DebugRequestStatus.ACCEPTED to "Target accepted one new debug input; inspect the target conversation for its reply"
+                                DebugRequestStatus.ACCEPTED to "Accepted. Query debug_conversation with requestId and waitSeconds to check execution."
                             is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
                         }
                         if (status != DebugRequestStatus.ACCEPTED) {
@@ -1069,7 +1096,10 @@ class ChatService(
 
                         // Only continue generation when all pending tools are handled
                         if (!updated.isAwaitingToolApproval) {
-                            runTurn(session)
+                            val replyId = updated.messageNodes.lastOrNull()?.currentMessage?.id
+                            val requestId = diagnostics.continuation(conversationId, replyId)
+                            diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
+                            runTurn(session, debugRequestId = requestId)
                         }
 
                         _generationDoneFlow.emit(conversationId)
@@ -1101,6 +1131,9 @@ class ChatService(
     ): TurnResult {
         val conversationId = session.id
         val turnToken = diagnostics.nextTurnToken()
+        var stage = "context"
+        var generatedReplyId: Uuid? = null
+        diagnostics.progress(debugRequestId, stage)
         diagnostics.record(
             targetId = conversationId,
             phase = "running",
@@ -1150,7 +1183,6 @@ class ChatService(
             warnIfToolsUnavailable(turn, conversationId)
 
             var finishReason: AgentFinishReason? = null
-            var firstOutputRecorded = false
             // 上一段是压缩后新开的；摘要加系统提示词本身就超过阈值时再压也没用，这一轮不再压缩
             var afterCompression = false
             var compressionUseless = false
@@ -1200,6 +1232,14 @@ class ChatService(
                     // No buffered flowOn between a preview and a persistence barrier: by the time
                     // onCheckpoint runs, collect has applied that exact MessageUpdated to this node.
                     val durableHooks = object : me.rerere.ai.agent.AgentHooks by hooks {
+                        override fun onProgress(progress: AgentProgress) {
+                            if (!diagnostics.isTracked(conversationId) && debugRequestId == null) return
+                            stage = progress.name.lowercase()
+                            diagnostics.progress(debugRequestId, stage)
+                            diagnostics.record(conversationId, "agent", stage, turnToken, debugRequestId)
+                            refreshDiagnostics(session, stage)
+                        }
+
                         override suspend fun onCheckpoint(message: UIMessage) {
                             val persisted = session.flush()
                             check(persisted.getMessageNodeByMessageId(message.id)?.currentMessage?.parts == message.parts) {
@@ -1207,30 +1247,10 @@ class ChatService(
                             }
                         }
                     }
-                    diagnostics.record(
-                        targetId = conversationId,
-                        phase = "prompt_written",
-                        kind = "request_started",
-                        turn = turnToken,
-                        requestId = debugRequestId,
-                    )
-                    refreshDiagnostics(session, phase = "request_started")
                     withContext(Dispatchers.IO) {
                         runAgent(request, durableHooks).collect { event ->
                             when (event) {
                                 is AgentEvent.MessageUpdated -> {
-                                    if (!firstOutputRecorded) {
-                                        firstOutputRecorded = true
-                                        diagnostics.record(
-                                            targetId = conversationId,
-                                            phase = "first_output",
-                                            kind = "first_chunk",
-                                            turn = turnToken,
-                                            requestId = debugRequestId,
-                                            count = event.message.parts.size,
-                                            bytes = event.message.toText().toByteArray().size.toLong(),
-                                        )
-                                    }
                                     // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
                                     session.processingStatus.value = null
                                     session.update { it.upsertMessage(replyNodeId, event.message) }
@@ -1243,6 +1263,7 @@ class ChatService(
                                 }
 
                                 is AgentEvent.Retrying -> {
+                                    diagnostics.record(conversationId, "agent", "retrying", turnToken, debugRequestId)
                                     logRetry(event.attempt)
                                     session.processingStatus.value = retryStatus(event.attempt)
                                 }
@@ -1251,11 +1272,12 @@ class ChatService(
                                     Log.i(TAG, "runTurn: finished (${event.reason})")
                                     diagnostics.record(
                                         targetId = conversationId,
-                                        phase = "response_received",
-                                        kind = "terminal",
+                                        phase = "agent_returned",
+                                        kind = event.reason.debugStage(),
                                         turn = turnToken,
                                         requestId = debugRequestId,
                                     )
+                                    generatedReplyId = event.message.id
                                     finishReason = event.reason
                                     val visibleMessage = registerDebugProposals(conversationId, event.message)
                                     session.update { it.upsertMessage(replyNodeId, visibleMessage) }
@@ -1266,6 +1288,9 @@ class ChatService(
                     }
                     if (finishReason != AgentFinishReason.Paused) break
 
+                    stage = if (pendingAutoTrim != null) "trimming" else "compressing"
+                    diagnostics.progress(debugRequestId, stage)
+                    diagnostics.record(conversationId, "context", stage, turnToken, debugRequestId)
                     val trimPlan = pendingAutoTrim
                     pendingAutoTrim = null
                     if (trimPlan != null) {
@@ -1292,21 +1317,8 @@ class ChatService(
                     session.processingStatus.value = null
                     // 可能被取消了，或者意外结束，兜底保存
                     val finished = session.finishGeneration()
-                    if (debugRequestId != null && diagnostics.request(debugRequestId)?.shareReply == true) {
-                        diagnostics.updateRequest(
-                            requestId = debugRequestId,
-                            status = diagnostics.request(debugRequestId)?.status ?: DebugRequestStatus.ACCEPTED,
-                            replyPreview = finished.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT }?.toText(),
-                        )
-                    }
-                    diagnostics.record(
-                        targetId = conversationId,
-                        phase = "response_written",
-                        kind = "persisted",
-                        turn = turnToken,
-                        requestId = debugRequestId,
-                    )
-                    refreshDiagnostics(session, phase = "terminal")
+                    diagnostics.record(conversationId, "storage", "generation_saved", turnToken, debugRequestId)
+                    refreshDiagnostics(session, phase = "saved")
                     // 生成结束：取消 Live Update 通知，后台时发送完成通知
                     appEventBus.emit(
                         AppEvent.ChatGenerationEnded(
@@ -1320,6 +1332,14 @@ class ChatService(
             }
 
             val reason = checkNotNull(finishReason)
+            val execution = reason.debugExecution()
+            val replyId = generatedReplyId
+            val reply = if (debugRequestId != null && replyId != null && diagnostics.request(debugRequestId)?.shareReply == true) {
+                session.state.value.getMessageNodeByMessageId(replyId)?.currentMessage
+                    ?.takeIf { it.id == replyId && it.role == MessageRole.ASSISTANT }?.toText()
+            } else null
+            diagnostics.record(conversationId, "turn", reason.debugStage(), turnToken, debugRequestId)
+            diagnostics.progress(debugRequestId, reason.debugStage(), execution, replyId, reply, persisted = true)
             // 等待审批时这一轮还没结束，标题、建议和记忆整理等审批之后再做
             if (reason == AgentFinishReason.StepLimitReached || reason == AgentFinishReason.Truncated) session.inbox.pause()
             if (reason == AgentFinishReason.Completed && debugRequestId == null) {
@@ -1329,11 +1349,14 @@ class ChatService(
             }
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
+            diagnostics.record(conversationId, stage, "cancelled", turnToken, debugRequestId)
+            diagnostics.progress(debugRequestId, stage, DebugExecution.CANCELLED)
             withContext(NonCancellable) { session.persistInterruption(AssistantStopReason.CANCELLED) }
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             throw e
         } catch (e: InvalidMcpServerNamesException) {
-            diagnostics.record(conversationId, "error", "context_failed", turnToken, debugRequestId, error = e)
+            diagnostics.record(conversationId, stage, "context_failed", turnToken, debugRequestId, error = e)
+            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
             session.persistInterruption(AssistantStopReason.ERROR)
             session.inbox.pause()
             addError(
@@ -1344,7 +1367,8 @@ class ChatService(
             )
             return TurnResult.Failed
         } catch (e: Exception) {
-            diagnostics.record(conversationId, "error", "request_failed", turnToken, debugRequestId, error = e)
+            diagnostics.record(conversationId, stage, "request_failed", turnToken, debugRequestId, error = e)
+            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             session.inbox.pause()
@@ -1357,7 +1381,8 @@ class ChatService(
             Logging.log(TAG, e.stackTraceToString())
             return TurnResult.Failed
         } catch (e: OutOfMemoryError) {
-            diagnostics.record(conversationId, "error", "request_failed", turnToken, debugRequestId, error = e)
+            diagnostics.record(conversationId, stage, "request_failed", turnToken, debugRequestId, error = e)
+            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
             // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
             // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
             // 抛出后那块大分配已随栈展开释放，可以继续运行
@@ -2319,7 +2344,10 @@ class ChatService(
             session.inbox.pause()
             session.cancelJobs()
         }
-        if (jobs.isEmpty()) return
+        if (jobs.isEmpty()) {
+            refreshDiagnostics(session)
+            return
+        }
         jobs.forEach { it.join() }
         // runTurn marks its own reply and flushes before releasing the job. Never mutate
         // the current tail here: a new turn could have started while joining the old job(s).

@@ -9,6 +9,8 @@ import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -25,6 +27,7 @@ import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
 import me.rerere.rikkahub.utils.JsonInstant
@@ -58,6 +61,19 @@ class ConversationRepository(
         ).map { entity ->
             val nodes = loadMessageNodes(entity.id)
             conversationEntityToConversation(entity, nodes)
+        }
+    }
+
+    // Deliberately exclude nodes, previews, custom prompts and suggestions from this picker.
+    suspend fun diagnosticCandidates(observer: Uuid): List<Conversation> = withContext(Dispatchers.Default) {
+        conversationDAO.diagnosticCandidates(observer.toString()).map { row ->
+            Conversation(
+                id = Uuid.parse(row.id), assistantId = Uuid.parse(row.assistantId), title = row.title,
+                updateAt = Instant.ofEpochMilli(row.updateAt), messageNodes = emptyList(),
+                config = row.config.takeIf { it.isNotBlank() }?.let {
+                    runCatching { JsonInstant.decodeFromString<ConversationConfig>(it) }.getOrNull()
+                },
+            )
         }
     }
 

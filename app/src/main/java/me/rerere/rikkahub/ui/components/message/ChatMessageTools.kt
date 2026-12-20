@@ -2,6 +2,10 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -43,6 +47,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.rikkahub.service.ChatDiagnostics
+import org.koin.compose.koinInject
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -262,30 +269,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         extra = if (isPending && tool.outcomeUnknown) null else if (isPending && onToolApproval != null) {
             {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalIconButton(
-                        onClick = { showDenyDialog = true },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.Cancel01,
-                            contentDescription = stringResource(R.string.chat_message_tool_deny),
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = { onToolApproval(tool.toolCallId, true, "") },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.Tick01,
-                            contentDescription = stringResource(R.string.chat_message_tool_approve),
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
+                ApprovalActions(
+                    onReject = { showDenyDialog = true },
+                    onApprove = { onToolApproval(tool.toolCallId, true, "") },
+                )
             }
         } else if (isTrimmed || showDuration) {
             {
@@ -414,86 +401,132 @@ private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Du
 }
 
 @Composable
+private fun ApprovalActions(
+    onReject: () -> Unit,
+    onApprove: (() -> Unit)?,
+    enabled: Boolean = true,
+    approveLabel: Int = R.string.chat_message_tool_approve,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalIconButton(onClick = onReject, enabled = enabled, modifier = Modifier.size(32.dp)) {
+            Icon(HugeIcons.Cancel01, stringResource(R.string.chat_message_tool_deny), Modifier.size(16.dp))
+        }
+        if (onApprove != null) {
+            FilledTonalIconButton(onClick = onApprove, enabled = enabled, modifier = Modifier.size(32.dp)) {
+                Icon(HugeIcons.Tick01, stringResource(approveLabel), Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     tool: UIMessagePart.Tool,
     loading: Boolean,
     onApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)?,
     onShown: ((toolCallId: String) -> Unit)?,
 ) {
-    LaunchedEffect(tool.toolCallId) { onShown?.invoke(tool.toolCallId) }
-    val arguments = tool.inputAsJson()
     val metadata = tool.metadata
-    val target = metadata?.get("debug_target")?.jsonPrimitive?.contentOrNull
-        ?: arguments.jsonObject["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
-    val targetTitle = metadata?.get("debug_target_title")?.jsonPrimitive?.contentOrNull ?: "unknown"
-    val model = metadata?.get("debug_model")?.jsonPrimitive?.contentOrNull ?: "unknown"
-    val workspace = metadata?.get("debug_workspace")?.jsonPrimitive?.contentOrNull ?: "none"
-    val reason = metadata?.get("debug_reason")?.jsonPrimitive?.contentOrNull
-        ?: arguments.jsonObject["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
-    val text = arguments.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-    val isPending = tool.isPending
-    var shareReply by remember(tool.toolCallId) { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(true) }
-
+    fun meta(key: String) = (metadata?.get(key) as? JsonPrimitive)?.contentOrNull
+    val cardId = meta("debug_request_id")
+    val pending = tool.isPending
+    val deadline = if (pending && !cardId.isNullOrBlank() && onApproval != null) {
+        val cards by koinInject<ChatDiagnostics>().cardDeadlines.collectAsStateWithLifecycle()
+        cards[cardId]
+    } else null
+    val expired by produceState(initialValue = false, deadline) {
+        if (deadline != null) {
+            delay((deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+            value = true
+        }
+    }
+    val ready = !cardId.isNullOrBlank() && !tool.outcomeUnknown &&
+        (!pending || onApproval == null || (deadline != null && !expired))
+    val arguments = tool.inputAsJson().jsonObjectOrNull
+    val target = meta("debug_target").orEmpty()
+    val title = meta("debug_target_title")?.takeUnless { it.isBlank() || it == "unknown" }
+        ?: stringResource(R.string.chat_page_new_chat)
+    val model = meta("debug_model")?.takeUnless { it == "unknown" }
+    val workspace = meta("debug_workspace")?.takeUnless { it == "none" }
+    val reason = meta("debug_reason").orEmpty()
+    val input = meta("debug_input") ?: (arguments?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val answer = (tool.approvalState as? ToolApprovalState.Answered)?.answer
+    val status = remember(answer) {
+        answer?.let { runCatching { JsonInstant.parseToJsonElement(it).jsonObject["status"]?.jsonPrimitive?.content }.getOrNull() }
+    }
+    val label = when {
+        pending && metadata != null && !ready -> R.string.chat_message_debug_unavailable
+        pending -> R.string.chat_message_debug_send_title
+        tool.approvalState is ToolApprovalState.Denied -> R.string.chat_message_debug_rejected
+        status == "accepted" -> R.string.chat_message_debug_accepted
+        status == "busy" -> R.string.chat_message_debug_busy
+        status == "stale" -> R.string.chat_message_debug_stale
+        status == "denied" -> R.string.chat_message_debug_rejected
+        status != null -> R.string.chat_message_debug_unknown
+        else -> R.string.chat_message_debug_send_title
+    }
+    val failed = !pending && label != R.string.chat_message_debug_accepted && !loading
+    var shareReply by rememberSaveable(tool.toolCallId, cardId) { mutableStateOf(false) }
+    var submitted by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
+    var expanded by remember(tool.toolCallId, pending) { mutableStateOf(pending) }
+    LaunchedEffect(cardId, pending) { if (pending && ready) onShown?.invoke(tool.toolCallId) }
+    fun decide(approved: Boolean) {
+        if (submitted || !pending || onApproval == null || (approved && !ready)) return
+        submitted = true
+        onApproval(tool.toolCallId, approved, approved && shareReply)
+    }
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
+        contentVisible = pending || expanded,
         icon = {
-            if (loading) DotLoading(size = 10.dp) else Icon(
-                imageVector = HugeIcons.Tools,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = stepIconTint(),
+            if (loading && !pending) DotLoading(size = 10.dp) else Icon(
+                if (failed) HugeIcons.AlertCircle else HugeIcons.Tools, null, Modifier.size(16.dp), tint = stepIconTint(failed = failed),
             )
         },
         label = {
-            Text(
-                text = stringResource(R.string.chat_message_debug_send_title),
-                style = stepLabelTextStyle,
-                color = stepLabelColor(),
-                modifier = Modifier.shimmer(isLoading = loading),
-            )
+            Text(stringResource(label), style = stepLabelTextStyle, color = stepLabelColor(failed),
+                maxLines = stepLabelMaxLines, overflow = TextOverflow.Ellipsis)
         },
-        content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(stringResource(R.string.chat_message_debug_send_target, targetTitle, target))
-                Text(stringResource(R.string.chat_message_debug_send_model, model))
-                Text(stringResource(R.string.chat_message_debug_send_workspace, workspace))
-                if (reason.isNotBlank()) {
-                    Text(stringResource(R.string.chat_message_debug_send_reason, reason))
-                }
-                Text(
-                    text = stringResource(R.string.chat_message_debug_send_input),
-                    style = MaterialTheme.typography.labelMedium,
+        extra = if (pending && onApproval != null && (metadata != null || !loading)) {
+            {
+                ApprovalActions(
+                    onReject = { decide(false) },
+                    onApprove = if (ready) ({ decide(true) }) else null,
+                    enabled = !submitted,
+                    approveLabel = R.string.chat_message_debug_send_approve,
                 )
-                StepContentBlock {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
+            }
+        } else null,
+        content = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (ready) {
+                    Text(stringResource(R.string.chat_message_debug_send_target, title, target), style = MaterialTheme.typography.titleSmall)
+                    val detail = listOfNotNull(model, workspace, cardId.takeUnless { pending }).joinToString(" · ")
+                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (isPending && onApproval != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = shareReply, onCheckedChange = { shareReply = it })
-                        Text(stringResource(R.string.chat_message_debug_send_share_reply))
+                if (reason.isNotBlank()) Text(reason, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(if (meta("debug_input") == null) R.string.chat_message_debug_send_input
+                    else R.string.chat_message_debug_transformed), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary)
+                StepContentBlock {
+                    Text(input, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (pending && ready && onApproval != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .toggleable(value = shareReply, enabled = !submitted, role = Role.Checkbox, onValueChange = { shareReply = it })
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = shareReply, onCheckedChange = null, enabled = !submitted)
+                        Text(stringResource(R.string.chat_message_debug_send_share_reply), style = MaterialTheme.typography.bodyMedium)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onApproval(tool.toolCallId, false, false) }) {
-                            Text(stringResource(R.string.chat_message_debug_send_reject))
-                        }
-                        FilledTonalButton(onClick = { onApproval(tool.toolCallId, true, shareReply) }) {
-                            Text(stringResource(R.string.chat_message_debug_send_approve))
-                        }
-                    }
-                } else if (tool.isExecuted) {
-                    Text(
-                        text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\\n") { it.text },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(stringResource(R.string.chat_message_debug_once_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },

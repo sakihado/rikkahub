@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
@@ -29,13 +30,14 @@ class DebugSendRequestTest {
         val observer = Uuid.random()
         val target = Uuid.random()
         val diagnostics = ChatDiagnostics(this) { File("unused") }
-        val snapshot = DebugTargetSnapshot(target, "", model = "fake", version = 9)
+        val snapshot = DebugTargetSnapshot(target, "", model = "fake")
         diagnostics.authorize(observer, target, snapshot)
-        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false)
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false, "9")
         val consumed = diagnostics.consumeProposal(observer, "tool-1", false)
         assertEquals(proposal.copy(shareReply = false), consumed)
 
         val provider = CountingProvider()
+        val observations = mutableListOf<AgentProgress>()
         var starts = 0
         val dispatched = dispatchApprovedDebugRequest(
             proposal = consumed!!,
@@ -44,7 +46,7 @@ class DebugSendRequestTest {
             persisted = true,
             modelAvailable = true,
             busy = false,
-            currentVersion = snapshot.version,
+            currentVersion = "9",
         ) {
             starts++
             launch {
@@ -57,6 +59,10 @@ class DebugSendRequestTest {
                     retry = me.rerere.ai.agent.RetryPolicy.NONE,
                 )
                 val hooks = object : AgentHooks {
+                    override fun onProgress(progress: AgentProgress) {
+                        observations.add(progress)
+                    }
+
                     override suspend fun prepareStep(messages: List<UIMessage>) =
                         StepRequest(messages, TextGenerationParams(model = Model(modelId = "fake")))
                 }
@@ -69,6 +75,10 @@ class DebugSendRequestTest {
         assertEquals(DebugDispatchResult.Accepted, dispatched)
         assertEquals(1, starts)
         assertEquals(1, provider.calls)
+        assertEquals(
+            listOf(AgentProgress.PREPARING_INPUT, AgentProgress.PROVIDER_CALL, AgentProgress.PROVIDER_RESULT),
+            observations,
+        )
         assertEquals("PING", provider.lastMessages.single().toText())
     }
 
@@ -76,19 +86,19 @@ class DebugSendRequestTest {
     fun `denied stale busy and unavailable targets never dispatch`() = runTest {
         val observer = Uuid.random()
         val target = Uuid.random()
-        val snapshot = DebugTargetSnapshot(target, "", model = "fake", version = 9)
+        val snapshot = DebugTargetSnapshot(target, "", model = "fake")
         val diagnostics = ChatDiagnostics(this) { File("unused") }
         diagnostics.authorize(observer, target, snapshot)
-        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false)
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false, "9")
         var dispatches = 0
 
         val results = listOf(
-            dispatchApprovedDebugRequest(proposal, target, false, true, true, false, 9) { dispatches++ },
-            dispatchApprovedDebugRequest(proposal, target, true, false, true, false, 9) { dispatches++ },
-            dispatchApprovedDebugRequest(proposal, target, true, true, false, false, 9) { dispatches++ },
-            dispatchApprovedDebugRequest(proposal, target, true, true, true, true, 9) { dispatches++ },
-            dispatchApprovedDebugRequest(proposal, target, true, true, true, false, 10) { dispatches++ },
-            dispatchApprovedDebugRequest(proposal, Uuid.random(), true, true, true, false, 9) { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, false, true, true, false, "9") { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, false, true, false, "9") { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, false, false, "9") { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, true, true, "9") { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, target, true, true, true, false, "10") { dispatches++ },
+            dispatchApprovedDebugRequest(proposal, Uuid.random(), true, true, true, false, "9") { dispatches++ },
         )
 
         assertEquals(0, dispatches)

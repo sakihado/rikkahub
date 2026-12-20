@@ -27,6 +27,9 @@ import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.DEBUG_SESSIONS_TOOL_NAME
+import me.rerere.rikkahub.service.DEBUG_CONVERSATION_TOOL_NAME
+import me.rerere.rikkahub.service.DEBUG_TRACE_TOOL_NAME
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.richtext.HighlightCodeBlock
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -66,7 +69,12 @@ interface ToolUIRenderer {
     /** 折叠步骤的标题 */
     @Composable
     fun title(context: ToolUIContext): String =
-        stringResource(R.string.chat_message_tool_call_generic, context.tool.toolName)
+        when (context.tool.toolName) {
+            DEBUG_SESSIONS_TOOL_NAME -> stringResource(R.string.chat_message_debug_sessions)
+            DEBUG_CONVERSATION_TOOL_NAME -> stringResource(R.string.chat_message_debug_conversation)
+            DEBUG_TRACE_TOOL_NAME -> stringResource(R.string.chat_message_debug_trace)
+            else -> stringResource(R.string.chat_message_tool_call_generic, context.tool.toolName)
+        }
 
     /** 步骤展开时是否显示内联摘要 */
     fun hasSummary(context: ToolUIContext): Boolean = false

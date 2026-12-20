@@ -93,7 +93,8 @@ class ConversationSession(
             writeMutex.withLock {
                 lastWritten = conversation
                 existsInDatabase = loaded != null
-                lastFlushedAt = loaded?.let { System.currentTimeMillis() }
+                // Reading an existing row is not an observed write.
+                lastFlushedAt = null
             }
             synchronized(this) {
                 _state.value = conversation
@@ -168,6 +169,7 @@ class ConversationSession(
                 before to update(transform)
             }
             persist(updated)
+            if (existsInDatabase) lastFlushedAt = System.currentTimeMillis()
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
             // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
             if (existsInDatabase && lastWritten === before) lastWritten = updated

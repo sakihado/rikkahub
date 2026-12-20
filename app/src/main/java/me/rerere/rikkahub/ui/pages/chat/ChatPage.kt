@@ -316,8 +316,6 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
-    val diagnosticCandidates by vm.diagnosticCandidates.collectAsStateWithLifecycle()
-    val diagnosticRevision by vm.diagnosticRevision.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
@@ -396,7 +394,6 @@ private fun ChatPageContent(
                         showDeleteConfirm = true
                     },
                     onSelectDiagnosticTarget = {
-                        vm.loadDiagnosticCandidates()
                         showDiagnosticTargetDialog = true
                     },
                     onUpdateTitle = {
@@ -598,60 +595,7 @@ private fun ChatPageContent(
         }
 
         if (showDiagnosticTargetDialog) {
-            androidx.compose.runtime.key(diagnosticRevision) {
-                AlertDialog(
-                    onDismissRequest = { showDiagnosticTargetDialog = false },
-                    title = { Text(stringResource(R.string.chat_page_diagnostic_target_title)) },
-                    text = {
-                        if (diagnosticCandidates.isEmpty()) {
-                            Text(stringResource(R.string.chat_page_diagnostic_target_empty))
-                        } else {
-                            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
-                                diagnosticCandidates.take(20).forEach { candidate ->
-                                    val authorized = vm.isDiagnosticAuthorized(candidate.id)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = candidate.title.ifBlank {
-                                                stringResource(R.string.chat_page_new_chat)
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                if (authorized) {
-                                                    vm.revokeDiagnostic(candidate.id)
-                                                } else {
-                                                    vm.authorizeDiagnostic(candidate.id)
-                                                }
-                                            }
-                                        ) {
-                                            Text(
-                                                stringResource(
-                                                    if (authorized) {
-                                                        R.string.chat_page_diagnostic_target_revoke
-                                                    } else {
-                                                        R.string.chat_page_diagnostic_target_select
-                                                    }
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showDiagnosticTargetDialog = false }) {
-                            Text(stringResource(R.string.chat_page_cancel))
-                        }
-                    },
-                )
-            }
+            DiagnosticTargetSheet(vm, setting, onDismiss = { showDiagnosticTargetDialog = false })
         }
     }
 }

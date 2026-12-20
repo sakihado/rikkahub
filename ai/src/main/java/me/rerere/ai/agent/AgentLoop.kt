@@ -100,6 +100,7 @@ internal class AgentLoop(
     private suspend fun generateStep() {
         appendPendingParts()
         val current = message
+        hooks.onProgress(AgentProgress.PREPARING_INPUT)
         val step = hooks.prepareStep(if (current == null) history else history + current)
         val params = step.params.copy(tools = request.tools)
         // 只带着追加内容创建的消息还没有模型 id
@@ -157,8 +158,10 @@ internal class AgentLoop(
                 var finish: StreamChunk.Finish? = null
                 fun combined() = attempt.copy(parts = base.parts + attempt.parts)
                 var firstChunk: TimeMark? = null
+                hooks.onProgress(AgentProgress.PROVIDER_CALL)
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
+                        if (firstChunk == null) hooks.onProgress(AgentProgress.FIRST_CHUNK)
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         if (chunk is StreamChunk.Finish) finish = chunk
                         attempt = handler.handle(listOf(attempt), chunk).single()
@@ -189,9 +192,11 @@ internal class AgentLoop(
         var requestMark = TimeSource.Monotonic.markNow()
         val result = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
             requestMark = TimeSource.Monotonic.markNow()
+            hooks.onProgress(AgentProgress.PROVIDER_CALL)
             request.provider.generateText(request.providerSetting, messages, params)
         }
         val requestTime = requestMark.elapsedNow()
+        hooks.onProgress(AgentProgress.PROVIDER_RESULT)
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。
         // 一次请求只有一份 usage；没有返回时保持为空，累加时沿用之前步骤的统计
         val generated = base.copy(
@@ -224,6 +229,11 @@ internal class AgentLoop(
                 updateTool(tool, persist = sideEffect) {
                     it.copy(startedAt = Clock.System.now(), finishedAt = null, outcomeUnknown = sideEffect)
                 }
+            }
+            when (tool.approvalState) {
+                is ToolApprovalState.Answered -> hooks.onProgress(AgentProgress.TOOL_ANSWERED)
+                is ToolApprovalState.Denied -> hooks.onProgress(AgentProgress.TOOL_DENIED)
+                else -> Unit
             }
             val output = execute(tool)
             updateTool(tool, persist = true) {
@@ -259,11 +269,14 @@ internal class AgentLoop(
         val definition = findTool(tool.toolName) ?: error("Tool ${tool.toolName} not found")
         val args = runCatching { json.parseToJsonElement(tool.input.ifBlank { "{}" }) }
             .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}") }
+        hooks.onProgress(AgentProgress.TOOL_STARTED)
         definition.execute(args).ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
+            .also { hooks.onProgress(AgentProgress.TOOL_RETURNED) }
     } catch (e: CancellationException) {
         // 取消必须向上传播，否则停止生成会被误报为工具执行错误
         throw e
     } catch (e: Throwable) {
+        hooks.onProgress(AgentProgress.TOOL_FAILED)
         errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
     }
 

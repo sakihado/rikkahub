@@ -10,8 +10,13 @@ import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.repository.LightConversationEntity
 
+data class DiagnosticCandidateRow(val id: String, val assistantId: String, val title: String, val config: String, val updateAt: Long)
+
 @Dao
 interface ConversationDAO {
+    @Query("SELECT id, assistant_id AS assistantId, title, config, update_at AS updateAt FROM conversationentity WHERE id != :observer ORDER BY update_at DESC")
+    suspend fun diagnosticCandidates(observer: String): List<DiagnosticCandidateRow>
+
     @Query("SELECT * FROM conversationentity ORDER BY is_pinned DESC, update_at DESC")
     fun getAll(): Flow<List<ConversationEntity>>
 
