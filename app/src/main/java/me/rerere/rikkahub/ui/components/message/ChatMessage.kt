@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -131,7 +132,7 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
-    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
 ) {
     val message = node.messages[node.selectIndex]
@@ -367,7 +368,7 @@ private fun MessagePartsBlock(
     loading: Boolean,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
-    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,

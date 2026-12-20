@@ -2,14 +2,37 @@ package me.rerere.rikkahub.service
 
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.utils.JsonInstant
 import java.security.MessageDigest
 
-/** Only computed for an explicit proposal and its dispatch, never for query snapshots. */
-internal fun Conversation.debugApprovalKey(model: Model?, input: String): String {
+/** Excludes history and list fields. Re-evaluate against the effective assistant, not just its ID. */
+internal fun Conversation.debugScopeKey(settings: Settings): String {
+    val assistant = settings.getAssistantOf(this)
+    val permissions = listOf(
+        assistant.id.toString(), assistant.workspaceId.toString(), assistant.enabledSkills.sorted().toString(),
+        JsonInstant.encodeToString(assistant.localTools),
+        JsonInstant.encodeToString(settings.mcpServers.filter { it.id in assistant.mcpServers }.map { server ->
+            val access = server.commonOptions
+            listOf(server.id.toString(), access.enable.toString()) + access.tools.map {
+                "${it.name}:${it.enable}:${it.needsApproval}"
+            }
+        }),
+        assistant.enableWebSearch.toString(), assistant.enableMemory.toString(), assistant.useGlobalMemory.toString(),
+        assistant.enableRecentChatsReference.toString(), JsonInstant.encodeToString(assistant.regexes),
+    )
+    return debugKey(settings.getChatModelOf(this), permissions, null)
+}
+
+internal fun Conversation.debugApprovalKey(model: Model?, input: String, scopeKey: String = ""): String =
+    debugKey(model, listOf(scopeKey), input)
+
+private fun Conversation.debugKey(model: Model?, permissions: List<String>, input: String?): String {
     val digest = MessageDigest.getInstance("SHA-256")
     fun add(value: String) {
         val bytes = value.toByteArray()
@@ -26,6 +49,8 @@ internal fun Conversation.debugApprovalKey(model: Model?, input: String): String
     add(lorebookIds.sorted().joinToString())
     add(workspaceCwd.orEmpty())
     add(workspaceHostAccess.toString())
+    permissions.forEach(::add)
+    if (input == null) return digest.digest().toHexString()
     add(input)
     for (node in messageNodes) {
         val message = node.currentMessage
@@ -42,3 +67,8 @@ internal fun Assistant.debugInput(text: String): String {
     val prepared = listOf(UIMessagePart.Text(text)).replaceUserRegexes(this).single() as UIMessagePart.Text
     return prepared.text
 }
+
+/** An interrupted or persisted tool call cannot acquire a new grant while resuming its old message. */
+internal fun UIMessagePart.Tool.isNewDebugCard(existing: Set<String>): Boolean =
+    toolName == DEBUG_SEND_REQUEST_TOOL_NAME && isPending && !outcomeUnknown && !isInterrupted &&
+        toolCallId.isNotBlank() && toolCallId !in existing && metadata?.containsKey("debug_request_id") != true

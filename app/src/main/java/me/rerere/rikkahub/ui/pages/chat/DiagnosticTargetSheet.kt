@@ -2,7 +2,18 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import me.rerere.rikkahub.service.DEBUG_MAX_SENDS
+import me.rerere.rikkahub.service.DebugGrantTarget
+import me.rerere.rikkahub.ui.components.message.DebugGrantDialog
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -61,6 +72,31 @@ internal fun DiagnosticTargetSheet(vm: ChatVM, settings: Settings, onDismiss: ()
     var busy by remember { mutableStateOf<Uuid?>(null) }
     var failed by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+    val leases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
+    var confirmation by remember(vm) { mutableStateOf<DebugGrantTarget?>(null) }
+    val now by produceState(SystemClock.elapsedRealtime(), leases) {
+        while (leases.isNotEmpty()) {
+            value = SystemClock.elapsedRealtime()
+            delay(10_000)
+        }
+    }
+    fun update(id: Uuid, action: suspend () -> Unit) {
+        if (busy != null) return
+        busy = id
+        failed = false
+        scope.launch {
+            try {
+                action()
+                authorized = vm.diagnosticTargets()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                busy = null
+            }
+        }
+    }
     val assistants = remember(settings.assistants) { settings.assistants.associateBy { it.id } }
     val fallback = stringResource(R.string.assistant_page_default_assistant)
     val untitled = stringResource(R.string.chat_page_new_chat)
@@ -87,6 +123,18 @@ internal fun DiagnosticTargetSheet(vm: ChatVM, settings: Settings, onDismiss: ()
     LaunchedEffect(selected, query) { list.scrollToItem(0) }
     val date = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
     val shape = RoundedCornerShape(18.dp)
+    confirmation?.let { target ->
+        val snapshot = target.snapshot
+        DebugGrantDialog(
+            target = stringResource(R.string.chat_message_debug_send_target, snapshot.title.ifBlank { untitled }, snapshot.shortId),
+            detail = listOfNotNull(snapshot.model, snapshot.workspace).joinToString(" · "),
+            onDismiss = { confirmation = null },
+            onConfirm = { options ->
+                confirmation = null
+                update(snapshot.conversationId) { failed = !vm.startContinuous(target, options) }
+            },
+        )
+    }
     ModalBottomSheet(
         sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
         onDismissRequest = onDismiss,
@@ -137,33 +185,54 @@ internal fun DiagnosticTargetSheet(vm: ChatVM, settings: Settings, onDismiss: ()
                     val model = settings.getChatModelOf(chat)?.displayName
                     val subtitle = listOfNotNull(shortId, if (selected == null) assistantName(chat.assistantId) else null,
                         model, date.format(chat.updateAt)).joinToString(" · ")
-                    ListItem(
-                        modifier = Modifier.clip(shape),
-                        colors = ListItemDefaults.colors(containerColor = if (shortId != null) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHigh),
-                        headlineContent = { Text(chat.title.ifBlank { untitled }, maxLines = 3, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
-                        trailingContent = {
-                            TextButton(enabled = busy == null, onClick = {
-                                busy = chat.id
-                                failed = false
-                                scope.launch {
-                                    try {
-                                        if (shortId != null) vm.revokeDiagnostic(chat.id) else failed = !vm.authorizeDiagnostic(chat.id)
-                                        authorized = vm.diagnosticTargets()
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        failed = true
-                                    } finally {
-                                        busy = null
+                    val container = if (shortId != null) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                    Surface(shape = shape, color = container) {
+                        Column {
+                            ListItem(
+                                colors = ListItemDefaults.colors(containerColor = container),
+                                headlineContent = { Text(chat.title.ifBlank { untitled }, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
+                                trailingContent = {
+                                    TextButton(enabled = busy == null, onClick = {
+                                        update(chat.id) {
+                                            if (shortId != null) vm.revokeDiagnostic(chat.id) else failed = !vm.authorizeDiagnostic(chat.id)
+                                        }
+                                    }) {
+                                        Text(stringResource(if (shortId == null) R.string.chat_page_diagnostic_target_select else R.string.chat_page_diagnostic_target_revoke))
                                     }
+                                },
+                            )
+                            if (shortId != null) {
+                                val lease = leases[chat.id]?.takeIf { now < it.deadline }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.chat_debug_mode), style = MaterialTheme.typography.titleSmall)
+                                        val info = if (lease == null) stringResource(R.string.chat_debug_manual) else {
+                                            val remaining = ((lease.deadline - now + 59_999L) / 60_000).toInt()
+                                            val access = stringResource(if (lease.allowReplies) R.string.chat_debug_allow_replies else R.string.chat_debug_status_only)
+                                            stringResource(R.string.chat_debug_remaining, remaining, DEBUG_MAX_SENDS - lease.sends.size, access)
+                                        }
+                                        Text(info, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(
+                                        checked = lease != null,
+                                        enabled = busy == null,
+                                        onCheckedChange = { enable ->
+                                            if (enable) update(chat.id) {
+                                                confirmation = vm.prepareDebugGrant(chat.id)
+                                                failed = confirmation == null
+                                            } else vm.stopContinuous(chat.id)
+                                        },
+                                    )
                                 }
-                            }) {
-                                Text(stringResource(if (shortId == null) R.string.chat_page_diagnostic_target_select else R.string.chat_page_diagnostic_target_revoke))
                             }
-                        },
-                    )
+                        }
+                    }
                 }
                 if (home && groups.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.chat_page_diagnostic_assistants)) }

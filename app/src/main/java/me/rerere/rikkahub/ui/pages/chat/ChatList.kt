@@ -22,6 +22,7 @@ import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -108,7 +109,7 @@ fun ChatList(
     onJumpToMessage: (Int) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
-    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
@@ -255,7 +256,7 @@ private fun ChatListNormal(
     onClearTranslation: (UIMessage) -> Unit,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
-    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,

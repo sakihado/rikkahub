@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -125,6 +126,8 @@ data class DebugSendProposal(
     val expiresAt: Long,
     val targetVersion: String?,
     val originalText: String = text,
+    val scopeKey: String? = null,
+    val leaseId: Uuid? = null,
 )
 
 enum class DebugExecution { NOT_STARTED, RUNNING, WAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, TRUNCATED, STEP_LIMIT }
@@ -161,6 +164,7 @@ data class DebugRequestRecord(
     val toolCalls: Int = 0,
     val persisted: Boolean = false,
     val shown: Boolean = false,
+    val continuous: Boolean = false,
 )
 
 /**
@@ -169,10 +173,13 @@ data class DebugRequestRecord(
  * It deliberately knows nothing about ChatService or model providers. ChatService publishes safe
  * snapshots/events; local tools only read this registry. Grants are process-scoped by design.
  */
-class ChatDiagnostics(
+class ChatDiagnostics internal constructor(
     scope: CoroutineScope,
     diagnosticsDir: () -> File,
+    private val continuous: ContinuousDebug,
 ) {
+    constructor(scope: CoroutineScope, diagnosticsDir: () -> File) : this(scope, diagnosticsDir, ContinuousDebug())
+
     private val journal = DiagnosticJournal(scope, diagnosticsDir)
     private val revisions = MutableStateFlow(0L)
     private val pendingCards = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -184,6 +191,7 @@ class ChatDiagnostics(
 
     private val processTag = Uuid.random().toString().take(8)
     private val lock = Any()
+    internal val leases = continuous.state
     private val grants = mutableMapOf<Uuid, MutableSet<Uuid>>()
     private val shortIds = mutableMapOf<Uuid, String>()
     private val reverseShortIds = mutableMapOf<String, Uuid>()
@@ -224,6 +232,7 @@ class ChatDiagnostics(
 
     fun revoke(observerId: Uuid, targetId: Uuid) {
         synchronized(lock) {
+            continuous.stop(observerId, targetId)
             grants[observerId]?.let { targets ->
                 targets.remove(targetId)
                 if (targets.isEmpty()) grants.remove(observerId)
@@ -238,6 +247,7 @@ class ChatDiagnostics(
 
     fun revokeConversation(conversationId: Uuid) {
         synchronized(lock) {
+            continuous.removeConversation(conversationId)
             val observed = grants.remove(conversationId).orEmpty()
             grants.entries.removeIf { (_, targets) ->
                 targets.remove(conversationId)
@@ -255,6 +265,49 @@ class ChatDiagnostics(
             publishCardsLocked()
             revisions.value++
         }
+    }
+
+    internal fun startContinuous(observer: Uuid, target: DebugGrantTarget, options: DebugGrantOptions): Boolean = synchronized(lock) {
+        val id = target.snapshot.conversationId
+        if (authorizedTargetIdLocked(observer, target.snapshot.shortId) != id) return@synchronized false
+        continuous.start(observer, id, target.scopeKey, options)
+        true
+    }
+
+    internal fun stopContinuous(observer: Uuid, target: Uuid) = synchronized(lock) {
+        continuous.stop(observer, target)
+    }
+
+    internal fun expireLeases() = synchronized(lock) {
+        leases.value.keys.forEach { (observer, target) -> continuous.valid(observer, target) }
+    }
+
+    internal fun validateScope(target: Uuid, scopeKey: String) = synchronized(lock) {
+        leases.value.keys.filter { it.second == target }.forEach { (observer, _) ->
+            continuous.valid(observer, target, scopeKey)
+        }
+    }
+
+    /** Keep revocation, the final quota check and the synchronous handoff in one critical section. */
+    internal fun schedule(
+        proposal: DebugSendProposal,
+        scopeKey: String,
+        options: DebugGrantOptions?,
+        handoff: () -> Unit,
+    ): Boolean = synchronized(lock) {
+        val id = proposal.targetId ?: return@synchronized false
+        val observer = proposal.observerId
+        val request = requests[proposal.requestId] ?: return@synchronized false
+        if (request.status != DebugRequestStatus.CONSUMED || request.targetId != id || request.observerId != observer ||
+            request.execution != DebugExecution.NOT_STARTED || id !in grants[observer].orEmpty() ||
+            proposal.scopeKey != scopeKey || proposal.expiresAt <= System.currentTimeMillis()
+        ) return@synchronized false
+        val lease = proposal.leaseId
+        if (lease != null && !continuous.charge(observer, id, lease, scopeKey, proposal.shareReply)) return@synchronized false
+        progress(proposal.requestId, "submitting")
+        handoff()
+        if (lease == null && options != null) continuous.start(observer, id, scopeKey, options)
+        true
     }
 
     fun isAuthorized(observerId: Uuid, targetId: Uuid): Boolean = synchronized(lock) {
@@ -318,7 +371,7 @@ class ChatDiagnostics(
                 requestId = requestId,
                 count = count,
                 bytes = bytes,
-                errorClass = error?.javaClass?.simpleName,
+                errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName,
                 errorCode = errorCode,
             )
             targetTrace.addLast(next)
@@ -338,12 +391,14 @@ class ChatDiagnostics(
         shareReply: Boolean,
         targetVersion: String,
         originalText: String = text,
+        scopeKey: String? = null,
     ): DebugSendProposal {
         require(text.isNotBlank() && text.length <= MAX_SEND_TEXT_LENGTH && originalText.length <= MAX_SEND_TEXT_LENGTH) { "Debug request is too long" }
         synchronized(lock) {
             val key = observerId to toolCallId
             proposals[key]?.let {
-                require(it.originalText == originalText && it.target == target)
+                require(it.originalText == originalText && it.target == target && it.shareReply == shareReply &&
+                    it.text == text && it.targetVersion == targetVersion)
                 return it
             }
             val targetId = reverseShortIds[target]
@@ -363,6 +418,8 @@ class ChatDiagnostics(
                 expiresAt = System.currentTimeMillis() + DEBUG_PROPOSAL_TTL_MS,
                 targetVersion = targetVersion,
                 originalText = originalText,
+                scopeKey = scopeKey,
+                leaseId = scopeKey?.let { continuous.candidate(observerId, snapshot.conversationId, it, shareReply) },
             )
             proposals[key] = proposal
             requests[proposal.requestId] = DebugRequestRecord(
@@ -390,22 +447,31 @@ class ChatDiagnostics(
     fun consumeProposal(
         observerId: Uuid,
         toolCallId: String,
-        shareReply: Boolean,
+        approved: Boolean,
+        expectedId: String? = null,
+        automatic: Boolean = false,
     ): DebugSendProposal? = synchronized(lock) {
         val key = observerId to toolCallId
         val proposal = proposals[key] ?: return@synchronized null
+        if (expectedId != null && proposal.requestId != expectedId) return@synchronized null
+        if (automatic != (proposal.leaseId != null)) return@synchronized null
         if (requests[proposal.requestId]?.status != DebugRequestStatus.PROPOSED) return@synchronized null
         proposals.remove(key)
         publishCardsLocked()
         val timestamp = System.currentTimeMillis()
-        val status = if (timestamp >= proposal.expiresAt) DebugRequestStatus.STALE else DebugRequestStatus.CONSUMED
+        val status = when {
+            timestamp >= proposal.expiresAt -> DebugRequestStatus.STALE
+            !approved -> DebugRequestStatus.DENIED
+            else -> DebugRequestStatus.CONSUMED
+        }
         requests[proposal.requestId] = requests.getValue(proposal.requestId).copy(
             status = status,
-            shareReply = shareReply,
+            shareReply = approved && proposal.shareReply && status == DebugRequestStatus.CONSUMED,
+            continuous = automatic,
             updatedAt = timestamp,
         )
         revisions.value++
-        proposal.takeUnless { status == DebugRequestStatus.STALE }?.copy(shareReply = shareReply)
+        proposal.takeUnless { status == DebugRequestStatus.STALE }
     }
 
     fun updateRequest(
@@ -419,7 +485,7 @@ class ChatDiagnostics(
             status = status,
             updatedAt = System.currentTimeMillis(),
             targetRequestId = targetRequestId ?: current.targetRequestId,
-            errorClass = error?.javaClass?.simpleName ?: current.errorClass,
+            errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName ?: current.errorClass,
         )
         requests[requestId] = updated
         revisions.value++
@@ -429,7 +495,7 @@ class ChatDiagnostics(
     fun markShown(observerId: Uuid, toolCallId: String) = synchronized(lock) {
         val proposal = proposals[observerId to toolCallId] ?: return@synchronized
         val current = requests[proposal.requestId] ?: return@synchronized
-        if (current.shown) return@synchronized
+        if (current.shown || proposal.leaseId != null) return@synchronized
         requests[current.requestId] = current.copy(shown = true)
         current.targetId?.let { record(it, "approval", "ui_shown", requestId = current.requestId) }
     }
@@ -466,7 +532,7 @@ class ChatDiagnostics(
                 toolCalls = old.toolCalls + if (stage == "tool_started") 1 else 0,
                 replyId = replyId ?: old.replyId,
                 persisted = persisted,
-                errorClass = error?.javaClass?.simpleName ?: old.errorClass,
+                errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName ?: old.errorClass,
                 replyPreview = visible?.take(MAX_SHARED_REPLY_LENGTH),
                 replyTruncated = (visible?.length ?: 0) > MAX_SHARED_REPLY_LENGTH,
             )
@@ -496,7 +562,7 @@ class ChatDiagnostics(
     fun sessionsJson(observerId: Uuid): String = synchronized(lock) {
         buildJsonObject {
             put("targets", buildJsonArray {
-                snapshotsForLocked(observerId).forEach { add(snapshotJson(it)) }
+                snapshotsForLocked(observerId).forEach { add(snapshotJson(observerId, it)) }
             })
         }.toString()
     }
@@ -510,13 +576,20 @@ class ChatDiagnostics(
             ?: return@synchronized errorJson("unknown_target", "Target has no diagnostic snapshot")
         val request = requestId?.let(requests::get)
             ?.takeIf { it.observerId == observerId && it.targetId == targetId }
-        val lastError = traces[targetId].orEmpty().lastOrNull {
-            it.errorClass != null && (requestId == null || (request != null && it.requestId == request.requestId))
+        val events = traces[targetId].orEmpty()
+        val latestTurn = events.lastOrNull { it.turn != null }?.turn
+        val lastError = events.lastOrNull {
+            it.errorClass != null && !it.errorClass.endsWith("CancellationException") &&
+                (requestId == null || (request != null && it.requestId == request.requestId))
         }
         buildJsonObject {
-            put("target", snapshotJson(snapshot))
+            put("target", snapshotJson(observerId, snapshot))
             if (lastError != null) {
-                putJsonObject("lastError") {
+                val belongsToQuery = requestId != null || (lastError.turn != null && lastError.turn == latestTurn)
+                putJsonObject(if (belongsToQuery) "lastError" else "historicalError") {
+                    put("turn", lastError.turn)
+                    put("requestId", lastError.requestId)
+                    put("at", lastError.at)
                     put("seq", lastError.seq)
                     put("phase", lastError.phase)
                     put("kind", lastError.kind)
@@ -560,7 +633,14 @@ class ChatDiagnostics(
         return id.takeIf { it in grants[observerId].orEmpty() }
     }
 
-    private fun snapshotJson(snapshot: DebugTargetSnapshot): JsonObject = buildJsonObject {
+    private fun snapshotJson(observerId: Uuid, snapshot: DebugTargetSnapshot): JsonObject = buildJsonObject {
+        continuous.valid(observerId, snapshot.conversationId)?.let { lease ->
+            putJsonObject("continuous") {
+                put("allowReplies", lease.allowReplies)
+                put("remaining", DEBUG_MAX_SENDS - lease.sends.size)
+                put("maxPerMinute", DEBUG_PER_MINUTE)
+            }
+        }
         put("target", snapshot.shortId)
         put("engine", snapshot.engine)
         put("runtimeVersion", snapshot.runtimeVersion)
@@ -580,6 +660,7 @@ class ChatDiagnostics(
         put("target", request.target)
         put("status", request.status.name.lowercase()) // legacy dispatch field
         put("dispatch", request.status.name.lowercase())
+        put("continuous", request.continuous)
         put("execution", request.execution.name.lowercase())
         put("stage", request.stage)
         put("persisted", request.persisted)

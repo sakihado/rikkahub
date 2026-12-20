@@ -47,6 +47,9 @@ import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatDraft
 import me.rerere.rikkahub.service.ChatDraftManager
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.DebugCardDecision
+import me.rerere.rikkahub.service.DebugGrantOptions
+import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.DraftKey
 import me.rerere.rikkahub.service.SessionActivity
@@ -514,8 +517,19 @@ class ChatVM(
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 
-    fun handleDebugSendApproval(toolCallId: String, approved: Boolean, shareReply: Boolean) {
-        chatService.handleDebugSendApproval(_conversationId, toolCallId, approved, shareReply)
+    internal val debugLeases = chatService.debugLeases.map { all ->
+        all.filterKeys { it.first == _conversationId }.mapKeys { it.key.second }
+    }
+
+    internal suspend fun prepareDebugGrant(id: Uuid) = chatService.prepareDebugGrant(_conversationId, id)
+
+    internal suspend fun startContinuous(target: DebugGrantTarget, options: DebugGrantOptions) =
+        chatService.startContinuous(_conversationId, target, options)
+
+    internal fun stopContinuous(target: Uuid) = chatService.stopContinuous(_conversationId, target)
+
+    fun handleDebugSendApproval(decision: DebugCardDecision) {
+        chatService.handleDebugSendApproval(_conversationId, decision)
     }
 
     fun handleDebugSendCardShown(toolCallId: String) {

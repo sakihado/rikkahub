@@ -19,6 +19,12 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugSendRequestTool
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -33,7 +39,7 @@ class DebugSendRequestTest {
         val snapshot = DebugTargetSnapshot(target, "", model = "fake")
         diagnostics.authorize(observer, target, snapshot)
         val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false, "9")
-        val consumed = diagnostics.consumeProposal(observer, "tool-1", false)
+        val consumed = diagnostics.consumeProposal(observer, "tool-1", approved = true)
         assertEquals(proposal.copy(shareReply = false), consumed)
 
         val provider = CountingProvider()
@@ -113,6 +119,41 @@ class DebugSendRequestTest {
             ),
             results.map { (it as DebugDispatchResult.Rejected).status },
         )
+    }
+
+    @Test
+    fun `auto answer neither executes the debug function again nor approves another tool`() = runTest {
+        val provider = CountingProvider()
+        val debug = UIMessagePart.Tool("call", DEBUG_SEND_REQUEST_TOOL_NAME, "{}", approvalState = ToolApprovalState.Pending)
+        assertTrue(debug.isNewDebugCard(emptySet()))
+        assertFalse(debug.copy(outcomeUnknown = true).isNewDebugCard(emptySet()))
+        assertFalse(debug.copy(isInterrupted = true).isNewDebugCard(emptySet()))
+        assertFalse(debug.isNewDebugCard(setOf("call")))
+        val automatic = debug.copy(approvalState = ToolApprovalState.Answered("accepted"))
+        val other = debug.copy(toolName = "unrelated", toolCallId = "other")
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) =
+                StepRequest(messages, TextGenerationParams(model = Model(modelId = "fake")))
+        }
+        suspend fun resume(parts: List<UIMessagePart>): AgentEvent.Finished {
+            val request = AgentRequest(
+                provider = provider,
+                providerSetting = ProviderSetting.OpenAI(),
+                messages = listOf(UIMessage.user("test"), UIMessage.assistant("").copy(parts = parts)),
+                tools = listOf(buildDebugSendRequestTool()),
+                stream = false,
+                retry = me.rerere.ai.agent.RetryPolicy.NONE,
+            )
+            return runAgent(request, hooks).last() as AgentEvent.Finished
+        }
+        val paused = resume(listOf(automatic, other))
+        assertTrue(paused.reason is AgentFinishReason.AwaitingApproval)
+        assertEquals(0, provider.calls)
+        val done = resume(listOf(automatic, other.copy(approvalState = ToolApprovalState.Answered("blue"))))
+        assertEquals(AgentFinishReason.Completed, done.reason)
+        assertEquals(1, provider.calls)
+        val outputs = provider.lastMessages.last().getTools().map { (it.output.single() as UIMessagePart.Text).text }
+        assertEquals(listOf("accepted", "blue"), outputs)
     }
 
     private class CountingProvider : Provider<ProviderSetting> {

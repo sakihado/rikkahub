@@ -2,10 +2,6 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.semantics.Role
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -33,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -48,6 +44,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.rikkahub.service.DebugGrantOptions
 import me.rerere.rikkahub.service.ChatDiagnostics
 import org.koin.compose.koinInject
 import kotlinx.coroutines.delay
@@ -173,7 +170,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     assistant: Assistant? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
-    onDebugSendApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)? = null,
+    onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
@@ -423,12 +420,14 @@ private fun ApprovalActions(
 private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     tool: UIMessagePart.Tool,
     loading: Boolean,
-    onApproval: ((toolCallId: String, approved: Boolean, shareReply: Boolean) -> Unit)?,
+    onApproval: ((DebugCardDecision) -> Unit)?,
     onShown: ((toolCallId: String) -> Unit)?,
 ) {
     val metadata = tool.metadata
     fun meta(key: String) = (metadata?.get(key) as? JsonPrimitive)?.contentOrNull
     val cardId = meta("debug_request_id")
+    val continuous = meta("debug_continuous") == "true"
+    val needsReply = meta("debug_share_reply") == "true"
     val pending = tool.isPending
     val deadline = if (pending && !cardId.isNullOrBlank() && onApproval != null) {
         val cards by koinInject<ChatDiagnostics>().cardDeadlines.collectAsStateWithLifecycle()
@@ -455,6 +454,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         answer?.let { runCatching { JsonInstant.parseToJsonElement(it).jsonObject["status"]?.jsonPrimitive?.content }.getOrNull() }
     }
     val label = when {
+        pending && continuous && loading -> R.string.chat_debug_auto_sending
         pending && metadata != null && !ready -> R.string.chat_message_debug_unavailable
         pending -> R.string.chat_message_debug_send_title
         tool.approvalState is ToolApprovalState.Denied -> R.string.chat_message_debug_rejected
@@ -466,33 +466,45 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         else -> R.string.chat_message_debug_send_title
     }
     val failed = !pending && label != R.string.chat_message_debug_accepted && !loading
-    var shareReply by rememberSaveable(tool.toolCallId, cardId) { mutableStateOf(false) }
+    val interactive = pending && !continuous && metadata != null && ready && onApproval != null
+    var openGrant by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
     var submitted by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
-    var expanded by remember(tool.toolCallId, pending) { mutableStateOf(pending) }
-    LaunchedEffect(cardId, pending) { if (pending && ready) onShown?.invoke(tool.toolCallId) }
-    fun decide(approved: Boolean) {
+    var expanded by remember(tool.toolCallId, pending, interactive) { mutableStateOf(interactive) }
+    LaunchedEffect(cardId, interactive) { if (interactive) onShown?.invoke(tool.toolCallId) }
+    fun decide(approved: Boolean, options: DebugGrantOptions? = null) {
         if (submitted || !pending || onApproval == null || (approved && !ready)) return
         submitted = true
-        onApproval(tool.toolCallId, approved, approved && shareReply)
+        onApproval(DebugCardDecision(tool.toolCallId, cardId, approved, options))
+    }
+    if (openGrant && interactive && !submitted) {
+        DebugGrantDialog(
+            target = stringResource(R.string.chat_message_debug_send_target, title, target),
+            detail = listOfNotNull(model, workspace).joinToString(" · "),
+            currentNeedsReply = needsReply,
+            onDismiss = { openGrant = false },
+            onConfirm = { options -> openGrant = false; decide(true, options) },
+        )
     }
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        contentVisible = pending || expanded,
+        contentVisible = interactive || expanded,
         icon = {
             if (loading && !pending) DotLoading(size = 10.dp) else Icon(
                 if (failed) HugeIcons.AlertCircle else HugeIcons.Tools, null, Modifier.size(16.dp), tint = stepIconTint(failed = failed),
             )
         },
         label = {
-            Text(stringResource(label), style = stepLabelTextStyle, color = stepLabelColor(failed),
+            val summary = if (continuous) stringResource(R.string.chat_debug_auto_summary, target, stringResource(label))
+                else stringResource(label)
+            Text(summary, style = stepLabelTextStyle, color = stepLabelColor(failed),
                 maxLines = stepLabelMaxLines, overflow = TextOverflow.Ellipsis)
         },
-        extra = if (pending && onApproval != null && (metadata != null || !loading)) {
+        extra = if (pending && onApproval != null && (interactive || !loading)) {
             {
                 ApprovalActions(
                     onReject = { decide(false) },
-                    onApprove = if (ready) ({ decide(true) }) else null,
+                    onApprove = if (interactive) ({ decide(true) }) else null,
                     enabled = !submitted,
                     approveLabel = R.string.chat_message_debug_send_approve,
                 )
@@ -513,20 +525,19 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
                 StepContentBlock {
                     Text(input, style = MaterialTheme.typography.bodyMedium)
                 }
-                if (pending && ready && onApproval != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .toggleable(value = shareReply, enabled = !submitted, role = Role.Checkbox, onValueChange = { shareReply = it })
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Checkbox(checked = shareReply, onCheckedChange = null, enabled = !submitted)
-                        Text(stringResource(R.string.chat_message_debug_send_share_reply), style = MaterialTheme.typography.bodyMedium)
-                    }
+                if (metadata != null) {
+                    Text(
+                        stringResource(if (needsReply) R.string.chat_debug_reply_request else R.string.chat_debug_no_reply),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (needsReply) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (interactive) {
                     Text(stringResource(R.string.chat_message_debug_once_hint), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(enabled = !submitted, onClick = { openGrant = true }) {
+                        Text(stringResource(R.string.chat_debug_shortcut))
+                    }
                 }
             }
         },

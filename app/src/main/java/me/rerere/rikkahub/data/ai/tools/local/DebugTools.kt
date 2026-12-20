@@ -99,7 +99,7 @@ internal fun buildDebugTraceTool(
 
 internal fun buildDebugSendRequestTool(): Tool = Tool(
     name = DEBUG_SEND_REQUEST_TOOL_NAME,
-    description = "Request one new plain-text debugging input to one authorized idle target conversation. The app will show a one-time local approval card; never use this to call arbitrary APIs, shell commands, tools, or hidden attachments.",
+    description = "Request one new plain-text debugging input to one authorized idle target conversation. Requires a local one-time approval or a user-enabled, time-limited grant for this specific target. Do not retry automatically; never use this to call arbitrary APIs, shell commands, tools, or hidden attachments.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -117,7 +117,7 @@ internal fun buildDebugSendRequestTool(): Tool = Tool(
                 })
                 put("share_reply", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "Request sharing the target's visible reply with this developer conversation; the user must still explicitly enable it on the approval card")
+                    put("description", "Request this input’s visible reply only when needed to verify content. Omit or set false for status or timing. Requires local consent covering reply access.")
                 })
             },
             required = listOf("target", "text"),

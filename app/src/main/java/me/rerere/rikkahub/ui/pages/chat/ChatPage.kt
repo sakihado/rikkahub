@@ -319,6 +319,7 @@ private fun ChatPageContent(
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
+    val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
@@ -393,6 +394,7 @@ private fun ChatPageContent(
                     onDelete = {
                         showDeleteConfirm = true
                     },
+                    continuousActive = debugLeases.isNotEmpty(),
                     onSelectDiagnosticTarget = {
                         showDiagnosticTargetDialog = true
                     },
@@ -550,9 +552,7 @@ private fun ChatPageContent(
                 onToolAnswer = { toolCallId, answer ->
                     vm.handleToolAnswer(toolCallId, answer)
                 },
-                onDebugSendApproval = { toolCallId, approved, shareReply ->
-                    vm.handleDebugSendApproval(toolCallId, approved, shareReply)
-                },
+                onDebugSendApproval = vm::handleDebugSendApproval,
                 onDebugSendCardShown = vm::handleDebugSendCardShown,
                 onToggleFavorite = { node ->
                     vm.toggleMessageFavorite(node)
@@ -690,6 +690,7 @@ private fun TopBar(
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    continuousActive: Boolean,
     onSelectDiagnosticTarget: () -> Unit,
     onUpdateTitle: (String) -> Unit
 ) {
@@ -783,6 +784,7 @@ private fun TopBar(
                     onShowOverview = onShowOverview,
                     onExport = onExport,
                     onDelete = onDelete,
+                    continuousActive = continuousActive,
                     onSelectDiagnosticTarget = onSelectDiagnosticTarget,
                 )
             }
@@ -833,6 +835,7 @@ private fun ChatPageMenu(
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    continuousActive: Boolean,
     onSelectDiagnosticTarget: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -892,7 +895,7 @@ private fun ChatPageMenu(
             Spacer(Modifier.height(MenuDefaults.GroupSpacing))
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 3)) {
                 MenuItem(
-                    text = stringResource(R.string.chat_page_diagnostic_target),
+                    text = stringResource(if (continuousActive) R.string.chat_debug_active_title else R.string.chat_page_diagnostic_target),
                     icon = HugeIcons.Tools,
                     index = 0,
                     count = 1,
