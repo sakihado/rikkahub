@@ -64,6 +64,13 @@
 
 ## 6. 验收与交接
 
+### 真机验收选卡 · [执行规则与报告格式](acceptance.md)
+
+- **按获准的专项选择**：08A 切换后在合成账户或获准测试账户跑 [E2E-RUN-001](acceptance.md#e2e-run-001)；08B 或 08C 涉及数据迁移时用 [E2E-DATA-001](acceptance.md#e2e-data-001) 做前后对照，涉及历史归档再加 [E2E-ARC-001](acceptance.md#e2e-arc-001)。只恢复设置的样本应验证聊天未被覆盖，不假定备份含聊天。
+- 08C 改工具入口时加 [E2E-TOOL-001](acceptance.md#e2e-tool-001)，使用仍受支持的工具。08D 纯构建/资源清理以资源链接和真机界面为准。禁止把秘密、恢复文件或原始用户对话交给调试模型；Vault、Room 和备份完整性必须用独立样本验证。
+
+### 独立检查与收口
+
 ```bash
 ./tools/fast-check.sh ai
 ./tools/fast-check.sh app --tests '*Settings*Test' --tests '*ProviderAccountManagerTest'

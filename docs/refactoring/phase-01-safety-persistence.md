@@ -73,6 +73,14 @@
 
 ## 5. 验收与交接
 
+### 真机验收选卡 · [执行规则与报告格式](acceptance.md)
+
+- **01A**：在正常启动或完成明确恢复后，用 [E2E-DATA-001](acceptance.md#e2e-data-001) 对照旧记录；损坏只读态不能启动调试时，直接用启动/文件专项核对，不要求为跑卡退出保护。
+- **01B 必验**：[E2E-MSG-001](acceptance.md#e2e-msg-001) → [E2E-DATA-001](acceptance.md#e2e-data-001)，另用 [E2E-ARC-001](acceptance.md#e2e-arc-001) 覆盖分叉后回读。观察者只证明可见行为；写入行数、主事务失败、延迟 FTS、删除与文件 GC 由独立计数、真实 Room 与文件验证。
+- **01C**：浏览器实际订阅和敏感值哨兵必验；若影响 Web 对话联动，加 [E2E-WEB-001](acceptance.md#e2e-web-001)。调试对话不读取、更不回传真实凭据。
+
+### 独立检查与收口
+
 ```bash
 ./tools/fast-check.sh app --tests '*SettingsStoreTest' --tests '*SettingsFieldsTest'
 ./tools/fast-check.sh app --tests '*Conversation*'

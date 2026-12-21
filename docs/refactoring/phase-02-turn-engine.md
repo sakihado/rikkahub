@@ -73,6 +73,14 @@ Backend.run(request, emit: suspend (TurnEvent) -> Unit)
 
 ## 5. 验收与回滚
 
+### 真机验收选卡 · [执行规则与报告格式](acceptance.md)
+
+- **02A 建议**：[E2E-MSG-001](acceptance.md#e2e-msg-001)、[E2E-RUN-002](acceptance.md#e2e-run-002)。用户看见流式正文时，普通 `debug_read` 可能只看见已提交消息，这是允许的。不得为观测而把 preview 并回持久树。
+- **02B 必验**：[E2E-RUN-002](acceptance.md#e2e-run-002)、[E2E-RUN-003](acceptance.md#e2e-run-003)、[E2E-TOOL-001](acceptance.md#e2e-tool-001)、[E2E-QUEUE-001](acceptance.md#e2e-queue-001)；分别核对中断正文、可续断点、审批和排队。精确取消点、屏障失败与真实调用次数保留可控挂起和独立计数测试。
+- **02C 必验**：[E2E-RUN-001](acceptance.md#e2e-run-001)、[E2E-WEB-001](acceptance.md#e2e-web-001)，补用户真实语音、滚动与草稿操作。阶段收口在最终候选补齐 [E2E-MSG-001](acceptance.md#e2e-msg-001)、[E2E-CTX-003](acceptance.md#e2e-ctx-003)，与 00C 三卡对照；复核前面切换点的结果仍适用。
+
+### 独立检查与收口
+
 - [ ] 00 的失败保存、慢写取消、分支切换、断点双击、任务替换、并发元数据、审批排队、删会话防复活均有命中证据。补测边生成边 flush、无首步即取消、旧预览迟到、检查点失败、进程重建、上下文压缩与一次性恢复。
 - [ ] 同一请求的旧/新离线轨迹对照：工具执行与用量次数、签名与终态一致。测固定数量 chunk 下的 committed 发射、节点写入和展示更新次数，不以流畅观感代替计数。
 - [ ] Android 验证滚动锚点、输入草稿、切会话、重新生成历史分支、Stop、审批、语音与通知；浏览器验证同时订阅、重连、生成结束和引用释放。真实设备/进程与 JVM 结果分开记录。
