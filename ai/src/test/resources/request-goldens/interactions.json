@@ -1,0 +1,70 @@
+{
+  "model": "gemini-3-pro-preview",
+  "stream": true,
+  "store": false,
+  "system_instruction": "Only report counts.",
+  "input": [
+    {
+      "type": "user_input",
+      "content": [
+        {
+          "type": "text",
+          "text": "Blue?"
+        }
+      ]
+    },
+    {
+      "type": "thought",
+      "signature": "signed-thought",
+      "summary": [
+        {
+          "type": "text",
+          "text": "check"
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "id": "call_1",
+      "name": "lookup",
+      "arguments": {
+        "item": "blue"
+      },
+      "signature": "signed-call"
+    },
+    {
+      "type": "function_result",
+      "call_id": "call_1",
+      "name": "lookup",
+      "result": [
+        {
+          "type": "text",
+          "text": "{\"count\":2}"
+        }
+      ]
+    }
+  ],
+  "generation_config": {
+    "max_output_tokens": 2048,
+    "thinking_summaries": "auto",
+    "thinking_level": "minimal"
+  },
+  "tools": [
+    {
+      "type": "function",
+      "name": "lookup",
+      "description": "Count items",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      }
+    }
+  ]
+}

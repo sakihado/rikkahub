@@ -1,0 +1,66 @@
+{
+  "model": "o3",
+  "stream": true,
+  "store": false,
+  "max_output_tokens": 2048,
+  "instructions": "Only report counts.",
+  "input": [
+    {
+      "role": "user",
+      "content": "Blue?"
+    },
+    {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [],
+      "encrypted_content": "sealed"
+    },
+    {
+      "id": "ws_1",
+      "type": "web_search_call",
+      "status": "completed",
+      "action": {
+        "type": "search",
+        "query": "blue"
+      }
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_1",
+      "name": "lookup",
+      "arguments": "{\"item\":\"blue\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_1",
+      "output": "{\"count\":2}"
+    }
+  ],
+  "reasoning": {
+    "summary": "auto",
+    "effort": "none"
+  },
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "fixture-session",
+  "tools": [
+    {
+      "type": "function",
+      "name": "lookup",
+      "description": "Count items",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "strict": false
+    }
+  ]
+}

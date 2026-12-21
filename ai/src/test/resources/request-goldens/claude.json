@@ -1,0 +1,84 @@
+{
+  "model": "claude-sonnet-4-5",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Blue?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "check",
+          "signature": "signed-thought"
+        },
+        {
+          "type": "tool_use",
+          "id": "call_1",
+          "name": "lookup",
+          "input": {
+            "item": "blue"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"count\":2}"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "max_tokens": 2048,
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "stream": true,
+  "system": [
+    {
+      "type": "text",
+      "text": "Only report counts.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "thinking": {
+    "type": "disabled"
+  },
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "Count items",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ]
+}
