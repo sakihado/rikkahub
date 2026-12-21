@@ -2,7 +2,7 @@
 
 **适用分支**：`feat/gemini-file-api`　**编制基线**：`799193b7`　**首读文件**：本文
 
-> **当前入口 → [Phase 00 · 基线与回归门禁](refactoring/phase-00-baseline.md)**。进入后先读该页的「当前批次」和末尾交接记录。文档交付不表示生产代码已改、不表示任何阶段已验收。
+> **当前入口 → [Phase 00 · 基线与回归门禁](refactoring/phase-00-baseline.md)**。进入后先读该页的「当前批次」和末尾交接记录。当前阶段只改测试和门禁，不进入生产重构。
 
 本文、九份施工单与[统一运行时验收手册](refactoring/acceptance.md)替代 v3.1 单文件方案。总纲管理跨阶段决策、阶段状态和当前入口；施工单管理批次、局部契约与证据；手册维护复用卡，不另设进度表。**开始一次工作通常只需要总纲和当前施工单**，准备真机验收时再读手册规则和指定卡。仓库规范与本批真实源码仍须阅读。
 
@@ -71,7 +71,7 @@ Android / Web / 语音 / 诊断命令 → ConversationFacade → Session 管理�
 
 | 阶段与施工单 | 进入条件 | 独立成果与优先级 | 状态 |
 | --- | --- | --- | --- |
-| [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 干净基线或已隔离他人改动 | 核心：默认门禁、请求与协议样本、00C 真机行为基线 | 未开始 |
+| [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 干净基线或已隔离他人改动 | 核心：默认门禁、请求与协议样本、00C 真机行为基线 | 施工中 |
 | [01 · 配置、存储与 Web 脱敏](refactoring/phase-01-safety-persistence.md) | 00 | 核心：配置可救、增量写、出口无密钥 | 未开始 |
 | [02 · 会话与执行内核](refactoring/phase-02-turn-engine.md) | 01 | 核心：双速会话、统一执行与调用入口 | 未开始 |
 | [03 · 工具与工作区](refactoring/phase-03-tool-workspace-runtime.md) | 02 | 演进：所有权、门控、归档、环境；DSL/视图可分批 | 未开始 |

@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 下游：[01 配置与持久化](phase-01-safety-persistence.md)
 
-**当前批次：00A · 先查实际执行范围，尚未开始。** 前置：完成总纲规范阅读，记录本次分支、HEAD、设备环境和工作区差异。00A 完成后可单独交接，不要为了“完成 Phase 00”匆忙生成样本。
+**当前批次：00B · 00A 本地已验证，待与后续测试一起核对 CI。** 前置：完成总纲规范阅读，记录本次分支、HEAD、设备环境和工作区差异。00A 完成后可单独交接，不要为了“完成 Phase 00”匆忙生成样本。
 
 ## 1. 要交付什么，不做什么
 
@@ -117,7 +117,14 @@ python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
 
 ### 最新交接
 
-- 最近完成 / 提交：无；本页为计划，不是运行记录。
-- 设计偏差、测试证据、未验证项：未执行；不预填通过。
-- 00C 基线：尚未核对安装版本、申请调试授权或运行卡片。完成后将三卡摘要保留在本页，供后续阶段引用。
-- 下一步：00A 记录实际 HEAD，比较整类定向与默认筛选，先归因再改清单。
+**00A · `test: gate complete session, inbox and lifecycle suites`**。`feat/gemini-file-api` 从干净的 `7a62359d` 开始，Android ARM64 / Ubuntu PRoot；未改产品代码。本地和 CI 共用 `tools/app-core-tests.txt`，不改任务顺序、CI 的 workspace / host / phone 组或本地内存限制。下列均为对应任务的 JUnit 明细，无失败、无跳过。
+
+| 本地检查（按顺序） | App | AI | 证据摘要 |
+| --- | --- | --- | --- |
+| 改前整类 `app --tests 'me.rerere.rikkahub.service.ConversationSessionTest'` | 27 | — | 实跑；包括取消、故障和竞态 |
+| 改前 `ai` / `pre-push` | 默认 170（缓存恢复） | 333（增量，AgentLoop 27） | 默认仅选会话 `only interrupted tail*` 一项 |
+| 00A `pre-push` | 221（实跑） | 333（增量） | 原 170 全保留，Session 27、SessionManager 6、Inbox 19 |
+
+对照定向与默认 JUnit 类名和方法名集合，覆盖 `failed stream persists partial content for a recreated session`、`cancelled generation waits for partial content to be persisted`、`replaced job finishing late cannot clear successor or advance queue`、`concurrent pin toggles persist in order without replacing streamed messages`、`only interrupted tail can claim resume slot and double tap never replaces first job`。包装器自测 27/27，新增断言同时保护 `app` 与 `pre-push` 的整类选择。回退门禁必须显式跑三整类，不能凭旧默认结果放行。
+
+- 下一步：00B 补行为缺口、请求黄金和合成轨迹。00C 未执行，不将离线结果视为真机通过。

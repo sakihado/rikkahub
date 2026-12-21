@@ -8,7 +8,9 @@ me.rerere.rikkahub.data.ai.context.*Test
 me.rerere.rikkahub.data.ai.MemoryConsolidatorTest
 me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
-me.rerere.rikkahub.service.ConversationSessionTest.only interrupted tail*
+me.rerere.rikkahub.service.ConversationSessionTest
+me.rerere.rikkahub.service.ConversationSessionManagerTest
+me.rerere.rikkahub.service.ConversationInboxTest
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.DebugSendRequestTest

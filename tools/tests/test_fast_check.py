@@ -90,6 +90,16 @@ class FastCheckTest(unittest.TestCase):
         self.assertIn("--no-daemon", args)
         self.assertFalse(any("assemble" in x or "spotless" in x for x in args))
 
+    def test_default_app_and_pre_push_select_whole_session_suites(self):
+        for scope in ("app", "pre-push"):
+            with self.subTest(scope=scope):
+                self.assert_success(self.run_check(scope))
+                args = self.calls()[-1]["args"]
+                app = args[args.index(":app:testGithubDebugUnitTest") + 1:]
+                filters = [app[i + 1] for i, arg in enumerate(app) if arg == "--tests"]
+                for suite in ("ConversationSessionTest", "ConversationSessionManagerTest", "ConversationInboxTest"):
+                    self.assertIn("me.rerere.rikkahub.service." + suite, filters)
+
     def test_ai_scope_does_not_compile_app(self):
         self.assert_success(self.run_check("ai"))
         args = self.gradle_args()
