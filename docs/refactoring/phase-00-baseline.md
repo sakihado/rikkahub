@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 下游：[01 配置与持久化](phase-01-safety-persistence.md)
 
-**当前批次：00C · 真机验收待验证。** 00A/B 已完成离线改动。先读本页末尾交接与[验收手册](acceptance.md)，勿重复发起已执行的动作。CI 与实际安装分开记录。
+**当前批次：00A–00C 均已验收。** 证据在[最新交接](#最新交接)，下文为复现规程，不自动重复派发。下次会话进入 [01A.1](phase-01-safety-persistence.md)。
 
 ## 1. 要交付什么，不做什么
 
@@ -131,20 +131,26 @@ python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
 
 **00B.2 · `a1a44aae`**。`ai/src/test/resources/request-goldens/` 五份合成完整 JSON，`ProviderRequestGoldenTest` 执行真实请求构造器，网络调用视为失败。初次尝试拦截 HTTP 受 JVM Android Log 桩限制，改用已有构造入口（两条 internal、三条测试侧反射），未全局关闭异常。先用空对照检查五条确实会失败，审阅后固化只读期望。`ai --tests '*ProviderRequestGoldenTest'` 5/5，`ai` 339/339 实跑，含 AgentLoop 28、ChatGPT 13、Grok 8、Google 兼容 7、视觉书 5、响应轨迹 12。不是线上兼容或缓存命中证明。
 
-**00B.3 · `test: validate synthetic ACP v1 tapes in the shared app suite`**。`app/src/test/resources/acp-v1/` 保存 A1–A8 共 9 份合成文件（A8 有/无 load 分开），`AcpFixtureTest` 只验证双向帧顺序、关联、预期与负例，不实现或验证生产后端。`app --tests '*AcpFixtureTest'` 11/11；默认 `app` 234/234 实跑并命中这 11 项。相对原默认 App 170，新增选中 51 项已有测试、2 项会话/兼容回归、11 项 ACP；AI 原 333 增加 1 项多步和 5 项请求。没有删除旧断言。
+**00B.3 · `ae7ee53f`**。`app/src/test/resources/acp-v1/` 保存 A1–A8 共 9 份合成文件（A8 有/无 load 分开），`AcpFixtureTest` 只验证双向帧顺序、关联、预期与负例，不实现或验证生产后端。`app --tests '*AcpFixtureTest'` 11/11；默认 `app` 234/234 实跑并命中这 11 项。相对原默认 App 170，新增选中 51 项已有测试、2 项会话/兼容回归、11 项 ACP；AI 原 333 增加 1 项多步和 5 项请求。没有删除旧断言。
 
 **00A/B 本地收口**：包装器 27/27。默认 `./tools/fast-check.sh pre-push` 通过（AI 和 App 两个测试任务均为 `UP-TO-DATE`）。逐类、逐方法比对当次 XML 与上面的模块实跑，AI 339 + App 234 = 573 项完全一致，失败/跳过均为 0；原 503 项全保留。ARM64 默认不含 workspace，CI 与真机证据单列。
 
 **回滚**：00B.3、00B.2、00B.1 可逆序独立回退（夹具与使用它的测试同退），不涉及生产数据。若需回退 00A 则按前文显式执行三类测试。00A/B 的 CI 用对应测试提交核对，不以旧版 APK 的构建成绩顶替。
 
-### 00C 执行记录（必验，未运行）
+**00A/B 独立 CI**：`ae7ee53f` → GitHub Actions `50878008539`，`Unit Tests` 和 `Build APKs (arm64)` 成功。核对该 Run 的 `unit-test-reports`，以模块、类和方法名对照本地：AI 339、App 265、workspace 65，共 669 项通过，失败与跳过均为 0。包含本地全部 573 项，另有 31 项 App 与 65 项 workspace。已产出 ARM64 Debug 与未签名 Release；这不是 00C 的装机版本。
 
-**已核对构建来源**：维护者确认当前安装为 `27b1e519`（Run `50787229893`，CI 成功）。Git 比较该提交到本批，差异仅在工具、测试和文档，不影响生产路径。若再安装其他版本，需重新核对。验收规范按 `7a62359d`。本轮尚未挂载 `debug_sessions / debug_conversation / debug_read / debug_trace / debug_action`。维护者选择在原对话准备专用 T01/T03 和逐次审批；待目标授权与预算确认，未读取目标或发起付费验收。
+### 00C 执行记录 · 三张必验卡通过
 
-| 卡号 | 当前结论 | 下一步与所需证据 |
+**构建与环境**：2026-12-21（UTC），Android 真机、`3.4.0`、standard、`deepseek-flash`，两目标均无工作区。维护者确认在用 `27b1e519`（Run `50787229893`）。对比至 `ae7ee53f` 仅变更测试、工具及文档，无生产源码、资源或打包配置变动；采用该重构前 APK，未将 CI 新包当作装机证据。验收规程 `7a62359d`。
+
+**样本与授权**：T01 从一条普通用户消息开始；T03 已有一条近期、未被保护的合成识别码正文 P。两者初始均空闲、无队列与待审。仅对专用目标操作；第一个动作单次批准，其余五个使用维护者明确许可的连续授权。以下 R1–R6、U1/U2、A/B、P 均为本轮脱敏关联代号，序号按目标独立计算；复测需重新取得目标、消息 ID 和版本。
+
+| 卡号与模式 | 证据与实际结果 | 结论 |
 | --- | --- | --- |
-| E2E-MSG-001 | BLOCKED | 授权已保存的 T01；只添加、编辑、选回，记录两条消息与分支选择 |
-| E2E-RUN-001 | BLOCKED | 跟踪 T01 后由用户亲自短问，核对新轮、消息和实际界面 |
-| E2E-CTX-003 | BLOCKED | T03 已有可编辑合成正文；保护、发送、匹配同轮投影、解除并复核 |
+| E2E-MSG-001 · T01 主动 | seq 1–6；R1 只添加，`completed/added`；R2 编辑、R3 选回均完成。仅新增一个用户节点；A/0 与 B/1 同节点、不同消息，选中 0→1→0，B 保留，无助手回复。 | PASS |
+| E2E-RUN-001 · T01 被动 | seq 7–21；用户在 Android 界面手动短问，U1 无调试 requestId，单次 `provider_call`，`generation_saved` 后 `turn.completed`。用户观察和回读均为新增一问一答，回复 `COMPLETED`；独立回读确认 A 仍选中，B 未选。 | PASS |
+| E2E-CTX-003 · T03 主动 | R4 保护 P，`bodyPinned=false→true`；R5 与 U2 通过 seq 5 关联，seq 12 一次 `provider_call`，seq 17 完成。`view=request` 同轮，P 同时在 `messages` 和 `projection` 中，`ORIGINAL:PINNED`、非排除，4 条输入、无前缀遗漏。预估 1,680 / 995,904 tokens、6,062 字节（`bodyLimit=Long.MAX_VALUE`）。R6 用新版本解除，复读 P 为 `bodyPinned=false`。 | PASS |
 
-最低计划：T01/T03 两个合成目标，6 次逐项授权动作（3+0+3）、2 次目标短生成（含用户手动 1 次）；调试模型和可能的后台费用另计，先确认预算。仅用户明确批准后执行，不用连续租约，不重发超时动作。将脱敏执行证据写回本节，三卡与独立检查达标前不进入 01。
+**收口**：PASS 3 / FAIL 0 / BLOCKED 0 / INCONCLUSIVE 0。6 次动作均确认完成；目标短生成 2/2（用户一次、调试一次），未重发、无目标工具调用，实际金额未知。两目标均回到 idle、队列 0、无待审。保留测试分支及问答，不代替用户删除样本或撤销授权。只证明已测业务与请求投影，不证明物理落盘或 HTTP 字节。扩展卡未跑，后续按对应阶段另验。
+
+**下一步**：关闭 00，仅移交 01A.1。下一会话先列出 DataStore 首次加载前所有写入口并写失败用例；本次未修改生产代码。
