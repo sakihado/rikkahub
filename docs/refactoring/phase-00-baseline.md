@@ -1,0 +1,104 @@
+# Phase 00 · 基线契约与可信回归门禁
+
+[返回总纲与阶段状态](../architecture-refactoring-plan.md) · 下游：[01 配置与持久化](phase-01-safety-persistence.md)
+
+**当前批次：00A · 先查实际执行范围，尚未开始。** 前置：完成总纲规范阅读，记录本次分支、HEAD、设备环境和工作区差异。00A 完成后可单独交接，不要为了“完成 Phase 00”匆忙生成样本。
+
+## 1. 要交付什么，不做什么
+
+**MUST**：后续改动必须能在离线环境回答三个问题：用户原来能做什么？实际请求与事件顺序改变了什么？默认收口是否真的执行了保护这些行为的测试？交付可重复执行的测试、已审阅的样本、门禁清单和一份可定位的运行记录。
+
+不改生产循环、锁、配置或数据库；不启动真实 Agent、不调用付费 API、不接入 ACP、不创建空后端或重写 Provider。v3.1 中的 `TurnEvent`、`TurnBackend`、`ToolExecutionOwner`、`WorkspaceSnapshot`、`AcpSessionBinding` 在这里先以场景和期望定义契约，生产类型在首个真实消费者出现时落地。若必须提取生产接缝才能观察行为，单列最小无行为变化提交并说明理由。
+
+## 2. 必读入口
+
+| 范围 | 仓库入口与核对点 |
+| --- | --- |
+| 本地与 CI | `tools/fast-check.sh`、`tools/app-core-tests.txt`、`tools/tests/test_fast_check.py`、`.github/workflows/build-fileapi-debug.yml`；看筛选接在哪个 Gradle 任务后，不能只看任务名。 |
+| 会话 | `app/src/main/java/me/rerere/rikkahub/service/` 的 `ConversationSession.kt`、`ConversationSessionManager.kt`、`ConversationInbox.kt`、`SessionContext.kt` 和 `ChatService.runTurn`。读同包测试 `ConversationSessionTest`、`FakeConversationStore`、`ConversationSessionManagerTest`、`ConversationInboxTest`。 |
+| Agent | `ai/src/main/java/me/rerere/ai/agent/Agent.kt`、`AgentLoop.kt`、`ui/StreamChunkHandler.kt`、`ui/Message.kt`、`ui/UIMessagePart.kt` 与 `AgentLoopTest`。 |
+| 消息与请求 | App 的 `data/model/Conversation*.kt`、`data/ai/ChatRequestFactory.kt`、`data/ai/context/`；AI 的 `provider/ProviderManager.kt`、`provider/providers/`、`ai/src/test/resources/stream-traces/README.md`。 |
+
+## 3. 00A · 先证明测试确实在跑
+
+编制基线 `799193b7` 两个核心测试类各有 27 个 `@Test`；共享清单对 `ConversationSessionTest` 仅选 `only interrupted tail*`。这是静态盘点，**不是执行成绩**。App 的 `data.model.Conversation*Test` 不覆盖 `service` 包。开工时复查，不把 27 写成永久断言。
+
+1. 在任何修改前检查工作树、两端入口和实际过滤器。用下面的命令建立未改生产代码的对照。串行运行，长任务后台执行；每次完成即记下报告，后一个 App 任务可能覆盖同一路径。
+
+```bash
+git status -sb
+git log -1 --oneline
+./tools/fast-check.sh pre-push --plan
+./tools/fast-check.sh app --tests 'me.rerere.rikkahub.service.ConversationSessionTest'
+./tools/fast-check.sh ai
+./tools/fast-check.sh pre-push
+```
+
+2. 对照本次命令退出码、Git 元数据下的 `fast-check-logs`、`app/build/test-results/testGithubDebugUnitTest/` 与 `ai/build/test-results/testDebugUnitTest/` 的 JUnit XML。按测试类和方法核对执行、失败、跳过，区分 `FROM-CACHE`、`UP-TO-DATE`、`NO-SOURCE` 和没有匹配。缓存结果须可关联到当前任务，旧文件不能证明本轮命中。
+3. 区分既有产品缺陷、测试本身不稳定、Android/宿主依赖、环境故障和新回归。稳定且平台无关的会话用例优先整类纳入共享清单；若只能部分纳入，逐项记录排除原因、替代验证位置及负责人。不能删除失败断言、无限重试或静默跳过。PRoot 特有进程树差异留给相应 CI 任务，必要用例无执行位置则阻塞。
+4. 确认 CI 读取同一清单且保留额外 host/phone 组；仅在必要时调整脚本或工作流。若动了包装器或其解析规则，运行下面的包装器自测。默认收口**不加** `--tests`；单独定向跑绿不等于进了门禁。
+
+```bash
+python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
+./tools/fast-check.sh pre-push
+```
+
+**00A 出口**：在交接中填「基线 SHA / 平台 / 类名 / 定向命中 / 默认命中 / 跳过或失败及归因 / CI 证据」。至少能按方法名证明失败保存、取消等待、任务替换、元数据竞态与断点抢占受保护。无可用证据时保持待验证。
+
+## 4. 00B · 既有行为与请求样本
+
+**SHOULD**：按 00B.1 行为、00B.2 请求、00B.3 ACP 独立提交。先找现有断言，缺哪一项补哪一项，不复制同义测试。每项新增测试要接入实际门禁。
+
+### 00B.1 保护行为，不固化缺陷
+
+| 场景 | 必须观察到的结果 |
+| --- | --- |
+| 同轮多步、思考与工具交错 | 同一助手消息；签名、密文、来源、后续 Part 计数与批次对应；`usage` 累计，`lastUsage` 只反映最近请求。 |
+| 参数截断、EOF、重试 | 半截工具不派发；失败步骤的临时内容不重复合并；持久化/收集器错误不当网络重试。 |
+| 副作用、拒绝与回答 | `outcomeUnknown` 持久化成功后才执行；屏障失败调用数为零；恢复需要新决定；`Denied`/`Answered` 不进入工具实现。 |
+| 取消、断点与审批 | 已完成输出不丢；Stop/失败可显示部分正文，续跑只回滚未提交尾部；慢写未完成不释放任务槽；双击和旧任务不能替换新任务。 |
+| 会话与并发 | 用 `FakeConversationStore.beforeWrite` 和可控挂起点验证最新状态、写失败重试、改标题/置顶、删除/撤销、空闲回收、排队审批、草稿附件、后台 Notice。不要靠固定 sleep 排序。 |
+| 旧数据 | 合成或脱敏的旧消息、缺可选字段、分支、工具归档、附件、签名忽略偏好、上下文排除与交接链；加载、分叉、重开后语义一致，不执行工具。 |
+
+把“普通 flush 可能碰到预览”等已知缺口记录为后续目标，**不要把错误现状写成必须保留的快照**。现有测试替身不能证明 SQLite、文件系统或真机行为。
+
+### 00B.2 五种请求格式与账户适配
+
+不要把 `ProviderManager` 的五个注册名与五种请求格式等同。基线 ChatGPT、Grok 复用 `ResponseAPI`，仍须保护它们各自的适配差异。
+
+| 请求格式 | 起点 | 最小对照 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `ChatCompletionsAPI.kt`、`ChatCompletionsRequestMessageTest` | roles、工具定义、调用/结果分组、多模态 |
+| OpenAI Responses | `ResponseAPI.kt`、`ResponseApiRequestMessageTest` | input、推理密文、调用 ID、服务端工具 |
+| Google generateContent | `GoogleProvider.kt`、`GoogleRequestMessageTest` | contents、签名、文件引用、工具组合 |
+| Google Interactions | `InteractionsAPI.kt`、`InteractionsApiTest` | 交互输入、续轮、工具结果及思考回放 |
+| Claude Messages | `ClaudeProvider.kt`、`ClaudeRequestMessageTest` | system、thinking、tool_use/result、缓存标记 |
+
+复核 `ChatGPTProviderTest`、`GrokProviderTest`、Vertex/反代兼容与视觉书测试。**MUST**：用真实构造路径离线获取请求 JSON，不把生产构造器再调用一次当期望值。固定时钟、随机 ID 和伪资源；仅归一明确的非语义易变值。保留数组顺序、字段有无、签名、关联 ID、工具参数和缓存控制。请求语义黄金样本与 05 的前缀字节检查分开。
+
+已有 `stream-traces` 是**响应**回放，继续使用，不能代替请求样本。夹具只使用合成内容或人工脱敏的授权样本，不录凭据、真实路径、私人对话或授权头。更新期望值必须解释逐项差异，常规测试只读，不自动重录。
+
+### 00B.3 八类 ACP 离线轨迹
+
+每条轨迹包含方向、原始 JSON-RPC 帧、能力声明、期望语义和来源（合成/脱敏实测）。先查仓库样本；缺样本按 [04 协议契约](phase-04-acp-backend.md) 构造，禁止把合成称为实测。00 验证 JSON、顺序、关联、可重复读取与预期表自洽；04 接入真实实现后才称为 Backend 行为测试。
+
+| ID | 输入 | 期望语义 |
+| --- | --- | --- |
+| A1 | 初始化成功，`session/new` 报认证错误 | 明确未认证，不产生虚假会话 |
+| A2 | `agent_message_chunk` 多帧 | 同轮同消息，正文顺序正确 |
+| A3 | `agent_thought_chunk` 与正文交错 | 类型和顺序保真，不伪造思考签名 |
+| A4 | `tool_call` + 多次 `tool_call_update`，含重复状态、仅 `pending` | 一个工具块；不自动弹审批、不本地执行 |
+| A5 | `session/request_permission` → 允许 | 原 RPC ID，选择请求提供的选项 ID，仅回复一次 |
+| A6 | 拒绝 → 工具失败 → `end_turn`，无正文 | 工具仍失败，合法保存，不补成功正文 |
+| A7 | 生成中或待审批时取消，随后迟到更新 | 取消待决权限、旧帧不污染后继轮次 |
+| A8 | `session/load` 两次、缺尾、历史冲突、无加载能力 | 幂等补尾或失效重建，不重复追加、不重演动作 |
+
+## 5. 验收、回滚与交接
+
+**MUST**：执行 `./tools/fast-check.sh ai`、`./tools/fast-check.sh app`、`./tools/fast-check.sh pre-push`，并按总纲核对当次明细。能从干净基线定位样本、离线复跑并解释测试选择，列清真机/外部验证缺口。门禁和样本分别可回退；若回退门禁，恢复到已知可靠的显式定向命令并阻止依赖阶段宣称通过。
+
+### 最新交接
+
+- 最近完成 / 提交：无；本页为计划，不是运行记录。
+- 设计偏差、测试证据、未验证项：未执行；不预填通过。
+- 下一步：00A 记录实际 HEAD，比较整类定向与默认筛选，先归因再改清单。
