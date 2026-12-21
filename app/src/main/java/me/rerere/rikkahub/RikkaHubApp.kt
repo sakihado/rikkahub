@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.common.android.appTempFolder
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.datastore.SettingsRecovery
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
@@ -65,25 +67,46 @@ const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
 
 class RikkaHubApp : Application() {
+    internal var startupFailure: String? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
-        // Restore files and settings before eager Koin singletons or workers can access them.
-        try {
-            val restored = runBlocking(Dispatchers.IO) {
-                BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant)
+        // No eager singleton, worker, or conversation binding may see placeholder settings.
+        var restored = false
+        var rolledBack = false
+        var step = "保护配置原件"
+        val store = try {
+            runBlocking(Dispatchers.IO) {
+                SettingsRecovery(this@RikkaHubApp).open(restore = {
+                    step = "应用待恢复备份"
+                    try {
+                        restored = BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant)
+                    } catch (_: RestoreFailedException) {
+                        rolledBack = true
+                    }
+                }) {
+                    step = "读取或迁移配置"
+                    SettingsStore(this@RikkaHubApp, this)
+                }
             }
-            if (restored) {
-                Toast.makeText(this, R.string.backup_page_restore_success, Toast.LENGTH_LONG).show()
-            }
-        } catch (e: RestoreFailedException) {
-            Log.e(TAG, "Backup restore rolled back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Parser messages may contain credentials. Never render or log the exception body.
+            startupFailure = "$step 失败 (${e.javaClass.simpleName})"
+            return
+        }
+        if (restored) {
+            Toast.makeText(this, R.string.backup_page_restore_success, Toast.LENGTH_LONG).show()
+        } else if (rolledBack) {
             Toast.makeText(this, "备份恢复失败，已保留原数据。请重新导入备份。", Toast.LENGTH_LONG).show()
         }
         startKoin {
             androidLogger()
             androidContext(this@RikkaHubApp)
             workManagerFactory()
-            modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
+            modules(appModule, viewModelModule, dataSourceModule(store), repositoryModule)
         }
         this.createNotificationChannel()
 
@@ -361,6 +384,7 @@ class RikkaHubApp : Application() {
 
     override fun onTerminate() {
         super.onTerminate()
+        if (startupFailure != null) return
         runCatching { get<HostBridgeDaemon>().stop() }
         get<AppScope>().cancel()
         stopService(Intent(this, WebServerService::class.java))

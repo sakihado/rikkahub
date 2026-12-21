@@ -27,9 +27,7 @@ class PreferenceStoreV3Migration : DataMigration<Preferences> {
 
         // 合并已有的全局快捷消息（防止重复）
         val existingQuickMessages = prefs[SettingsStore.QUICK_MESSAGES]?.let { json ->
-            runCatching<JsonArray> {
-                JsonInstant.parseToJsonElement(json).jsonArray
-            }.getOrElse { JsonArray(emptyList()) }
+            JsonInstant.parseToJsonElement(json).jsonArray
         } ?: JsonArray(emptyList())
 
         val existingIds = existingQuickMessages.mapNotNull {

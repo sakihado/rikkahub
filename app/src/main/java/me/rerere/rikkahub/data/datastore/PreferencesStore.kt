@@ -5,20 +5,20 @@ import android.util.Log
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.IOException
-import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +33,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
@@ -46,7 +45,7 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "PreferencesStore"
 
-private const val SETTINGS_STORE_NAME = "settings"
+internal const val SETTINGS_STORE_NAME = "settings"
 
 // 读取失败时的最大重试次数
 private const val READ_MAX_RETRIES = 3
@@ -57,22 +56,16 @@ private var settingsDataStore: DataStore<Preferences>? = null
 // 进程内单例, 同一文件只能存在一个 DataStore 实例
 private val Context.settingsStore: DataStore<Preferences>
     get() = settingsDataStore ?: synchronized(SettingsStore::class) {
-        settingsDataStore ?: createSettingsDataStore(applicationContext).also { settingsDataStore = it }
+        settingsDataStore ?: createSettingsDataStore(preferencesDataStoreFile(SETTINGS_STORE_NAME))
+            .also { settingsDataStore = it }
     }
 
-private fun createSettingsDataStore(context: Context): DataStore<Preferences> {
-    val file = context.preferencesDataStoreFile(SETTINGS_STORE_NAME)
+internal fun createSettingsDataStore(
+    file: File,
+    scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+): DataStore<Preferences> {
     return PreferenceDataStoreFactory.create(
-        corruptionHandler = ReplaceFileCorruptionHandler { exception ->
-            // 文件已损坏无法解析, 先留一份原文件用于排查/抢救, 再重建为空
-            Log.e(TAG, "Settings datastore corrupted, resetting", exception)
-            runCatching {
-                file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}"))
-            }.onFailure {
-                Log.e(TAG, "Failed to backup corrupted settings file", it)
-            }
-            emptyPreferences()
-        },
+        scope = scope,
         migrations = listOf(
             PreferenceStoreV1Migration(),
             PreferenceStoreV2Migration(),
@@ -82,6 +75,12 @@ private fun createSettingsDataStore(context: Context): DataStore<Preferences> {
         ),
         produceFile = { file },
     )
+}
+
+internal fun Preferences.validatedSettings(): Settings {
+    val count = asMap()[SettingsStore.LAUNCH_COUNT]
+    require(count == null || count is Int) { "Invalid launch count" }
+    return toSettings().normalized()
 }
 
 /**
@@ -94,7 +93,7 @@ class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
 ) {
-    constructor(context: Context, scope: AppScope) : this(context.settingsStore, scope)
+    internal constructor(context: Context, scope: CoroutineScope) : this(context.settingsStore, scope)
 
     companion object {
         // 版本号
@@ -196,12 +195,11 @@ class SettingsStore internal constructor(
     }
 
     // 读取失败时绝不能回退为空配置, 否则默认值会被当成用户数据写回, 覆盖全部设置
-    // 偶发 IO 错误重试, 仍失败则向上抛出 (文件损坏由 corruptionHandler 处理)
+    // 偶发 IO 错误重试, 仍失败则向上抛出
     private val preferencesFlow = dataStore.data
         .retryWhen { cause, attempt ->
             val shouldRetry = cause is IOException && cause !is CorruptionException && attempt < READ_MAX_RETRIES
             if (shouldRetry) {
-                Log.w(TAG, "Failed to read settings, retrying (${attempt + 1}/$READ_MAX_RETRIES)", cause)
                 delay((100L shl attempt.toInt()).milliseconds)
             }
             shouldRetry
@@ -213,7 +211,12 @@ class SettingsStore internal constructor(
     val settingsFlow: StateFlow<Settings> = state.asStateFlow()
 
     /** 等启动时的读盘完成后返回当前设置，不会返回 [Settings.dummy]。已经加载完时直接返回。 */
-    suspend fun awaitLoaded(): Settings = state.first { !it.init }
+    suspend fun awaitLoaded(): Settings {
+        loaded.await()
+        return state.value
+    }
+
+    private val loaded = CompletableDeferred<Unit>()
 
     private val stateLock = Any()
 
@@ -225,16 +228,16 @@ class SettingsStore internal constructor(
     init {
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
-            state.value = try {
-                preferencesFlow.first().toSettings().normalized()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // 读不出设置就不能带着占位值继续运行：界面上是一份默认设置，而任何修改都落不了盘
-                Log.e(TAG, "Failed to load settings", e)
-                Runtime.getRuntime().halt(1)
-                throw e
+            try {
+                state.value = preferencesFlow.first().validatedSettings()
+                loaded.complete(Unit)
+            } catch (e: Exception) {
+                loaded.completeExceptionally(e)
+                if (e is CancellationException) throw e
             }
+        }.invokeOnCompletion { cause ->
+            // Also release queued callers if the owning scope was cancelled before launch.
+            if (cause != null) loaded.completeExceptionally(cause)
         }
     }
 
@@ -253,7 +256,7 @@ class SettingsStore internal constructor(
      */
     suspend fun update(fn: (Settings) -> Settings) {
         // 加载完成前的修改等真实设置出来再应用。已加载时这里不能挂起：输入框、slider 依赖修改同步生效
-        if (state.value.init) awaitLoaded()
+        awaitLoaded()
         synchronized(stateLock) {
             val updated = fn(state.value)
             if (updated.init) {
@@ -273,7 +276,7 @@ class SettingsStore internal constructor(
     private suspend fun persist() {
         withContext(NonCancellable + Dispatchers.Default) {
             persistMutex.withLock {
-                val latest = state.value
+                val latest = awaitLoaded()
                 val base = persisted
                 if (latest !== base) {
                     dataStore.edit { preferences -> preferences.putSettings(latest, base) }
@@ -305,6 +308,7 @@ class SettingsStore internal constructor(
 
     // 只原子地修改单个 key，不经过 Settings
     suspend fun incrementLaunchCount(): Int {
+        awaitLoaded()
         var count = 0
         dataStore.edit { preferences ->
             count = (preferences[LAUNCH_COUNT] ?: 0) + 1
@@ -314,6 +318,7 @@ class SettingsStore internal constructor(
     }
 
     suspend fun setLaunchCount(count: Int) {
+        awaitLoaded()
         dataStore.edit { preferences -> preferences[LAUNCH_COUNT] = count }
     }
 

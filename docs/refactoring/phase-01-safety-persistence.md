@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01A · 前置 00 已验收，尚未开始。** 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
+**当前批次：01A.1 · 原件保护与损坏恢复，运行时待验证。** 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
 ## 1. 范围与源码入口
 
@@ -92,6 +92,12 @@
 
 ### 最新交接
 
-- 最近完成 / 提交：无。偏差、运行证据：尚无。
-- 尚待验证：01A 原件保护、01B 增量与恢复、01C 敏感值哨兵及双端联调。
-- 下一步：读 00 的基线结果，画出首次读取前全部写入口，先做 01A.1 的失败用例。
+- 01A.1 / 基线 `e4d5df68`，提交标题 `fix(settings): protect original preferences and gate startup on validated recovery`。不变更设置格式、工具、Room、Web，不关闭 01。
+- 写入口复核：`RikkaHubApp` → `BackupManager.applyPendingRestore` → `PendingRestore.apply` → `restoreBeforeInitialization`（设置和计数同一 edit）；恢复和普通首次读都可能先触发 V1–V5。Koin 后 `update` → `persistMutex` → `putSettings`（含 `ProviderAccountManager` 续期、安全模式字段重置），另有启动 `incrementLaunchCount` 和调试 `setLaunchCount`。其余 SharedPreferences 不是本文件。V3 原先把坏快捷消息列表清空，改为终止迁移。
+- 红测：ARM64 PRoot `./tools/fast-check.sh app --tests '*SettingsStoreTest' --tests '*SettingsFieldsTest'`，21 项中唯一失败为加载前计数写入 2 次（应为 0）。不在旧 JVM 上触发 `halt(1)`。
+- 改动：`SettingsRecovery.open` 先保护原件，再执行已有待恢复备份，等待真实 Store 加载后才交给 Koin。SHA-256 去重，私有同目录临时写、同步、复读校验、原子发布，保留最多 4 份非空快照，单份上限 64 MiB；超限或保护失败停止启动写入。V5 事务提交前校验，当前版本直接加载校验。取消单独传播，失败不再 `halt` 或自动清空。故障入口不依赖 Koin，显式确认后在独立候选副本迁移、校验，进程重启时再次核对摘要并原子消费；工作区文档入口在故障态不可用。
+- 定向：首轮 35/35，扩展 `./tools/fast-check.sh app --tests '*SettingsStoreTest' --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest' --tests '*PendingRestoreTest' --tests '*PreferenceStore*MigrationTest' --tests '*ProviderAccountManagerTest'` 51/51，含临时真实 DataStore、候选损坏、慢写、取消与续期。包装器 `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。`tools/app-core-tests.txt` 与分支 CI 共用，新增 Store 和 Recovery 整类。
+- 本地收口：抽出生产启动屏障并补充顺序回归，沿用上述扩展命令 52/52。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 257（含 Fields 7、Store 15、Recovery 8），AI `UP-TO-DATE` 339；JUnit 合计 596，失败、错误、跳过均 0。ARM64 默认不含 workspace，本批仅改 App、筛选及文档。`git diff --cached --check` 通过。CI 及候选交付以本提交 SHA 对应 Actions 为准，不替代装机证据。
+- 回退：先停写，保留私有 `settings-snapshots/` 与原件，只能回到保留快照、只读门禁、禁自动清空的修订；不能把坏文件交给旧覆盖处理器。无需 Room/设置格式降级。
+- 运行时：未确认安装候选，E2E-DATA-001 及独立启动、文件、服务核对 BLOCKED。只在隔离测试环境使用伪配置注入损坏，勿破坏用户数据。01A.2 逐项容错、01B、01C 未做。
+- 下一步：核对候选 SHA 与装机身份，按 `acceptance.md` 在重启后重新授权回读合成对照；独立检查坏文件字节、故障界面、后台服务未启动、恢复/重置和再次重启。`Application.onCreate` 现等待快照和加载，须在大设置样本上观察冷启动阻塞，未做耗时承诺。确认本批运行时结果后再推进 01A.2。

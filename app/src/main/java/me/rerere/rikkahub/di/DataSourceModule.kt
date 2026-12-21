@@ -51,10 +51,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-val dataSourceModule = module {
-    single {
-        SettingsStore(context = get(), scope = get())
-    }
+fun dataSourceModule(loadedStore: SettingsStore) = module {
+    single { loadedStore }
 
     single {
         val context: Context = get()

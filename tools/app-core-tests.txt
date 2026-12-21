@@ -7,6 +7,8 @@ me.rerere.rikkahub.data.ai.CompressionSummaryTest
 me.rerere.rikkahub.data.ai.context.*Test
 me.rerere.rikkahub.data.ai.MemoryConsolidatorTest
 me.rerere.rikkahub.data.datastore.SettingsFieldsTest
+me.rerere.rikkahub.data.datastore.SettingsStoreTest
+me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
 me.rerere.rikkahub.service.ConversationSessionTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest

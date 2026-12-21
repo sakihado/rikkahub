@@ -12,6 +12,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.validatedSettings
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 
@@ -29,7 +30,8 @@ class PreferenceStoreV5Migration : DataMigration<Preferences> {
         }
 
         prefs[SettingsStore.VERSION] = 5
-        return prefs.toPreferences()
+        // Last migration: validate before DataStore commits any of the legacy transformations.
+        return prefs.toPreferences().also { it.validatedSettings() }
     }
 
     override suspend fun cleanUp() {}

@@ -11,6 +11,7 @@ import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.RikkaHubApp
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.workspace.WorkspaceManager
@@ -34,6 +35,8 @@ import java.io.File
  */
 class WorkspaceDocumentsProvider : DocumentsProvider() {
 
+    private val unavailable get() = (context?.applicationContext as? RikkaHubApp)?.startupFailure != null
+
     private fun manager(): WorkspaceManager = GlobalContext.get().get()
 
     private fun dao(): WorkspaceDAO = GlobalContext.get().get()
@@ -49,6 +52,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
 
     override fun queryRoots(projection: Array<String>?): Cursor {
         val cursor = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
+        if (unavailable) return cursor
         val ctx = context ?: return cursor
         cursor.newRow().apply {
             add(Root.COLUMN_ROOT_ID, ROOT_ID)
@@ -66,6 +70,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
 
     override fun queryDocument(documentId: String, projection: Array<String>?): Cursor {
         val cursor = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        if (unavailable) return cursor
         val target = parseDocId(documentId)
         if (target.isRoot) {
             cursor.newRow().apply {
@@ -91,6 +96,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         sortOrder: String?,
     ): Cursor {
         val cursor = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
+        if (unavailable) return cursor
         val parent = parseDocId(parentDocumentId)
         if (parent.isRoot) {
             // 顶层：列出所有 workspace
@@ -293,6 +299,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     private fun parseDocId(documentId: String): DocId {
+        if (unavailable) throw java.io.FileNotFoundException("Workspace unavailable during recovery")
         if (documentId == ROOT_DOC_ID) return DocId(isRoot = true, root = "", relPath = "")
         require(documentId.startsWith(DOC_PREFIX)) { "Invalid documentId: $documentId" }
         val rest = documentId.removePrefix(DOC_PREFIX)

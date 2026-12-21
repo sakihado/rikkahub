@@ -88,6 +88,7 @@ class SafeModeActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (showSettingsFailure()) return
         val stackTrace = CrashHandler.getStackTrace(this)
         CrashHandler.clearCrashed(this)
         enableEdgeToEdge()

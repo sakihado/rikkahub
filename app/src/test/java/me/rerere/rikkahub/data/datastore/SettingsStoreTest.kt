@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -30,6 +31,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
@@ -55,6 +57,65 @@ class SettingsStoreTest {
     }
 
     private suspend fun reopened(): Settings = open().store.awaitLoaded()
+
+    @Test
+    fun `load failure releases waiters without running queued updates or count edits`() = runBlocking {
+        for (failure in listOf(IOException(), IllegalArgumentException(), CancellationException())) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val gate = CompletableDeferred<Unit>()
+            val reads = AtomicInteger()
+            val writes = AtomicInteger()
+            val disk = object : DataStore<Preferences> {
+                override val data: Flow<Preferences> = flow {
+                    gate.await()
+                    reads.incrementAndGet()
+                    throw failure
+                }
+
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                    writes.incrementAndGet()
+                    error("unexpected write")
+                }
+            }
+            try {
+                val store = SettingsStore(disk, scope)
+                var ran = false
+                val queued = launch(start = CoroutineStart.UNDISPATCHED) {
+                    assertTrue(runCatching { store.update { ran = true; it } }.isFailure)
+                }
+                gate.complete(Unit)
+                val error = runCatching { store.awaitLoaded() }.exceptionOrNull()
+                assertEquals(failure is CancellationException, error is CancellationException)
+                assertTrue(error != null)
+                queued.join()
+                assertFalse(ran)
+                assertTrue(runCatching { store.incrementLaunchCount() }.isFailure)
+                assertTrue(runCatching { store.setLaunchCount(1) }.isFailure)
+                assertEquals(0, writes.get())
+                assertEquals(if (failure is IOException) 4 else 1, reads.get())
+            } finally {
+                scope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun `launch count writers wait for a successful load`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val opened = open(gate)
+        val writers = listOf(
+            launch(start = CoroutineStart.UNDISPATCHED) { opened.store.setLaunchCount(10) },
+            launch(start = CoroutineStart.UNDISPATCHED) { opened.store.incrementLaunchCount() },
+        )
+        val premature = opened.disk.writes.get()
+        gate.complete(Unit)
+        writers.joinAll()
+        assertEquals(0, premature)
+        assertEquals(2, opened.disk.writes.get())
+        opened.store.setLaunchCount(10)
+        List(20) { launch(Dispatchers.Default) { opened.store.incrementLaunchCount() } }.joinAll()
+        assertEquals(30, open().store.launchCountFlow.first())
+    }
 
     @Test
     fun `typing faster than the disk can write loses no keystroke`() = runBlocking {
