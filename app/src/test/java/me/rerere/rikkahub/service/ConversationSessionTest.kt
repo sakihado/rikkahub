@@ -272,6 +272,32 @@ class ConversationSessionTest {
     }
 
     @Test
+    fun `failed write keeps the previous baseline for retry with newer edits`() = runTest {
+        val original = Conversation.ofId(Uuid.random()).copy(title = "stored")
+        val store = FakeConversationStore(original)
+        val session = ConversationSession(original.id, Conversation.ofId(original.id), this, store, {})
+        session.initialize(load = { store.persisted })
+        session.update { it.updateCurrentMessages(listOf(UIMessage.user("pending"))) }
+        val failure = java.io.IOException("disk full")
+        store.beforeWrite = { throw failure }
+
+        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertSame(original, store.persisted)
+        assertNull(session.lastFlushedAt)
+        assertTrue(store.writes.isEmpty())
+
+        store.beforeWrite = {}
+        session.update { it.copy(title = "edited after failure") }
+        session.flush()
+        session.flush()
+        val (previous, written) = store.writes.single()
+        assertSame(original, previous)
+        assertEquals("edited after failure", written.title)
+        assertEquals("pending", written.currentMessages.single().toText())
+        assertSame(written, store.persisted)
+    }
+
+    @Test
     fun `a flush waiting for an earlier write still persists the newest state`() = runBlocking {
         val id = Uuid.random()
         val store = FakeConversationStore(Conversation.ofId(id).updateCurrentMessages(listOf(UIMessage.user("a"))))

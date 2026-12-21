@@ -1,0 +1,41 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "assistantId": "00000000-0000-4000-8000-000000000002",
+  "messageNodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "messages": [{
+        "id": "00000000-0000-4000-8000-000000000004",
+        "role": "user",
+        "parts": [{"type": "text", "text": "literal {{user}}"}]
+      }]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "selectIndex": 1,
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "role": "assistant",
+          "parts": [{"type": "image", "url": "file:///upload/example.png"}]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "role": "assistant",
+          "ignoreGoogleThoughtSignatures": true,
+          "usage": {"promptTokens": 17, "completionTokens": 3, "totalTokens": 20},
+          "parts": [
+            {"type": "reasoning", "reasoning": "sample", "metadata": {"thoughtSignature": "fixture-sig", "signature_origin": "fixture"}},
+            {
+              "type": "tool", "toolCallId": "call-1", "toolName": "retired_tool", "input": "{}",
+              "output": [{"type": "text", "text": "preview", "metadata": {
+                "tool_output_archive_id": "00000000-0000-4000-8000-000000000008", "tool_output_total_chars": 2048
+              }}]
+            },
+            {"type": "text", "text": "done"}
+          ]
+        }
+      ]
+    }
+  ]
+}

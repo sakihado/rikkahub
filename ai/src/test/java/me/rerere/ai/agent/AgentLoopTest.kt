@@ -10,8 +10,10 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
@@ -477,6 +479,55 @@ class AgentLoopTest {
         assertTrue(listOf("HELLO") in previews)
         // 这一步结束时拿到的是原始内容，预览时的改动不会混进去
         assertEquals(listOf("hello"), events.finished().message.texts())
+    }
+
+    @Test
+    fun `signed parts survive tool barriers and the next step in one reply`() = runTest {
+        val saved = mutableListOf<UIMessage>()
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                saved += message
+            }
+        }
+        val origin = buildJsonObject { put("signature_origin", "fixture") }
+        val signature = buildJsonObject { put("thoughtSignature", "signed-1") }
+        val encrypted = buildJsonObject { put("encrypted_content", "sealed-2") }
+        provider.stream {
+            emit(StreamChunk.ReasoningStart("r", metadata = origin))
+            emit(StreamChunk.ReasoningDelta("r", "first"))
+            emit(StreamChunk.ReasoningEnd("r", metadata = signature))
+            toolCall("call", "write")
+            text("trailing")
+            finish()
+        }
+        provider.stream {
+            // A provider can reuse a stream-local block ID in the next request.
+            emit(StreamChunk.ReasoningStart("r"))
+            emit(StreamChunk.ReasoningDelta("r", "second"))
+            emit(StreamChunk.ReasoningEnd("r", metadata = encrypted))
+            text("answer")
+            finish()
+        }
+        val atDispatch = mutableListOf<UIMessage>()
+        val write = tool("write") { atDispatch += saved.last(); ok() }
+        val final = runToEnd(request(tools = listOf(write)), storage).finished().message
+
+        assertEquals(listOf(false, true, false, false), saved.map { it.tool("call").outcomeUnknown })
+        assertEquals(listOf(false, false, true, true), saved.map { it.tool("call").isExecuted })
+        assertEquals(listOf(saved[1]), atDispatch)
+        assertEquals(listOf(3, 3, 3, 5), saved.map { it.committedPartCount })
+        assertEquals(saved[2], provider.requests[1].messages.last())
+        assertEquals(saved.last(), final)
+        saved.forEach { message ->
+            assertEquals(final.id, message.id)
+            assertEquals(1, message.tool("call").stepIndex)
+            assertEquals(1, message.tool("call").followingPartCount)
+            val first = message.parts.first() as UIMessagePart.Reasoning
+            assertEquals("signed-1", first.metadata?.get("thoughtSignature")?.jsonPrimitive?.content)
+            assertEquals("fixture", first.metadata?.get("signature_origin")?.jsonPrimitive?.content)
+        }
+        assertEquals(encrypted, final.parts[3].metadata)
+        assertEquals(listOf("trailing", "answer"), final.texts())
     }
 
     @Test
