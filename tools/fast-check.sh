@@ -15,7 +15,7 @@ Scopes:
   ai         All AI module unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
   web        Frontend typecheck only; no Gradle and no auto-fixing lint.
-  pre-push   AI tests + App compilation/resource linking + core app tests.
+  pre-push   AI + workspace tests + App compilation/resource linking + core app tests.
 
 Options:
   --tests PATTERN   Replace default app filters, or filter the AI test task.
@@ -30,6 +30,9 @@ tasks; use the explicit task form for custom task lists. --daemon is not allowed
 
 FAST_CHECK_CPUS=auto  Try cores 4-7 on ARM64 if allowed; otherwise do not pin.
 FAST_CHECK_CPUS=none  Disable affinity; a custom CPU list is also accepted.
+FAST_CHECK_INCLUDE_WORKSPACE=auto
+                      In pre-push: include :workspace:testDebugUnitTest on desktop/x86_64,
+                      skip on arm64/PRoot; set 1 or 0 to override.
 
 Logs/results are stored under the checkout's Git metadata (not committed).
 No daemon is stopped automatically. Only one invocation per checkout may run.
@@ -100,14 +103,34 @@ if [[ $mode == custom ]] && ((${#gradle_args[@]} == 0)); then
     die 'The explicit task form requires at least one Gradle argument.'
 fi
 
+include_workspace=${FAST_CHECK_INCLUDE_WORKSPACE:-auto}
+case "$include_workspace" in
+    auto)
+        if [[ -n "${PROOT_TMP_DIR:-}" ]]; then
+            include_workspace=0
+        else
+            case "$(uname -m)" in
+                aarch64|arm64) include_workspace=0 ;;
+                *) include_workspace=1 ;;
+            esac
+        fi
+        ;;
+    1|true) include_workspace=1 ;;
+    0|false) include_workspace=0 ;;
+    *) die "Invalid FAST_CHECK_INCLUDE_WORKSPACE '$include_workspace' (expected auto, 1, or 0)." ;;
+esac
+
 tasks=()
 case "$mode" in
     ai) tasks=(:ai:testDebugUnitTest) ;;
     app) tasks=(:app:compileGithubDebugKotlin :app:testGithubDebugUnitTest) ;;
     resources) tasks=(:app:processGithubDebugResources) ;;
     pre-push)
-        tasks=(:ai:testDebugUnitTest :app:compileGithubDebugKotlin
-            :app:processGithubDebugResources :app:testGithubDebugUnitTest) ;;
+        tasks=(:ai:testDebugUnitTest)
+        if [[ $include_workspace == 1 ]]; then
+            tasks+=(:workspace:testDebugUnitTest)
+        fi
+        tasks+=(:app:compileGithubDebugKotlin :app:processGithubDebugResources :app:testGithubDebugUnitTest) ;;
 esac
 
 # Filters immediately follow the App test task, never the AI test task.

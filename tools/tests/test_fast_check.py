@@ -103,13 +103,26 @@ class FastCheckTest(unittest.TestCase):
         self.assertFalse(any("UnitTest" in x or "assemble" in x for x in args))
 
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
-        self.assert_success(self.run_check("pre-push"))
+        self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
+        args = self.gradle_args()
+        for task in [":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+                     ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
+            self.assertIn(task, args)
+        self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
+
+    def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
+        self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
         args = self.gradle_args()
         for task in [":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
-        self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
         self.assertNotIn(":workspace:testDebugUnitTest", args)
+        self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
+
+    def test_invalid_include_workspace_fails_before_gradle(self):
+        result = self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="bogus")
+        self.assertEqual(2, result.returncode)
+        self.assertEqual([], self.calls())
 
     def test_filter_spaces_and_wildcards_are_preserved_and_replace_core_filters(self):
         (self.root / "matching filename").write_text("")

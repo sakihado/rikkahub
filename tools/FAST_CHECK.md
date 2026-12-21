@@ -24,7 +24,8 @@ Run from the repository checkout:
 ./tools/fast-check.sh web
 
 # Once a batch of changes is ready / before pushing:
-# AI tests + App compile + resource linking + core App tests in ONE Gradle invocation.
+# AI (+ workspace on desktop/x86_64) tests + App compile + resource linking + core App tests in ONE Gradle invocation.
+# Set FAST_CHECK_INCLUDE_WORKSPACE=0|1 to override auto-detection (arm64/PRoot skips workspace by default).
 ./tools/fast-check.sh pre-push
 
 # Also changed web-ui? Typecheck it first, then run the same integration check.
