@@ -11,7 +11,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import me.rerere.rikkahub.service.DEBUG_MAX_SENDS
+import me.rerere.rikkahub.service.DEBUG_MAX_ACTIONS
 import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.ui.components.message.DebugGrantDialog
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -214,8 +214,7 @@ internal fun DiagnosticTargetSheet(vm: ChatVM, settings: Settings, onDismiss: ()
                                         Text(stringResource(R.string.chat_debug_mode), style = MaterialTheme.typography.titleSmall)
                                         val info = if (lease == null) stringResource(R.string.chat_debug_manual) else {
                                             val remaining = ((lease.deadline - now + 59_999L) / 60_000).toInt()
-                                            val access = stringResource(if (lease.allowReplies) R.string.chat_debug_allow_replies else R.string.chat_debug_status_only)
-                                            stringResource(R.string.chat_debug_remaining, remaining, DEBUG_MAX_SENDS - lease.sends.size, access)
+                                            stringResource(R.string.chat_debug_remaining, remaining, DEBUG_MAX_ACTIONS - lease.actions.size)
                                         }
                                         Text(info, style = MaterialTheme.typography.bodySmall)
                                     }

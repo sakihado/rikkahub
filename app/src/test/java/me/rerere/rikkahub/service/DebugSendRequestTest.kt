@@ -22,7 +22,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.agent.AgentFinishReason
-import me.rerere.rikkahub.data.ai.tools.local.buildDebugSendRequestTool
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import me.rerere.ai.ui.UIMessage
@@ -31,6 +31,8 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class DebugSendRequestTest {
+    private fun testAction() = ConversationAction.Send(listOf(me.rerere.ai.ui.UIMessagePart.Text("PING")))
+
     @Test
     fun `only a valid consumed proposal reaches the fake provider once`() = runTest {
         val observer = Uuid.random()
@@ -38,9 +40,9 @@ class DebugSendRequestTest {
         val diagnostics = ChatDiagnostics(this) { File("unused") }
         val snapshot = DebugTargetSnapshot(target, "", model = "fake")
         diagnostics.authorize(observer, target, snapshot)
-        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false, "9")
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", "9", testAction())
         val consumed = diagnostics.consumeProposal(observer, "tool-1", approved = true)
-        assertEquals(proposal.copy(shareReply = false), consumed)
+        assertEquals(proposal, consumed)
 
         val provider = CountingProvider()
         val observations = mutableListOf<AgentProgress>()
@@ -59,7 +61,7 @@ class DebugSendRequestTest {
                 val request = AgentRequest(
                     provider = provider,
                     providerSetting = ProviderSetting.OpenAI(),
-                    messages = listOf(UIMessage.user(consumed.text)),
+                    messages = listOf(UIMessage.user("").copy(parts = (consumed.action as ConversationAction.Send).parts)),
                     tools = emptyList(),
                     stream = false,
                     retry = me.rerere.ai.agent.RetryPolicy.NONE,
@@ -95,7 +97,7 @@ class DebugSendRequestTest {
         val snapshot = DebugTargetSnapshot(target, "", model = "fake")
         val diagnostics = ChatDiagnostics(this) { File("unused") }
         diagnostics.authorize(observer, target, snapshot)
-        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", false, "9")
+        val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PING", "first chunk", "9", testAction())
         var dispatches = 0
 
         val results = listOf(
@@ -124,7 +126,7 @@ class DebugSendRequestTest {
     @Test
     fun `auto answer neither executes the debug function again nor approves another tool`() = runTest {
         val provider = CountingProvider()
-        val debug = UIMessagePart.Tool("call", DEBUG_SEND_REQUEST_TOOL_NAME, "{}", approvalState = ToolApprovalState.Pending)
+        val debug = UIMessagePart.Tool("call", DEBUG_ACTION_TOOL_NAME, "{}", approvalState = ToolApprovalState.Pending)
         assertTrue(debug.isNewDebugCard(emptySet()))
         assertFalse(debug.copy(outcomeUnknown = true).isNewDebugCard(emptySet()))
         assertFalse(debug.copy(isInterrupted = true).isNewDebugCard(emptySet()))
@@ -140,7 +142,7 @@ class DebugSendRequestTest {
                 provider = provider,
                 providerSetting = ProviderSetting.OpenAI(),
                 messages = listOf(UIMessage.user("test"), UIMessage.assistant("").copy(parts = parts)),
-                tools = listOf(buildDebugSendRequestTool()),
+                tools = listOf(buildDebugActionTool()),
                 stream = false,
                 retry = me.rerere.ai.agent.RetryPolicy.NONE,
             )

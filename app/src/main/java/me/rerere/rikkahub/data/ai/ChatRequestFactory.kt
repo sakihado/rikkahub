@@ -179,7 +179,6 @@ class ChatRequestFactory(
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         prepareContext: suspend (List<UIMessage>, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
-        allowRequestRetry: Boolean = true,
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
         val enabledTools = turn.tools.filterNot { it.name in excludedToolNames }
@@ -197,7 +196,7 @@ class ChatRequestFactory(
             messages = messages,
             tools = executorTools,
             stream = turn.assistant.streamOutput,
-            retry = if (allowRequestRetry) turn.settings.retryPolicy() else RetryPolicy.NONE,
+            retry = turn.settings.retryPolicy(),
         )
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {

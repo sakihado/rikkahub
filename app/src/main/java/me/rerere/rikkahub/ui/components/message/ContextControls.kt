@@ -18,10 +18,9 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.*
 import me.rerere.rikkahub.data.model.Conversation
@@ -57,7 +56,7 @@ internal fun MessageContextStatus.labels(): List<String> = buildList {
 internal fun ContextLabel(message: UIMessage) {
     val controls = LocalContextControls.current
     val debug = message.role == MessageRole.USER && message.parts.any {
-        it is UIMessagePart.Text && it.metadata?.get("source")?.jsonPrimitive?.content == "debug_send"
+        it.metadata?.get("source") == JsonPrimitive("debug_send")
     }
     val labels = listOfNotNull(if (debug) stringResource(R.string.chat_message_debug_send_source) else null) +
         controls?.history?.statusFor(message.id)?.labels().orEmpty()

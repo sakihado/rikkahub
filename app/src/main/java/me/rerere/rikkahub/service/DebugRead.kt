@@ -1,0 +1,252 @@
+package me.rerere.rikkahub.service
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.putJsonArray
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.ModelType
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.canContinueFromBreakpoint
+import me.rerere.ai.util.isOmitted
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.uuid.Uuid
+
+internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, HANDOFF, REQUEST }
+
+private fun UIMessagePart.kind() = when (this) {
+    is UIMessagePart.Text -> "text"
+    is UIMessagePart.Image -> "image"
+    is UIMessagePart.Audio -> "audio"
+    is UIMessagePart.Video -> "video"
+    is UIMessagePart.Document -> "document"
+    is UIMessagePart.Reasoning -> "reasoning"
+    is UIMessagePart.Notice -> "notice"
+    is UIMessagePart.Tool -> "tool"
+    is UIMessagePart.ServerTool -> "server_tool"
+    else -> "other"
+}
+
+/** Bounded, in-memory only. Never retain StepRequest, provider settings, system text, URLs or tool payloads. */
+internal fun StepRequest.debugShape(
+    turn: String,
+    budget: RequestBudget,
+    history: ContextHistory? = null,
+): JsonObject = buildJsonObject {
+    put("turn", turn)
+    put("modelId", params.model.id.toString())
+    put("estimatedInputTokens", budget.inputTokens)
+    put("inputLimit", budget.inputLimit)
+    put("estimatedBodyBytes", budget.bodyBytes)
+    put("bodyLimit", budget.bodyLimit)
+    put("messageCount", messages.size)
+    if (history != null) {
+        put("checkpointId", history.checkpoint?.id?.toString())
+        put("sourceCount", history.branch.size)
+        // Keep the projection that was used, not the one left after consuming one-time restores.
+        putJsonArray("projection") {
+            for (message in history.branch.takeLast(256)) {
+                val units = history.units(message.id)
+                add(buildJsonObject {
+                    put("messageId", message.id.toString())
+                    put("partCount", units.size)
+                    putJsonArray("representations") {
+                        units.take(64).forEach { unit ->
+                            add(JsonPrimitive(unit.representation.name + when {
+                                unit.pinned -> ":PINNED"
+                                unit.temporary -> ":ONCE"
+                                else -> ""
+                            }))
+                        }
+                    }
+                })
+            }
+        }
+    }
+    put("omittedPrefix", (messages.size - 256).coerceAtLeast(0))
+    putJsonArray("messages") {
+        messages.takeLast(256).forEach { message ->
+            add(buildJsonObject {
+                put("messageId", message.id.toString())
+                put("role", message.role.name)
+                put("synthetic", message.isSynthetic)
+                put("textChars", message.parts.sumOf { (it as? UIMessagePart.Text)?.text?.length ?: 0 })
+                put("partCount", message.parts.size)
+                putJsonArray("parts") { message.parts.take(64).forEach { add(JsonPrimitive(it.kind())) } }
+            })
+        }
+    }
+    putJsonArray("tools") { params.tools.take(128).forEach { add(JsonPrimitive(it.name.take(128))) } }
+}
+
+private fun List<UIMessagePart>.partList() = kotlinx.serialization.json.buildJsonArray {
+    forEachIndexed { index, part ->
+        add(buildJsonObject {
+            put("index", index)
+            put("type", part.kind())
+            if (part.isDebugAttachment()) put("omitted", part.isOmitted())
+            when (part) {
+                is UIMessagePart.Document -> put("name", part.fileName.take(256))
+                is UIMessagePart.Tool -> {
+                    put("name", part.toolName)
+                    put("callId", part.toolCallId)
+                    put("pending", part.isPending)
+                    put("interrupted", part.isInterrupted)
+                    put("executed", part.isExecuted)
+                }
+                is UIMessagePart.ServerTool -> put("name", part.toolName)
+                is UIMessagePart.Notice -> put("title", part.title.take(256))
+                else -> Unit
+            }
+        })
+    }
+}
+
+/** Render the immutable live snapshot, never a second copy of the transcript in the diagnostics registry. */
+internal suspend fun debugReadView(
+    args: JsonObject,
+    chat: Conversation,
+    inbox: InboxState,
+    settings: Settings,
+    request: JsonObject?,
+    reader: () -> ConversationHistoryReader,
+): JsonObject {
+    val view = DebugView.valueOf(args.stringArg("view").uppercase())
+    val offset = if ("offset" in args) args.intArg("offset").coerceAtLeast(0) else 0
+    val limit = if ("limit" in args) args.intArg("limit").coerceIn(1, 20) else 6
+    fun page(text: String) = buildJsonObject {
+        val body = text.drop(offset).take(8000)
+        put("text", body)
+        put("totalChars", text.length)
+        if (text.length - offset > body.length) put("nextOffset", offset + body.length)
+    }
+    return when (view) {
+        DebugView.MESSAGES -> {
+            val history = ContextHistory(chat)
+            val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
+                node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, message) }
+            }.drop(offset).take(limit + 1).toList()
+            buildJsonObject {
+                put("branchVersion", history.branchVersion)
+                if (rows.size > limit) put("nextOffset", offset + limit)
+                putJsonArray("messages") {
+                    rows.take(limit).forEach { (node, index, message) ->
+                        val text = message.toText()
+                        add(buildJsonObject {
+                            put("nodeId", node.id.toString())
+                            put("index", index)
+                            put("selected", node.selectIndex == index)
+                            put("messageId", message.id.toString())
+                            put("role", message.role.name)
+                            put("text", text.take(1200))
+                            put("truncated", text.length > 1200)
+                            put("stopReason", message.stopReason?.name)
+                            put("canContinue", message.id == chat.currentMessages.lastOrNull()?.id && message.canContinueFromBreakpoint())
+                            put("parts", message.parts.partList())
+                            history.statusFor(message.id)?.let { put("context", JsonInstant.encodeToJsonElement(it)) }
+                        })
+                    }
+                }
+            }
+        }
+        DebugView.MESSAGE -> {
+            val message = chat.messageById(Uuid.parse(args.stringArg("messageId")))
+            if ("index" !in args) return page(message.toText())
+            val index = args.intArg("index")
+            when (val part = message.parts[index]) {
+                is UIMessagePart.Text -> page(part.text)
+                is UIMessagePart.Notice -> page(part.text)
+                is UIMessagePart.Tool, is UIMessagePart.ServerTool -> {
+                    val result = reader().read(partRef(message.id, index), offset)
+                    buildJsonObject {
+                        put("text", result.content)
+                        put("totalChars", result.totalChars)
+                        if (result.hasMore) put("nextOffset", result.offset + result.content.length)
+                    }
+                }
+                else -> error("Only message text and tools are readable")
+            }
+        }
+        DebugView.QUEUE -> buildJsonObject {
+            put("paused", inbox.paused)
+            if (inbox.items.size - offset > limit) put("nextOffset", offset + limit)
+            putJsonArray("items") {
+                inbox.items.drop(offset).take(limit).forEach { item ->
+                    add(buildJsonObject {
+                        put("itemId", item.id.toString())
+                        when (item) {
+                            is QueuedMessage -> {
+                                put("text", item.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }.take(2048))
+                                put("parts", item.parts.partList())
+                                put("answer", item.answer)
+                                put("editing", item.isEditing)
+                            }
+                            is QueuedNotice -> put("notice", item.notice.title.take(256))
+                        }
+                    })
+                }
+            }
+        }
+        DebugView.CONFIG -> buildJsonObject {
+            put("title", chat.title)
+            put("customSystemPrompt", chat.customSystemPrompt)
+            put("modelId", settings.getChatModelOf(chat)?.id?.toString())
+            put("config", JsonInstant.encodeToJsonElement(chat.config))
+            put("localTools", JsonInstant.encodeToJsonElement(settings.getAssistantOf(chat).localTools))
+            val models = settings.providers.flatMap { it.models }.filter { it.type == ModelType.CHAT }
+            if (models.size - offset > limit) put("nextOffset", offset + limit)
+            putJsonArray("models") {
+                models.drop(offset).take(limit).forEach { model ->
+                    add(buildJsonObject { put("modelId", model.id.toString()); put("name", model.displayName) })
+                }
+            }
+        }
+        DebugView.CONTEXT -> {
+            val history = ContextHistory(chat)
+            buildJsonObject {
+                put("branchVersion", history.branchVersion)
+                put("policy", JsonInstant.encodeToJsonElement(chat.contextState.policy))
+                put("maintenance", JsonInstant.encodeToJsonElement(chat.contextState.records.takeLast(10)))
+                if (history.checkpoints.size - offset > limit) put("nextOffset", offset + limit)
+                putJsonArray("checkpoints") {
+                    history.checkpoints.asReversed().drop(offset).take(limit).forEach { checkpoint ->
+                        add(buildJsonObject {
+                            put("checkpointId", checkpoint.id.toString())
+                            put("parent", checkpoint.parentId?.toString())
+                            put("chars", checkpoint.handoff.length)
+                            put("covered", checkpoint.covered.size)
+                        })
+                    }
+                }
+            }
+        }
+        DebugView.HANDOFF -> page(ContextHistory(chat).checkpoints.single {
+            it.id == Uuid.parse(args.stringArg("checkpointId"))
+        }.handoff)
+        DebugView.REQUEST -> {
+            if (request == null) return buildJsonObject { put("available", false) }
+            val rows = setOf("messages", "projection")
+            buildJsonObject {
+                var more = false
+                for ((key, value) in request) {
+                    if (key in rows && value is JsonArray) {
+                        put(key, JsonArray(value.asReversed().drop(offset).take(limit)))
+                        if (value.size - offset > limit) more = true
+                    } else put(key, value)
+                }
+                if (more) put("nextOffset", offset + limit)
+            }
+        }
+    }
+}

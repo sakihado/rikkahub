@@ -1,0 +1,189 @@
+package me.rerere.rikkahub.service
+
+import java.io.File
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.utils.JsonInstant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class DebugActionsTest {
+    private val model = Model(modelId = "test-model")
+    private val assistant = Assistant(id = Uuid.random())
+    private val settings = Settings(
+        providers = listOf(ProviderSetting.OpenAI(models = listOf(model), apiKey = "never-expose-this")),
+        assistants = listOf(assistant), assistantId = assistant.id,
+    )
+    private val image = UIMessagePart.Image("file:///private.png")
+    private val message = UIMessage.user("first").copy(parts = listOf(UIMessagePart.Text("first"), image))
+    private val alternative = UIMessage.user("z".repeat(9000))
+    private val node = MessageNode(messages = listOf(message, alternative))
+    private val chat = Conversation(assistantId = assistant.id, messageNodes = listOf(node), config = ConversationConfig(chatModelId = model.id))
+
+    private fun args(fields: String) = JsonInstant.parseToJsonElement("""{"target":"d1",$fields}""").jsonObject
+    private fun action(fields: String) = parseDebugCommand(args(fields), chat, settings).action
+    private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
+        debugReadView(args(fields), value, InboxState(), settings, null) { error("unexpected archive access") }
+
+    @Test
+    fun `read never authorizes execution and direct execution fails closed`() = runTest {
+        val input = args(""""action":"stop"""")
+        val readTool = buildDebugReadTool { "read" }
+        val execute = buildDebugActionTool()
+        assertTrue(readTool.isReadOnly)
+        assertFalse(execute.isReadOnly)
+        assertTrue(execute.needsApproval(input))
+        assertTrue(runCatching { execute.execute(input) }.isFailure)
+        val observer = Uuid.random()
+        val d = ChatDiagnostics(this) { File("unused") }
+        assertNull(d.authorize(observer, observer))
+        d.authorize(observer, chat.id, DebugTargetSnapshot(chat.id, ""))
+        val card = d.ensureProposal(observer, "call", "d1", "stop", "", "v", ConversationAction.Stop, "scope")
+        assertNull(card.leaseId)
+        assertFalse(d.schedule(card, "scope", null) { error("no approval") })
+        assertTrue(runCatching {
+            d.ensureProposal(observer, "call", "d1", "stop", "", "v", ConversationAction.Delete(message.id), "scope")
+        }.isFailure)
+        d.consumeProposal(observer, "call", true, card.requestId)
+        d.revoke(observer, chat.id)
+        assertFalse(d.schedule(card, "scope", null) { error("revoked") })
+    }
+
+    @Test
+    fun `queued action cannot start after revoke and regrant or scope change`() = runTest {
+        val observer = Uuid.random()
+        val d = ChatDiagnostics(this) { File("unused") }
+        val snapshot = DebugTargetSnapshot(chat.id, "")
+        val short = d.authorize(observer, chat.id, snapshot)!!
+        fun enqueue(call: String): String {
+            val action = ConversationAction.Send(message.parts)
+            val p = d.ensureProposal(observer, call, short, "send", "", "v", action, "scope")
+            d.consumeProposal(observer, call, true, p.requestId)
+            assertTrue(d.schedule(p, "scope", null) { d.progress(p.requestId, "queued") })
+            return p.requestId
+        }
+        val first = enqueue("first")
+        assertFalse(d.beginQueued(first, chat.id, "changed"))
+        assertTrue(d.beginQueued(first, chat.id, "scope"))
+        assertFalse(d.beginQueued(first, chat.id, "scope"))
+        val second = enqueue("second")
+        d.revoke(observer, chat.id)
+        d.authorize(observer, chat.id, snapshot)
+        assertFalse(d.beginQueued(second, chat.id, "scope"))
+    }
+
+    @Test
+    fun `attachments resolve only within target and queue preserves receipt across edits`() {
+        val send = action(""""action":"send","answer":false,"attachments":[{"messageId":"${message.id}","index":1}]""") as ConversationAction.Send
+        assertEquals(listOf(image), send.parts)
+        assertFalse(send.answer)
+        assertFalse(send.requiresModel)
+        assertFalse(send.blocked(chat, true))
+        val inbox = ConversationInbox()
+        inbox.enqueue(send.parts, send.answer, debugRequestId = "request")
+        val id = inbox.state.value.messages.single().id
+        inbox.finishEdit(id, listOf(UIMessagePart.Text("edited")))
+        val queued = (inbox.takeNext() as InboxTurn.Message).message
+        assertEquals("request", queued.debugRequestId)
+        assertFalse(queued.answer)
+        assertEquals(UIMessagePart.Text("edited"), queued.parts.single())
+    }
+
+    @Test
+    fun `invalid inputs never become commands`() {
+        listOf(
+            """"action":"send","text":"hello","approved":true""",
+            """"action":"send","text":"hello","answer":"false"""",
+            """"action":"send","text":"hello","url":"file:///other"""",
+            """"action":"send","attachments":[{"messageId":"${Uuid.random()}","index":1}]""",
+            """"action":"send","attachments":[{"messageId":"${message.id}","index":0}]""",
+            """"action":"select","nodeId":"${node.id}","index":2""",
+            """"action":"configure","modelId":"${Uuid.random()}"""",
+            """"action":"approve_tool"""",
+            """"action":"policy","enabled":true,"triggerTokens":0,"keepRecentAgentSteps":1""",
+            """"action":"delete","messageId":"${Uuid.random()}"""",
+        ).forEach { fields -> assertTrue(fields, runCatching { action(fields) }.isFailure) }
+    }
+
+    @Test
+    fun `read versions drive real context commands and stale approvals fail`() = runTest {
+        val view = read(""""view":"messages","limit":1""")
+        val row = view.getValue("messages").jsonArray.single().jsonObject
+        assertEquals("1", view.getValue("nextOffset").jsonPrimitive.content)
+        assertEquals(message.id.toString(), row.getValue("messageId").jsonPrimitive.content)
+        val version = row.getValue("context").jsonObject.getValue("version").jsonPrimitive.content
+        val pin = action(""""action":"context","messageId":"${message.id}","command":"pin_body","version":"$version"""") as ConversationAction.Context
+        val pinned = chat.copy(contextState = ContextHistory(chat).applyCommand(pin.command, null).state)
+        assertTrue(ContextHistory(pinned).statusFor(message.id)!!.bodyPinned)
+        val shape = StepRequest(listOf(message), TextGenerationParams(model = model))
+            .debugShape("turn", RequestBudget(500, 900, 6000L, 8000L), ContextHistory(pinned))
+        assertTrue(shape.toString().contains("ORIGINAL:PINNED"))
+        assertNotEquals(chat.debugApprovalKey(model, "pin"), pinned.debugApprovalKey(model, "pin"))
+        assertTrue(runCatching { ContextHistory(pinned).applyCommand(pin.command, null) }.isFailure)
+        val after = read(""""view":"messages","limit":1""", pinned)
+        assertTrue(after.toString().contains("\"bodyPinned\":true"))
+        val alt = read(""""view":"messages","offset":1""")
+        assertTrue(alt.toString().contains(alternative.id.toString()))
+        assertEquals(1000, read(""""view":"message","messageId":"${alternative.id}","offset":8000""").getValue("text").jsonPrimitive.content.length)
+    }
+
+    @Test
+    fun `stop follows one job and queue actions follow the exact item`() {
+        val job = Uuid.random()
+        val stop = action(""""action":"stop"""")
+        val item = QueuedMessage(parts = message.parts)
+        val remove = action(""""action":"remove_queued","itemId":"${item.id}"""")
+        fun version(action: ConversationAction, token: Uuid, row: QueuedMessage = item) =
+            action.approvalVersion(chat, InboxState(listOf(row)), token, settings, "scope", "x")
+        assertNotEquals(version(stop, job), version(stop, Uuid.random()))
+        assertEquals(version(remove, job), version(remove, Uuid.random()))
+        assertNotEquals(version(remove, job), version(remove, job, item.copy(parts = alternative.parts)))
+        assertTrue(ConversationAction.Delete(message.id).blocked(chat, running = true))
+        assertFalse(remove.blocked(chat, running = true))
+    }
+
+    @Test
+    fun `input shape includes actual budget and no text or provider configuration`() = runTest {
+        val observer = Uuid.random()
+        val d = ChatDiagnostics(this) { File("unused") }
+        val shape = StepRequest(listOf(message), TextGenerationParams(model = model))
+            .debugShape("turn", RequestBudget(500, 900, 6000L, 8000L))
+        assertFalse(shape.toString().contains("first"))
+        assertFalse(shape.toString().contains("private.png"))
+        assertEquals("500", shape.getValue("estimatedInputTokens").jsonPrimitive.content)
+        assertFalse(read(""""view":"config"""").toString().contains("never-expose-this"))
+        d.publishShape(chat.id, shape)
+        d.authorize(observer, chat.id, DebugTargetSnapshot(chat.id, ""))
+        assertNull(d.shapeFor(observer, "d1"))
+        d.publishShape(chat.id, shape)
+        assertEquals(shape, d.shapeFor(observer, "d1"))
+        assertNull(d.shapeFor(Uuid.random(), "d1"))
+        d.revoke(observer, chat.id)
+        d.authorize(observer, chat.id, DebugTargetSnapshot(chat.id, ""))
+        assertNull(d.shapeFor(observer, "d2"))
+    }
+}

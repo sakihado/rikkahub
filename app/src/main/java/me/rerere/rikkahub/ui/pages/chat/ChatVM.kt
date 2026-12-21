@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.perform
+import me.rerere.rikkahub.service.submit
 import android.app.Application
 import android.net.Uri
 import android.util.Log
@@ -318,14 +321,15 @@ class ChatVM(
 
     val messageQueue = chatService.getInboxFlow(_conversationId)
 
-    fun removeQueuedMessage(id: Uuid) = chatService.removeInboxItem(_conversationId, id)
+    fun removeQueuedMessage(id: Uuid) = chatService.submit(_conversationId, ConversationAction.RemoveQueued(id))
 
     fun beginEditQueuedMessage(id: Uuid) = chatService.beginEditQueuedMessage(_conversationId, id)
 
     fun finishEditQueuedMessage(id: Uuid, parts: List<UIMessagePart>?) =
-        chatService.finishEditQueuedMessage(_conversationId, id, parts)
+        if (parts == null) chatService.finishEditQueuedMessage(_conversationId, id)
+        else chatService.submit(_conversationId, ConversationAction.EditQueued(id, parts))
 
-    fun resumeMessageQueue() = chatService.resumeInbox(_conversationId)
+    fun resumeMessageQueue() = chatService.submit(_conversationId, ConversationAction.ResumeQueue)
 
     // 这个会话启动的后台命令，按启动时间排序
     val backgroundTasks: StateFlow<List<BackgroundShellTask>> = backgroundShellManager.tasks
@@ -381,14 +385,14 @@ class ChatVM(
     // 设置聊天模型
     fun setChatModel(model: Model) {
         viewModelScope.launch {
-            chatService.updateChatAssistant(_conversationId) { it.copy(chatModelId = model.id) }
+            chatService.perform(_conversationId, ConversationAction.Configure(modelId = model.id))
         }
     }
 
     // 切换搜索方式
     fun updateSearch(enableWebSearch: Boolean, builtInSearch: Boolean) {
         viewModelScope.launch {
-            chatService.updateChatSearch(_conversationId, enableWebSearch, builtInSearch)
+            chatService.perform(_conversationId, ConversationAction.Search(enableWebSearch, builtInSearch))
         }
     }
 
@@ -411,7 +415,7 @@ class ChatVM(
         onMessageSubmitted()
         analytics.logEvent("ai_send_message", null)
 
-        chatService.sendMessage(_conversationId, content, answer)
+        chatService.submit(_conversationId, ConversationAction.Send(content, answer))
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
@@ -420,13 +424,15 @@ class ChatVM(
         analytics.logEvent("ai_edit_message", null)
 
         viewModelScope.launch {
-            chatService.editMessage(_conversationId, messageId, parts)
+            chatService.perform(_conversationId, ConversationAction.Edit(messageId, parts))
         }
     }
 
     fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int) {
         viewModelScope.launch {
-            chatService.compressConversation(_conversationId, additionalPrompt, keepRecentMessages).onFailure {
+            runCatching {
+                chatService.perform(_conversationId, ConversationAction.Compress(additionalPrompt, keepRecentMessages))
+            }.onFailure {
                 chatService.addError(
                     it,
                     _conversationId,
@@ -438,7 +444,9 @@ class ChatVM(
 
     fun handleCompactAttachments(keepRecentMessages: Int): Job {
         return viewModelScope.launch {
-            chatService.compactAttachments(_conversationId, keepRecentMessages).onFailure {
+            runCatching {
+                chatService.perform(_conversationId, ConversationAction.CompactAttachments(keepRecentMessages))
+            }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
             }
         }
@@ -446,7 +454,9 @@ class ChatVM(
 
     fun restoreAttachment(messageId: Uuid, partIndex: Int) {
         viewModelScope.launch {
-            chatService.restoreAttachment(_conversationId, messageId, partIndex).onFailure {
+            runCatching {
+                chatService.perform(_conversationId, ConversationAction.RestoreAttachment(messageId, partIndex))
+            }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
             }
         }
@@ -454,7 +464,9 @@ class ChatVM(
 
     fun handleTrimHistory(keepRecentMessages: Int): Job {
         return viewModelScope.launch {
-            chatService.trimHistory(_conversationId, keepRecentMessages).onFailure {
+            runCatching {
+                chatService.perform(_conversationId, ConversationAction.Trim(keepRecentMessages))
+            }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_trim_history))
             }
         }
@@ -462,19 +474,21 @@ class ChatVM(
 
     fun setGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean) {
         viewModelScope.launch {
-            chatService.setGoogleThoughtSignaturesIgnored(_conversationId, messageId, ignored).onFailure {
+            runCatching {
+                chatService.perform(_conversationId, ConversationAction.IgnoreSignatures(messageId, ignored))
+            }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_operation))
             }
         }
     }
 
     suspend fun forkMessage(message: UIMessage): Conversation {
-        return chatService.forkConversationAtMessage(_conversationId, message.id)
+        return chatService.perform(_conversationId, ConversationAction.Fork(message.id)).fork!!
     }
 
     fun deleteMessage(message: UIMessage) {
         viewModelScope.launch {
-            chatService.deleteMessage(_conversationId, message)
+            chatService.perform(_conversationId, ConversationAction.Delete(message.id, failIfMissing = false))
         }
     }
 
@@ -486,11 +500,11 @@ class ChatVM(
         )
     }
 
-    fun continueFromBreakpoint(id: Uuid) = chatService.continueFromBreakpoint(_conversationId, id)
+    fun continueFromBreakpoint(id: Uuid) = chatService.submit(_conversationId, ConversationAction.Continue(id))
 
     fun regenerateAtMessage(message: UIMessage) {
         analytics.logEvent("ai_regenerate_at_message", null)
-        chatService.regenerateAtMessage(_conversationId, message.id)
+        chatService.submit(_conversationId, ConversationAction.Regenerate(message.id))
     }
 
     fun handleToolApproval(
@@ -541,13 +555,13 @@ class ChatVM(
 
     fun stopGeneration() {
         viewModelScope.launch {
-            chatService.stopGeneration(_conversationId)
+            chatService.perform(_conversationId, ConversationAction.Stop)
         }
     }
 
     fun updateTitle(title: String) {
         viewModelScope.launch {
-            chatService.updateTitle(_conversationId, title)
+            chatService.perform(_conversationId, ConversationAction.SetTitle(title))
         }
     }
 
@@ -600,7 +614,7 @@ class ChatVM(
     fun selectMessageNode(nodeId: Uuid, selectIndex: Int) {
         viewModelScope.launch {
             try {
-                chatService.selectMessageNode(_conversationId, nodeId, selectIndex)
+                chatService.perform(_conversationId, ConversationAction.Select(nodeId, selectIndex))
             } catch (e: ApiException) {
                 // 界面上的分支已经过时（比如刚被清理掉），切换不了就算了
                 Log.w(TAG, "selectMessageNode: ${e.message}")
@@ -610,7 +624,7 @@ class ChatVM(
 
     fun updateConversationSystemPrompt(systemPrompt: String?) {
         viewModelScope.launch {
-            chatService.updateConversationSystemPrompt(_conversationId, systemPrompt)
+            chatService.perform(_conversationId, ConversationAction.SetPrompt(systemPrompt))
         }
     }
 
@@ -622,13 +636,14 @@ class ChatVM(
 
     fun updateContextPolicy(policy: ConversationContextPolicy) {
         val id = _conversationId
-        viewModelScope.launch { chatService.updateContextPolicy(id, policy) }
+        viewModelScope.launch { chatService.perform(id, ConversationAction.Policy(policy)) }
     }
 
-    suspend fun manageContext(command: ContextCommand) = chatService.manageContext(_conversationId, command)
+    suspend fun manageContext(command: ContextCommand) = chatService.perform(_conversationId, ConversationAction.Context(command)).context!!
 
-    suspend fun reviseCheckpoint(checkpointId: Uuid, text: String?, version: String) =
-        chatService.reviseCheckpoint(_conversationId, checkpointId, text, version)
+    suspend fun reviseCheckpoint(checkpointId: Uuid, text: String?, version: String) {
+        chatService.perform(_conversationId, ConversationAction.Revise(checkpointId, text, version))
+    }
 
     fun updateWorkspaceHostAccess(enabled: Boolean) {
         viewModelScope.launch {

@@ -1,0 +1,41 @@
+# 跨对话调试
+
+在调试助手的本地工具里启用「会话诊断」，然后在调试对话的会话诊断菜单中选择一个已保存的目标对话，点「允许读取」。不要在有重要数据的对话上试验删除、压缩或重新生成。可以先手动分叉，再授权分叉出来的对话。
+
+## 权限只有读和执行
+
+- 读：只对当前调试对话明确获准的目标生效。包含历史正文、未选中的备选消息、工具输入输出、会话配置、上下文、队列和诊断信息。读取的内容可能会发送给调试助手的模型，并保存在调试对话中。撤销不会删除已经读出的内容。
+- 执行：每次通过本地卡片批准具体动作，或为同一对话对临时开启连续调试（15/30/60 分钟，最多 30 次，每分钟最多 6 次）。连续授权也允许编辑、删除和更换模型，不是沙盒。改动会话配置可能使授权失效。关闭连续调试恢复逐次审批；撤销读取同时撤销执行，不能恢复已撤销的待审卡片。授权不跨进程重启。
+- 批准执行不等于批准目标里的其他工具。目标请求工具许可时由用户在目标对话中处理。被委派的生成不提供跨对话诊断工具。分叉不会自动给新对话授权。已开始的生成不会因为撤销而回滚，需要停止时请主动停止。
+
+## 示例：验证正文保护
+
+可直接让调试助手执行以下任务：
+
+> 检查目标对话里包含“交付约定”的消息。先报告当前保护和压缩状态，然后申请保护其正文，发送测试问题，检查实际请求里这条消息的表示方式。不要删除消息或重新生成旧用户消息。
+
+具体协议：
+
+1. `debug_sessions` 获得目标短 ID（例如 `d1`），不是数据库 UUID。`debug_conversation` 查运行状态，`debug_trace` 查事件顺序。
+2. `debug_read` 传 `{"target":"d1","view":"messages"}`。从选中消息取得 `messageId` 和 `context.version`；列表按节点从新到旧，索引从 0 开始。用返回的 `nextOffset` 继续翻页。`view=message` 加 `messageId` 读长正文，加 `index` 读该部件原文或工具档案。
+3. `debug_action` 传 `{"target":"d1","action":"context","command":"pin_body","messageId":"…","version":"…","reason":"验证正文保护"}`。参数中的标识和版本必须来自上一步。
+4. `debug_conversation` 传 `{"target":"d1","requestId":"…","waitSeconds":20}`。`dispatch=accepted` 只表示受理；等 `execution=completed` 后重新读取验证。超时仅结束等待，不要重复执行。`waiting_approval` 表示目标正在等用户；`stale` 时需重新读取并核对目标。
+5. `debug_action` 传 `{"target":"d1","action":"send","text":"交付约定是什么？"}`。完成后读取 `view=request`，用 `messageId` 对照 `projection` 中的表示（例如 `ORIGINAL:PINNED`）和 `messages` 中的请求结构。`ONCE` 是请求当时的临时保留，不是事后的状态。
+
+## 能力清单
+
+| 范围 | `debug_read.view` | `debug_action.action` |
+| --- | --- | --- |
+| 消息与生成 | `messages`、`message` | `send`（`answer=false` 仅添加）、`stop`、`continue`、`regenerate`、`edit`、`delete`、`select`、`fork` |
+| 队列 | `queue` | `edit_queued`、`remove_queued`、`resume_queue` |
+| 配置 | `config` | `set_title`、`set_prompt`、`clear_prompt`、`configure`（模型与推理等级）、`search` |
+| 上下文 | `context`、`handoff`、`request` | `context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
+
+- `send`、`edit` 和 `edit_queued` 可用 `attachments:[{"messageId":"…","index":1}]` 重用目标中已有的图片、音频、视频或文档。不能传入任意文件路径。编辑是替换内容，保留附件时显式提供引用。
+- 从**用户消息**重新生成会移除后续节点；从助手消息重新生成留在原节点的备选分支。`edit` 产生新分支。生成期间可排队或停止，历史改动应先等待空闲。
+- `context` 对应聊天页的上下文命令。预览摘要会请求模型，归为执行。消息级操作用 `context.version`，修订交接摘要用 `branchVersion`。同一目标的依赖动作应逐个发起，重新读取版本。
+- `request` 只保留目标被观察时最近一次准备完成的模型请求结构、估算预算与投影；两组列表各取最近 256 条，每条最多列出前 64 个部件，倒序分页。它不是 HTTP 抓包，不代表服务端一定收到或采纳。诊断事件日志不写消息正文；模型请求结构只存在内存中。
+
+## 维护约定
+
+业务变更走 `ConversationAction` 和 `ChatService.submit/perform`，复用已有的会话、存储、队列、重试和生成流程。`DebugOperation` 负责外部参数，不能接受任意序列化消息、授权或服务方法名。扩展动作时显式定义允许的参数、审批对象、忙碌条件和回执完成时机；纯读取走 `debugReadView`。验证命令：`./tools/fast-check.sh pre-push`。

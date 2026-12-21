@@ -22,14 +22,20 @@ import kotlin.uuid.Uuid
 private const val MAX_TRACE_EVENTS = 256
 private const val MAX_TARGETS = 32
 private const val MAX_REQUESTS = 128
-private const val MAX_SEND_TEXT_LENGTH = 32 * 1024
+private const val MAX_ACTION_LENGTH = 32 * 1024
 private const val MAX_SHARED_REPLY_LENGTH = 8 * 1024
 private const val DEBUG_PROPOSAL_TTL_MS = 10 * 60 * 1000L
 
 const val DEBUG_SESSIONS_TOOL_NAME = "debug_sessions"
 const val DEBUG_CONVERSATION_TOOL_NAME = "debug_conversation"
 const val DEBUG_TRACE_TOOL_NAME = "debug_trace"
-const val DEBUG_SEND_REQUEST_TOOL_NAME = "debug_send_request"
+const val DEBUG_READ_TOOL_NAME = "debug_read"
+const val DEBUG_ACTION_TOOL_NAME = "debug_action"
+// Never allow a persisted legacy card to fall through to generic tool approval.
+internal val debugExecutionTools = setOf(DEBUG_ACTION_TOOL_NAME, "debug_send_request")
+internal val allDebugTools = debugExecutionTools + setOf(
+    DEBUG_READ_TOOL_NAME, DEBUG_SESSIONS_TOOL_NAME, DEBUG_CONVERSATION_TOOL_NAME, DEBUG_TRACE_TOOL_NAME,
+)
 
 /** A safe, non-content snapshot exposed to the local diagnostics tools. */
 data class DebugTargetSnapshot(
@@ -81,7 +87,7 @@ internal sealed interface DebugDispatchResult {
 
 /** Revalidate the approved snapshot immediately before invoking the real target scheduler. */
 internal fun dispatchApprovedDebugRequest(
-    proposal: DebugSendProposal,
+    proposal: DebugActionProposal,
     actualTargetId: Uuid?,
     authorized: Boolean,
     persisted: Boolean,
@@ -99,7 +105,7 @@ internal fun dispatchApprovedDebugRequest(
         return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Target conversation or model is unavailable")
     }
     if (busy) {
-        return DebugDispatchResult.Rejected(DebugRequestStatus.BUSY, "Target is busy, paused, queued, or awaiting approval")
+        return DebugDispatchResult.Rejected(DebugRequestStatus.BUSY, "Action unavailable in current target state")
     }
     if (proposal.targetVersion == null || currentVersion != proposal.targetVersion) {
         return DebugDispatchResult.Rejected(DebugRequestStatus.STALE, "Target state changed after approval")
@@ -108,24 +114,23 @@ internal fun dispatchApprovedDebugRequest(
         dispatch()
         DebugDispatchResult.Accepted
     } catch (e: Exception) {
-        DebugDispatchResult.Rejected(DebugRequestStatus.FAILED, "Target rejected the approved debug input")
+        DebugDispatchResult.Rejected(DebugRequestStatus.FAILED, "Target rejected the approved action")
     }
 }
 
-data class DebugSendProposal(
+internal data class DebugActionProposal(
     val requestId: String,
     val observerId: Uuid,
     val toolCallId: String,
     val targetId: Uuid?,
     val target: String,
-    val text: String,
+    val preview: String,
     val reason: String,
-    val shareReply: Boolean,
     val targetSnapshot: DebugTargetSnapshot?,
     val createdAt: Long,
     val expiresAt: Long,
     val targetVersion: String?,
-    val originalText: String = text,
+    val action: ConversationAction,
     val scopeKey: String? = null,
     val leaseId: Uuid? = null,
 )
@@ -149,11 +154,12 @@ data class DebugRequestRecord(
     val target: String,
     val status: DebugRequestStatus,
     val reason: String,
-    val shareReply: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
     val targetRequestId: String? = null,
+    internal val scopeKey: String? = null,
     val errorClass: String? = null,
+    val result: JsonObject? = null,
     val replyPreview: String? = null,
     val replyTruncated: Boolean = false,
     val execution: DebugExecution = DebugExecution.NOT_STARTED,
@@ -195,10 +201,11 @@ class ChatDiagnostics internal constructor(
     private val grants = mutableMapOf<Uuid, MutableSet<Uuid>>()
     private val shortIds = mutableMapOf<Uuid, String>()
     private val reverseShortIds = mutableMapOf<String, Uuid>()
+    private val requestShapes = mutableMapOf<Uuid, JsonObject>()
     private val snapshots = mutableMapOf<Uuid, DebugTargetSnapshot>()
     private val traces = mutableMapOf<Uuid, ArrayDeque<DebugTraceEvent>>()
     private val traceStarts = mutableMapOf<Uuid, Long>()
-    private val proposals = mutableMapOf<Pair<Uuid, String>, DebugSendProposal>()
+    private val proposals = mutableMapOf<Pair<Uuid, String>, DebugActionProposal>()
     private val requests = LinkedHashMap<String, DebugRequestRecord>()
     private var shortIdCounter = 0
     private var requestCounter = 0
@@ -290,7 +297,7 @@ class ChatDiagnostics internal constructor(
 
     /** Keep revocation, the final quota check and the synchronous handoff in one critical section. */
     internal fun schedule(
-        proposal: DebugSendProposal,
+        proposal: DebugActionProposal,
         scopeKey: String,
         options: DebugGrantOptions?,
         handoff: () -> Unit,
@@ -303,7 +310,7 @@ class ChatDiagnostics internal constructor(
             proposal.scopeKey != scopeKey || proposal.expiresAt <= System.currentTimeMillis()
         ) return@synchronized false
         val lease = proposal.leaseId
-        if (lease != null && !continuous.charge(observer, id, lease, scopeKey, proposal.shareReply)) return@synchronized false
+        if (lease != null && !continuous.charge(observer, id, lease, scopeKey)) return@synchronized false
         progress(proposal.requestId, "submitting")
         handoff()
         if (lease == null && options != null) continuous.start(observer, id, scopeKey, options)
@@ -337,6 +344,14 @@ class ChatDiagnostics internal constructor(
                 lastPersistedAt = snapshot.lastPersistedAt ?: snapshots[snapshot.conversationId]?.lastPersistedAt,
             )
         }
+    }
+
+    internal fun publishShape(id: Uuid, shape: JsonObject) = synchronized(lock) {
+        if (isTrackedLocked(id)) requestShapes[id] = shape
+    }
+
+    internal fun shapeFor(observer: Uuid, shortId: String): JsonObject? = synchronized(lock) {
+        authorizedTargetIdLocked(observer, shortId)?.let(requestShapes::get)
     }
 
     fun isTracked(id: Uuid): Boolean = synchronized(lock) { id in shortIds }
@@ -382,44 +397,42 @@ class ChatDiagnostics internal constructor(
         }
     }
 
-    fun ensureProposal(
+    internal fun ensureProposal(
         observerId: Uuid,
         toolCallId: String,
         target: String,
-        text: String,
+        preview: String,
         reason: String,
-        shareReply: Boolean,
         targetVersion: String,
-        originalText: String = text,
+        action: ConversationAction,
         scopeKey: String? = null,
-    ): DebugSendProposal {
-        require(text.isNotBlank() && text.length <= MAX_SEND_TEXT_LENGTH && originalText.length <= MAX_SEND_TEXT_LENGTH) { "Debug request is too long" }
+    ): DebugActionProposal {
+        require(preview.isNotBlank() && preview.length <= MAX_ACTION_LENGTH && reason.length <= 1024) { "Debug request is too long" }
         synchronized(lock) {
             val key = observerId to toolCallId
             proposals[key]?.let {
-                require(it.originalText == originalText && it.target == target && it.shareReply == shareReply &&
-                    it.text == text && it.targetVersion == targetVersion)
+                require(it.action == action && it.target == target &&
+                    it.preview == preview && it.targetVersion == targetVersion)
                 return it
             }
             val targetId = reverseShortIds[target]
                 ?.takeIf { it in grants[observerId].orEmpty() && it != observerId }
             val snapshot = requireNotNull(targetId?.let(snapshots::get))
-            val proposal = DebugSendProposal(
+            val proposal = DebugActionProposal(
                 requestId = nextRequestId(),
                 observerId = observerId,
                 toolCallId = toolCallId,
                 targetId = targetId,
                 target = target,
-                text = text,
+                preview = preview,
                 reason = reason,
-                shareReply = shareReply,
                 targetSnapshot = snapshot,
                 createdAt = System.currentTimeMillis(),
                 expiresAt = System.currentTimeMillis() + DEBUG_PROPOSAL_TTL_MS,
                 targetVersion = targetVersion,
-                originalText = originalText,
+                action = action,
                 scopeKey = scopeKey,
-                leaseId = scopeKey?.let { continuous.candidate(observerId, snapshot.conversationId, it, shareReply) },
+                leaseId = scopeKey?.let { continuous.candidate(observerId, snapshot.conversationId, it) },
             )
             proposals[key] = proposal
             requests[proposal.requestId] = DebugRequestRecord(
@@ -428,8 +441,8 @@ class ChatDiagnostics internal constructor(
                 targetId = targetId,
                 target = target,
                 status = DebugRequestStatus.PROPOSED,
+                scopeKey = scopeKey,
                 reason = reason,
-                shareReply = false,
                 createdAt = proposal.createdAt,
                 updatedAt = proposal.createdAt,
             )
@@ -439,18 +452,18 @@ class ChatDiagnostics internal constructor(
         }
     }
 
-    fun proposal(observerId: Uuid, toolCallId: String): DebugSendProposal? = synchronized(lock) {
+    internal fun proposal(observerId: Uuid, toolCallId: String): DebugActionProposal? = synchronized(lock) {
         proposals[observerId to toolCallId]
     }
 
     /** Atomically consumes a proposal. Only one approval/rejection can win. */
-    fun consumeProposal(
+    internal fun consumeProposal(
         observerId: Uuid,
         toolCallId: String,
         approved: Boolean,
         expectedId: String? = null,
         automatic: Boolean = false,
-    ): DebugSendProposal? = synchronized(lock) {
+    ): DebugActionProposal? = synchronized(lock) {
         val key = observerId to toolCallId
         val proposal = proposals[key] ?: return@synchronized null
         if (expectedId != null && proposal.requestId != expectedId) return@synchronized null
@@ -466,7 +479,6 @@ class ChatDiagnostics internal constructor(
         }
         requests[proposal.requestId] = requests.getValue(proposal.requestId).copy(
             status = status,
-            shareReply = approved && proposal.shareReply && status == DebugRequestStatus.CONSUMED,
             continuous = automatic,
             updatedAt = timestamp,
         )
@@ -508,12 +520,20 @@ class ChatDiagnostics internal constructor(
         }?.requestId
     }
 
+    internal fun finishUnstartedGeneration(id: String, cause: Throwable?) = synchronized(lock) {
+        if (requests[id]?.execution == DebugExecution.RUNNING) {
+            val state = if (cause is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED
+            progress(id, "generation_not_started", state, error = cause)
+        }
+    }
+
     fun progress(
         requestId: String?,
         stage: String,
         execution: DebugExecution = DebugExecution.RUNNING,
         replyId: Uuid? = null,
         reply: String? = null,
+        result: JsonObject? = null,
         persisted: Boolean = false,
         error: Throwable? = null,
     ) {
@@ -522,7 +542,7 @@ class ChatDiagnostics internal constructor(
             val old = requests[requestId] ?: return
             if (old.execution !in setOf(DebugExecution.NOT_STARTED, DebugExecution.RUNNING, DebugExecution.WAITING_APPROVAL)) return
             val now = System.currentTimeMillis()
-            val visible = reply?.takeIf { old.shareReply && replyId != null && execution == DebugExecution.COMPLETED }
+            val visible = reply?.takeIf { replyId != null && execution == DebugExecution.COMPLETED }
             requests[requestId] = old.copy(
                 execution = execution,
                 stage = stage,
@@ -533,6 +553,7 @@ class ChatDiagnostics internal constructor(
                 replyId = replyId ?: old.replyId,
                 persisted = persisted,
                 errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName ?: old.errorClass,
+                result = result ?: old.result,
                 replyPreview = visible?.take(MAX_SHARED_REPLY_LENGTH),
                 replyTruncated = (visible?.length ?: 0) > MAX_SHARED_REPLY_LENGTH,
             )
@@ -555,6 +576,17 @@ class ChatDiagnostics internal constructor(
             }
         }
         return conversationJson(observerId, target, requestId)
+    }
+
+    // A debug input can wait behind other turns for a long time. Revoke invalidates the old receipt
+    // even if the user subsequently re-authorizes the same pair of conversations.
+    internal fun beginQueued(requestId: String, target: Uuid, scope: String): Boolean = synchronized(lock) {
+        val receipt = requests[requestId] ?: return@synchronized false
+        if (receipt.targetId != target || receipt.execution != DebugExecution.RUNNING || receipt.stage != "queued" ||
+            target !in grants[receipt.observerId].orEmpty() || receipt.scopeKey != scope
+        ) return@synchronized false
+        progress(requestId, "dispatching")
+        true
     }
 
     fun request(requestId: String): DebugRequestRecord? = synchronized(lock) { requests[requestId] }
@@ -636,12 +668,12 @@ class ChatDiagnostics internal constructor(
     private fun snapshotJson(observerId: Uuid, snapshot: DebugTargetSnapshot): JsonObject = buildJsonObject {
         continuous.valid(observerId, snapshot.conversationId)?.let { lease ->
             putJsonObject("continuous") {
-                put("allowReplies", lease.allowReplies)
-                put("remaining", DEBUG_MAX_SENDS - lease.sends.size)
+                put("remaining", DEBUG_MAX_ACTIONS - lease.actions.size)
                 put("maxPerMinute", DEBUG_PER_MINUTE)
             }
         }
         put("target", snapshot.shortId)
+        put("title", snapshot.title)
         put("engine", snapshot.engine)
         put("runtimeVersion", snapshot.runtimeVersion)
         put("phase", snapshot.phase)
@@ -665,18 +697,19 @@ class ChatDiagnostics internal constructor(
         put("stage", request.stage)
         put("persisted", request.persisted)
         put("toolCalls", request.toolCalls)
+        request.result?.let { put("result", it) }
         request.startedAt?.let { start ->
             val end = if (request.execution == DebugExecution.RUNNING) System.currentTimeMillis() else request.updatedAt
             put("elapsedMs", (end - start).coerceAtLeast(0))
             request.firstOutputAt?.let { put("firstOutputMs", (it - start).coerceAtLeast(0)) }
         }
         put("reason", request.reason)
-        put("shareReply", request.shareReply)
         put("createdAt", request.createdAt)
         put("updatedAt", request.updatedAt)
         if (request.targetRequestId == null) put("targetRequestId", JsonNull) else put("targetRequestId", request.targetRequestId!!)
         if (request.errorClass == null) put("errorClass", JsonNull) else put("errorClass", request.errorClass!!)
-        if (request.shareReply) {
+        if (request.replyId != null) {
+            put("replyId", request.replyId.toString())
             if (request.replyPreview == null) put("reply", JsonNull) else put("reply", request.replyPreview!!)
             put("replyTruncated", request.replyTruncated)
         }
@@ -722,6 +755,7 @@ class ChatDiagnostics internal constructor(
         val shortId = shortIds.remove(targetId) ?: return
         reverseShortIds.remove(shortId)
         snapshots.remove(targetId)
+        requestShapes.remove(targetId)
         traces.remove(targetId)
         traceStarts.remove(targetId)
         proposals.entries.removeIf { (_, proposal) -> proposal.targetId == targetId }

@@ -1,0 +1,238 @@
+package me.rerere.rikkahub.service
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ModelType
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.canContinueFromBreakpoint
+import me.rerere.ai.ui.isEmptyInputMessage
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.getStoredAssistantOf
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.restoreAttachment
+import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.uuid.Uuid
+
+/** Wire adapter only. Never deserialize arbitrary UIMessageParts, paths, tool approvals or settings. */
+internal enum class DebugOperation(val arguments: String) {
+    SEND("text and/or attachments, answer=true (false adds only)"),
+    STOP(""), RESUME_QUEUE(""), REMOVE_QUEUED("itemId"), EDIT_QUEUED("itemId, text and/or attachments"),
+    REGENERATE("messageId"), CONTINUE("messageId of resumable tail"),
+    EDIT("messageId, replacement text and/or attachments"), DELETE("messageId"),
+    SELECT("nodeId, index"), FORK("messageId; the new chat is not authorized"),
+    SET_TITLE("text"), SET_PROMPT("text"), CLEAR_PROMPT(""),
+    CONFIGURE("modelId and/or reasoning"), SEARCH("web and/or builtIn"),
+    CONTEXT("messageId, version, command, optional index/text/trimTools"),
+    POLICY("enabled, triggerTokens, keepRecentAgentSteps"),
+    REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
+    TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
+    RESTORE_ATTACHMENT("messageId, index"), IGNORE_SIGNATURES("messageId, enabled"),
+}
+
+internal fun JsonObject.stringArg(key: String): String =
+    requireNotNull((get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content) { "Expected string: $key" }
+
+internal fun JsonObject.intArg(key: String): Int =
+    requireNotNull((get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull) { "Expected integer: $key" }
+
+private fun JsonObject.flag(key: String): Boolean =
+    requireNotNull((get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull) { "Expected boolean: $key" }
+
+internal fun Conversation.messageById(id: Uuid) = requireNotNull(
+    getMessageNodeByMessageId(id)?.messages?.firstOrNull { it.id == id }
+) { "Unknown message" }
+
+internal fun UIMessagePart.isDebugAttachment() = this is UIMessagePart.Image || this is UIMessagePart.Audio ||
+    this is UIMessagePart.Document || this is UIMessagePart.Video
+
+internal data class DebugCommand(val action: ConversationAction, val preview: String)
+
+internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: Settings): DebugCommand {
+    require(args.toString().length <= 32 * 1024)
+    val used = mutableSetOf("target", "reason", "action")
+    fun string(key: String) = args.stringArg(key.also { used += it })
+    fun id(key: String) = Uuid.parse(string(key))
+    fun int(key: String) = args.intArg(key.also { used += it }).also { require(it >= 0) }
+    fun bool(key: String) = args.flag(key.also { used += it })
+    fun message() = chat.messageById(id("messageId"))
+    val operation = DebugOperation.valueOf(string("action").uppercase())
+    val details = mutableListOf<String>()
+    fun parts(): List<UIMessagePart> = buildList {
+        if ("text" in args) {
+            val text = string("text")
+            if (text.isNotBlank()) {
+                val effective = settings.getStoredAssistantOf(chat).debugInput(text)
+                if (text != effective) details += "After input rules: $effective"
+                add(UIMessagePart.Text(text)) // Raw input, just like Android. Only the preview uses the transformed text.
+            }
+        }
+        if ("attachments" in args) {
+            used += "attachments"
+            val refs = args["attachments"] as JsonArray
+            require(refs.size <= 16)
+            for (item in refs) {
+                val ref = item.jsonObject
+                require(ref.keys == setOf("messageId", "index"))
+                val source = chat.messageById(Uuid.parse(ref.stringArg("messageId")))
+                val part = source.parts[ref.intArg("index")]
+                require(part.isDebugAttachment())
+                details += when (part) {
+                    is UIMessagePart.Document -> part.fileName
+                    is UIMessagePart.Audio -> "audio"
+                    is UIMessagePart.Image -> "image"
+                    else -> "video"
+                }
+                add(part.restoreAttachment())
+            }
+        }
+    }.also { require(!it.isEmptyInputMessage()) }
+
+    val action = when (operation) {
+        DebugOperation.SEND -> ConversationAction.Send(parts(), "answer" !in args || bool("answer"))
+        DebugOperation.STOP -> ConversationAction.Stop
+        DebugOperation.RESUME_QUEUE -> ConversationAction.ResumeQueue
+        DebugOperation.REMOVE_QUEUED -> ConversationAction.RemoveQueued(id("itemId"))
+        DebugOperation.EDIT_QUEUED -> ConversationAction.EditQueued(id("itemId"), parts())
+        DebugOperation.REGENERATE -> ConversationAction.Regenerate(message().id)
+        DebugOperation.CONTINUE -> ConversationAction.Continue(message().id)
+        DebugOperation.EDIT -> ConversationAction.Edit(message().id, parts())
+        DebugOperation.DELETE -> ConversationAction.Delete(message().id)
+        DebugOperation.SELECT -> ConversationAction.Select(id("nodeId"), int("index")).also { select ->
+            require(chat.messageNodes.any { it.id == select.nodeId && select.index in it.messages.indices })
+        }
+        DebugOperation.FORK -> ConversationAction.Fork(message().id)
+        DebugOperation.SET_TITLE -> ConversationAction.SetTitle(string("text").also { require(it.isNotBlank()) })
+        DebugOperation.SET_PROMPT -> ConversationAction.SetPrompt(string("text"))
+        DebugOperation.CLEAR_PROMPT -> ConversationAction.SetPrompt(null)
+        DebugOperation.CONFIGURE -> {
+            require(chat.config != null && ("modelId" in args || "reasoning" in args))
+            val modelId = if ("modelId" in args) id("modelId") else null
+            if (modelId != null) {
+                val model = requireNotNull(settings.findModelById(modelId))
+                require(model.type == ModelType.CHAT)
+                details += model.displayName
+            }
+            ConversationAction.Configure(modelId, if ("reasoning" in args) ReasoningLevel.valueOf(string("reasoning").uppercase()) else null)
+        }
+        DebugOperation.SEARCH -> {
+            require(chat.config != null && ("web" in args || "builtIn" in args))
+            ConversationAction.Search(if ("web" in args) bool("web") else null, if ("builtIn" in args) bool("builtIn") else null)
+        }
+        DebugOperation.CONTEXT -> ConversationAction.Context(ContextCommand(
+            messageId = message().id,
+            version = string("version"),
+            action = ContextAction.valueOf(string("command").uppercase()).also { require(it != ContextAction.READ) },
+            index = if ("index" in args) int("index") else -1,
+            text = if ("text" in args) string("text") else "",
+            trimTools = "trimTools" in args && bool("trimTools"),
+        ))
+        DebugOperation.POLICY -> ConversationAction.Policy(ConversationContextPolicy(
+            enabled = bool("enabled"),
+            triggerTokens = int("triggerTokens").also { require(it in 1000..2_000_000) },
+            keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 1..1000) },
+        ))
+        DebugOperation.REVISE, DebugOperation.REMOVE_CHECKPOINT -> ConversationAction.Revise(
+            id("checkpointId"), if (operation == DebugOperation.REVISE) string("text") else null, string("version"),
+        )
+        DebugOperation.TRIM -> ConversationAction.Trim(int("keep"))
+        DebugOperation.COMPRESS -> ConversationAction.Compress(if ("text" in args) string("text") else "", int("keep"))
+        DebugOperation.COMPACT_ATTACHMENTS -> ConversationAction.CompactAttachments(int("keep"))
+        DebugOperation.RESTORE_ATTACHMENT -> ConversationAction.RestoreAttachment(message().id, int("index")).also {
+            require(chat.messageById(it.messageId).parts[it.index].isDebugAttachment())
+        }
+        DebugOperation.IGNORE_SIGNATURES -> ConversationAction.IgnoreSignatures(message().id, bool("enabled"))
+    }
+    require(used.containsAll(args.keys)) { "Unexpected arguments" }
+    val preview = buildString {
+        append(operation.name.lowercase())
+        args.filterKeys { it !in setOf("target", "reason", "action") }.forEach { (key, value) -> append("\n$key: $value") }
+        details.forEach { append("\n$it") }
+    }
+    return DebugCommand(action, preview)
+}
+
+/** Bind each approval to the state it operates on, not to streaming text in unrelated messages. */
+internal fun ConversationAction.approvalVersion(
+    chat: Conversation,
+    inbox: InboxState,
+    jobToken: Uuid?,
+    settings: Settings,
+    scope: String,
+    preview: String,
+): String {
+    fun queued(item: InboxItem): String = when (item) {
+        is QueuedMessage -> "${item.id}:${item.isEditing}:${JsonInstant.encodeToString(item.parts)}"
+        is QueuedNotice -> "${item.id}:${item.notice.text}"
+    }
+    return when (this) {
+        ConversationAction.Stop -> "stop:$jobToken"
+        ConversationAction.ResumeQueue -> "resume:${inbox.paused}:${inbox.items.map(::queued)}"
+        is ConversationAction.RemoveQueued -> queued(inbox.items.single { it.id == itemId })
+        is ConversationAction.EditQueued -> queued(inbox.messages.single { it.id == itemId && !it.isEditing })
+        is ConversationAction.Send -> if (jobToken != null) "queue:$jobToken" else
+            chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
+        is ConversationAction.SetTitle -> chat.title
+        else -> chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
+    }
+}
+
+internal fun ConversationAction.blocked(chat: Conversation, running: Boolean) = when (this) {
+    is ConversationAction.Send, ConversationAction.Stop, ConversationAction.ResumeQueue,
+    is ConversationAction.EditQueued, is ConversationAction.RemoveQueued -> false
+    is ConversationAction.Continue -> running || chat.currentMessages.lastOrNull()?.let {
+        it.id == messageId && it.canContinueFromBreakpoint()
+    } != true
+    is ConversationAction.Regenerate -> running || chat.isAwaitingToolApproval
+    else -> running
+}
+
+internal val ConversationAction.requiresModel get() = when (this) {
+    is ConversationAction.Send -> answer
+    is ConversationAction.Regenerate, is ConversationAction.Continue, is ConversationAction.Compress -> true
+    is ConversationAction.Context -> command.action == ContextAction.PREVIEW
+    else -> false
+}
+
+internal fun ActionResult.debugResult(): JsonObject? = when {
+    context != null && context.text.isNotEmpty() -> buildJsonObject {
+        put("text", context.text.take(16_384))
+        put("truncated", context.text.length > 16_384)
+        put("tokens", context.tokens)
+    }
+    fork != null -> buildJsonObject {
+        put("created", true)
+        put("title", fork.title)
+        put("authorized", false)
+    }
+    else -> null
+}
+
+/** Preserve the existing in-chat audit label without changing the input text or adding a synthetic part. */
+internal fun List<UIMessagePart>.markDebugSource(requestId: String?): List<UIMessagePart> {
+    if (requestId == null) return this
+    return mapIndexed { index, part ->
+        if (index != 0) return@mapIndexed part
+        val metadata = JsonObject(part.metadata.orEmpty() + ("source" to JsonPrimitive("debug_send")))
+        when (part) {
+            is UIMessagePart.Text -> part.copy(metadata = metadata)
+            is UIMessagePart.Image -> part.copy(metadata = metadata)
+            is UIMessagePart.Audio -> part.copy(metadata = metadata)
+            is UIMessagePart.Video -> part.copy(metadata = metadata)
+            is UIMessagePart.Document -> part.copy(metadata = metadata)
+            else -> part
+        }
+    }
+}

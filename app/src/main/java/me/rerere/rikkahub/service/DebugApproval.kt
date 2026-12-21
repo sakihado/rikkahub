@@ -2,6 +2,7 @@ package me.rerere.rikkahub.service
 
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
@@ -52,12 +53,16 @@ private fun Conversation.debugKey(model: Model?, permissions: List<String>, inpu
     permissions.forEach(::add)
     if (input == null) return digest.digest().toHexString()
     add(input)
+    add(JsonInstant.encodeToString(contextState))
     for (node in messageNodes) {
-        val message = node.currentMessage
         add(node.id.toString())
-        add(message.id.toString())
-        add(message.role.name)
-        add(JsonInstant.encodeToString(message.parts))
+        add(node.selectIndex.toString())
+        for (message in node.messages) {
+            add(message.id.toString())
+            add(message.role.name)
+            add(message.stopReason.toString())
+            add(message.version())
+        }
     }
     return digest.digest().toHexString()
 }
@@ -70,5 +75,5 @@ internal fun Assistant.debugInput(text: String): String {
 
 /** An interrupted or persisted tool call cannot acquire a new grant while resuming its old message. */
 internal fun UIMessagePart.Tool.isNewDebugCard(existing: Set<String>): Boolean =
-    toolName == DEBUG_SEND_REQUEST_TOOL_NAME && isPending && !outcomeUnknown && !isInterrupted &&
+    toolName == DEBUG_ACTION_TOOL_NAME && isPending && !outcomeUnknown && !isInterrupted &&
         toolCallId.isNotBlank() && toolCallId !in existing && metadata?.containsKey("debug_request_id") != true

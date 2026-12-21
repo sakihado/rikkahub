@@ -24,6 +24,8 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatDiagnosticsTest {
+    private fun testAction() = ConversationAction.Send(listOf(me.rerere.ai.ui.UIMessagePart.Text("test")))
+
     @Test
     fun `only explicitly authorized targets are listed and readable`() {
         val root = File(System.getProperty("java.io.tmpdir"), "chat-diagnostics-${Uuid.random()}")
@@ -83,7 +85,7 @@ class ChatDiagnosticsTest {
         val observer = Uuid.random()
         val target = Uuid.random()
         diagnostics.authorize(observer, target, DebugTargetSnapshot(target, ""))
-        val proposal = diagnostics.ensureProposal(observer, "tool-race", "d1", "PING", "test", false, "9")
+        val proposal = diagnostics.ensureProposal(observer, "tool-race", "d1", "PING", "test", "9", testAction())
 
         assertNotNull(diagnostics.consumeProposal(observer, "tool-race", approved = true))
         assertNull(diagnostics.consumeProposal(observer, "tool-race", approved = true))
@@ -104,10 +106,10 @@ class ChatDiagnosticsTest {
                 target,
                 DebugTargetSnapshot(target, "", title = "A", model = "fake"),
             )
-            val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PONG", "first chunk", false, "9")
+            val proposal = diagnostics.ensureProposal(observer, "tool-1", "d1", "PONG", "first chunk", "9", testAction())
 
             assertNotNull(proposal.targetId)
-            assertEquals("PONG", proposal.text)
+            assertEquals("PONG", proposal.preview)
             assertNotNull(diagnostics.consumeProposal(observer, "tool-1", approved = true))
             assertNull(diagnostics.consumeProposal(observer, "tool-1", approved = true))
             assertEquals(
@@ -152,13 +154,13 @@ class ChatDiagnosticsTest {
         val target = Uuid.random()
         val diagnostics = ChatDiagnostics(this) { File("unused") }
         diagnostics.authorize(observer, target, DebugTargetSnapshot(target, ""))
-        fun accepted(call: String, share: Boolean): String {
-            val id = diagnostics.ensureProposal(observer, call, "d1", "test", "", share, "9").requestId
+        fun accepted(call: String): String {
+            val id = diagnostics.ensureProposal(observer, call, "d1", "test", "", "9", testAction()).requestId
             diagnostics.consumeProposal(observer, call, approved = true)
             diagnostics.updateRequest(id, DebugRequestStatus.ACCEPTED, id)
             return id
         }
-        val first = accepted("first", true)
+        val first = accepted("first")
         val reply = Uuid.random()
         diagnostics.progress(first, "waiting_approval", DebugExecution.WAITING_APPROVAL, reply)
         assertEquals(first, diagnostics.continuation(target, reply))
@@ -171,13 +173,14 @@ class ChatDiagnosticsTest {
         diagnostics.progress(first, "completed", DebugExecution.COMPLETED, reply, "visible", persisted = true)
         assertTrue(result.await().contains("visible"))
         assertNull(diagnostics.continuation(target, reply))
-        val second = accepted("second", false)
+        val second = accepted("second")
         diagnostics.progress(second, "completed", DebugExecution.COMPLETED, Uuid.random(), "private")
-        assertFalse(diagnostics.conversationJson(observer, "d1", second).contains("private"))
-        val failed = accepted("failed", true)
+        assertTrue(diagnostics.conversationJson(observer, "d1", second).contains("private"))
+        assertFalse(diagnostics.conversationJson(Uuid.random(), "d1", second).contains("private"))
+        val failed = accepted("failed")
         diagnostics.progress(failed, "provider_call", DebugExecution.FAILED)
         assertNull(diagnostics.request(failed)?.replyPreview)
-        val third = accepted("third", true)
+        val third = accepted("third")
         val revoked = async { diagnostics.awaitConversation(observer, "d1", third, 30) }
         yield()
         diagnostics.revoke(observer, target)
@@ -194,7 +197,7 @@ class ChatDiagnosticsTest {
             val first = ChatDiagnostics(this) { root }
             first.authorize(observer, target, DebugTargetSnapshot(target, "", title = "private title"))
             first.authorize(observer, other, DebugTargetSnapshot(other, ""))
-            val id = first.ensureProposal(observer, "card", "d1", "private input", "private reason", true, "v").requestId
+            val id = first.ensureProposal(observer, "card", "d1", "private input", "private reason", "v", testAction()).requestId
             first.markShown(observer, "card")
             first.markShown(observer, "card")
             first.record(other, "agent", "other_target")
@@ -225,7 +228,7 @@ class ChatDiagnosticsTest {
     }
 
     @Test
-    fun `temporary access is isolated by both chats and never expands reply access`() {
+    fun `temporary execution is isolated by both chats and cannot revive earlier cards`() {
         val observer = Uuid.random()
         val other = Uuid.random()
         val first = Uuid.random()
@@ -233,26 +236,24 @@ class ChatDiagnosticsTest {
         val policy = ContinuousDebug { 5L }
         val diagnostics = ChatDiagnostics(CoroutineScope(Dispatchers.Unconfined), { File("unused") }, policy)
         val target = DebugGrantTarget(DebugTargetSnapshot(first, "d1"), "scope")
-        val narrow = DebugGrantOptions(30, false)
+        val narrow = DebugGrantOptions(30)
         assertFalse(diagnostics.startContinuous(observer, target, narrow))
         diagnostics.authorize(observer, first, target.snapshot)
         diagnostics.authorize(other, first, target.snapshot)
         diagnostics.authorize(observer, second, DebugTargetSnapshot(second, ""))
-        fun propose(who: Uuid, id: String, short: String = "d1", share: Boolean = false) =
-            diagnostics.ensureProposal(who, id, short, "test", "", share, "v", scopeKey = "scope")
+        fun propose(who: Uuid, id: String, short: String = "d1") =
+            diagnostics.ensureProposal(who, id, short, "test", "", "v", testAction(), scopeKey = "scope")
         val old = propose(observer, "old")
         assertTrue(diagnostics.startContinuous(observer, target, narrow))
         assertNull(old.leaseId)
         assertNull(propose(other, "other").leaseId)
         assertNull(propose(observer, "second", "d2").leaseId)
-        assertNull(propose(observer, "read", share = true).leaseId)
         val live = propose(observer, "live")
         assertNotNull(live.leaseId)
         assertNull(diagnostics.consumeProposal(observer, "live", true, live.requestId))
         assertNull(diagnostics.consumeProposal(observer, "live", true, old.requestId, automatic = true))
         val accepted = diagnostics.consumeProposal(observer, "live", true, live.requestId, automatic = true)!!
         assertNull(diagnostics.consumeProposal(observer, "live", true, live.requestId, automatic = true))
-        assertFalse(diagnostics.request(live.requestId)!!.shareReply)
         var dispatches = 0
         repeat(2) { diagnostics.schedule(accepted, "scope", null) { dispatches++ } }
         assertEquals(1, dispatches)
@@ -265,27 +266,25 @@ class ChatDiagnosticsTest {
     }
 
     @Test
-    fun `manual shortcut activates only after a successful handoff and binds reply to proposal`() {
+    fun `manual shortcut activates only after a successful handoff and binds the lease to the action`() {
         val observer = Uuid.random()
         val target = Uuid.random()
         val d = ChatDiagnostics(CoroutineScope(Dispatchers.Unconfined), { File("unused") }, ContinuousDebug { 0L })
         d.authorize(observer, target, DebugTargetSnapshot(target, ""))
-        fun send(id: String, share: Boolean) =
-            d.ensureProposal(observer, id, "d1", "hi", "test", share, "v", scopeKey = "scope")
-        val first = send("1", false)
-        val options = DebugGrantOptions(15, true)
+        fun send(id: String) =
+            d.ensureProposal(observer, id, "d1", "hi", "test", "v", testAction(), scopeKey = "scope")
+        val first = send("1")
+        val options = DebugGrantOptions(15)
         d.consumeProposal(observer, "1", true, first.requestId)
         assertFalse(d.schedule(first, "changed", options) { error("must not run") })
         assertTrue(d.leases.value.isEmpty())
         assertTrue(d.schedule(first, "scope", options) { assertTrue(d.leases.value.isEmpty()) })
-        assertFalse(d.request(first.requestId)!!.shareReply)
-        val second = send("2", true)
+        val second = send("2")
         assertNotNull(second.leaseId)
         d.consumeProposal(observer, "2", true, second.requestId, automatic = true)
-        assertTrue(d.request(second.requestId)!!.shareReply)
         d.stopContinuous(observer, target)
         assertFalse(d.schedule(second, "scope", null) { error("disabled") })
-        assertNull(send("3", false).leaseId)
+        assertNull(send("3").leaseId)
         val confirmed = DebugGrantTarget(d.snapshotFor(observer, "d1")!!, "scope")
         assertTrue(d.startContinuous(observer, confirmed, options))
         assertFalse(d.schedule(second, "scope", null) { error("old lease") })
@@ -302,28 +301,28 @@ class ChatDiagnosticsTest {
         val policy = ContinuousDebug { now }
         val observer = Uuid.random()
         val target = Uuid.random()
-        val options = DebugGrantOptions(15, true)
+        val options = DebugGrantOptions(15)
         val old = policy.start(observer, target, "v", options)
         now = old.deadline - 1
-        assertEquals(old.id, policy.candidate(observer, target, "v", true))
+        assertEquals(old.id, policy.candidate(observer, target, "v"))
         now++
-        assertFalse(policy.charge(observer, target, old.id, "v", true))
+        assertFalse(policy.charge(observer, target, old.id, "v"))
         assertTrue(policy.state.value.isEmpty())
         val lease = policy.start(observer, target, "v", options)
-        repeat(DEBUG_MAX_SENDS) { index ->
+        repeat(DEBUG_MAX_ACTIONS) { index ->
             if (index > 0 && index % DEBUG_PER_MINUTE == 0) {
                 now += 59_999L
-                assertNull(policy.candidate(observer, target, "v", false))
-                assertFalse(policy.charge(observer, target, lease.id, "v", false))
+                assertNull(policy.candidate(observer, target, "v"))
+                assertFalse(policy.charge(observer, target, lease.id, "v"))
                 now++
             }
-            assertEquals(lease.id, policy.candidate(observer, target, "v", false))
-            assertTrue(policy.charge(observer, target, lease.id, "v", false))
+            assertEquals(lease.id, policy.candidate(observer, target, "v"))
+            assertTrue(policy.charge(observer, target, lease.id, "v"))
         }
-        assertNull(policy.candidate(observer, target, "v", false))
+        assertNull(policy.candidate(observer, target, "v"))
         assertTrue(policy.state.value.isEmpty())
-        assertTrue(runCatching { DebugGrantOptions(0, true) }.isFailure)
-        assertTrue(runCatching { DebugGrantOptions(120, true) }.isFailure)
+        assertTrue(runCatching { DebugGrantOptions(0) }.isFailure)
+        assertTrue(runCatching { DebugGrantOptions(120) }.isFailure)
     }
 
     @Test

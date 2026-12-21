@@ -272,12 +272,17 @@ class ConversationSession(
         if (it <= 0) scheduleIdleCheck()
     }
 
+    // Changes once per job, not per streamed chunk. Only read while holding the session monitor.
+    internal var jobToken: Uuid? = null
+        private set
+
     @Synchronized
     fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
         val previous = _generationJob.value
         if (job != null) generationStartedAt.value = System.currentTimeMillis()
         // 先于任务槽更新，界面看到新任务时类型已经对了
         _activity.value = activity.takeIf { job != null }
+        jobToken = job?.let { Uuid.random() }
         _generationJob.value = job
         if (cancelPrevious) previous?.cancel()
         if (job != null) activeJobs.add(job)
@@ -288,6 +293,7 @@ class ConversationSession(
                 if (!cancelPrevious && cause is CancellationException) previous?.cancel()
                 // A replaced job must not clear or advance its successor.
                 if (_generationJob.compareAndSet(job, null)) {
+                    jobToken = null
                     _activity.value = null
                     onGenerationFinished(id, cause)
                     if (refCount.get() <= 0) scheduleIdleCheck()

@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
+import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.model.ConversationContext
 import java.util.Locale
@@ -25,6 +26,7 @@ internal class SessionContext(
     turn: ChatTurnContext,
     factory: ChatRequestFactory,
     private val compressing: String,
+    private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     private val trace: ContextTrace = { _, _ -> },
 ) {
     private var pending = emptySet<RetainOnce>()
@@ -67,6 +69,7 @@ internal class SessionContext(
                 (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
         }
         previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
+        onPrepared(prepared.request, prepared.budget, live)
         return prepared.request
     }
 

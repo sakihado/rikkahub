@@ -29,6 +29,7 @@ import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.service.DEBUG_SESSIONS_TOOL_NAME
 import me.rerere.rikkahub.service.DEBUG_CONVERSATION_TOOL_NAME
+import me.rerere.rikkahub.service.DEBUG_READ_TOOL_NAME
 import me.rerere.rikkahub.service.DEBUG_TRACE_TOOL_NAME
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.richtext.HighlightCodeBlock
@@ -71,7 +72,7 @@ interface ToolUIRenderer {
     fun title(context: ToolUIContext): String =
         when (context.tool.toolName) {
             DEBUG_SESSIONS_TOOL_NAME -> stringResource(R.string.chat_message_debug_sessions)
-            DEBUG_CONVERSATION_TOOL_NAME -> stringResource(R.string.chat_message_debug_conversation)
+            DEBUG_CONVERSATION_TOOL_NAME, DEBUG_READ_TOOL_NAME -> stringResource(R.string.chat_message_debug_conversation)
             DEBUG_TRACE_TOOL_NAME -> stringResource(R.string.chat_message_debug_trace)
             else -> stringResource(R.string.chat_message_tool_call_generic, context.tool.toolName)
         }

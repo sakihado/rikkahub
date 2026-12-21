@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.web.routes
 
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.perform
+import me.rerere.rikkahub.service.submit
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -194,7 +197,7 @@ fun Route.conversationRoutes(
 
             conversationRepo.requireConversation(uuid)
 
-            chatService.updateTitle(uuid, title)
+            chatService.perform(uuid, ConversationAction.SetTitle(title))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
@@ -239,16 +242,10 @@ fun Route.conversationRoutes(
             }
 
             if (chatModelId != null || request.reasoningLevel != null || mcpServers != null) {
-                chatService.updateChatAssistant(uuid) { assistant ->
-                    assistant.copy(
-                        chatModelId = chatModelId ?: assistant.chatModelId,
-                        reasoningLevel = request.reasoningLevel ?: assistant.reasoningLevel,
-                        mcpServers = mcpServers ?: assistant.mcpServers,
-                    )
-                }
+                chatService.perform(uuid, ConversationAction.Configure(chatModelId, request.reasoningLevel, mcpServers))
             }
             if (request.enableWebSearch != null || request.builtInSearch != null) {
-                chatService.updateChatSearch(uuid, request.enableWebSearch, request.builtInSearch)
+                chatService.perform(uuid, ConversationAction.Search(request.enableWebSearch, request.builtInSearch))
             }
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
@@ -299,14 +296,14 @@ fun Route.conversationRoutes(
 
             chatService.initializeConversation(uuid)
             if (folderId != null) chatService.updateDraftConversationFolder(uuid, folderId)
-            chatService.sendMessage(uuid, request.parts, answer = true)
+            chatService.submit(uuid, ConversationAction.Send(request.parts))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
         post("/{id}/context") {
             val uuid = call.parameters["id"].toUuid("conversation id")
-            call.respond(chatService.manageContext(uuid, call.receive<ContextCommand>()))
+            call.respond(chatService.perform(uuid, ConversationAction.Context(call.receive<ContextCommand>())).context!!)
         }
 
         post("/{id}/context-policy") {
@@ -315,7 +312,7 @@ fun Route.conversationRoutes(
             if (policy.triggerTokens !in 1000..2_000_000 || policy.keepRecentAgentSteps !in 1..1000) {
                 throw BadRequestException("Invalid maintenance limits")
             }
-            chatService.updateContextPolicy(uuid, policy)
+            chatService.perform(uuid, ConversationAction.Policy(policy))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
@@ -323,8 +320,8 @@ fun Route.conversationRoutes(
             val uuid = call.parameters["id"].toUuid("conversation id")
             val request = call.receive<BulkContextRequest>()
             if (request.keep < 0) throw BadRequestException("Invalid history range")
-            if (request.trim) chatService.trimHistory(uuid, request.keep).getOrThrow()
-            else chatService.compressConversation(uuid, request.instructions, request.keep).getOrThrow()
+            if (request.trim) chatService.perform(uuid, ConversationAction.Trim(request.keep))
+            else chatService.perform(uuid, ConversationAction.Compress(request.instructions, request.keep))
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
@@ -333,7 +330,7 @@ fun Route.conversationRoutes(
             val checkpointId = call.parameters["checkpointId"].toUuid("checkpoint id")
             val request = call.receive<ReviseCheckpointRequest>()
             chatService.initializeConversation(uuid)
-            chatService.reviseCheckpoint(uuid, checkpointId, request.text, request.version)
+            chatService.perform(uuid, ConversationAction.Revise(checkpointId, request.text, request.version))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
@@ -344,7 +341,7 @@ fun Route.conversationRoutes(
             val request = call.receive<EditMessageRequest>()
 
             chatService.initializeConversation(uuid)
-            chatService.editMessage(uuid, messageId, request.parts)
+            chatService.perform(uuid, ConversationAction.Edit(messageId, request.parts))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -356,7 +353,7 @@ fun Route.conversationRoutes(
             val messageId = request.messageId.toUuid("message id")
 
             chatService.initializeConversation(uuid)
-            val fork = chatService.forkConversationAtMessage(uuid, messageId)
+            val fork = chatService.perform(uuid, ConversationAction.Fork(messageId)).fork!!
 
             call.respond(HttpStatusCode.Created, ForkConversationResponse(conversationId = fork.id.toString()))
         }
@@ -367,7 +364,7 @@ fun Route.conversationRoutes(
             val messageId = call.parameters["messageId"].toUuid("message id")
 
             chatService.initializeConversation(uuid)
-            chatService.deleteMessage(uuid, messageId)
+            chatService.perform(uuid, ConversationAction.Delete(messageId))
 
             call.respond(HttpStatusCode.OK, mapOf("status" to "deleted"))
         }
@@ -379,7 +376,7 @@ fun Route.conversationRoutes(
             val request = call.receive<SelectMessageNodeRequest>()
 
             chatService.initializeConversation(uuid)
-            chatService.selectMessageNode(uuid, nodeId, request.selectIndex)
+            chatService.perform(uuid, ConversationAction.Select(nodeId, request.selectIndex))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -396,14 +393,14 @@ fun Route.conversationRoutes(
                 throw NotFoundException("Message not found")
             }
 
-            chatService.regenerateAtMessage(uuid, messageId)
+            chatService.submit(uuid, ConversationAction.Regenerate(messageId))
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
         // POST /api/conversations/{id}/stop - Stop generation
         post("/{id}/stop") {
             val uuid = call.parameters["id"].toUuid("conversation id")
-            chatService.stopGeneration(uuid)
+            chatService.perform(uuid, ConversationAction.Stop)
             call.respond(HttpStatusCode.OK, mapOf("status" to "stopped"))
         }
 

@@ -12,4 +12,5 @@ me.rerere.rikkahub.service.ConversationSessionTest.only interrupted tail*
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.DebugSendRequestTest
+me.rerere.rikkahub.service.DebugActionsTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest

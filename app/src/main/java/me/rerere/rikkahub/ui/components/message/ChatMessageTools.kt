@@ -66,7 +66,7 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
-import me.rerere.rikkahub.service.DEBUG_SEND_REQUEST_TOOL_NAME
+import me.rerere.rikkahub.service.debugExecutionTools
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.message.tools.DefaultToolPreview
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
@@ -176,7 +176,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
-    if (tool.toolName == DEBUG_SEND_REQUEST_TOOL_NAME) {
+    if (tool.toolName in debugExecutionTools) {
         DebugSendRequestToolStep(
             tool = tool,
             loading = loading,
@@ -431,7 +431,6 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     fun meta(key: String) = (metadata?.get(key) as? JsonPrimitive)?.contentOrNull
     val cardId = meta("debug_request_id")
     val continuous = meta("debug_continuous") == "true"
-    val needsReply = meta("debug_share_reply") == "true"
     val pending = tool.isPending
     val deadline = if (pending && !cardId.isNullOrBlank() && onApproval != null) {
         val cards by koinInject<ChatDiagnostics>().cardDeadlines.collectAsStateWithLifecycle()
@@ -484,7 +483,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         DebugGrantDialog(
             target = stringResource(R.string.chat_message_debug_send_target, title, target),
             detail = listOfNotNull(model, workspace).joinToString(" · "),
-            currentNeedsReply = needsReply,
+            confirmingAction = true,
             onDismiss = { openGrant = false },
             onConfirm = { options -> openGrant = false; decide(true, options) },
         )
@@ -523,18 +522,10 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (reason.isNotBlank()) Text(reason, style = MaterialTheme.typography.bodyMedium)
-                Text(stringResource(if (meta("debug_input") == null) R.string.chat_message_debug_send_input
-                    else R.string.chat_message_debug_transformed), style = MaterialTheme.typography.labelMedium,
+                Text(stringResource(R.string.chat_message_debug_send_input), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
                 StepContentBlock {
                     Text(input, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (metadata != null) {
-                    Text(
-                        stringResource(if (needsReply) R.string.chat_debug_reply_request else R.string.chat_debug_no_reply),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (needsReply) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 if (interactive) {
                     Text(stringResource(R.string.chat_message_debug_once_hint), style = MaterialTheme.typography.bodySmall,

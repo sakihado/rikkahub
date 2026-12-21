@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.model.MaintenanceRecord
 
 internal data class PreparedContext(
     val request: StepRequest,
+    val budget: RequestBudget,
     val state: ConversationContext,
     val record: MaintenanceRecord? = null,
 )
@@ -61,7 +62,7 @@ internal class ContextManager(
         if (!ContextPlanner.needsMaintenance(policy, initial)) {
             trace(if (policy.enabled) "below_threshold" else "disabled", initial.inputTokens)
             initial.requireFits()
-            return PreparedContext(request.step, candidate.state)
+            return PreparedContext(request.step, request.budget, candidate.state)
         }
         val window = ProtectionWindow(history, initial)
         val reason = when {
@@ -155,7 +156,7 @@ internal class ContextManager(
         trace("net_tokens", initial.inputTokens - request.budget.inputTokens)
         trace(result, request.budget.inputTokens)
         request.budget.requireFits()
-        return PreparedContext(request.step, candidate.state, MaintenanceRecord(
+        return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.inputTokens, request.budget.inputTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             afterTrim, choices.size, relaxed, attempted,
