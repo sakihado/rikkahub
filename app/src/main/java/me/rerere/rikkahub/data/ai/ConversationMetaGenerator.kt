@@ -74,7 +74,7 @@ class ConversationMetaGenerator(
                 UIMessage.user(
                     prompt.applyPlaceholders(
                         "locale" to Locale.getDefault().displayName,
-                        "content" to conversation.currentMessages
+                        "content" to conversation.contextState.modelHistory(conversation.currentMessages)
                             .takeLast(recentMessages).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
                     )
                 ),

@@ -428,9 +428,9 @@ class ConversationRepository(
         assistantId: Uuid? = null,
     ) = messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
 
-    /** 只在 [assistantIds] 这些助手的对话里搜索 */
-    suspend fun searchMessagesOfAssistants(keyword: String, assistantIds: Set<Uuid>) =
-        messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() })
+    /** Search tool shared by normal requests and memory consolidation, never the user's search UI. */
+    suspend fun searchMessagesForModel(keyword: String, assistantIds: Set<Uuid>) =
+        messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true)
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
         messageFtsManager.deleteAll()

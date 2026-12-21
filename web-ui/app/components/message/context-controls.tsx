@@ -12,7 +12,7 @@ type Page = {
   id?: string;
   index?: number;
   handoff?: string;
-  mode?: "summary" | "protect" | "trim";
+  mode?: "summary" | "protect" | "trim" | "exclude";
 };
 type Status = MessageContextStatus | null | undefined;
 type Action =
@@ -28,16 +28,19 @@ type Action =
   | "TRIM"
   | "RESTORE"
   | "SUMMARY"
-  | "PREVIEW";
+  | "PREVIEW"
+  | "EXCLUDE"
+  | "INCLUDE";
 const Open = React.createContext<{ open: (page: Page) => void; busy: boolean } | null>(null);
 export const MessageContext = React.createContext<Status>(null);
 
 function useText() {
   const { t } = useTranslation("message");
-  return (key: string) => t(`context.${key}`);
+  return (key: string, options?: { count: number }) => t(`context.${key}`, options);
 }
 
 function labels(s: MessageContextStatus, tr: (key: string) => string) {
+  if (s.excluded) return [tr("excluded")];
   const items: string[] = [];
   const pinned = s.tools.filter((tool) => tool.pinned).length;
   const whole = s.bodyPinned && pinned > 0 && pinned === s.tools.length;
@@ -85,7 +88,7 @@ export function ContextMenu({ status }: { status: Status }) {
       <DropdownMenuSeparator />
       {!controls.busy && status.editable && (
         <>
-          {(status.hasBody || status.tools.length > 0) && (
+          {!status.excluded && (status.hasBody || status.tools.length > 0) && (
             <DropdownMenuItem onSelect={() => controls.open({ id, mode: "protect" })}>
               {tr("protect")}
             </DropdownMenuItem>
@@ -100,6 +103,9 @@ export function ContextMenu({ status }: { status: Status }) {
               {tr("trimMessage")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => controls.open({ id, mode: "exclude" })}>
+            {tr(status.excluded ? "include" : "exclude")}
+          </DropdownMenuItem>
         </>
       )}
       <DropdownMenuItem onSelect={() => controls.open({ id })}>{tr("detail")}</DropdownMenuItem>
@@ -274,7 +280,23 @@ function ContextPanel({
           </p>
         )}
         {(stale || c.isGenerating || status?.editable === false) && <p>{tr("busy")}</p>}
-        {handoff ? (
+        {page.mode === "exclude" && status ? (
+          <>
+            <h3>{tr(status.excluded ? "includeTitle" : "excludeTitle")}</h3>
+            <p>{tr(status.excluded ? "includeDescription" : "excludeDescription")}</p>
+            {!status.excluded && status.exclusionHandoffs > 0 && (
+              <p>{tr("excludeHandoffs", { count: status.exclusionHandoffs })}</p>
+            )}
+            {!status.excluded &&
+              (status.bodyPinned ||
+                status.temporary ||
+                status.tools.some((item) => item.pinned)) && <p>{tr("excludeProtection")}</p>}
+            {action(
+              status.excluded ? "include" : "exclude",
+              status.excluded ? "INCLUDE" : "EXCLUDE",
+            )}
+          </>
+        ) : handoff ? (
           <>
             <p>{impact}</p>
             <p>
@@ -307,13 +329,24 @@ function ContextPanel({
             {offset != null && action(offset ? "more" : "read", "READ")}
             {output && <pre className="max-h-72 overflow-auto whitespace-pre-wrap">{output}</pre>}
             {tool.canTrim && action("trim", "TRIM")}
-            {!tool.pinned &&
+            {!status.excluded &&
+              !tool.pinned &&
               (tool.temporary ? action("cancelNext", "CANCEL_NEXT") : action("next", "NEXT"))}
-            {tool.pinned ? action("unpin", "UNPIN_TOOL") : action("pinTool", "PIN_TOOL")}
+            {!status.excluded &&
+              (tool.pinned ? action("unpin", "UNPIN_TOOL") : action("pinTool", "PIN_TOOL"))}
           </>
         ) : status ? (
           <>
-            <p>{labels(status, tr).join(" · ")}</p>
+            <p>{labels(status, tr).join(" · ") || tr("normal")}</p>
+            {status.editable && (
+              <Button
+                variant="outline"
+                disabled={disabled}
+                onClick={() => open({ id: status.messageId, mode: "exclude" })}
+              >
+                {tr(status.excluded ? "include" : "exclude")}
+              </Button>
+            )}
             <p>
               {tr("body")} · {tr(status.body)} · {status.bodyTokens} tokens · {tr("tools")}{" "}
               {status.tools.reduce((total, tool) => total + tool.tokens, 0)} tokens
@@ -360,11 +393,13 @@ function ContextPanel({
               </>
             ) : (
               <>
-                {status.hasBody &&
+                {status.excluded && <p>{tr("excludeDescription")}</p>}
+                {!status.excluded &&
+                  status.hasBody &&
                   (status.bodyPinned
                     ? action("unpinBody", "UNPIN_BODY")
                     : action("protectBody", "PIN_BODY"))}
-                {status.tools.length > 0 && action("pinAll", "PIN_ALL")}
+                {!status.excluded && status.tools.length > 0 && action("pinAll", "PIN_ALL")}
                 {status.tools.some((t) => t.pinned) && action("unpinAll", "UNPIN_ALL")}
                 {status.tools.some((t) => t.canTrim) && action("trimMessage", "TRIM")}
                 {status.summary && (
@@ -380,7 +415,8 @@ function ContextPanel({
                     {tr(status.summary ? "edit" : "compress")}
                   </Button>
                 )}
-                {(status.summary || status.coveredCount > 0) &&
+                {!status.excluded &&
+                  (status.summary || status.coveredCount > 0) &&
                   status.hasBody &&
                   action("restore", "RESTORE")}
                 {status.temporary && action("cancelNext", "CANCEL_NEXT")}

@@ -90,7 +90,7 @@ internal class ContextManager(
                 do {
                     for (item in groups.next()) {
                         val unit = history.units(item.messageId)[item.partIndex]
-                        if (soft && unit.batch == window.batches.lastOrNull() && unit.messageId == history.ids.lastOrNull()) continue
+                        if (soft && unit.batch == window.batches.lastOrNull() && unit.messageId == history.modelBranch.lastOrNull()?.id) continue
                         val gain = history.netTokens(unit)
                         if (gain <= 0 && bytes <= 0) continue
                         tokens -= gain
@@ -169,7 +169,7 @@ private fun RequestBudget.improves(previous: RequestBudget) =
 
 /** Include completed, independently replayable large inputs even if the result itself was tiny. */
 internal suspend fun ContextHistory.trimCandidates(provider: ProviderSetting?): List<TrimmableStepSize> {
-    val measured = branch.inspectHistoryTrim(provider).steps.associateBy { it.messageId to it.partIndex }
+    val measured = modelBranch.inspectHistoryTrim(provider).steps.associateBy { it.messageId to it.partIndex }
     return units.mapNotNull { unit ->
         if (!unit.canTrim) return@mapNotNull null
         val basic = measured[unit.messageId to unit.index]

@@ -13,7 +13,6 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
-import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.utils.JsonInstantPretty
@@ -69,7 +68,7 @@ fun createConversationTools(
     ),
     // 和 recent_chats 一样只查当前助手的对话，否则会搜到其他助手的私人聊天 (#2372)
     conversationSearchTool { query ->
-        conversationRepo.searchMessages(query, MessageSearchSort.RELEVANCE, assistantId)
+        conversationRepo.searchMessagesForModel(query, setOf(assistantId))
     },
 )
 
@@ -129,7 +128,7 @@ fun createMemoryConversationTools(
     conversationRepo: ConversationRepository,
     assistantIds: Set<Uuid>,
 ): List<Tool> = listOf(
-    conversationSearchTool { query -> conversationRepo.searchMessagesOfAssistants(query, assistantIds) },
+    conversationSearchTool { query -> conversationRepo.searchMessagesForModel(query, assistantIds) },
     Tool(
         name = "conversation_read",
         description = """
@@ -190,4 +189,4 @@ fun createMemoryConversationTools(
 
 /** 当前分支上用户和助手的消息，位置编号以这个列表为准 */
 internal fun Conversation.dialogueMessages(): List<UIMessage> =
-    currentMessages.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+    contextState.modelHistory(currentMessages).filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }

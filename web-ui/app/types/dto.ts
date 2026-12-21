@@ -119,6 +119,8 @@ export interface MessageContextStatus {
   bodyTokens: number;
   summaryTokens: number | null;
   summary: string | null;
+  excluded: boolean;
+  exclusionHandoffs: number;
 }
 
 export interface ContextPolicy {

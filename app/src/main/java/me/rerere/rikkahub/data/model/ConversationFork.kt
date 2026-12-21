@@ -73,6 +73,7 @@ internal fun Conversation.fork(
             checkpoints = retained,
             pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
             summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
+            excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),
             retain = contextState.retain.filterTo(mutableSetOf()) { it.branch.all(copiedIds::contains) },
             records = emptyList(),
             lastUnproductiveSource = null,

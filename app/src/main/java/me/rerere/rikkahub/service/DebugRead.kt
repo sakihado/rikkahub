@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.ModelType
@@ -59,11 +60,13 @@ internal fun StepRequest.debugShape(
             for (message in history.branch.takeLast(256)) {
                 val units = history.units(message.id)
                 add(buildJsonObject {
+                    val excluded = message.id in history.state.excludedMessages
                     put("messageId", message.id.toString())
                     put("partCount", units.size)
+                    put("excluded", excluded)
                     putJsonArray("representations") {
                         units.take(64).forEach { unit ->
-                            add(JsonPrimitive(unit.representation.name + when {
+                            add(JsonPrimitive(if (excluded) "EXCLUDED" else unit.representation.name + when {
                                 unit.pinned -> ":PINNED"
                                 unit.temporary -> ":ONCE"
                                 else -> ""
@@ -142,19 +145,30 @@ internal suspend fun debugReadView(
                 if (rows.size > limit) put("nextOffset", offset + limit)
                 putJsonArray("messages") {
                     rows.take(limit).forEach { (node, index, message) ->
-                        val text = message.toText()
-                        add(buildJsonObject {
+                        add(buildJsonObject row@{
                             put("nodeId", node.id.toString())
                             put("index", index)
                             put("selected", node.selectIndex == index)
                             put("messageId", message.id.toString())
                             put("role", message.role.name)
+                            val status = history.statusFor(message.id)
+                            if (message.id in chat.contextState.excludedMessages) {
+                                // An authorized observer can inspect visibility and request re-inclusion,
+                                // but must not receive originals, summaries, tool facts or attachment names.
+                                put("excluded", true)
+                                if (status != null) putJsonObject("context") {
+                                    put("version", status.version)
+                                    put("excluded", true)
+                                }
+                                return@row
+                            }
+                            val text = message.toText()
                             put("text", text.take(1200))
                             put("truncated", text.length > 1200)
                             put("stopReason", message.stopReason?.name)
                             put("canContinue", message.id == chat.currentMessages.lastOrNull()?.id && message.canContinueFromBreakpoint())
                             put("parts", message.parts.partList())
-                            history.statusFor(message.id)?.let { put("context", JsonInstant.encodeToJsonElement(it)) }
+                            status?.let { put("context", JsonInstant.encodeToJsonElement(it)) }
                         })
                     }
                 }
@@ -162,6 +176,7 @@ internal suspend fun debugReadView(
         }
         DebugView.MESSAGE -> {
             val message = chat.messageById(Uuid.parse(args.stringArg("messageId")))
+            require(message.id !in chat.contextState.excludedMessages)
             if ("index" !in args) return page(message.toText())
             val index = args.intArg("index")
             when (val part = message.parts[index]) {

@@ -87,6 +87,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
                 val ref = item.jsonObject
                 require(ref.keys == setOf("messageId", "index"))
                 val source = chat.messageById(Uuid.parse(ref.stringArg("messageId")))
+                require(source.id !in chat.contextState.excludedMessages)
                 val part = source.parts[ref.intArg("index")]
                 require(part.isDebugAttachment())
                 details += when (part) {

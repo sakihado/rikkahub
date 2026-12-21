@@ -11,6 +11,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
 import me.rerere.rikkahub.data.model.*
 import me.rerere.rikkahub.utils.JsonInstant
@@ -142,11 +144,14 @@ class ContextV2Test {
         val reply = UIMessage.assistant("").copy(parts = tools)
         val h = ContextHistory(listOf(UIMessage.user("go"), reply), state)
         val manager = ContextManager(null) { _, _ -> error("no handoff") }
+        val window = ProtectionWindow(h, RequestBudget(64_000, 64_000, 0, Long.MAX_VALUE))
+        assertEquals(32_000, window.target)
+        assertEquals(9_600, window.recentBudget)
         val result = manager.prepare(h, { throw it }) { source ->
             StepRequest(applyHistoryTrim(source.render()), params).measure(null)
         }
         val record = requireNotNull(result.record)
-        assertEquals(48_000, record.target)
+        assertEquals(32_000, record.target)
         assertEquals(8, record.batches)
         assertTrue(record.before >= 64_000)
         assertTrue(record.after <= record.target)
@@ -200,6 +205,144 @@ class ContextV2Test {
     }
 
     private fun partRefForTest(h: ContextHistory, message: UIMessage) = h.statuses.getValue(message.id).tools[1].ref
+
+    @Test
+    fun `excluded message remains in the transcript but never enters model projection or history reads`() = runTest {
+        val excluded = UIMessage.assistant("").copy(parts = listOf(
+            UIMessagePart.Text("private excluded body"), tool(1, size = 16, id = "excluded-tool"),
+        ))
+        val messages = listOf(UIMessage.user("keep before"), excluded, UIMessage.user("keep after"))
+        val source = ContextHistory(messages, state)
+        val omitted = source.change(excluded, ContextAction.EXCLUDE)
+        assertTrue(omitted.statuses.getValue(excluded.id).excluded)
+        assertEquals(listOf(messages.first().id, messages.last().id), omitted.active.map { it.id })
+        assertFalse(omitted.sent().any { it.id == excluded.id || it.toText().contains("private excluded body") })
+        assertEquals(messages, omitted.original)
+
+        val dir = Files.createTempDirectory("ctx-excluded").toFile()
+        try {
+            val reader = ConversationHistoryReader(
+                toolOutputStore = ToolOutputStore.inDirectory(dir),
+                conversationId = Uuid.random(),
+                currentMessages = { omitted.state.modelHistory(messages) },
+            )
+            assertTrue(reader.search("private excluded body").isEmpty())
+            assertTrue(runCatching { reader.read(historyRef(excluded.id, "excluded-tool", 1)) }.isFailure)
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        val conversation = Conversation.ofId(Uuid.random(), messages = messages.map { it.toMessageNode() })
+            .copy(contextState = omitted.state)
+        assertEquals(listOf(messages.first(), messages.last()), conversation.dialogueMessages())
+        val rebooted = ContextHistory(messages, Json.decodeFromString<ConversationContext>(Json.encodeToString(omitted.state)))
+        assertFalse(rebooted.active.any { it.id == excluded.id })
+        val included = rebooted.change(excluded, ContextAction.INCLUDE)
+        assertTrue(included.active.any { it.id == excluded.id })
+        assertFalse(included.statuses.getValue(excluded.id).excluded)
+    }
+
+    @Test
+    fun `excluding handoff evidence invalidates its descendants without deleting source messages`() = runTest {
+        val before = UIMessage.user("retain first")
+        val target = UIMessage.assistant("incorrect report must not leak")
+        val after = UIMessage.user("continue")
+        val first = ContextHistory(listOf(before, target, after), state).compacted(2, "handoff includes incorrect report")
+        val child = ContextHistory(first.original + UIMessage.assistant("follow-up"), first.state).compacted(1, "child depends on parent")
+        assertEquals(2, child.statuses.getValue(target.id).exclusionHandoffs)
+
+        val excluded = child.change(target, ContextAction.EXCLUDE)
+        val resolved = ContextHistory(excluded.original, excluded.state)
+        assertTrue(resolved.checkpoints.isEmpty())
+        assertFalse(resolved.sent().any { it.bodyText.contains("handoff includes") || it.bodyText.contains("incorrect report") })
+        assertEquals(listOf(before.id, after.id, child.original.last().id), resolved.active.map { it.id })
+        assertTrue(excluded.state.excludedMessages.contains(target.id))
+
+        val included = resolved.change(target, ContextAction.INCLUDE)
+        assertTrue(included.active.any { it.id == target.id })
+        assertTrue(included.checkpoints.isEmpty())
+    }
+
+    @Test
+    fun `reincluding a skipped message rewinds handoff progress without replacing its content`() = runTest {
+        val before = UIMessage.user("before")
+        val hidden = UIMessage.assistant("skipped output")
+        val after = UIMessage.user("after")
+        val latest = UIMessage.user("latest")
+        val hiddenState = state.copy(excludedMessages = setOf(hidden.id))
+        val compacted = ContextHistory(listOf(before, hidden, after, latest), hiddenState)
+            .compacted(3, "before and after only")
+        assertFalse(compacted.checkpoint!!.slices().any { it.messageId == hidden.id })
+
+        val included = ContextHistory(compacted.original, compacted.state).change(hidden, ContextAction.INCLUDE)
+        assertTrue(included.checkpoints.isEmpty())
+        assertTrue(included.active.any { it.id == hidden.id })
+        assertTrue(included.active.any { it.id == latest.id })
+    }
+
+    @Test
+    fun `excluded tools do not consume recent batch protection or enter trim candidates`() = runTest {
+        val old = UIMessage.assistant("").copy(parts = listOf(tool(1, 6000, "old")))
+        val active = UIMessage.assistant("").copy(parts = listOf(tool(2, 6000, "active")))
+        val messages = listOf(UIMessage.user("old request"), old, UIMessage.user("next request"), active, UIMessage.user("go"))
+        val source = ContextHistory(messages, state).change(old, ContextAction.EXCLUDE)
+        val window = ProtectionWindow(source, RequestBudget(64_000, 120_000, 0, Long.MAX_VALUE))
+        assertEquals(setOf(BatchKey(active.id, 2, -1)), window.batches)
+        assertEquals(listOf(active.id), source.trimCandidates(null).map { it.messageId }.distinct())
+        assertFalse(source.handoffPlan(window)?.slices.orEmpty().any { it.messageId == old.id })
+    }
+
+    @Test
+    fun `rejoin and regenerating a branch never put an excluded message into recalled history`() = runTest {
+        val first = UIMessage.user("first")
+        val hidden = UIMessage.assistant("excluded secret")
+        val final = UIMessage.user("final")
+        val reply = UIMessage.assistant("reply")
+        val messages = listOf(first, hidden, final, reply)
+        val chat = Conversation.ofId(Uuid.random(), messages = messages.map { it.toMessageNode() })
+            .copy(contextState = state.copy(excludedMessages = setOf(hidden.id)))
+        assertEquals(listOf(first, final, reply), ContextHistory.recall(chat, null, null))
+        assertEquals(listOf(first, final), ContextHistory.recall(chat, chat.messageNodes.last().id, null))
+        assertEquals(listOf(first, final, reply), ContextHistory.recall(chat, chat.messageNodes.last().id, reply.id))
+
+        val protected = ContextHistory(messages, state).change(hidden, ContextAction.PIN_BODY)
+        val unpinned = protected.change(hidden, ContextAction.UNPIN_BODY)
+        val retained = unpinned.change(hidden, ContextAction.NEXT)
+        val excluded = retained.change(hidden, ContextAction.EXCLUDE)
+        assertFalse(excluded.statuses.getValue(hidden.id).protected)
+        assertFalse(excluded.statuses.getValue(hidden.id).temporary)
+        assertTrue(excluded.state.pins.none { it.messageId == hidden.id })
+        assertTrue(excluded.liveRetain.none { it.source.messageId == hidden.id })
+        assertTrue(excluded.change(hidden, ContextAction.INCLUDE).active.any { it.id == hidden.id })
+        val pinnedExcluded = protected.change(hidden, ContextAction.EXCLUDE)
+        assertTrue(pinnedExcluded.state.pins.none { it.messageId == hidden.id })
+    }
+
+    @Test
+    fun `handoff keeps canonical cursor when an excluded message is skipped`() = runTest {
+        val first = UIMessage.user("first"); val firstReply = UIMessage.assistant("first reply")
+        val hidden = UIMessage.assistant("excluded user-visible output")
+        val second = UIMessage.user("second"); val secondReply = UIMessage.assistant("second reply")
+        val current = UIMessage.user("current request")
+        val history = ContextHistory(listOf(first, firstReply, hidden, second, secondReply, current), state)
+            .change(hidden, ContextAction.EXCLUDE)
+        val plan = requireNotNull(history.handoffPlan(null))
+        assertEquals(5, plan.count)
+        assertFalse(plan.projection.messages.any { it.id == hidden.id })
+        val compacted = history.compacted(plan.count, "only retained evidence", plan.batch, plan.slices)
+        val rebooted = ContextHistory(compacted.original, compacted.state)
+        assertEquals(1, rebooted.checkpoints.size)
+        assertTrue(rebooted.active.any { it.id == current.id })
+        assertFalse(rebooted.active.any { it.id == hidden.id })
+        assertTrue(rebooted.statuses.getValue(hidden.id).excluded)
+    }
+
+    @Test
+    fun `legacy context json decodes without explicit exclusion field`() = runTest {
+        val legacy = """{"policy":{"enabled":true,"triggerTokens":64000,"keepRecentAgentSteps":8}}"""
+        val restored = Json.decodeFromString<ConversationContext>(legacy)
+        assertTrue(restored.excludedMessages.isEmpty())
+    }
 
     @Test
     fun `large unsigned input may fold only after the turn and still has a readable ref`() = runTest {
@@ -258,10 +401,12 @@ class ContextV2Test {
         val reply = UIMessage.assistant("plan")
         val last = UIMessage.user("continue")
         val h = ContextHistory(listOf(user, reply, last), state).compacted(2, "one shared handoff")
-        val chat = Conversation.ofId(Uuid.random(), messages = h.original.map { it.toMessageNode() }).copy(contextState = h.state)
+        val chat = Conversation.ofId(Uuid.random(), messages = h.original.map { it.toMessageNode() })
+            .copy(contextState = h.state.copy(excludedMessages = setOf(last.id)))
         val fork = requireNotNull(chat.fork(last.id, emptySet()) { it.replace("old", "copy") })
         val clone = ContextHistory(fork)
         assertEquals(h.checkpoint!!.id, clone.checkpoint?.id)
+        assertTrue(clone.statuses.getValue(last.id).excluded)
         val dto = JsonInstant.decodeFromString<ConversationDto>(JsonInstant.encodeToString(fork.toDto()))
         assertEquals(1, dto.handoffs.size)
         assertEquals(2, dto.messages.count { it.contextStatus?.handoffId != null })

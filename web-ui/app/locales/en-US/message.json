@@ -85,6 +85,16 @@
     "protect": "Protect or adjust original",
     "compress": "Summarize message",
     "trimMessage": "Trim tools in this message",
+    "exclude": "Exclude from context",
+    "include": "Include in context",
+    "excluded": "Excluded from context",
+    "normal": "Using original content",
+    "excludeTitle": "Exclude from model context",
+    "includeTitle": "Include in model context",
+    "excludeDescription": "The original stays visible in chat, but is omitted from model requests, handoffs, memory consolidation, and conversation-history search or reads. Existing mentions in other messages, conversation titles or saved memories are not erased.",
+    "includeDescription": "The message becomes available to model requests and history tools again, subject to normal context maintenance.",
+    "excludeHandoffs": "This invalidates {{count}} dependent handoff(s). A later request may need to rebuild context.",
+    "excludeProtection": "This also removes this message’s current protection or one-time restore.",
     "impact": "Affected messages / units",
     "invalidate": "Dependent versions to invalidate",
     "delete": "Delete shared handoff",
@@ -134,6 +144,7 @@
     "SUMMARY": "Message summary",
     "COVERED": "Covered by handoff",
     "REFERENCE": "History reference",
-    "PREVIEW": "Archive preview"
+    "PREVIEW": "Archive preview",
+    "EXCLUDED": "Excluded from context"
   }
 }

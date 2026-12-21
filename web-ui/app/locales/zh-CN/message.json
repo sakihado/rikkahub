@@ -85,6 +85,16 @@
     "protect": "保护或调整原文",
     "compress": "压缩本条消息",
     "trimMessage": "裁剪本条工具结果",
+    "exclude": "从上下文中排除",
+    "include": "重新纳入上下文",
+    "excluded": "已排除上下文",
+    "normal": "正常提供原文",
+    "excludeTitle": "从模型上下文中排除",
+    "includeTitle": "重新纳入模型上下文",
+    "excludeDescription": "原文仍保留在聊天记录中，但不会进入模型请求、工作交接、记忆整理或会话历史搜索与读取。其他消息、对话标题或已保存记忆中已经复述的内容不会自动删除。",
+    "includeDescription": "重新纳入后，消息会再次提供给模型及历史读取工具，并重新服从正常的上下文维护规则。",
+    "excludeHandoffs": "此操作会使 {{count}} 个依赖交接失效，后续请求可能需要重新整理上下文。",
+    "excludeProtection": "同时会取消此消息现有的原文保护或下次保留设置。",
     "impact": "影响消息数 / 单元数",
     "invalidate": "依赖版本将失效",
     "delete": "删除共享交接",
@@ -134,6 +144,7 @@
     "SUMMARY": "单条摘要",
     "COVERED": "已交接",
     "REFERENCE": "可回读引用",
-    "PREVIEW": "归档预览"
+    "PREVIEW": "归档预览",
+    "EXCLUDED": "已排除上下文"
   }
 }

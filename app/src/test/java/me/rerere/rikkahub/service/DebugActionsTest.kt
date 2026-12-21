@@ -14,6 +14,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
@@ -127,6 +128,23 @@ class DebugActionsTest {
             """"action":"policy","enabled":true,"triggerTokens":0,"keepRecentAgentSteps":1""",
             """"action":"delete","messageId":"${Uuid.random()}"""",
         ).forEach { fields -> assertTrue(fields, runCatching { action(fields) }.isFailure) }
+    }
+
+    @Test
+    fun `debug diagnostics expose excluded status but not body or part names`() = runTest {
+        val secret = "hidden-debug-body-and-private.png"
+        val hidden = message.copy(parts = listOf(UIMessagePart.Text(secret), image))
+        val excluded = chat.copy(
+            messageNodes = listOf(MessageNode(messages = listOf(hidden, alternative))),
+            contextState = ConversationContext(excludedMessages = setOf(hidden.id)),
+        )
+        val view = read(""""view":"messages","limit":2""", excluded)
+        val encoded = view.toString()
+        assertTrue(encoded.contains(hidden.id.toString()))
+        assertTrue(encoded.contains("EXCLUDED") || encoded.contains("excluded"))
+        assertFalse(encoded.contains(secret))
+        assertFalse(encoded.contains("private.png"))
+        assertTrue(runCatching { read(""""view":"message","messageId":"${hidden.id}""", excluded) }.isFailure)
     }
 
     @Test

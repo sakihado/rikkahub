@@ -11,7 +11,7 @@ import kotlin.uuid.Uuid
 @Serializable
 enum class ContextAction {
     PIN_BODY, PIN_ALL, UNPIN_BODY, UNPIN_ALL, PIN_TOOL, UNPIN_TOOL, TRIM, NEXT, CANCEL_NEXT,
-    PREVIEW, SUMMARY, RESTORE, READ,
+    PREVIEW, SUMMARY, RESTORE, READ, EXCLUDE, INCLUDE,
 }
 
 @Serializable
@@ -32,6 +32,12 @@ internal fun ContextHistory.target(command: ContextCommand): UIMessage {
     val status = statusFor(command.messageId) ?: error("消息已不在当前分支")
     require(status.version == command.version) { "消息或上下文已变化，请重新打开详情" }
     require(status.editable || command.action == ContextAction.READ) { "消息尚未完成，无法修改上下文" }
+    when (command.action) {
+        ContextAction.READ -> Unit // User-side tool card, not model recall.
+        ContextAction.INCLUDE -> require(status.excluded && command.index == -1)
+        ContextAction.EXCLUDE -> require(!status.excluded && command.index == -1)
+        else -> require(!status.excluded) { "消息已从上下文中排除，请先重新纳入" }
+    }
     if (command.index != -1) require(status.tools.any { it.index == command.index })
     return byId.getValue(command.messageId)
 }
@@ -108,6 +114,32 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
                 trimmed = next.trimmed.filterNotTo(mutableSetOf()) { it.owner == old.id },
             )
             if (!status.bodyPinned) retain(body)
+        }
+        ContextAction.EXCLUDE -> {
+            val invalid = affectedHandoffs(message.id)
+            next = next.copy(
+                excludedMessages = next.excludedMessages + message.id,
+                checkpoints = next.checkpoints.filterNot { it.id in invalid },
+                pins = next.pins.filterNotTo(mutableSetOf()) { it.messageId == message.id },
+                retain = next.retain.filterNotTo(mutableSetOf()) { it.source.messageId == message.id },
+                lastUnproductiveSource = null,
+            )
+        }
+        ContextAction.INCLUDE -> {
+            require(message.id in state.excludedMessages)
+            // A checkpoint can advance past an excluded ID without using it. Rewind that chain,
+            // but keep handoffs that actually replaced this message: those were invalidated on exclude.
+            val skipped = state.checkpoints.filter { checkpoint ->
+                message.id in checkpoint.covered.map { it.id } &&
+                    checkpoint.replaced?.none { it.messageId == message.id } != false &&
+                    checkpoint.batch?.userId != message.id
+            }
+            val invalid = skipped.flatMapTo(mutableSetOf()) { root -> setOf(root.id) + state.descendants(root.id) }
+            next = next.copy(
+                excludedMessages = next.excludedMessages - message.id,
+                checkpoints = next.checkpoints.filterNot { it.id in invalid },
+                lastUnproductiveSource = null,
+            )
         }
         ContextAction.PREVIEW, ContextAction.READ -> error("只读命令不能提交")
     }

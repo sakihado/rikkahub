@@ -138,6 +138,7 @@ class MessageFtsManager(private val database: AppDatabase) {
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         // 只搜这些助手的对话，null 表示不限
         assistantIds: Collection<String>? = null,
+        forModel: Boolean = false,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<MessageSearchResult>()
         if (assistantIds != null && assistantIds.isEmpty()) return@withContext results
@@ -147,6 +148,18 @@ class MessageFtsManager(private val database: AppDatabase) {
         } else {
             ""
         }
+        // Keep user search complete. Hide excluded matches before ranking/limiting model results.
+        // Empty context_state is the v36 legacy default; fail closed for malformed records.
+        val visibility = if (forModel) """
+            AND CASE
+                WHEN conversation.context_state = '' THEN 1
+                WHEN json_valid(conversation.context_state) THEN NOT EXISTS (
+                    SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') AS hidden
+                    WHERE hidden.value = message_fts.message_id
+                )
+                ELSE 0
+            END
+        """.trimIndent() else ""
         // 标题和更新时间以会话表为准，改标题、发消息都不用改写索引
         val cursor = db.query(
             """
@@ -157,6 +170,7 @@ class MessageFtsManager(private val database: AppDatabase) {
             JOIN conversationentity AS conversation ON conversation.id = message_fts.conversation_id
             WHERE message_fts.text MATCH ?
             $assistantFilter
+            $visibility
             ORDER BY ${sort.orderBy}
             LIMIT 50
             """.trimIndent(),

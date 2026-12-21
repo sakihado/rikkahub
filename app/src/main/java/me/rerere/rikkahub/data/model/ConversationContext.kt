@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
+import me.rerere.ai.ui.UIMessage
 import kotlin.uuid.Uuid
 
 /** Independent of assistant defaults and provider context windows. K means 1000 tokens. */
@@ -103,9 +104,15 @@ data class ConversationContext(
     val pins: Set<ContextSource> = emptySet(),
     val retain: Set<RetainOnce> = emptySet(),
     val summaries: List<BodySummary> = emptyList(),
+    /** Message IDs retained for the UI but omitted from every model-facing history projection. */
+    val excludedMessages: Set<Uuid> = emptySet(),
     val records: List<MaintenanceRecord> = emptyList(),
     val lastUnproductiveSource: String? = null,
 ) {
+    /** Keep the original list for UI, persistence and cursor validation. Filter before model-side slicing. */
+    fun modelHistory(messages: List<UIMessage>): List<UIMessage> =
+        if (excludedMessages.isEmpty()) messages else messages.filterNot { it.id in excludedMessages }
+
     // Editing a parent invalidates all summaries derived from it, not unrelated branches.
     fun revise(id: Uuid, text: String?): ConversationContext {
         require(text == null || text.isNotBlank())

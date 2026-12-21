@@ -119,7 +119,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
         message: messageId and optional tool part index for original text/output. queue: pending items.
         config: current chat configuration and chat model IDs. context: policy, maintenance, branchVersion, checkpoint IDs.
         handoff: checkpointId for summary text. request: latest prepared step, budget, final message shapes and source projection (newest first, last 256 each,
-        first 64 parts per message). Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED; ONCE means one-time retention.
+        first 64 parts per message). Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED/EXCLUDED; ONCE means one-time retention. Excluded messages expose only metadata.
         Use nextOffset for more (characters for message/handoff, rows otherwise). limit 1-20 rows. All indices are zero-based.
     """.trimIndent(),
     parameters = {

@@ -19,6 +19,9 @@ internal class ContextHistory(
 
     val branch = original.map { it.withoutUncommittedPreview() }
     val ids = branch.map { it.id }
+    val modelBranch = state.modelHistory(branch)
+    private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
+    fun position(message: UIMessage) = positions.getValue(message.id)
     val byId = branch.associateBy { it.id }
     val checkpoints: List<ContextCheckpoint> = buildList {
         var cursor = 0
@@ -45,6 +48,8 @@ internal class ContextHistory(
                     val source = byId[slice.messageId]
                     source == null || slice.parts.any { it !in source.parts.indices }
                 } == true) continue
+            // Excluded evidence cannot support a handoff. Legacy checkpoints conservatively cover all source parts.
+            if (state.excludedMessages.isNotEmpty() && entry.sources().any { it in state.excludedMessages }) continue
             add(entry)
             cursor += entry.covered.size
         }
@@ -72,7 +77,7 @@ internal class ContextHistory(
     fun summary(message: UIMessage) = if (summaries.isEmpty()) null else summaries[message.bodySource()]
     private val resolved by lazy { branch.associate { it.id to lazy { resolve(it) } } }
     fun units(id: Uuid) = resolved[id]?.value.orEmpty()
-    val units by lazy { resolved.values.flatMap { it.value } }
+    val units by lazy { modelBranch.flatMap { units(it.id) } }
 
     private fun resolve(message: UIMessage): List<ContextUnit> {
         val summary = summary(message)
@@ -114,6 +119,7 @@ internal class ContextHistory(
     }
 
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
+        if (message.id in state.excludedMessages) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
         val marked = display(message)
@@ -147,12 +153,27 @@ internal class ContextHistory(
         return message.copy(parts = parts, committedPartCount = message.committedPartCount?.let { parts.size })
     }
 
-    val active by lazy { branch.mapNotNull { message -> project(message) { true } } }
+    val active by lazy { modelBranch.mapNotNull { message -> project(message) { true } } }
 
     /** Lightweight status index: no request transformations, OCR, or per-row history walks. */
     val branchVersion by lazy {
         fingerprint(ids.joinToString() + checkpoint?.id + ":" + state.hashCode())
     }
+    // Include inactive alternatives: changing branch or re-including a message must not revive stale handoffs.
+    private val dependentRoots by lazy {
+        val roots = mutableMapOf<Uuid, MutableSet<Uuid>>()
+        for (entry in state.checkpoints) for (source in entry.sources()) {
+            roots.getOrPut(source) { mutableSetOf() }.add(entry.id)
+        }
+        roots
+    }
+    private val affectedByRoot = mutableMapOf<Uuid, Set<Uuid>>()
+    fun affectedHandoffs(id: Uuid): Set<Uuid> {
+        val roots = dependentRoots[id] ?: return emptySet()
+        fun family(root: Uuid) = affectedByRoot.getOrPut(root) { state.descendants(root) + root }
+        return if (roots.size == 1) family(roots.first()) else roots.flatMapTo(mutableSetOf(), ::family)
+    }
+
     private val rows by lazy { branch.associate { it.id to lazy { status(it) } } }
     fun statusFor(id: Uuid): MessageContextStatus? = rows[id]?.value
     val statuses by lazy { rows.mapValues { it.value.value } }
@@ -161,14 +182,19 @@ internal class ContextHistory(
         val visible = items.filterNot { it.part is UIMessagePart.Reasoning }
         val texts = items.filter { it.part is UIMessagePart.Text }
         val covered = visible.filter { it.covered }
-        val summary = summary(message)
+        val excluded = message.id in state.excludedMessages
+        val summary = if (excluded) null else summary(message)
         val editable = message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
             message.parts.none { it.incomplete } && (message.committedPartCount == null || message.committedPartCount == message.parts.size)
-        val body = texts.map { it.representation }.distinct().singleOrNull()?.name ?: if (texts.isEmpty()) "NONE" else "MIXED"
+        val body = when {
+            excluded -> "EXCLUDED"
+            texts.isEmpty() -> "NONE"
+            else -> texts.map { it.representation }.distinct().singleOrNull()?.name ?: "MIXED"
+        }
         return MessageContextStatus(
-            message.id, fingerprint(branchVersion + message.version()), body, texts.any { it.pinned }, visible.any { it.temporary },
-            message.bodyText.isNotBlank(), editable,
-            editable && message.bodyText.isNotBlank() && texts.none { it.pinned || !it.part.metadata.orEmpty().keys.all { key -> key == "source" } } &&
+            message.id, fingerprint(branchVersion + message.version()), body, !excluded && texts.any { it.pinned },
+            !excluded && visible.any { it.temporary }, message.bodyText.isNotBlank(), editable,
+            !excluded && editable && message.bodyText.isNotBlank() && texts.none { it.pinned || !it.part.metadata.orEmpty().keys.all { key -> key == "source" } } &&
                 message.getTools().none { it.followingPartCount != 0 },
             visible.mapNotNull { unit ->
                 val name = when (val part = unit.part) {
@@ -176,12 +202,14 @@ internal class ContextHistory(
                     is UIMessagePart.ServerTool -> part.toolName
                     else -> return@mapNotNull null
                 }
-                ToolContextStatus(unit.index, name, unit.representation.name, unit.pinned, unit.temporary,
-                    unit.canTrim && netTokens(unit) > 0, unit.tokens, partRef(message.id, unit.index), unit.part.executionFacts())
+                ToolContextStatus(unit.index, name, if (excluded) "EXCLUDED" else unit.representation.name,
+                    unit.pinned && !excluded, unit.temporary && !excluded,
+                    !excluded && unit.canTrim && netTokens(unit) > 0, unit.tokens, partRef(message.id, unit.index), unit.part.executionFacts())
             },
             checkpoint?.id?.takeIf { covered.isNotEmpty() },
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
             covered.size, visible.size, texts.sumOf { it.tokens }, summary?.let { estimateText(it.text).toInt() }, summary?.text,
+            excluded, if (excluded) 0 else affectedHandoffs(message.id).size,
         )
     }
 
@@ -197,6 +225,7 @@ internal class ContextHistory(
 
     fun trimmed(targets: List<TrimmableStepSize>, manual: Boolean = false, owner: Uuid? = null): ContextHistory {
         val refs = targets.mapNotNull { target ->
+            if (target.messageId in state.excludedMessages) return@mapNotNull null
             val unit = units(target.messageId).getOrNull(target.partIndex) ?: return@mapNotNull null
             if (!unit.canTrim || unit.part.callId != target.toolCallId) return@mapNotNull null
             TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, unit.part.version(), manual, owner,
@@ -212,7 +241,7 @@ internal class ContextHistory(
         return part.input.length >= 2048 && part.stepIndex != null && part.followingPartCount == 0 &&
             message.parts.none { !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning || it.incomplete || it is UIMessagePart.ServerTool } &&
             message.getTools().count { it.stepIndex == part.stepIndex } == 1 &&
-            branch.lastOrNull()?.id != unit.messageId && unit.canTrim
+            modelBranch.lastOrNull()?.id != unit.messageId && unit.canTrim
     }
 
     fun compacted(
@@ -234,7 +263,9 @@ internal class ContextHistory(
             outputTokens = estimateText(summary).toInt(), durationMs = duration,
         )
         val replaced = slices ?: next.slices().mapNotNull { slice ->
-            val indices = slice.parts.filter { !units(slice.messageId)[it].hard }
+            val indices = slice.parts.filter {
+                slice.messageId !in state.excludedMessages && !units(slice.messageId)[it].hard
+            }
             if (indices.isEmpty()) null else slice.copy(parts = indices)
         }
         return ContextHistory(original, state.copy(checkpoints = state.checkpoints + next.copy(replaced = replaced)))
@@ -243,12 +274,25 @@ internal class ContextHistory(
     companion object {
         /** Regenerating an earlier reply must not expose future messages or the abandoned alternative. */
         fun recall(conversation: Conversation, regenerateNodeId: Uuid?, replyId: Uuid?): List<UIMessage> {
-            if (regenerateNodeId == null) return conversation.currentMessages
+            if (regenerateNodeId == null) return conversation.contextState.modelHistory(conversation.currentMessages)
             val index = conversation.messageNodes.indexOfFirst { it.id == regenerateNodeId }
             if (index < 0) return emptyList()
             val reply = conversation.messageNodes[index].currentMessage
-            return conversation.currentMessages.take(index + if (reply.id == replyId) 1 else 0)
+            return conversation.contextState.modelHistory(
+                conversation.currentMessages.take(index + if (reply.id == replyId) 1 else 0),
+            )
         }
+    }
+}
+
+/** Batch handoffs also receive the user question, although it is never replaced. */
+private fun ContextCheckpoint.sources(): Sequence<Uuid> = sequence {
+    batch?.let { yield(it.userId) }
+    if (replaced == null) {
+        for (message in covered) yield(message.id)
+        batch?.let { yield(it.replyId) }
+    } else {
+        for (slice in replaced) yield(slice.messageId)
     }
 }
 

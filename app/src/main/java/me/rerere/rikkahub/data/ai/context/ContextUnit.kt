@@ -114,7 +114,9 @@ data class MessageContextStatus(
     val bodyTokens: Int,
     val summaryTokens: Int?,
     val summary: String?,
+    val excluded: Boolean = false,
+    val exclusionHandoffs: Int = 0,
 ) {
-    val whole get() = bodyPinned && tools.all { it.pinned }
-    val protected get() = bodyPinned || tools.any { it.pinned }
+    val whole get() = !excluded && bodyPinned && tools.all { it.pinned }
+    val protected get() = !excluded && (bodyPinned || tools.any { it.pinned })
 }

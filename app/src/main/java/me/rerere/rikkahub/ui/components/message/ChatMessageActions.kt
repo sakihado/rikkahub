@@ -398,16 +398,21 @@ fun ChatMessageActionsSheet(
             }
             if (controls != null && status != null) {
                 if (status.editable && !controls.busy) {
-                    if (status.hasBody || status.tools.isNotEmpty()) {
+                    if (!status.excluded && (status.hasBody || status.tools.isNotEmpty())) {
                         add(MessageSheetAction(HugeIcons.Clean, if (status.protected) "调整保护" else "保护原文",
                             onClick = { controls.open(ContextPage.Protect(message.id)) }))
                     }
                     if (status.canSummarize) add(MessageSheetAction(HugeIcons.Clean, "压缩本条消息",
                         onClick = { controls.open(ContextPage.Summary(message.id)) }))
-                    if (status.tools.any { it.canTrim }) add(MessageSheetAction(HugeIcons.Clean, "裁剪本条工具结果",
+                    if (status.tools.any { it.canTrim }) add(MessageSheetAction(HugeIcons.Clean,
+                        stringResource(R.string.context_message_trim_tools),
                         onClick = { controls.open(ContextPage.Trim(message.id)) }))
+                    add(MessageSheetAction(HugeIcons.Clean,
+                        stringResource(if (status.excluded) R.string.context_message_include else R.string.context_message_exclude),
+                        onClick = { controls.open(ContextPage.Exclusion(message.id)) }))
                 }
-                add(MessageSheetAction(HugeIcons.Clean, "上下文详情", onClick = { controls.open(ContextPage.Detail(message.id)) }))
+                add(MessageSheetAction(HugeIcons.Clean, stringResource(R.string.context_message_detail),
+                    onClick = { controls.open(ContextPage.Detail(message.id)) }))
             }
             add(MessageSheetAction(HugeIcons.Delete01, stringResource(R.string.delete), destructive = true, onClick = onDelete))
         }

@@ -1943,6 +1943,16 @@
   <string name="auto_trim_context">Start at</string>
   <string name="auto_trim_context_desc">Estimated input tokens (1K = 1,000). The model window or request size limit may require earlier maintenance.</string>
   <string name="auto_trim_context_value">%1$dK tokens</string>
+  <string name="context_message_exclude">Exclude from context</string>
+  <string name="context_message_include">Include in context</string>
+  <string name="context_message_detail">Context details</string>
+  <string name="context_message_exclude_title">Exclude from model context</string>
+  <string name="context_message_reinclude_title">Include in model context</string>
+  <string name="context_message_reinclude_desc">The message will again be available to model requests and history tools, subject to normal context maintenance.</string>
+  <string name="context_message_exclude_desc">The original stays visible in chat, but is omitted from model requests, handoffs, memory consolidation, and conversation-history search or reads. Existing mentions in other messages, conversation titles or saved memories are not erased.</string>
+  <string name="context_message_exclude_handoffs">This invalidates %1$d dependent handoff(s). A later request may need to rebuild context.</string>
+  <string name="context_message_exclude_protection">This also removes this message’s current protection or one-time restore.</string>
+  <string name="context_message_trim_tools">Trim this message’s tool results</string>
 
   <!-- Google Provider compatibility -->
   <string name="setting_provider_google_builtin_tool_compat">Built-in &amp; function tools</string>

@@ -157,7 +157,7 @@ class ChatRequestFactory(
             workspaceHostAccess = conversation.workspaceHostAccess,
             memories = if (!forCompression && assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
             tools = if (forCompression) emptyList() else chatToolFactory.createTools(
-                currentMessages = currentMessages,
+                currentMessages = { conversation.contextState.modelHistory(currentMessages()) },
                 settings = settings,
                 assistant = assistant,
                 model = model,

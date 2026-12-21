@@ -35,6 +35,7 @@ internal sealed interface ContextPage {
     data class Protect(val id: Uuid) : ContextPage
     data class Summary(val id: Uuid) : ContextPage
     data class Trim(val id: Uuid) : ContextPage
+    data class Exclusion(val id: Uuid) : ContextPage
     data class Tool(val id: Uuid, val index: Int) : ContextPage
     data class Handoff(val id: Uuid) : ContextPage
 }
@@ -43,6 +44,10 @@ internal class ContextControls(val history: ContextHistory, val busy: Boolean, v
 internal val LocalContextControls = compositionLocalOf<ContextControls?> { null }
 
 internal fun MessageContextStatus.labels(): List<String> = buildList {
+    if (excluded) {
+        add("已排除上下文")
+        return@buildList
+    }
     if (bodyPinned) add(if (whole && tools.isNotEmpty()) "整条已保护" else "正文已保护")
     if (!whole && tools.any { it.pinned }) add("工具已保护 ${tools.count { it.pinned }}/${tools.size}")
     if (body == "SUMMARY") add("本条使用摘要")
@@ -115,6 +120,7 @@ internal fun ContextHost(
 }
 
 private fun representation(value: String) = when (value) {
+    "EXCLUDED" -> "已排除上下文"
     "ORIGINAL" -> "原文"
     "PREVIEW" -> "归档预览"
     "COVERED" -> "已交接"
@@ -241,6 +247,7 @@ private fun ContextSheet(
                         is ContextPage.Trim -> page.id
                         is ContextPage.Summary -> page.id
                         is ContextPage.Protect -> page.id
+                        is ContextPage.Exclusion -> page.id
                     }
                     val status = history.statusFor(id)
                     if (status == null) { Text("消息不在当前分支"); return@Column }
@@ -253,6 +260,21 @@ private fun ContextSheet(
                         run { execute(command(action, index, text, trim)).also { dismiss() }; Unit }
                     }
                     when (page) {
+                        is ContextPage.Exclusion -> {
+                            Heading(stringResource(if (status.excluded) R.string.context_message_reinclude_title else R.string.context_message_exclude_title))
+                            Text(stringResource(if (status.excluded) R.string.context_message_reinclude_desc else R.string.context_message_exclude_desc))
+                            if (!status.excluded && status.exclusionHandoffs > 0) {
+                                Text(stringResource(R.string.context_message_exclude_handoffs, status.exclusionHandoffs))
+                            }
+                            if (!status.excluded && (status.protected || status.temporary)) {
+                                Text(stringResource(R.string.context_message_exclude_protection))
+                            }
+                            Button(enabled = canWrite, onClick = {
+                                apply(if (status.excluded) ContextAction.INCLUDE else ContextAction.EXCLUDE)
+                            }) {
+                                Text(stringResource(if (status.excluded) R.string.context_message_include else R.string.context_message_exclude))
+                            }
+                        }
                         is ContextPage.Protect -> {
                             Heading("原文保护")
                             Text("正文保护不阻止工具裁剪。整条保护保留原本有效的预览，不展开超大归档。")
@@ -306,7 +328,7 @@ private fun ContextSheet(
                                     offset = response.nextOffset
                                 }
                             }) { Text(if (start == 0) "查看上次结果" else "下一页") } }
-                            FlowRow {
+                            if (!status.excluded) FlowRow {
                                 if (tool.canTrim) TextButton(enabled = canWrite,
                                     onClick = { apply(ContextAction.TRIM, tool.index) }) { Text("裁剪结果") }
                                 if (!tool.pinned) TextButton(enabled = canWrite, onClick = {
@@ -320,7 +342,8 @@ private fun ContextSheet(
                         else -> {
                             Heading("上下文详情")
                             Text(status.labels().joinToString(" · ").ifBlank { "正常提供原文" })
-                            Text("正文：${representation(status.body)} · 原文约 ${status.bodyTokens} tokens")
+                            Text(if (status.excluded) stringResource(R.string.context_message_exclude_desc)
+                                else "正文：${representation(status.body)} · 原文约 ${status.bodyTokens} tokens")
                             status.handoffId?.let { current ->
                                 Text("原始消息仍保存在本地，交接不保证逐项保留所有事实。")
                                 TextButton(onClick = { open(ContextPage.Handoff(current)) }) { Text("查看共享交接摘要") }
@@ -330,14 +353,19 @@ private fun ContextSheet(
                             }
                             status.summary?.let { text -> SelectionContainer { Text("单条摘要 · 约 ${status.summaryTokens} tokens\n$text") } }
                             FlowRow {
-                                TextButton(onClick = { open(ContextPage.Protect(id)) }) { Text("原文保护") }
-                                if (status.canSummarize) TextButton(onClick = { open(ContextPage.Summary(id)) }) {
-                                    Text(if (status.summary == null) "压缩本条" else "编辑或重新生成") }
-                                if (status.hasBody && (status.coveredCount > 0 || status.summary != null)) {
-                                    TextButton(enabled = canWrite, onClick = { apply(ContextAction.RESTORE) }) { Text("恢复原文") }
+                                if (status.editable) TextButton(enabled = canWrite, onClick = { open(ContextPage.Exclusion(id)) }) {
+                                    Text(stringResource(if (status.excluded) R.string.context_message_include else R.string.context_message_exclude))
                                 }
-                                if (status.temporary) TextButton(enabled = canWrite,
-                                    onClick = { apply(ContextAction.CANCEL_NEXT) }) { Text("取消下次保留") }
+                                if (!status.excluded) {
+                                    TextButton(onClick = { open(ContextPage.Protect(id)) }) { Text("原文保护") }
+                                    if (status.canSummarize) TextButton(onClick = { open(ContextPage.Summary(id)) }) {
+                                        Text(if (status.summary == null) "压缩本条" else "编辑或重新生成") }
+                                    if (status.hasBody && (status.coveredCount > 0 || status.summary != null)) {
+                                        TextButton(enabled = canWrite, onClick = { apply(ContextAction.RESTORE) }) { Text("恢复原文") }
+                                    }
+                                    if (status.temporary) TextButton(enabled = canWrite,
+                                        onClick = { apply(ContextAction.CANCEL_NEXT) }) { Text("取消下次保留") }
+                                }
                             }
                             CardGroup {
                                 status.tools.forEach { tool -> item(onClick = { open(ContextPage.Tool(id, tool.index)) },
