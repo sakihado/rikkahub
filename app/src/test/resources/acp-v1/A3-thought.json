@@ -1,0 +1,25 @@
+{
+  "source": "synthetic",
+  "frames": [
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"authMethods":[]}}},
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/fixture","mcpServers":[]}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s-1"}}},
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[{"type":"text","text":"Count"}]}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Count"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Tw"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"o"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Check"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"."}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}}
+  ],
+  "expected": {
+    "parts": [
+      "thought:Count",
+      "text:Two",
+      "thought:Check",
+      "text:."
+    ],
+    "stop": "end_turn"
+  }
+}

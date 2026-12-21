@@ -11,6 +11,7 @@ me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
 me.rerere.rikkahub.service.ConversationSessionTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest
 me.rerere.rikkahub.service.ConversationInboxTest
+me.rerere.rikkahub.service.AcpFixtureTest
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.DebugSendRequestTest

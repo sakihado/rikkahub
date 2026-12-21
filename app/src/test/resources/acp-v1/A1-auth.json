@@ -1,0 +1,13 @@
+{
+  "source": "synthetic",
+  "frames": [
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"authMethods":[]}}},
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/fixture","mcpServers":[]}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}}
+  ],
+  "expected": {
+    "errorCode": -32000,
+    "bound": false
+  }
+}

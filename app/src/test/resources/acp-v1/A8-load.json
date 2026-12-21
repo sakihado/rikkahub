@@ -1,0 +1,49 @@
+{
+  "source": "synthetic",
+  "frames": [
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[]}}},
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":1,"method":"session/load","params":{"sessionId":"s-1","cwd":"/fixture","mcpServers":[]}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Count"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","toolCallId":"t-1","status":"pending","title":"Count items","kind":"read"}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t-1","status":"failed"}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":1,"result":{}}},
+    {"from":"client","rpc":{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"s-1","cwd":"/fixture","mcpServers":[]}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Count"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","toolCallId":"t-1","status":"pending","title":"Count items","kind":"read"}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t-1","status":"failed"}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done"}}}}},
+    {"from":"agent","rpc":{"jsonrpc":"2.0","id":2,"result":{}}}
+  ],
+  "expected": {
+    "history": [
+      "user:Count",
+      "tool:t-1:failed",
+      "text:Done"
+    ],
+    "localCases": [
+      {
+        "local": [
+          "user:Count",
+          "tool:t-1:failed",
+          "text:Done"
+        ],
+        "action": "unchanged"
+      },
+      {
+        "local": [
+          "user:Count",
+          "tool:t-1:failed"
+        ],
+        "action": "complete_tail"
+      },
+      {
+        "local": [
+          "user:Edited"
+        ],
+        "action": "invalidate"
+      }
+    ]
+  }
+}
