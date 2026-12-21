@@ -27,6 +27,9 @@ import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.ConversationNodeUpdateEvent
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.EditMessageRequest
+import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
 import me.rerere.rikkahub.web.dto.ErrorEvent
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
@@ -301,12 +304,36 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
+        post("/{id}/context") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            call.respond(chatService.manageContext(uuid, call.receive<ContextCommand>()))
+        }
+
+        post("/{id}/context-policy") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            val policy = call.receive<ConversationContextPolicy>()
+            if (policy.triggerTokens !in 1000..2_000_000 || policy.keepRecentAgentSteps !in 1..1000) {
+                throw BadRequestException("Invalid maintenance limits")
+            }
+            chatService.updateContextPolicy(uuid, policy)
+            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
+        }
+
+        post("/{id}/context-bulk") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            val request = call.receive<BulkContextRequest>()
+            if (request.keep < 0) throw BadRequestException("Invalid history range")
+            if (request.trim) chatService.trimHistory(uuid, request.keep).getOrThrow()
+            else chatService.compressConversation(uuid, request.instructions, request.keep).getOrThrow()
+            call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+        }
+
         post("/{id}/checkpoints/{checkpointId}") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val checkpointId = call.parameters["checkpointId"].toUuid("checkpoint id")
             val request = call.receive<ReviseCheckpointRequest>()
             chatService.initializeConversation(uuid)
-            chatService.reviseCheckpoint(uuid, checkpointId, request.text)
+            chatService.reviseCheckpoint(uuid, checkpointId, request.text, request.version)
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 

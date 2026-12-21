@@ -8,6 +8,7 @@ import androidx.compose.ui.res.stringResource
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.isVerbatim
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -115,7 +116,7 @@ object PlaceholderTransformer : InputMessageTransformer, KoinComponent {
         return messages.map {
             it.copy(
                 parts = it.parts.map { part ->
-                    if (part is UIMessagePart.Text) {
+                    if (part is UIMessagePart.Text && !part.isVerbatim) {
                         part.copy(
                             text = replacePlaceholders(text = part.text, ctx = ctx, settingsStore = settingsStore)
                         )

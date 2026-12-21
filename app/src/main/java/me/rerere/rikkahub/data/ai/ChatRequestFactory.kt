@@ -229,11 +229,12 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
+        trace: (String, Int) -> Unit = { _, _ -> },
     ): String {
         // 组装请求要把全部历史过一遍输入转换器，长对话要算好几秒：不能放在调用方的主线程上，
         // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完；
         // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
-        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt) }
+        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt, trace) }
         return try {
             work.await()
         } finally {
@@ -245,8 +246,10 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
+        trace: (String, Int) -> Unit = { _, _ -> },
     ): String {
         val prepared = buildCompressionStep(turn, messages, compressPrompt).measure(turn.providerSetting)
+        trace("handoff_input", prepared.budget.inputTokens)
         prepared.budget.requireFits()
         val (requestMessages, params) = prepared.step
         val result = withRetry(
@@ -265,6 +268,7 @@ class ChatRequestFactory(
         check(!isIncompleteHandoff(result.finishReason)) { "Incomplete handoff: ${result.finishReason}" }
         val summary = result.message.compressionSummaryOrNull()
             ?: error(context.getString(R.string.chat_page_compress_tool_call_response))
+        trace("handoff_output", me.rerere.rikkahub.data.ai.context.estimateText(summary).toInt())
         return summary.ifBlank { error("Failed to generate compressed summary") }
     }
 

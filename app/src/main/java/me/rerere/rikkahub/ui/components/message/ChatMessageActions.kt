@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.components.message
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import me.rerere.hugeicons.stroke.Clean
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -359,6 +362,8 @@ fun ChatMessageActionsSheet(
         // WebView Preview (only show if message has text content)
         val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
             .any { it.text.isNotBlank() }
+        val controls = LocalContextControls.current
+        val status = controls?.history?.statusFor(message.id)
         val actions = buildList {
             add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
             if (hasTextContent) {
@@ -391,12 +396,26 @@ fun ChatMessageActionsSheet(
                     )
                 )
             }
+            if (controls != null && status != null) {
+                if (status.editable && !controls.busy) {
+                    if (status.hasBody || status.tools.isNotEmpty()) {
+                        add(MessageSheetAction(HugeIcons.Clean, if (status.protected) "调整保护" else "保护原文",
+                            onClick = { controls.open(ContextPage.Protect(message.id)) }))
+                    }
+                    if (status.canSummarize) add(MessageSheetAction(HugeIcons.Clean, "压缩本条消息",
+                        onClick = { controls.open(ContextPage.Summary(message.id)) }))
+                    if (status.tools.any { it.canTrim }) add(MessageSheetAction(HugeIcons.Clean, "裁剪本条工具结果",
+                        onClick = { controls.open(ContextPage.Trim(message.id)) }))
+                }
+                add(MessageSheetAction(HugeIcons.Clean, "上下文详情", onClick = { controls.open(ContextPage.Detail(message.id)) }))
+            }
             add(MessageSheetAction(HugeIcons.Delete01, stringResource(R.string.delete), destructive = true, onClick = onDelete))
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

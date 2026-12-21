@@ -15,6 +15,9 @@ internal fun ConversationDto.singleNodeDiffOrNull(current: ConversationDto): Nod
 
     if (
         title != current.title ||
+        contextPolicy != current.contextPolicy ||
+        maintenance != current.maintenance ||
+        handoffs != current.handoffs ||
         chatSuggestions != current.chatSuggestions ||
         isPinned != current.isPinned ||
         customSystemPrompt != current.customSystemPrompt ||

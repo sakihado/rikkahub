@@ -124,7 +124,6 @@ fun ChatMessage(
     onDelete: () -> Unit,
     onUpdate: (MessageNode) -> Unit,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,
-    onRestoreTrimmedTool: ((toolCallId: String) -> Unit)? = null,
     onSetGoogleThoughtSignaturesIgnored: ((Boolean) -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -191,16 +190,7 @@ fun ChatMessage(
             LocalTextStyle provides textStyle,
             LocalWorkspaceId provides assistant?.workspaceId?.toString(),
         ) {
-            if (message.role == MessageRole.USER && message.parts.any { part ->
-                    part is UIMessagePart.Text && part.metadata?.get("source")?.jsonPrimitive?.content == "debug_send"
-                }
-            ) {
-                Text(
-                    text = stringResource(R.string.chat_message_debug_send_source),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
+            ContextLabel(message)
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,
@@ -214,7 +204,7 @@ fun ChatMessage(
                 onDebugSendCardShown = onDebugSendCardShown,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
                 onRestoreAttachment = onRestoreAttachment,
-                onRestoreTrimmedTool = onRestoreTrimmedTool,
+                contextMessageId = message.id,
             )
 
             message.translation?.let { translation ->
@@ -363,7 +353,7 @@ private fun MessagePartsBlock(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,
-    onRestoreTrimmedTool: ((toolCallId: String) -> Unit)? = null,
+    contextMessageId: kotlin.uuid.Uuid? = null,
 ) {
     val context = LocalContext.current
     // 消息输出HapticFeedback
@@ -447,7 +437,7 @@ private fun MessagePartsBlock(
                             }
 
                             is ThinkingStep.ToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                key(step.index) {
                                     ChatMessageToolStep(
                                         tool = step.tool,
                                         loading = loading && !step.tool.isExecuted,
@@ -456,20 +446,16 @@ private fun MessagePartsBlock(
                                         onToolAnswer = onToolAnswer,
                                         onDebugSendApproval = onDebugSendApproval,
                                         onDebugSendCardShown = onDebugSendCardShown,
-                                        onRestoreTrimmed = onRestoreTrimmedTool?.let { callback ->
-                                            { callback(step.tool.toolCallId) }
-                                        },
+                                        onRestoreTrimmed = toolContextAction(contextMessageId, step.index),
                                     )
                                 }
                             }
 
                             is ThinkingStep.ServerToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                key(step.index) {
                                     ChatMessageServerToolStep(
                                         tool = step.tool,
-                                        onRestoreTrimmed = onRestoreTrimmedTool?.let { callback ->
-                                            { callback(step.tool.toolCallId) }
-                                        },
+                                        onRestoreTrimmed = toolContextAction(contextMessageId, step.index),
                                     )
                                 }
                             }

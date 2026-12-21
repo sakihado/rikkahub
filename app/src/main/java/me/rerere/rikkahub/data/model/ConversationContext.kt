@@ -8,7 +8,7 @@ import kotlin.uuid.Uuid
 data class ConversationContextPolicy(
     val enabled: Boolean = true,
     val triggerTokens: Int = 272_000,
-    val keepRecentAgentSteps: Int = 2,
+    val keepRecentAgentSteps: Int = 8,
 )
 
 @Serializable
@@ -17,6 +17,10 @@ data class TrimmedOutput(
     val toolCallId: String,
     val partIndex: Int,
     val bytes: Long,
+    val version: String? = null,
+    val manual: Boolean = false,
+    val owner: Uuid? = null,
+    val foldCall: Boolean = false,
 )
 
 /** One incremental range. The parent is included in the handoff, never sent a second time. */
@@ -27,8 +31,15 @@ data class ContextCheckpoint(
     val covered: List<CoveredMessage>,
     val handoff: String,
     val batch: CompletedBatch? = null,
+    // Null only for legacy ranges. Progress (covered/batch) is not the replacement set.
+    val replaced: List<CoveredSlice>? = null,
+    val automatic: Boolean? = null,
+    val createdAt: Long? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val durationMs: Long? = null,
 ) {
-    val anchorId: Uuid get() = batch?.replyId ?: covered.last().id
+    val anchorId: Uuid get() = batch?.replyId ?: covered.lastOrNull()?.id ?: replaced.orEmpty().last().messageId
 }
 
 /** End of a committed tool batch within an append-only assistant message. */
@@ -38,10 +49,50 @@ data class CompletedBatch(
     val replyId: Uuid,
     val throughParts: Int,
     val lastCallId: String,
+    val version: String? = null,
+    val userVersion: String? = null,
 )
 
 @Serializable
-data class CoveredMessage(val id: Uuid, val partCount: Int)
+data class CoveredMessage(val id: Uuid, val partCount: Int, val version: String? = null)
+
+@Serializable
+data class CoveredSlice(val messageId: Uuid, val parts: List<Int>)
+
+/** -1 addresses the visible body. Non-negative indices always refer to canonical parts. */
+@Serializable
+data class ContextSource(val messageId: Uuid, val index: Int, val version: String)
+
+@Serializable
+data class RetainOnce(val source: ContextSource, val branch: List<Uuid>)
+
+@Serializable
+data class BodySummary(
+    val source: ContextSource,
+    val text: String,
+    val id: Uuid = Uuid.random(),
+    val after: Uuid? = null,
+)
+
+/** Counts only; never store provider errors, file names, message bodies or arguments here. */
+@Serializable
+data class MaintenanceRecord(
+    val time: Long,
+    val reason: String,
+    val result: String,
+    val before: Int,
+    val after: Int,
+    val target: Int,
+    val recentTokens: Int,
+    val protectedCount: Int,
+    val batches: Int,
+    val trimmed: Int,
+    val elapsedMs: Long,
+    val afterTrim: Int = before,
+    val candidateGroups: Int = 0,
+    val softRelaxed: Boolean = false,
+    @kotlinx.serialization.Transient val attemptedSource: String? = null,
+)
 
 /** The transcript never contains maintenance events or disposable request previews. */
 @Serializable
@@ -49,6 +100,11 @@ data class ConversationContext(
     val policy: ConversationContextPolicy = ConversationContextPolicy(),
     val checkpoints: List<ContextCheckpoint> = emptyList(),
     val trimmed: Set<TrimmedOutput> = emptySet(),
+    val pins: Set<ContextSource> = emptySet(),
+    val retain: Set<RetainOnce> = emptySet(),
+    val summaries: List<BodySummary> = emptyList(),
+    val records: List<MaintenanceRecord> = emptyList(),
+    val lastUnproductiveSource: String? = null,
 ) {
     // Editing a parent invalidates all summaries derived from it, not unrelated branches.
     fun revise(id: Uuid, text: String?): ConversationContext {
@@ -67,7 +123,25 @@ data class ConversationContext(
         return copy(checkpoints = retained)
     }
 
-    fun restore(messageId: Uuid, toolCallId: String) = copy(
-        trimmed = trimmed.filterNotTo(mutableSetOf()) { it.messageId == messageId && it.toolCallId == toolCallId },
-    )
+    /** Legacy callers have no part index; an ambiguous ID must never restore a sibling. */
+    fun restore(messageId: Uuid, toolCallId: String): ConversationContext {
+        val target = trimmed.singleOrNull { it.messageId == messageId && it.toolCallId == toolCallId } ?: return this
+        return copy(trimmed = trimmed - target)
+    }
+
+    fun descendants(id: Uuid): Set<Uuid> {
+        val affected = mutableSetOf(id)
+        for (checkpoint in checkpoints) if (checkpoint.parentId in affected) affected += checkpoint.id
+        return affected - id
+    }
 }
+
+/** A failed source fingerprint is local planner state, never a diagnostic or a web field. */
+internal fun ConversationContext.withRecord(record: MaintenanceRecord) = copy(
+    records = (records + record.copy(attemptedSource = null)).takeLast(24),
+    lastUnproductiveSource = when {
+        record.result == "handoff" -> null
+        record.attemptedSource != null -> record.attemptedSource
+        else -> lastUnproductiveSource
+    },
+)

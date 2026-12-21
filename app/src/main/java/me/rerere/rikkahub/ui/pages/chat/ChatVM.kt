@@ -59,6 +59,7 @@ import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.web.ApiException
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.ai.context.ContextCommand
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
@@ -459,14 +460,6 @@ class ChatVM(
         }
     }
 
-    fun restoreTrimmedTool(messageId: Uuid, toolCallId: String) {
-        viewModelScope.launch {
-            chatService.restoreTrimmedTool(_conversationId, messageId, toolCallId).onFailure {
-                chatService.addError(it, title = context.getString(R.string.error_title_trim_history))
-            }
-        }
-    }
-
     fun setGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean) {
         viewModelScope.launch {
             chatService.setGoogleThoughtSignaturesIgnored(_conversationId, messageId, ignored).onFailure {
@@ -632,10 +625,10 @@ class ChatVM(
         viewModelScope.launch { chatService.updateContextPolicy(id, policy) }
     }
 
-    fun reviseCheckpoint(checkpointId: Uuid, text: String?) {
-        val id = _conversationId
-        viewModelScope.launch { chatService.reviseCheckpoint(id, checkpointId, text) }
-    }
+    suspend fun manageContext(command: ContextCommand) = chatService.manageContext(_conversationId, command)
+
+    suspend fun reviseCheckpoint(checkpointId: Uuid, text: String?, version: String) =
+        chatService.reviseCheckpoint(_conversationId, checkpointId, text, version)
 
     fun updateWorkspaceHostAccess(enabled: Boolean) {
         viewModelScope.launch {

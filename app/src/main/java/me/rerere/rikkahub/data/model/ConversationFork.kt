@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.context.version
 import kotlin.uuid.Uuid
 
 private val forkTitleSuffixRegex = Regex("""\((\d+)\)$""")
@@ -27,28 +28,54 @@ internal fun Conversation.fork(
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
-    val copiedIds = messageNodes.take(nodeIndex + 1).flatMap { it.messages }.mapTo(mutableSetOf()) { it.id }
-    val retained = contextState.checkpoints.filter { entry ->
-        entry.anchorId in copiedIds && entry.covered.all { it.id in copiedIds }
+    val source = messageNodes.take(nodeIndex + 1)
+    val nodes = source.map { node ->
+        node.copy(id = Uuid.random(), messages = node.messages.map { message ->
+            message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
+        })
+    }
+    val originals = source.flatMap { it.messages }.associateBy { it.id }
+    val copies = nodes.flatMap { it.messages }.associateBy { it.id }
+    val copiedIds = copies.keys
+    val retainedIds = mutableSetOf<Uuid>()
+    val retained = contextState.checkpoints.mapNotNull { entry ->
+        if (entry.parentId != null && entry.parentId !in retainedIds) return@mapNotNull null
+        if (entry.replaced.orEmpty().any { it.messageId !in copiedIds }) return@mapNotNull null
+        val covered = entry.covered.map { range ->
+            val message = originals[range.id] ?: return@mapNotNull null
+            if (range.partCount != message.parts.size || range.version != null && range.version != message.version()) {
+                return@mapNotNull null
+            }
+            range.copy(version = copies.getValue(range.id).version())
+        }
+        val batch = entry.batch?.let { batch ->
+            val reply = originals[batch.replyId] ?: return@mapNotNull null
+            val user = originals[batch.userId] ?: return@mapNotNull null
+            if (batch.throughParts !in 1 until reply.parts.size ||
+                batch.version != null && batch.version != reply.version(batch.throughParts) ||
+                batch.userVersion != null && batch.userVersion != user.version()) return@mapNotNull null
+            batch.copy(version = copies.getValue(reply.id).version(batch.throughParts),
+                userVersion = copies.getValue(user.id).version())
+        }
+        retainedIds += entry.id
+        entry.copy(covered = covered, batch = batch)
     }
     return Conversation(
         id = Uuid.random(),
         assistantId = assistantId,
         title = forkConversationTitle(title, existingTitles),
-        messageNodes = messageNodes.take(nodeIndex + 1).map { node ->
-            node.copy(
-                id = Uuid.random(),
-                messages = node.messages.map { message ->
-                    message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
-                },
-            )
-        },
+        messageNodes = nodes,
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
         config = config,
         contextState = contextState.copy(
             checkpoints = retained,
+            pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
+            summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
+            retain = contextState.retain.filterTo(mutableSetOf()) { it.branch.all(copiedIds::contains) },
+            records = emptyList(),
+            lastUnproductiveSource = null,
             trimmed = contextState.trimmed.filterTo(mutableSetOf()) { it.messageId in copiedIds },
         ),
         workspaceCwd = workspaceCwd,

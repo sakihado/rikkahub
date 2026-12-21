@@ -49,10 +49,12 @@ sealed interface ThinkingStep {
 
     data class ToolStep(
         val tool: UIMessagePart.Tool,
+        val index: Int = -1,
     ) : ThinkingStep
 
     data class ServerToolStep(
         val tool: UIMessagePart.ServerTool,
+        val index: Int = -1,
     ) : ThinkingStep
 
     data class NoticeStep(
@@ -255,12 +257,12 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
                     flushThinkingSteps()
                     result.add(MessagePartBlock.ChartBlock(part, index))
                 } else {
-                    currentThinkingSteps.add(ThinkingStep.ToolStep(part))
+                    currentThinkingSteps.add(ThinkingStep.ToolStep(part, index))
                 }
             }
 
             is UIMessagePart.ServerTool -> {
-                currentThinkingSteps.add(ThinkingStep.ServerToolStep(part))
+                currentThinkingSteps.add(ThinkingStep.ServerToolStep(part, index))
             }
 
             is UIMessagePart.Notice -> {

@@ -8,6 +8,10 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.MessageContextStatus
+import me.rerere.rikkahub.data.ai.context.slices
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
@@ -210,18 +214,37 @@ data class ConversationDto(
     val folderId: String? = null,
     val createAt: Long,
     val updateAt: Long,
-    val isGenerating: Boolean = false
+    val isGenerating: Boolean = false,
+    val contextPolicy: ConversationContextPolicy = ConversationContextPolicy(),
+    val handoffs: List<CheckpointDto> = emptyList(),
+    val maintenance: List<MaintenanceRecord> = emptyList(),
 )
 
 @Serializable
-data class CheckpointDto(val id: String, val handoff: String)
+data class CheckpointDto(
+    val version: String,
+    val id: String,
+    val handoff: String,
+    val parentId: String?,
+    val automatic: Boolean?,
+    val createdAt: Long?,
+    val messages: Int,
+    val units: Int,
+    val descendants: Int,
+    val inputTokens: Int?,
+    val outputTokens: Int?,
+    val durationMs: Long?,
+)
 
 @Serializable
-data class ReviseCheckpointRequest(val text: String?)
+data class BulkContextRequest(val keep: Int, val instructions: String = "", val trim: Boolean = false)
+
+@Serializable
+data class ReviseCheckpointRequest(val text: String?, val version: String)
 
 @Serializable
 data class MessageNodeDto(
-    val checkpoint: CheckpointDto? = null,
+    val contextStatus: MessageContextStatus? = null,
     val id: String,
     val messages: List<MessageDto>,
     val selectIndex: Int
@@ -349,29 +372,38 @@ fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
     createAt = createAt.toEpochMilli(),
 )
 
-fun Conversation.toDto(isGenerating: Boolean = false) = ConversationDto(
-    id = id.toString(),
-    assistantId = assistantId.toString(),
-    title = title,
-    messages = ContextHistory(this).let { history ->
-        val byMessage = history.checkpoints.associateBy { it.anchorId }
-        messageNodes.map { node ->
-            val checkpoint = byMessage[node.currentMessage.id]
-            node.toDto().copy(checkpoint = checkpoint?.let { CheckpointDto(it.id.toString(), it.handoff) })
-        }
-    },
-    chatSuggestions = chatSuggestions,
-    isPinned = isPinned,
-    customSystemPrompt = customSystemPrompt,
-    modeInjectionIds = modeInjectionIds.map { it.toString() },
-    lorebookIds = lorebookIds.map { it.toString() },
-    config = config,
-    workspaceCwd = workspaceCwd,
-    folderId = folderId?.toString(),
-    createAt = createAt.toEpochMilli(),
-    updateAt = updateAt.toEpochMilli(),
-    isGenerating = isGenerating
-)
+fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
+    val history = ContextHistory(this)
+    val sources = mutableSetOf<kotlin.uuid.Uuid>()
+    var units = 0
+    return ConversationDto(
+        id = id.toString(),
+        assistantId = assistantId.toString(),
+        title = title,
+        messages = messageNodes.map { node -> node.toDto().copy(contextStatus = history.statuses[node.currentMessage.id]) },
+        contextPolicy = contextState.policy,
+        maintenance = contextState.records,
+        handoffs = history.checkpoints.map { entry ->
+            for (slice in entry.slices()) {
+                sources += slice.messageId
+                units += slice.parts.size
+            }
+            CheckpointDto(history.branchVersion, entry.id.toString(), entry.handoff, entry.parentId?.toString(), entry.automatic, entry.createdAt,
+                sources.size, units, contextState.descendants(entry.id).size, entry.inputTokens, entry.outputTokens, entry.durationMs)
+        },
+        chatSuggestions = chatSuggestions,
+        isPinned = isPinned,
+        customSystemPrompt = customSystemPrompt,
+        modeInjectionIds = modeInjectionIds.map { it.toString() },
+        lorebookIds = lorebookIds.map { it.toString() },
+        config = config,
+        workspaceCwd = workspaceCwd,
+        folderId = folderId?.toString(),
+        createAt = createAt.toEpochMilli(),
+        updateAt = updateAt.toEpochMilli(),
+        isGenerating = isGenerating
+    )
+}
 
 fun MessageNode.toDto() = MessageNodeDto(
     id = id.toString(),

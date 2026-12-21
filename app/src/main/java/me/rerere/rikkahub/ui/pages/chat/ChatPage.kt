@@ -38,6 +38,7 @@ import androidx.compose.material3.adaptive.currentWindowDpSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import me.rerere.rikkahub.ui.components.message.ContextHost
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -361,6 +362,7 @@ private fun ChatPageContent(
         previewMode = false
     }
 
+    ContextHost(conversation, loadingJob != null, vm::manageContext, vm::reviseCheckpoint) {
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
@@ -481,7 +483,6 @@ private fun ChatPageContent(
             containerColor = Color.Transparent,
         ) { innerPadding ->
             ChatList(
-                onReviseCheckpoint = vm::reviseCheckpoint,
                 innerPadding = innerPadding,
                 conversation = conversation,
                 state = chatListState,
@@ -525,9 +526,6 @@ private fun ChatPageContent(
                 },
                 onRestoreAttachment = { messageId, partIndex ->
                     vm.restoreAttachment(messageId, partIndex)
-                },
-                onRestoreTrimmedTool = { messageId, toolCallId ->
-                    vm.restoreTrimmedTool(messageId, toolCallId)
                 },
                 onSetGoogleThoughtSignaturesIgnored = { messageId, ignored ->
                     vm.setGoogleThoughtSignaturesIgnored(messageId, ignored)
@@ -599,6 +597,7 @@ private fun ChatPageContent(
         if (showDiagnosticTargetDialog) {
             DiagnosticTargetSheet(vm, setting, onDismiss = { showDiagnosticTargetDialog = false })
         }
+    }
     }
 }
 

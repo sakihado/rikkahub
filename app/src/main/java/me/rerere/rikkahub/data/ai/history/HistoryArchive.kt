@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.history
 
 import android.util.Log
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import kotlin.uuid.Uuid
@@ -48,7 +50,9 @@ internal class HistoryArchive(
                     appendLine()
                     append(fullText.take(TOOL_OUTPUT_PREVIEW_CHARS))
                 },
-                metadata = archive.metadata,
+                metadata = JsonObject(archive.metadata + ("execution_facts" to JsonPrimitive(
+                    structuredFacts(fullText).ifBlank { "status=unknown" },
+                ))),
             )
         ) + output.filter { it !is UIMessagePart.Text }
     }

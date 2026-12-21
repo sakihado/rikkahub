@@ -124,6 +124,8 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(
         },
         extra = if (trimmed) {
             { TrimmedHistoryBadge(onClick = onRestoreTrimmed) }
+        } else if (onRestoreTrimmed != null && !loading) {
+            { ToolContextButton(onRestoreTrimmed) }
         } else {
             null
         },
@@ -271,7 +273,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                     onApprove = { onToolApproval(tool.toolCallId, true, "") },
                 )
             }
-        } else if (isTrimmed || showDuration) {
+        } else if (isTrimmed || showDuration || (tool.isExecuted && onRestoreTrimmed != null)) {
             {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -279,6 +281,8 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                 ) {
                     if (isTrimmed) {
                         TrimmedHistoryBadge(onClick = onRestoreTrimmed)
+                    } else if (onRestoreTrimmed != null && tool.isExecuted) {
+                        ToolContextButton(onRestoreTrimmed)
                     }
                     if (showDuration) {
                         Text(

@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.transformers
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.rikkahub.data.ai.history.executionFacts
 import me.rerere.ai.ui.HistoryTrimMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -50,6 +52,7 @@ private fun trimHistoryPart(
 
     val bytes = part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes
     val sizeText = bytes?.takeIf { it > 0 }?.let { "，原输出约 ${it.formatBytes()}" }.orEmpty()
+    val facts = part.executionFacts()
     val hint = part.toolBriefHint().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
 
     return when (part) {
@@ -57,23 +60,26 @@ private fun trimHistoryPart(
             if (!part.canTrimClientTool()) return listOf(part)
             // 有副作用的工具（执行命令、改文件、写记忆）不能提示模型重新调用，
             // 否则它为了确认输出会把命令再跑一遍
-            val ref = historyRef(messageId, part.toolCallId, partIndex)
+            val ref = (part.metadata?.get("context_ref") as? JsonPrimitive)?.content
+                ?: historyRef(messageId, part.toolCallId, partIndex)
             val text = if (part.hasSideEffectTool()) {
-                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。ref=$ref。该操作已经执行过；如需上次实际输出，请使用 conversation_history 读取，不要重复执行]"
+                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。$facts。ref=$ref。这是历史操作，结果以记录为准；如需上次实际输出，请使用 conversation_history 读取，不要重复执行]"
             } else {
-                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
+                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
             }
-            val retained = part.metadata?.let { JsonObject(it - "trimmed" - "trimmed_bytes") }
+            if (part.metadata?.get("fold_call") == JsonPrimitive(true)) return listOf(UIMessagePart.Text(text))
+            val retained = part.metadata?.let { JsonObject(it - "trimmed" - "trimmed_bytes" - "context_ref") }
             listOf(part.copy(output = listOf(UIMessagePart.Text(text)), metadata = retained))
         }
 
         is UIMessagePart.ServerTool -> {
             if (!part.canTrimServerTool()) return listOf(part)
             val name = part.toolName.ifBlank { "server_tool" }
-            val ref = historyRef(messageId, part.toolCallId, partIndex)
+            val ref = (part.metadata?.get("context_ref") as? JsonPrimitive)?.content
+                ?: historyRef(messageId, part.toolCallId, partIndex)
             listOf(
                 UIMessagePart.Text(
-                    text = "[历史服务端工具结果已裁剪: $name$hint$sizeText。ref=$ref。如需上次实际结果，请使用 conversation_history 读取]"
+                    text = "[历史服务端工具结果已裁剪: $name$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取]"
                 )
             )
         }

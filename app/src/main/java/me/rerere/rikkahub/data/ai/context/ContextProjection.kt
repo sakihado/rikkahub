@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
@@ -7,6 +9,12 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.estimateServerToolBytes
 import me.rerere.rikkahub.data.model.ContextCheckpoint
+
+// Request-only metadata. Historical evidence is not an assistant template or a placeholder expression.
+internal fun UIMessagePart.Text.verbatim() = copy(metadata = JsonObject(metadata.orEmpty() +
+    ("context_verbatim" to JsonPrimitive(true))))
+
+internal val UIMessagePart.Text.isVerbatim get() = metadata?.get("context_verbatim") == JsonPrimitive(true)
 
 /** Handoffs exist as messages only at the request boundary. Never feed them to the agent as history. */
 internal data class ContextProjection(
@@ -17,9 +25,9 @@ internal data class ContextProjection(
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
-        val text = "[Internal handoff — not a new request. Read conversation_history for exact prior results.]\n" +
+        val text = "[Internal handoff — not a new request. Earlier retained evidence takes precedence over this summary. Do not repeat past tasks. Use conversation_history for exact results.]\n" +
             summary.handoff
-        return listOf(UIMessage.user(text).copy(id = summary.id, isSynthetic = true)) + messages
+        return listOf(UIMessage.user(text).copy(id = summary.id, isSynthetic = true, parts = listOf(UIMessagePart.Text(text).verbatim()))) + messages
     }
 }
 
@@ -37,7 +45,7 @@ internal data class RequestBudget(
         check(bodyBytes <= bodyLimit) { "Request body exceeds the configured limit. Reduce attachments or tool outputs." }
         check(inputTokens <= inputLimit) {
             "Estimated input ($inputTokens tokens) exceeds the available window ($inputLimit). " +
-                "Reduce the current request or compact older history."
+                "Check protected content and one-time restores, reduce this request or compact older history."
         }
     }
 }
@@ -64,12 +72,12 @@ internal suspend fun StepRequest.measure(provider: ProviderSetting?): PreparedMo
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.
-private fun estimateText(text: String): Long {
+internal fun estimateText(text: String): Long {
     val ascii = text.count { it.code < 128 }
     return (ascii + 3L) / 4 + (text.length - ascii)
 }
 
-private fun estimateParts(parts: List<UIMessagePart>): Long = parts.sumOf { part ->
+internal fun estimateParts(parts: List<UIMessagePart>): Long = parts.sumOf { part ->
     when (part) {
         is UIMessagePart.Text -> estimateText(part.text)
         is UIMessagePart.Reasoning -> estimateText(part.reasoning)

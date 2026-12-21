@@ -10,6 +10,7 @@ import { ImagePart } from "./parts/image-part";
 import { ReasoningPart as ReasoningFallbackPart } from "./parts/reasoning-part";
 import { ReasoningStepPart } from "./parts/reasoning-step-part";
 import { TextPart } from "./parts/text-part";
+import { ToolContextButton } from "./context-controls";
 import { ToolPart as ToolStepPart } from "./parts/tool-part";
 import { VideoPart } from "./parts/video-part";
 
@@ -21,6 +22,7 @@ type ThinkingStep =
   | {
       type: "tool";
       tool: ToolPart;
+      index: number;
     };
 
 type MessagePartBlock =
@@ -51,7 +53,7 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
     }
 
     if (part.type === "tool") {
-      currentThinkingSteps.push({ type: "tool", tool: part });
+      currentThinkingSteps.push({ type: "tool", tool: part, index });
       return;
     }
 
@@ -143,16 +145,18 @@ export const MessageParts = React.memo(({
                   );
                 }
 
-                const stepKey = step.tool.toolCallId || `${blockIndex}-${stepIndex}`;
+                const stepKey = `${step.tool.toolCallId}-${step.index}`;
                 return (
-                  <ToolStepPart
-                    key={stepKey}
-                    tool={step.tool}
-                    loading={loading && step.tool.output.length === 0}
-                    onToolApproval={onToolApproval}
-                    isFirst={isFirst}
-                    isLast={isLast}
-                  />
+                  <div key={stepKey} className="relative pr-6">
+                    <ToolContextButton index={step.index} />
+                    <ToolStepPart
+                      tool={step.tool}
+                      loading={loading && step.tool.output.length === 0}
+                      onToolApproval={onToolApproval}
+                      isFirst={isFirst}
+                      isLast={isLast}
+                    />
+                  </div>
                 );
               }}
             />

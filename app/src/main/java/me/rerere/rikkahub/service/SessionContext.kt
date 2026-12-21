@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.service
 
-import android.util.Log
+import kotlinx.coroutines.CancellationException
+import me.rerere.rikkahub.data.ai.context.ContextTrace
+import me.rerere.rikkahub.data.ai.context.elapsed
+import me.rerere.rikkahub.data.model.RetainOnce
+import me.rerere.rikkahub.data.model.withRecord
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.agent.StepRequest
@@ -21,12 +25,15 @@ internal class SessionContext(
     turn: ChatTurnContext,
     factory: ChatRequestFactory,
     private val compressing: String,
+    private val trace: ContextTrace = { _, _ -> },
 ) {
-    private val manager = ContextManager(turn.providerSetting) { source, instructions ->
+    private var pending = emptySet<RetainOnce>()
+    private var previousSteps = 0
+    private val manager = ContextManager(turn.providerSetting, trace) { source, instructions ->
         session.processingStatus.value = compressing
         try {
             factory.generateCompressionSummary(
-                turn, source.render(), buildCompressPrompt(instructions, Locale.getDefault().displayName),
+                turn, source.render(), buildCompressPrompt(instructions, Locale.getDefault().displayName), trace,
             )
         } finally {
             session.processingStatus.value = null
@@ -38,9 +45,41 @@ internal class SessionContext(
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
         val history = ContextHistory(messages, session.state.value.contextState)
-        val prepared = manager.prepare(history, { error -> Log.w("SessionContext", "Handoff skipped", error) }, project)
-        if (prepared.state != history.state) session.commitContext(history, prepared.state)
+        val prepared = try {
+            manager.prepare(history, { trace("fallback", 1) }, project)
+        } catch (e: Exception) {
+            trace(if (e is CancellationException) "cancelled" else "blocked", 1)
+            throw e
+        }
+        currentCoroutineContext().ensureActive()
+        check(history.matches(session.state.value)) { "Conversation changed before dispatch" }
+        val result = prepared.record?.let { record ->
+            prepared.state.withRecord(record)
+        } ?: prepared.state
+        if (result != history.state) {
+            val start = System.nanoTime()
+            session.commitContext(history, result)
+            trace("commit_ms", elapsed(start).toInt())
+        }
+        val live = ContextHistory(messages, result)
+        pending = live.liveRetain.filterTo(mutableSetOf()) { once ->
+            live.units(once.source.messageId).any { it.temporary &&
+                (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
+        }
+        previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
         return prepared.request
+    }
+
+    /** Only a completed provider step increases stepCount; not a preview, notice or execution checkpoint. */
+    suspend fun onDurableStep(message: UIMessage) {
+        if ((message.stepCount ?: 0) <= previousSteps) return
+        previousSteps = message.stepCount ?: 0
+        message.lastUsage?.promptTokens?.let { trace("provider_input", it) }
+        if (pending.isEmpty()) return
+        val history = ContextHistory(session.state.value)
+        val used = pending.intersect(history.liveRetain.toSet())
+        if (used.isNotEmpty()) session.commitContext(history, history.state.copy(retain = history.state.retain - used))
+        pending = emptySet()
     }
 
     suspend fun compact(keep: Int, instructions: String) {
@@ -54,14 +93,23 @@ internal suspend fun ConversationSession.commitContext(
     source: ContextHistory,
     result: ConversationContext,
     clearSuggestions: Boolean = false,
+    requireIdle: Boolean = false,
 ) {
     currentCoroutineContext().ensureActive()
-    update { latest ->
+    val updated = update { latest ->
+        if (requireIdle) check(getJob() == null && source.original.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         check(source.matches(latest)) { "Conversation changed during context preparation" }
         latest.copy(
             contextState = result.copy(policy = latest.contextState.policy),
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
         )
     }
-    flush()
+    try {
+        flush()
+    } catch (error: Exception) {
+        tryUpdate { latest ->
+            if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)
+        }
+        throw error
+    }
 }

@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import me.rerere.rikkahub.ui.components.message.ContextLinks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,6 +102,7 @@ fun ContextPolicyPicker(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -136,6 +140,7 @@ fun ContextPolicyPicker(
                     onSelect = { onUpdateConfig(config.copy(keepRecentAgentSteps = it)) },
                 )
             }
+            ContextLinks(onDismissRequest)
         }
     }
 }

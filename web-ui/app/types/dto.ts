@@ -84,13 +84,85 @@ export interface MessageDto {
 }
 
 export interface MessageNodeDto {
-  checkpoint?: { id: string; handoff: string } | null;
+  contextStatus?: MessageContextStatus | null;
   id: string;
   messages: MessageDto[];
   selectIndex: number;
 }
 
+export interface ToolContextStatus {
+  index: number;
+  name: string;
+  representation: string;
+  pinned: boolean;
+  temporary: boolean;
+  canTrim: boolean;
+  tokens: number;
+  ref: string;
+  facts: string;
+}
+
+export interface MessageContextStatus {
+  messageId: string;
+  version: string;
+  body: string;
+  bodyPinned: boolean;
+  temporary: boolean;
+  hasBody: boolean;
+  editable: boolean;
+  canSummarize: boolean;
+  tools: ToolContextStatus[];
+  handoffId: string | null;
+  firstId: string | null;
+  coveredCount: number;
+  total: number;
+  bodyTokens: number;
+  summaryTokens: number | null;
+  summary: string | null;
+}
+
+export interface ContextPolicy {
+  enabled: boolean;
+  triggerTokens: number;
+  keepRecentAgentSteps: number;
+}
+
+export interface Handoff {
+  version: string;
+  id: string;
+  parentId: string | null;
+  handoff: string;
+  automatic: boolean | null;
+  messages: number;
+  units: number;
+  descendants: number;
+  createdAt: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  durationMs: number | null;
+}
+
+export interface MaintenanceRecord {
+  time: number;
+  reason: string;
+  result: string;
+  before: number;
+  afterTrim: number;
+  after: number;
+  target: number;
+  recentTokens: number;
+  protectedCount: number;
+  batches: number;
+  candidateGroups: number;
+  trimmed: number;
+  elapsedMs: number;
+  softRelaxed: boolean;
+}
+
 export interface ConversationDto {
+  contextPolicy?: ContextPolicy;
+  handoffs?: Handoff[];
+  maintenance?: MaintenanceRecord[];
   id: string;
   assistantId: string;
   title: string;

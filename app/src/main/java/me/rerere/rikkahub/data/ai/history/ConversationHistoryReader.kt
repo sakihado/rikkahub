@@ -48,8 +48,7 @@ class ConversationHistoryReader(
                 }
                 // Previous recall responses duplicate original content and crowd out real hits.
                 if (name == "conversation_history") continue
-                val callId = if (part is UIMessagePart.Tool) part.toolCallId else (part as UIMessagePart.ServerTool).toolCallId
-                var ref = historyRef(message.id, callId, i)
+                var ref = partRef(message.id, i)
                 val archiveId = (part as? UIMessagePart.Tool)?.archive()?.archiveId
                 val content = if (archiveId != null) toolPrefix(part as UIMessagePart.Tool) else formatToolPart(part)
                 val position = content.indexOf(needle, ignoreCase = true)
@@ -112,7 +111,7 @@ class ConversationHistoryReader(
                 is UIMessagePart.ServerTool -> candidate.toolCallId
                 else -> return@firstOrNull false
             }
-            ref == historyRef(message.id, id, i)
+            ref == partRef(message.id, i) || ref == historyRef(message.id, id, i)
         }?.value ?: error("History tool call not found")
         if (part is UIMessagePart.Tool) {
             part.archive()?.let { return readArchivedToolPage(ref, part, it, offset, limit) }

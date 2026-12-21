@@ -14,7 +14,8 @@ import {
   ConversationScrollButton,
 } from "~/components/extended/conversation";
 import { ChatInput } from "~/components/input/chat-input";
-import { ChatMessage, ChatMessageContextCheckpoint } from "~/components/message/chat-message";
+import { ContextHost, ContextSettings } from "~/components/message/context-controls";
+import { ChatMessage } from "~/components/message/chat-message";
 import { Drawer, DrawerContent } from "~/components/ui/drawer";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
@@ -659,15 +660,6 @@ const ConversationTimeline = React.memo(
                     onSelectBranch={onSelectBranch}
                     onToolApproval={onToolApproval}
                   />
-                  {node.checkpoint && (
-                    <ChatMessageContextCheckpoint
-                      key={node.checkpoint.id}
-                      handoff={node.checkpoint.handoff}
-                      onRevise={isGenerating ? undefined : async (text) => {
-                        await api.post(`conversations/${activeId}/checkpoints/${node.checkpoint?.id}`, { text });
-                      }}
-                    />
-                  )}
                 </div>
               );
             })}
@@ -1059,7 +1051,7 @@ function ConversationsPageInner() {
     }
   }, [hasWorkbenchPanel, isMobile]);
 
-  const chatContent = (
+  const chatPanel = (
     <div
       className={cn("flex flex-1 flex-col min-h-0 overflow-hidden", isNewChat && "justify-center")}
     >
@@ -1095,6 +1087,7 @@ function ConversationsPageInner() {
             <p className="text-lg text-muted-foreground">{t("conversations.welcome_prompt")}</p>
           </div>
         )}
+        {detail && <ContextSettings />}
         <ChatInput
           value={inputText}
           attachments={inputAttachments}
@@ -1124,6 +1117,11 @@ function ConversationsPageInner() {
         />
       </div>
     </div>
+  );
+  const chatContent = (
+    <ContextHost key={detail?.id} conversation={detail}>
+      {chatPanel}
+    </ContextHost>
   );
 
   return (

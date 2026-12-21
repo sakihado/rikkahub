@@ -1,86 +1,243 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.TrimmableStepSize
-import me.rerere.rikkahub.data.model.ContextCheckpoint
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.ConversationContext
-import me.rerere.rikkahub.data.model.CoveredMessage
-import me.rerere.rikkahub.data.model.TrimmedOutput
-import me.rerere.rikkahub.data.model.markTrimmedOutputs
+import me.rerere.rikkahub.data.ai.history.executionFacts
+import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
 
-/** A snapshot scoped to the exact selected prefix, including the running agent's committed parts. */
+/** A snapshot scoped to the selected branch. Cursor validation is separate from unit visibility. */
 internal class ContextHistory(
     val original: List<UIMessage>,
     val state: ConversationContext,
 ) {
     constructor(conversation: Conversation) : this(conversation.currentMessages, conversation.contextState)
 
-    private val branch = original.map { it.withoutUncommittedPreview() }
-    // A checkpoint on a different response at ANY node in the prefix cannot be reused.
+    val branch = original.map { it.withoutUncommittedPreview() }
+    val ids = branch.map { it.id }
+    val byId = branch.associateBy { it.id }
     val checkpoints: List<ContextCheckpoint> = buildList {
-        var start = 0
+        var cursor = 0
         for (entry in state.checkpoints) {
-            if (entry.parentId != lastOrNull()?.id || (entry.covered.isEmpty() && entry.batch == null)) continue
-            if (start + entry.covered.size > branch.size) continue
-            if (!entry.covered.indices.all { branch[start + it].coverage() == entry.covered[it] }) continue
+            if (entry.parentId != lastOrNull()?.id || entry.handoff.isBlank()) continue
+            if (entry.covered.isEmpty() && entry.batch == null && entry.replaced.isNullOrEmpty()) continue
+            if (cursor + entry.covered.size > branch.size) continue
+            if (!entry.covered.withIndex().all { (i, source) ->
+                    val message = branch[cursor + i]
+                    source.id == message.id && source.partCount == message.parts.size &&
+                        (source.version == null || source.version == message.version())
+                }) continue
             val batch = entry.batch
             if (batch != null) {
-                val user = branch.getOrNull(start + entry.covered.size)
-                val reply = branch.getOrNull(start + entry.covered.size + 1)
-                if (user?.id != batch.userId || reply?.id != batch.replyId || reply.parts.size <= batch.throughParts) continue
+                val user = branch.getOrNull(cursor + entry.covered.size)
+                val reply = branch.getOrNull(cursor + entry.covered.size + 1)
+                if (user?.id != batch.userId || reply?.id != batch.replyId || batch.throughParts !in 1 until reply.parts.size) continue
+                if (batch.version != null && reply.version(batch.throughParts) != batch.version) continue
+                if (batch.userVersion != null && user.version() != batch.userVersion) continue
                 val last = reply.parts.take(batch.throughParts).filterIsInstance<UIMessagePart.Tool>().lastOrNull()
                 if (last?.toolCallId != batch.lastCallId || !last.isExecuted) continue
             }
+            if (entry.replaced?.any { slice ->
+                    val source = byId[slice.messageId]
+                    source == null || slice.parts.any { it !in source.parts.indices }
+                } == true) continue
             add(entry)
-            start += entry.covered.size
+            cursor += entry.covered.size
         }
     }
     val checkpoint get() = checkpoints.lastOrNull()
     val start = checkpoints.sumOf { it.covered.size }
-    private val byMessage = state.trimmed.groupBy { it.messageId }
-    fun display(message: UIMessage) = message.markTrimmedOutputs(byMessage[message.id].orEmpty())
-    private fun offset(id: Uuid) = checkpoint?.batch?.takeIf { it.replyId == id }?.throughParts ?: 0
-    val active by lazy {
-        branch.drop(start).map { original ->
-            val message = display(original)
-            val skip = offset(message.id)
-            if (skip == 0) message else message.copy(
-                parts = message.parts.drop(skip),
-                committedPartCount = message.committedPartCount?.minus(skip),
-            )
+    val liveRetain = state.retain.filter { once -> once.branch.size <= ids.size && ids.subList(0, once.branch.size) == once.branch }
+    private val temporary = liveRetain.mapTo(mutableSetOf()) { it.source }
+    private val summaries = state.summaries.associateBy { it.source }
+    private val trims = state.trimmed.groupBy { it.messageId }
+    private val order = checkpoints.mapIndexed { i, entry -> entry.id to i }.toMap()
+    private val first = mutableMapOf<Pair<Uuid, Int>, Uuid>()
+    private val last = mutableMapOf<Pair<Uuid, Int>, Uuid>()
+
+    init {
+        for (entry in checkpoints) {
+            for (slice in entry.slices()) for (index in slice.parts) {
+                val key = slice.messageId to index
+                first.putIfAbsent(key, entry.id)
+                last[key] = entry.id
+            }
         }
     }
 
-    /** A reply can gain tool results without changing its ID; reject stale handoff writes. */
+    fun summary(message: UIMessage) = if (summaries.isEmpty()) null else summaries[message.bodySource()]
+    private val resolved by lazy { branch.associate { it.id to lazy { resolve(it) } } }
+    fun units(id: Uuid) = resolved[id]?.value.orEmpty()
+    val units by lazy { resolved.values.flatMap { it.value } }
+
+    private fun resolve(message: UIMessage): List<ContextUnit> {
+        val summary = summary(message)
+        val marked = trims[message.id].orEmpty().associateBy { it.partIndex }
+        val hasIntent = state.pins.isNotEmpty() || temporary.isNotEmpty()
+        val body = if (hasIntent) message.bodySource() else null
+        return message.parts.mapIndexed { index, part ->
+            val key = message.id to index
+            val text = part is UIMessagePart.Text
+            val source = when {
+                !hasIntent -> null
+                text -> body
+                part.callId != null -> ContextSource(message.id, index, part.version())
+                else -> null
+            }
+            val pin = source != null && source in state.pins
+            val once = source != null && source in temporary
+            val useSummary = text && summary != null && !pin
+            val override = useSummary && (order[summary.after] ?: -1) >= (order[last[key]] ?: 0)
+            val ref = marked[index]
+            val representation = when {
+                pin || part.decision || part.incomplete -> part.normalRepresentation()
+                key in last && !once && !override -> Representation.COVERED
+                useSummary -> Representation.SUMMARY
+                !once && ref != null && part.callId == ref.toolCallId && part.recoverable &&
+                    (ref.version == null || ref.version == part.version()) -> Representation.REFERENCE
+                else -> part.normalRepresentation()
+            }
+            ContextUnit(message.id, index, part, pin, once, first[key], representation)
+        }
+    }
+
+    /** Full transcript for UI. Only the copy used for tool cards carries presentation metadata. */
+    fun display(message: UIMessage): UIMessage {
+        val refs = trims[message.id].orEmpty().filter { ref ->
+            units(message.id).getOrNull(ref.partIndex)?.representation == Representation.REFERENCE
+        }
+        return message.markTrimmedOutputs(refs)
+    }
+
+    fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
+        val selected = units(message.id).filter { !it.covered && include(it) }
+        if (selected.isEmpty()) return null
+        val marked = display(message)
+        val replace = selected.lastOrNull { it.representation == Representation.SUMMARY }
+        val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
+        if (replace == null && selected.size == message.parts.size && !verbatim) return marked
+        val fragment = selected.size != message.parts.size && units(message.id).any { it.covered }
+        val unsafeReplay = fragment && message.parts.any {
+            !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning ||
+                it is UIMessagePart.ServerTool || it is UIMessagePart.Tool && it.followingPartCount > 0
+        }
+        val parts = selected.mapNotNull { unit ->
+            when {
+                unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim()
+                verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
+                unit.representation == Representation.SUMMARY -> null
+                unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
+                    unit.representation != Representation.REFERENCE -> {
+                    val tool = unit.part
+                    val text = "[Historical tool evidence, not a request: ${tool.toolName}; " +
+                        "${partRef(message.id, unit.index)}; ${tool.executionFacts()}]\ninput: ${tool.input}\noutput:\n"
+                    UIMessagePart.Text(text + tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+                }
+                unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.ServerTool -> UIMessagePart.Text(
+                    "[Historical server tool evidence: ${unit.part.toolName}; ${partRef(message.id, unit.index)}]\n${unit.part.output}",
+                )
+                else -> marked.parts[unit.index]
+            }
+        }
+        if (parts.isEmpty()) return null
+        return message.copy(parts = parts, committedPartCount = message.committedPartCount?.let { parts.size })
+    }
+
+    val active by lazy { branch.mapNotNull { message -> project(message) { true } } }
+
+    /** Lightweight status index: no request transformations, OCR, or per-row history walks. */
+    val branchVersion by lazy {
+        fingerprint(ids.joinToString() + checkpoint?.id + ":" + state.hashCode())
+    }
+    private val rows by lazy { branch.associate { it.id to lazy { status(it) } } }
+    fun statusFor(id: Uuid): MessageContextStatus? = rows[id]?.value
+    val statuses by lazy { rows.mapValues { it.value.value } }
+    private fun status(message: UIMessage): MessageContextStatus {
+        val items = units(message.id)
+        val visible = items.filterNot { it.part is UIMessagePart.Reasoning }
+        val texts = items.filter { it.part is UIMessagePart.Text }
+        val covered = visible.filter { it.covered }
+        val summary = summary(message)
+        val editable = message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
+            message.parts.none { it.incomplete } && (message.committedPartCount == null || message.committedPartCount == message.parts.size)
+        val body = texts.map { it.representation }.distinct().singleOrNull()?.name ?: if (texts.isEmpty()) "NONE" else "MIXED"
+        return MessageContextStatus(
+            message.id, fingerprint(branchVersion + message.version()), body, texts.any { it.pinned }, visible.any { it.temporary },
+            message.bodyText.isNotBlank(), editable,
+            editable && message.bodyText.isNotBlank() && texts.none { it.pinned || !it.part.metadata.orEmpty().keys.all { key -> key == "source" } } &&
+                message.getTools().none { it.followingPartCount != 0 },
+            visible.mapNotNull { unit ->
+                val name = when (val part = unit.part) {
+                    is UIMessagePart.Tool -> part.toolName
+                    is UIMessagePart.ServerTool -> part.toolName
+                    else -> return@mapNotNull null
+                }
+                ToolContextStatus(unit.index, name, unit.representation.name, unit.pinned, unit.temporary,
+                    unit.canTrim && netTokens(unit) > 0, unit.tokens, partRef(message.id, unit.index), unit.part.executionFacts())
+            },
+            checkpoint?.id?.takeIf { covered.isNotEmpty() },
+            covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
+            covered.size, visible.size, texts.sumOf { it.tokens }, summary?.let { estimateText(it.text).toInt() }, summary?.text,
+        )
+    }
+
     fun matches(conversation: Conversation): Boolean {
-        val latest = conversation.contextState
-        if (latest.checkpoints != state.checkpoints || latest.trimmed != state.trimmed) return false
+        if (conversation.contextState.copy(policy = state.policy) != state) return false
         return original.indices.all { index ->
             val current = conversation.messageNodes.getOrNull(index)?.currentMessage
             val previous = original[index]
-            current?.id == previous.id && current.parts == previous.parts
+            current?.id == previous.id && current.role == previous.role && current.parts == previous.parts &&
+                current.committedPartCount == previous.committedPartCount
         }
     }
 
-    fun trimmed(targets: List<TrimmableStepSize>): ContextHistory {
-        val refs = targets.map { TrimmedOutput(it.messageId, it.toolCallId, it.partIndex + offset(it.messageId), it.bytes) }
+    fun trimmed(targets: List<TrimmableStepSize>, manual: Boolean = false, owner: Uuid? = null): ContextHistory {
+        val refs = targets.mapNotNull { target ->
+            val unit = units(target.messageId).getOrNull(target.partIndex) ?: return@mapNotNull null
+            if (!unit.canTrim || unit.part.callId != target.toolCallId) return@mapNotNull null
+            TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, unit.part.version(), manual, owner,
+                foldCall = canFold(unit))
+        }
+        if (refs.isEmpty()) return this
         return ContextHistory(original, state.copy(trimmed = state.trimmed + refs))
     }
 
-    fun compacted(count: Int, summary: String, batch: CompletedBatch? = null): ContextHistory {
-        require(count in 0..active.size && (count > 0 || batch != null) && summary.isNotBlank())
+    fun canFold(unit: ContextUnit): Boolean {
+        val part = unit.part as? UIMessagePart.Tool ?: return false
+        val message = byId.getValue(unit.messageId)
+        return part.input.length >= 2048 && part.stepIndex != null && part.followingPartCount == 0 &&
+            message.parts.none { !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning || it.incomplete || it is UIMessagePart.ServerTool } &&
+            message.getTools().count { it.stepIndex == part.stepIndex } == 1 &&
+            branch.lastOrNull()?.id != unit.messageId && unit.canTrim
+    }
+
+    fun compacted(
+        count: Int,
+        summary: String,
+        batch: CompletedBatch? = null,
+        slices: List<CoveredSlice>? = null,
+        automatic: Boolean = false,
+        input: Int? = null,
+        duration: Long? = null,
+    ): ContextHistory {
+        require(count in 0..branch.size - start && (count > 0 || batch != null || !slices.isNullOrEmpty()) && summary.isNotBlank())
+        val covered = branch.subList(start, start + count).map { CoveredMessage(it.id, it.parts.size, it.version()) }
         val next = ContextCheckpoint(
-            parentId = checkpoint?.id,
-            covered = branch.drop(start).take(count).map { it.coverage() },
-            batch = batch,
-            handoff = summary,
+            parentId = checkpoint?.id, covered = covered, handoff = summary,
+            batch = batch?.copy(version = byId.getValue(batch.replyId).version(batch.throughParts),
+                userVersion = byId.getValue(batch.userId).version()),
+            automatic = automatic, createdAt = System.currentTimeMillis(), inputTokens = input,
+            outputTokens = estimateText(summary).toInt(), durationMs = duration,
         )
-        return ContextHistory(original, state.copy(checkpoints = state.checkpoints + next))
+        val replaced = slices ?: next.slices().mapNotNull { slice ->
+            val indices = slice.parts.filter { !units(slice.messageId)[it].hard }
+            if (indices.isEmpty()) null else slice.copy(parts = indices)
+        }
+        return ContextHistory(original, state.copy(checkpoints = state.checkpoints + next.copy(replaced = replaced)))
     }
 
     companion object {
@@ -95,4 +252,7 @@ internal class ContextHistory(
     }
 }
 
-private fun UIMessage.coverage() = CoveredMessage(id, parts.size)
+internal fun ContextCheckpoint.slices(): List<CoveredSlice> = replaced ?: buildList {
+    for (source in covered) add(CoveredSlice(source.id, (0 until source.partCount).toList()))
+    batch?.let { add(CoveredSlice(it.replyId, (0 until it.throughParts).toList())) }
+}

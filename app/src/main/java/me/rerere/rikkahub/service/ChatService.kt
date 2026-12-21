@@ -30,6 +30,16 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.ai.context.ContextResponse
+import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.context.estimateText
+import me.rerere.rikkahub.data.ai.context.summarySource
+import me.rerere.rikkahub.data.ai.context.target
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.ai.ui.prepareForResume
@@ -1199,7 +1209,9 @@ class ChatService(
             val turn = requestFactory.createContext(settings, conversation) {
                 ContextHistory.recall(session.state.value, regenerateNodeId, session.replyMessageId.value)
             }
-            val maintenance = SessionContext(session, turn, requestFactory, context.getString(R.string.chat_page_compressing))
+            val maintenance = SessionContext(session, turn, requestFactory, context.getString(R.string.chat_page_compressing)) { kind, count ->
+                diagnostics.record(conversationId, "context", kind, turnToken, debugRequestId, count = count)
+            }
             diagnostics.record(
                 targetId = conversationId,
                 phase = "state_created",
@@ -1247,6 +1259,7 @@ class ChatService(
                             check(persisted.getMessageNodeByMessageId(message.id)?.currentMessage?.parts == message.parts) {
                                 "Checkpoint target changed before it could be saved"
                             }
+                            maintenance.onDurableStep(message)
                         }
                     }
                     withContext(Dispatchers.IO) {
@@ -1584,7 +1597,8 @@ class ChatService(
             val settings = settingsStore.awaitLoaded()
             val conversation = session.state.value
             val nodes = conversation.messageNodes
-            val window = nodes.drop(ContextHistory(conversation).start)
+            val active = ContextHistory(conversation).active.mapTo(mutableSetOf()) { it.id }
+            val window = nodes.filter { it.currentMessage.id in active }
             val keep = keepRecentMessages.coerceAtLeast(0)
             val targets = window.dropLast(keep).filter { it.currentMessage.hasRestorableAttachments() }
 
@@ -1657,19 +1671,7 @@ class ChatService(
             val history = ContextHistory(conversation)
             val result = history.manualTrim(provider, keepRecentMessages)
             check(result !== history) { context.getString(R.string.chat_trim_history_nothing) }
-            session.commitContext(history, result.state)
-        }
-    }
-
-    /** 恢复某个被「裁剪历史」标记过的工具调用/搜索结果，让完整输出重新参与请求 */
-    suspend fun restoreTrimmedTool(
-        conversationId: Uuid,
-        messageId: Uuid,
-        toolCallId: String,
-    ): Result<Unit> = runCatching {
-        withLoadedSession<Unit>(conversationId) { session ->
-            session.update { it.copy(contextState = it.contextState.restore(messageId, toolCallId)) }
-            session.flush()
+            session.commitContext(history, result.state, requireIdle = true)
         }
     }
 
@@ -1709,6 +1711,34 @@ class ChatService(
         return job
     }
 
+    suspend fun manageContext(conversationId: Uuid, command: ContextCommand): ContextResponse = withContext(Dispatchers.Default) {
+        withLoadedSession(conversationId, createIfMissing = false) { session ->
+            val conversation = session.state.value
+            val history = ContextHistory(conversation)
+            val message = history.target(command)
+            if (command.action == ContextAction.READ) {
+                require(command.index >= 0)
+                val reader = ConversationHistoryReader(ToolOutputStore(context), conversationId) { history.branch }
+                val page = reader.read(partRef(message.id, command.index), command.offset)
+                return@withLoadedSession ContextResponse(page.content, nextOffset =
+                    if (page.hasMore) page.offset + page.content.length else null)
+            }
+            check(session.getJob() == null) { "生成中，请稍后再操作" }
+            val settings = settingsStore.awaitLoaded()
+            if (command.action == ContextAction.PREVIEW) {
+                val (messages, prompt) = history.summarySource(command)
+                val turn = requestFactory.createContext(settings, conversation, forCompression = true)
+                val text = requestFactory.generateCompressionSummary(turn, messages, prompt)
+                check(history.matches(session.state.value)) { "预览期间会话已变化" }
+                return@withLoadedSession ContextResponse(text, estimateText(text).toInt())
+            }
+            val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
+            val next = history.applyCommand(command, provider)
+            session.commitContext(history, next.state, requireIdle = true)
+            ContextResponse()
+        }
+    }
+
     suspend fun updateContextPolicy(conversationId: Uuid, policy: ConversationContextPolicy) {
         withLoadedSession(conversationId) { session ->
             session.update { it.copy(contextState = it.contextState.copy(policy = policy)) }
@@ -1716,10 +1746,11 @@ class ChatService(
         }
     }
 
-    suspend fun reviseCheckpoint(conversationId: Uuid, id: Uuid, text: String?) {
+    suspend fun reviseCheckpoint(conversationId: Uuid, id: Uuid, text: String?, version: String) {
         withLoadedSession(conversationId) { session ->
-            session.update { it.copy(contextState = it.contextState.revise(id, text)) }
-            session.flush()
+            val history = ContextHistory(session.state.value)
+            require(history.branchVersion == version && history.checkpoints.any { it.id == id }) { "交接版本已失效" }
+            session.commitContext(history, history.state.revise(id, text), requireIdle = true)
         }
     }
 

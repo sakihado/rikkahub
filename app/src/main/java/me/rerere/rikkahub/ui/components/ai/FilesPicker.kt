@@ -62,7 +62,7 @@ import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.RequestSizeEstimate
 import me.rerere.ai.util.estimateRequestBytes
-import me.rerere.ai.util.inspectHistoryTrim
+import me.rerere.rikkahub.data.ai.context.trimPreview
 import me.rerere.ai.util.listAttachments
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -172,7 +172,7 @@ internal fun FilesPicker(
             RequestAttachmentStats(
                 estimate = ContextProjection(history).render().estimateRequestBytes(provider),
                 attachments = messages.listAttachments(provider),
-                trimStats = messages.inspectHistoryTrim(provider),
+                trimStats = history.trimPreview(provider),
                 windowMessageCount = messages.size,
             )
         }

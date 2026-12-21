@@ -28,7 +28,7 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
-import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.ai.context.readContext
 import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
@@ -491,8 +491,7 @@ class ConversationRepository(
             workspaceHostAccess = parsedConfig?.workspaceHostAccess ?: false,
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = parsedConfig,
-            contextState = conversationEntity.contextState.takeIf { it.isNotBlank() }
-                ?.let { JsonInstant.decodeFromString<ConversationContext>(it) } ?: ConversationContext(),
+            contextState = readContext(conversationEntity.contextState, messageNodes),
             preview = conversationEntity.preview,
         )
     }

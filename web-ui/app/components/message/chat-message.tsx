@@ -5,16 +5,13 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Clock3,
   Copy,
   Ellipsis,
   FileDown,
   GitFork,
-  Package,
   Pencil,
   RefreshCw,
   Repeat,
@@ -44,6 +41,7 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
+import { ContextLabel, ContextMenu, MessageContext } from "./context-controls";
 import { MessageParts } from "./message-part";
 
 interface ChatMessageProps {
@@ -481,6 +479,7 @@ const ChatMessageActionsRow = React.memo(({
               {t("chat_message.create_fork")}
             </DropdownMenuItem>
           )}
+          <ContextMenu status={node.contextStatus} />
           {onDelete && (
             <DropdownMenuItem
               variant="destructive"
@@ -533,87 +532,6 @@ const ChatMessageNerdLineRow = React.memo(({
   );
 });
 
-// Messages above the divider stay readable but are no longer sent to the model;
-// this summary replaces them. Collapsed by default so it does not interrupt the history.
-export const ChatMessageContextCheckpoint = React.memo(({
-  handoff,
-  onRevise,
-}: {
-  handoff: string;
-  onRevise?: (text: string | null) => Promise<void>;
-}) => {
-  const { t } = useTranslation("message");
-  const [expanded, setExpanded] = React.useState(false);
-  const [draft, setDraft] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
-  const revise = async (text: string | null) => {
-    if (!onRevise || saving) return;
-    if (text === null && !window.confirm(t("chat_message.context_checkpoint_delete_confirm"))) return;
-    setSaving(true);
-    try {
-      await onRevise(text);
-      setDraft(null);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="flex w-full flex-col gap-2" data-message-role="context-checkpoint">
-      <button
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2 py-2 text-xs text-muted-foreground hover:text-foreground"
-        onClick={() => setExpanded((value) => !value)}
-        type="button"
-      >
-        <span className="h-px flex-1 bg-border" />
-        <Package className="size-3.5" />
-        <span>{t("chat_message.context_checkpoint")}</span>
-        {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-        <span className="h-px flex-1 bg-border" />
-      </button>
-
-      {expanded && (
-        <div className="flex flex-col gap-2 rounded-lg bg-muted px-4 py-3 text-sm">
-          <p className="text-xs text-muted-foreground">{t("chat_message.context_checkpoint_hint")}</p>
-          {draft === null ? (
-            <MessageParts parts={[{ type: "text", text: handoff }]} />
-          ) : (
-            <textarea
-              className="min-h-48 rounded border p-2"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          )}
-          {onRevise && (
-            <div className="flex justify-end gap-1">
-              {draft === null ? (
-                <>
-                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => setDraft(handoff)}>
-                    <Pencil className="size-3.5" />{t("chat_message.edit")}
-                  </Button>
-                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => void revise(null)}>
-                    <Trash2 className="size-3.5" />{t("chat_message.delete")}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button disabled={saving} size="xs" variant="ghost" onClick={() => setDraft(null)}>
-                    {t("chat_message.cancel")}
-                  </Button>
-                  <Button disabled={saving || !draft.trim()} size="xs" onClick={() => void revise(draft)}>
-                    {t("chat_message.save")}
-                  </Button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-});
-
 export const ChatMessage = React.memo(({
   node,
   message,
@@ -661,6 +579,7 @@ export const ChatMessage = React.memo(({
           model={model}
         />
 
+        <ContextLabel status={node.contextStatus} message={message} />
         <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
           <div
             data-message-bubble
@@ -669,12 +588,14 @@ export const ChatMessage = React.memo(({
               isUser ? "max-w-[85%] rounded-lg bg-muted px-4 py-3" : "w-full",
             )}
           >
-            <MessageParts
-              parts={message.parts}
-              loading={loading}
-              onToolApproval={onToolApproval}
-              onClickCitation={handleClickCitation}
-            />
+            <MessageContext.Provider value={node.contextStatus}>
+              <MessageParts
+                parts={message.parts}
+                loading={loading}
+                onToolApproval={onToolApproval}
+                onClickCitation={handleClickCitation}
+              />
+            </MessageContext.Provider>
           </div>
         </div>
       </div>
