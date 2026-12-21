@@ -3,12 +3,14 @@ package me.rerere.ai.provider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ImageGenSize
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import kotlin.uuid.Uuid
 
@@ -62,6 +64,26 @@ data class TextGenerationResult(
     val finishReason: String? = null,
     val usage: TokenUsage? = null,
 )
+
+/** Collect a single streamed response without accepting a truncated transport as a complete message. */
+suspend fun Flow<StreamChunk>.collectTextGeneration(model: Model): TextGenerationResult {
+    val handler = StreamChunkHandler(model)
+    var result = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), modelId = model.id))
+    var finish: StreamChunk.Finish? = null
+    collect { chunk ->
+        if (chunk is StreamChunk.Finish) finish = chunk
+        result = handler.handle(result, chunk)
+    }
+    val terminal = finish?.takeIf { it.protocolCompleted } ?: throw java.io.EOFException("Incomplete model response")
+    val message = result.last()
+    return TextGenerationResult(
+        id = terminal.responseId.orEmpty(),
+        model = terminal.model ?: model.modelId,
+        message = message,
+        finishReason = terminal.finishReason,
+        usage = message.usage,
+    )
+}
 
 @Serializable
 data class TextGenerationParams(

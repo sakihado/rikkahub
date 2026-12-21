@@ -20,9 +20,12 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
@@ -73,6 +76,7 @@ private const val COMPRESSION_MAX_TOKENS = 4096
 private val HANDOFF_RESERVED_KEYS = setOf(
     "tools", "tool_choice", "toolchoice", "toolconfig", "functions", "function_call", "parallel_tool_calls",
     "max_tokens", "max_completion_tokens", "max_output_tokens", "messages", "input", "contents",
+    "stream", "stream_options",
 )
 
 internal fun isIncompleteHandoff(reason: String?): Boolean {
@@ -248,10 +252,9 @@ class ChatRequestFactory(
         compressPrompt: String,
         trace: (String, Int) -> Unit = { _, _ -> },
     ): String {
-        val prepared = buildCompressionStep(turn, messages, compressPrompt).measure(turn.providerSetting)
+        val prepared = buildCompressionStep(turn, messages, compressPrompt)
         trace("handoff_input", prepared.budget.inputTokens)
         prepared.budget.requireFits()
-        val (requestMessages, params) = prepared.step
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
@@ -259,11 +262,7 @@ class ChatRequestFactory(
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-            ).generateText(
-                providerSetting = turn.providerSetting,
-                messages = requestMessages,
-                params = params,
-            )
+            ).generateCompression(turn.providerSetting, prepared.step, turn.assistant.streamOutput)
         }
         check(!isIncompleteHandoff(result.finishReason)) { "Incomplete handoff: ${result.finishReason}" }
         val summary = result.message.compressionSummaryOrNull()
@@ -282,7 +281,7 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
-    ): StepRequest {
+    ): PreparedModelRequest {
         val assistant = turn.assistant
         val sourceMessages = messages.map { it.withoutUncommittedPreview() }
         val system = "Generate an internal context handoff using only the supplied history. " +
@@ -305,27 +304,7 @@ class ChatRequestFactory(
             workspaceHostAccess = turn.workspaceHostAccess,
         )
 
-        val params = TextGenerationParams(
-            model = turn.model.copy(tools = emptySet()),
-            temperature = assistant.temperature,
-            topP = assistant.topP,
-            maxTokens = turn.model.contextLength.takeIf { it > 0 }
-                ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS,
-            tools = emptyList(),
-            // OFF serializes as effort=none, which reasoning models such as gpt-6.3-astra reject.
-            // AUTO lets the provider use its default instead of sending an unsupported explicit effort.
-            reasoningLevel = ReasoningLevel.AUTO,
-            customHeaders = buildList {
-                addAll(assistant.customHeaders)
-                addAll(turn.model.customHeaders)
-            },
-            customBody = buildList {
-                addAll(assistant.customBodies)
-                addAll(turn.model.customBodies)
-            }.filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
-            sessionId = turn.conversationId.toString(),
-        )
-        return StepRequest(requestMessages, params)
+        return prepareCompressionStep(requestMessages, assistant, turn.model, turn.providerSetting, turn.conversationId)
     }
 
     /** 一步请求实际发出的消息和参数；普通聊天保留现有 transformer 链 */
@@ -483,6 +462,45 @@ class ChatRequestFactory(
         )
         return StepRequest(requestMessages, params)
     }
+}
+
+/** 摘要的本地预留与服务端输出上限分开：部分 OpenAI 兼容网关拒绝聊天请求中本来没有的上限字段。 */
+internal suspend fun prepareCompressionStep(
+    messages: List<UIMessage>,
+    assistant: Assistant,
+    model: Model,
+    provider: ProviderSetting,
+    conversationId: Uuid,
+): PreparedModelRequest {
+    val reserve = model.contextLength.takeIf { it > 0 }
+        ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
+    val params = TextGenerationParams(
+        model = model.copy(tools = emptySet()),
+        temperature = assistant.temperature,
+        topP = assistant.topP,
+        maxTokens = if (provider is ProviderSetting.OpenAI) {
+            assistant.maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
+        } else {
+            reserve
+        },
+        // OFF 会显式发送部分推理模型不支持的 effort=none。
+        reasoningLevel = ReasoningLevel.AUTO,
+        customHeaders = assistant.customHeaders + model.customHeaders,
+        customBody = (assistant.customBodies + model.customBodies).filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
+        sessionId = conversationId.toString(),
+    )
+    return StepRequest(messages, params).measure(provider, outputReserve = reserve)
+}
+
+/** 兼容只支持流式的 OpenAI 网关；预览仍只交付完整结果，不向会话写入增量。 */
+internal suspend fun <T : ProviderSetting> Provider<T>.generateCompression(
+    providerSetting: T,
+    step: StepRequest,
+    streamOutput: Boolean,
+): TextGenerationResult = if (providerSetting is ProviderSetting.OpenAI && streamOutput) {
+    streamText(providerSetting, step.messages, step.params).collectTextGeneration(step.params.model)
+} else {
+    generateText(providerSetting, step.messages, step.params)
 }
 
 /**

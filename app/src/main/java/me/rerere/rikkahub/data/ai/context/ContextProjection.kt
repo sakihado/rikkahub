@@ -53,14 +53,18 @@ internal data class RequestBudget(
 /** Measure the same transformed StepRequest the provider will consume, not the UI transcript.
  * Transport bytes and context tokens are different units: base64 bytes are not text tokens.
  */
-internal suspend fun StepRequest.measure(provider: ProviderSetting?): PreparedModelRequest {
+internal suspend fun StepRequest.measure(
+    provider: ProviderSetting?,
+    // A local output reservation does not require the endpoint to support a wire-level token cap.
+    outputReserve: Int? = params.maxTokens,
+): PreparedModelRequest {
     val model = params.model
     val size = messages.estimateRequestBytes(provider, exact = model.requestSizeLimitMb > 0)
     val schema = params.tools.joinToString("\n") { "${it.name} ${it.description} ${it.parameters()}" }
     val body = size.bytes + schema.toByteArray().size + messages.size * 32L
     val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
     val window = model.contextLength.takeIf { it > 0 } ?: Int.MAX_VALUE
-    val reserve = params.maxTokens?.takeIf { it > 0 } ?: minOf(4096, window / 8)
+    val reserve = outputReserve?.takeIf { it > 0 } ?: minOf(4096, window / 8)
     val tokens = messages.sumOf { 6L + estimateParts(it.parts) } + estimateText(schema) + 128
     return PreparedModelRequest(this, RequestBudget(
         inputTokens = tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),

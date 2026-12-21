@@ -9,7 +9,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.AccountCredentialProvider
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Modality
@@ -21,13 +20,13 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.UsageWindow
+import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.provider.providers.configureAccountAuth
 import me.rerere.ai.provider.providers.openai.ResponseAPI
 import me.rerere.ai.provider.providers.openai.ResponseProviderCapabilities
 import me.rerere.ai.provider.providers.openai.ResponsesEndpoint
 import me.rerere.ai.provider.providers.withAccountAuthenticator
 import me.rerere.ai.ui.StreamChunk
-import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.fetchBody
 import me.rerere.ai.util.json
@@ -113,24 +112,7 @@ class ChatGPTProvider(
         providerSetting: ProviderSetting.ChatGPT,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): TextGenerationResult {
-        val handler = StreamChunkHandler(params.model)
-        var result = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), modelId = params.model.id))
-        var finish: StreamChunk.Finish? = null
-        streamText(providerSetting, messages, params).collect { chunk ->
-            if (chunk is StreamChunk.Finish) finish = chunk
-            result = handler.handle(result, chunk)
-        }
-        val message = result.last()
-        if (finish?.protocolCompleted != true) throw java.io.EOFException("Incomplete model response")
-        return TextGenerationResult(
-            id = finish?.responseId.orEmpty(),
-            model = finish?.model ?: params.model.modelId,
-            message = message,
-            finishReason = finish?.finishReason,
-            usage = message.usage,
-        )
-    }
+    ): TextGenerationResult = streamText(providerSetting, messages, params).collectTextGeneration(params.model)
 
     private suspend fun Request.Builder.configureAuth(
         setting: ProviderSetting.ChatGPT,

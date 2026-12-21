@@ -408,6 +408,18 @@ class ResponseApiRequestMessageTest {
     }
 
     @Test
+    fun `streaming Responses requests do not invent an output cap`() {
+        val provider = ProviderSetting.OpenAI(useResponseApi = true)
+        val params = createReasoningParams(ReasoningLevel.AUTO)
+        val body = invokeBuildRequestBody(provider, params, stream = true)
+        assertEquals("true", body["stream"]?.jsonPrimitive?.content)
+        assertFalse("max_output_tokens" in body)
+        assertFalse("max_tokens" in body)
+        val capped = invokeBuildRequestBody(provider, params.copy(maxTokens = 512), stream = true)
+        assertEquals("512", capped["max_output_tokens"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `openai response api should omit reasoning effort in auto mode`() {
         val providerSetting = ProviderSetting.OpenAI(
             baseUrl = "https://api.openai.com/v1"
