@@ -237,14 +237,16 @@ class WorkspaceRepository(
     }
 
     /** 工作区在执行环境内的目录约定, 工作区不存在时返回 null */
-    suspend fun layout(id: String, hostAccess: Boolean = false): WorkspaceLayout? = dao.getById(id)?.let { workspace ->
-        // 只需要目录约定, 不解密凭据也不建立连接
+    suspend fun layout(id: String, hostAccess: Boolean = false): WorkspaceLayout? =
+        dao.getById(id)?.let { layoutOf(it, hostAccess) }
+
+    /** Resolve layout from the same workspace record used for an environment probe. No connection needed. */
+    internal fun layoutOf(workspace: WorkspaceEntity, hostAccess: Boolean): WorkspaceLayout? =
         if (workspace.isSsh()) {
             workspace.sshSettings()?.let { SshWorkspaceBackend.layoutOf(it.remoteDir) }
         } else {
             manager.layout(hostAccess = hostAccess, extraMounts = workspace.extraBindMounts())
         }
-    }
 
     suspend fun listFiles(
         id: String,
@@ -343,8 +345,18 @@ class WorkspaceRepository(
             ?.takeIf { it.isFile }
     }
 
-    /** 执行命令实际使用的 shell 路径 */
-    suspend fun shell(id: String): String = readFromBackend(id) { it.shell() }
+    internal suspend fun environmentShell(workspace: WorkspaceEntity): String =
+        readFromBackend(workspace, hostAccess = false) { it.shell() }
+
+    /** Prompt probes never inherit the tool table's per-conversation host mount. */
+    internal suspend fun environmentText(workspace: WorkspaceEntity, path: String, maxBytes: Long): String? =
+        readFromBackend(workspace, hostAccess = false) { backend ->
+            require(backend.absoluteFileSize(path) <= maxBytes) { "$path exceeds $maxBytes bytes" }
+            ByteArrayOutputStream().use { output ->
+                backend.exportAbsoluteFile(path, output)
+                output.toString(Charsets.UTF_8.name()).takeIf { it.isNotBlank() }
+            }
+        }
 
     /** 按环境内绝对路径写入文本; 本地工作区在 Rootfs 内执行 shell 写入, 因此和命令一样支持取消 */
     suspend fun writeAbsoluteText(
@@ -578,15 +590,18 @@ class WorkspaceRepository(
         id: String,
         hostAccess: Boolean = false,
         block: (WorkspaceBackend) -> T,
-    ): T {
-        val workspace = dao.getById(id) ?: error("Workspace not found: $id")
-        return try {
-            runInterruptible(Dispatchers.IO) { block(backendOf(workspace, hostAccess)) }
-        } catch (e: Exception) {
-            // 被中断的读取会抛出 JSch 包装过的 IO 异常, 已取消时统一按取消处理, 免得被当成连接失败
-            currentCoroutineContext().ensureActive()
-            throw e
-        }
+    ): T = readFromBackend(dao.getById(id) ?: error("Workspace not found: $id"), hostAccess, block)
+
+    private suspend fun <T> readFromBackend(
+        workspace: WorkspaceEntity,
+        hostAccess: Boolean,
+        block: (WorkspaceBackend) -> T,
+    ): T = try {
+        runInterruptible(Dispatchers.IO) { block(backendOf(workspace, hostAccess)) }
+    } catch (e: Exception) {
+        // 被中断的读取会抛出 JSch 包装过的 IO 异常, 已取消时统一按取消处理, 免得被当成连接失败
+        currentCoroutineContext().ensureActive()
+        throw e
     }
 
     private suspend fun <T> withBackend(

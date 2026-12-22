@@ -5,6 +5,7 @@ me.rerere.rikkahub.data.repository.ConversationNodeWritesTest
 me.rerere.rikkahub.data.repository.ConversationIndexRecoveryTest
 me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
 me.rerere.rikkahub.data.ai.transformers.AutoHistoryTrimTest
+me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformerTest
 me.rerere.rikkahub.data.ai.CompressionSummaryTest
 me.rerere.rikkahub.data.ai.context.*Test
 me.rerere.rikkahub.data.ai.MemoryConsolidatorTest

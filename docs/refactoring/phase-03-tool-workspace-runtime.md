@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 双速会话与服务拆解](phase-02-turn-engine.md) · 下游：[04 确定性请求编译与去 RP](phase-04-prompt-compiler.md)
 
-**下一批：03B · 工作区快照与归档复用。** 本阶段一次性收口工具与工作区层：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落审批收拢为单一轻量门控、统一大输出 `ToolOutputStore` 归档，并打磨 `workspace_read_file / workspace_edit_file` 核心读写体验**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
+**下一批：03C · 工作区核心读写与编辑工具打磨。** 本阶段一次性收口工具与工作区层：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落审批收拢为单一轻量门控、统一大输出 `ToolOutputStore` 归档，并打磨 `workspace_read_file / workspace_edit_file` 核心读写体验**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
 
 ## 1. 范围与源码入口
 
@@ -43,19 +43,19 @@
 
 - **结构与静态门禁**：
   - [x] 03A：本地工具派发链入口以 `ToolExecutionOwner` 为首道检查；零新增引用 GC、持久化清理日志或 `@ToolParam` DSL。
-  - [ ] 03B：`AndroidShellTool` 不再将容器 `/tool_outputs/` 当持久归档。
+  - [x] 03B：`AndroidShellTool` 不再将容器 `/tool_outputs/` 当持久归档。
 - **定量单测断言与本地集成门禁**：
   - [x] **远端同名零执行与存量兼容断言**：与本地已启用工具同名的 `ACP_REMOTE_AGENT` 及未知 owner 工具调用在初次派发、断点续跑、重试与审批恢复下本地执行计数恒 `== 0`；缺省 owner 的旧消息 JSON 加载与恢复正常。
   - [x] **门控安全断言**：路径越界直接拒绝不弹审批卡；切换工作区后旧宿主授权失效；跨会话诊断提案经 Web `/tool-approval` `100%` 被拒绝。
-  - [ ] **统一归档断言**：`AndroidShellTool` 超长输出经 `ToolOutputStore` 归档可分页回读且分叉独立。
+  - [x] **统一归档断言**：`AndroidShellTool` 超长输出经 `ToolOutputStore` 归档可分页回读且分叉独立。
   - [ ] **读写编辑打磨断言**：① 读取 2,000 行（>60KB）大源码文件时，`workspace_read_file` 返回合法完整 JSON（不被 `HistoryArchive` 截断）、`"text"` 无行号污染且 `nextOffset` 翻页拼接等于全文；② `workspace_edit_file` 传入 3 项 `edits` 且第 3 项不匹配时磁盘原文件字节零变化，全部匹配时 `writeAbsoluteText` 仅调用 `1` 次；`BlockAnchorReplacer` 对首尾行相同但中间完全无关的同长度块匹配数 `== 0`；③ 本地 `/workspace` 普通文件直写路径下 `WorkspaceShellRunner` 调用计数 `== 0`，遇到符号链接时正常回退 shellRunner。
   - [ ] `./tools/fast-check.sh ai`、`./tools/fast-check.sh :workspace:test` 与 `./tools/fast-check.sh pre-push`（触及 DTO 则加 `--with-web`）全绿。
 - **里程碑真机验收**：本阶段免独立打包，与 Phase 04 合并进入 **节点 3 真机调试验收**。
 
 ### 最新交接
 
-- **当前状态**：03A 已完成；仅本地 owner 进入工具表，缺省值兼容旧消息，未知/非本地 owner 不能被审批、续跑或重试降级为本地执行。Web 和归档视图保留所有者。
-- **审批边界**：越界与撤销的工作区宿主授权直接拒绝；保留合法 Rootfs 的确认策略、`ask_user` 的 `Answered`、整批等待和写前屏障。诊断只走本机卡片或有效内存租约，通用 Web 审批拒绝。
-- **门禁**：无筛选 `fast-check ai`、`:workspace:test`、`pre-push --with-web` 全绿；JUnit 共 762 项、零失败。03A 为 `verify` 批次，不打包；真机验收仍并入节点 3。
-- **范围**：ACP 桥当前仅标识、拒绝本地降级，未提前接协议。`AndroidShellTool` 大输出仍是 03B 的待办。
-- **下一步**：03B 复用 LOCAL/SSH 与 `RemoteEnvironmentCache` 提取工作区瞬态快照，将 `AndroidShellTool` 大输出接入 `HistoryArchive → ToolOutputStore`，测试分页回读和分叉隔离；不扩写 GC。03C 待读写施工。
+- **当前状态**：03A、03B 批次门禁已通过，下一批 03C；Phase 03 不独立打包，真机验收并入节点 3。
+- **快照**：提醒按请求采集瞬态环境，不携带 SSH 凭据；LOCAL 保留 cwd、只读宿主挂载说明和本地 AGENTS 读取，SSH 复用 `RemoteEnvironmentCache`，仅探测 shell / os-release。后台句柄与 `Notice` 不变。
+- **归档**：`AndroidShellTool` 大输出经 `HistoryArchive → ToolOutputStore`；JSON 预览保留退出状态，`archiveRef` 可按会话分页取回 stdout/stderr。分叉沿用原有引用复制，归档失败保留原结果、不重执行；未改临时目录契约或 GC。
+- **门禁**：`fast-check ai`、`:workspace:test`、无筛选 `pre-push` 全绿；JUnit 共 773 项、零失败。03B 只推 `verify`。
+- **下一步**：03C 依次验证读文件行分页与合法 JSON、`edits` 批量零部分写入及 BlockAnchor 相似度、`/workspace` 普通文件原子直写与软链回退；不启动 Phase 04。

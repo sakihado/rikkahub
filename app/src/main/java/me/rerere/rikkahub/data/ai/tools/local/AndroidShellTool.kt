@@ -13,23 +13,20 @@ import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.hostshell.HostShellExecutor
+import me.rerere.rikkahub.data.ai.history.HistoryArchive
+import me.rerere.rikkahub.hostshell.HostShellResult
 import me.rerere.rikkahub.hostshell.PolicyDecision
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.hostshell.ShellPolicyEngine
-import java.io.File
 import kotlin.uuid.Uuid
 
 const val ANDROID_SHELL_TOOL_NAME = "android_shell"
 
-private const val INLINE_MAX_CHARS = 16 * 1024
-private const val INLINE_PREVIEW_CHARS = 4 * 1024
-
 internal fun buildAndroidShellTool(
-    executor: HostShellExecutor,
     approvalStore: ShellApprovalStore,
-    toolOutputsDir: File,
     conversationId: Uuid,
+    archive: HistoryArchive,
+    executeCommand: suspend (command: String, asRoot: Boolean, timeoutMs: Long) -> HostShellResult,
 ): Tool {
     val scopeKey = conversationId.toString()
     return Tool(
@@ -78,51 +75,14 @@ internal fun buildAndroidShellTool(
                 return@Tool blockedShellOutput(policy.reason)
             }
 
-            val result = executor.execute(
-                command = command,
-                asRoot = asRoot,
-                timeoutMs = timeoutSec * 1000L,
-            )
+            val result = executeCommand(command, asRoot, timeoutSec * 1000L)
 
             // 仅在当前单次对话 (conversationId) 内缓存非破坏性且非 Root 的已批准命令
             if (!result.timedOut && result.exitCode == 0 && policy.decision == PolicyDecision.ASK && policy.canRememberInSession) {
                 approvalStore.recordApproval(command, asRoot, scopeKey)
             }
 
-            val fullStdout = result.stdout
-            val stderrText = result.stderr
-            val savedOutputPath: String?
-            val returnedStdout: String
-
-            if (fullStdout.length > INLINE_MAX_CHARS) {
-                toolOutputsDir.mkdirs()
-                val fileName = "android_shell_${Uuid.random()}.txt"
-                File(toolOutputsDir, fileName).writeText(fullStdout)
-                savedOutputPath = "/tool_outputs/$fileName"
-                returnedStdout = buildString {
-                    appendLine("[Output is ${fullStdout.length} chars; full content saved to $savedOutputPath]")
-                    appendLine(fullStdout.take(INLINE_PREVIEW_CHARS))
-                    appendLine("\n... (truncated, ${fullStdout.length - INLINE_PREVIEW_CHARS} more chars in $savedOutputPath)")
-                }
-            } else {
-                savedOutputPath = null
-                returnedStdout = fullStdout
-            }
-
-            listOf(
-                UIMessagePart.Text(
-                    buildJsonObject {
-                        put("exitCode", result.exitCode)
-                        put("identity", result.effectiveIdentity)
-                        put("stdout", returnedStdout)
-                        put("stderr", stderrText)
-                        put("timedOut", result.timedOut)
-                        if (savedOutputPath != null) {
-                            put("savedOutputPath", savedOutputPath)
-                        }
-                    }.toString()
-                )
-            )
+            listOf(archive.retainShellResult(result))
         },
     )
 }

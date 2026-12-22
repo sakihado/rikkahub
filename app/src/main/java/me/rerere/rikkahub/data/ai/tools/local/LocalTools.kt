@@ -3,9 +3,9 @@ package me.rerere.rikkahub.data.ai.tools.local
 import android.content.Context
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.history.HistoryArchive
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEventBus
-import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.HostShellExecutor
@@ -16,7 +16,6 @@ import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.rikkahub.service.ChatDiagnostics
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.tts.provider.TTSManager
-import java.io.File
 import kotlin.uuid.Uuid
 
 class LocalTools(
@@ -32,10 +31,6 @@ class LocalTools(
     private val diagnostics: ChatDiagnostics,
     private val chatService: Lazy<ChatService>,
 ) {
-    private val toolOutputsDir by lazy {
-        File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
-    }
-
     val timeTool by lazy { buildTimeInfoTool() }
 
     val clipboardTool by lazy { buildClipboardTool(context) }
@@ -65,7 +60,7 @@ class LocalTools(
         )
     }
 
-    fun getTools(options: List<LocalToolOption>, conversationId: Uuid): List<Tool> {
+    internal fun getTools(options: List<LocalToolOption>, conversationId: Uuid, archive: HistoryArchive): List<Tool> {
         val tools = mutableListOf<Tool>()
         if (options.contains(LocalToolOption.TimeInfo)) {
             tools.add(timeTool)
@@ -89,11 +84,12 @@ class LocalTools(
         if (options.contains(LocalToolOption.AndroidShell) && !BuildConfig.IS_PLAY_STORE) {
             tools.add(
                 buildAndroidShellTool(
-                    executor = hostShellExecutor,
                     approvalStore = shellApprovalStore,
-                    toolOutputsDir = toolOutputsDir,
                     conversationId = conversationId,
-                )
+                    archive = archive,
+                ) { command, asRoot, timeoutMs ->
+                    hostShellExecutor.execute(command, asRoot, timeoutMs)
+                }
             )
         }
         if (options.contains(LocalToolOption.SessionDiagnostics)) {

@@ -1,17 +1,31 @@
 package me.rerere.rikkahub.data.ai.history
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
+import me.rerere.rikkahub.data.ai.tools.local.ANDROID_SHELL_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.buildAndroidShellTool
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.hostshell.HostShellResult
+import me.rerere.rikkahub.hostshell.ShellApprovalStore
+import me.rerere.rikkahub.service.toolArchiveIds
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +47,98 @@ class ToolOutputStoreTest {
         store.deleteConversation(source)
         assertEquals("saved output", store.read(destination, included.archiveId, 0, 100))
         assertTrue(runCatching { store.read(destination, future.archiveId, 0, 100) }.isFailure)
+    }
+
+    @Test
+    fun `android shell large stdout and stderr keep JSON preview and full paged result across a fork`() = runTest {
+        val root = temporary.newFolder("conversation_tool_archives")
+        val store = ToolOutputStore.inDirectory(root)
+        val source = Uuid.random()
+        val stdout = "console \"value\"\n进度\n".repeat(5500) + "last stdout"
+        val stderr = "stderr: sample\n".repeat(1900) + "last stderr"
+        val captured = HostShellResult(42, stdout.toByteArray(), stderr.toByteArray(), timedOut = true,
+            truncated = true, effectiveIdentity = "fixture-shell")
+        val archive = HistoryArchive(store, source)
+        var executions = 0
+        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), source, archive) { _, _, _ ->
+            executions++
+            captured
+        })
+        val output = tool.execute(buildJsonObject { put("command", "echo fixture") })
+        val call = UIMessagePart.Tool("call", ANDROID_SHELL_TOOL_NAME, "{}", output = output)
+        val previewPart = output.single() as UIMessagePart.Text
+        val preview = JsonInstant.parseToJsonElement(previewPart.text).jsonObject
+        assertEquals(1, executions)
+        assertTrue(previewPart.text.length < 32 * 1024)
+        assertEquals("42", preview.getValue("exitCode").jsonPrimitive.content)
+        assertEquals("fixture-shell", preview.getValue("identity").jsonPrimitive.content)
+        assertEquals("true", preview.getValue("timedOut").jsonPrimitive.content)
+        assertEquals("true", preview.getValue("truncated").jsonPrimitive.content)
+        assertEquals(stdout.take(4096), preview.getValue("stdout").jsonPrimitive.content)
+        assertEquals(stderr.take(1024), preview.getValue("stderr").jsonPrimitive.content)
+        assertFalse("savedOutputPath" in preview)
+        assertFalse(previewPart.text.contains("/tool_outputs/"))
+        val id = checkNotNull(call.archive()?.archiveId)
+        val ref = preview.getValue("archiveRef").jsonPrimitive.content
+        assertEquals("history://archive/$id", ref)
+        assertEquals(setOf(id), store.listArchiveIds(source))
+        assertTrue(root.resolve("$source/$id.txt").isFile)
+
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(call))
+        val future = store.write(source, "not part of this fork")
+        val later = message.copy(id = Uuid.random(), parts = listOf(call.copy(toolCallId = "later",
+            output = listOf(UIMessagePart.Text("later", metadata = future.metadata)))))
+        val original = Conversation.ofId(source, messages = listOf(MessageNode.of(message), MessageNode.of(later)))
+        val fork = checkNotNull(original.fork(message.id, emptySet()) { error("no attachments") })
+        assertEquals(setOf(id), fork.toolArchiveIds())
+        val before = ConversationHistoryReader(store, source) { original.currentMessages }
+        val assembled = StringBuilder()
+        do {
+            val page = before.read(ref, offset = assembled.length, limit = 8_000)
+            assertTrue(page.content.isNotEmpty())
+            assembled.append(page.content)
+        } while (page.hasMore)
+        assertTrue(assembled.length > 60_000)
+        val full = JsonInstant.parseToJsonElement(assembled.toString()).jsonObject
+        assertEquals(stdout, full.getValue("stdout").jsonPrimitive.content)
+        assertEquals(stderr, full.getValue("stderr").jsonPrimitive.content)
+        assertEquals("42", full.getValue("exitCode").jsonPrimitive.content)
+
+        store.copyReferenced(source, fork.id, fork.toolArchiveIds())
+        assertTrue(store.deleteConversation(source))
+        val after = ConversationHistoryReader(ToolOutputStore.inDirectory(root), fork.id) { fork.currentMessages }
+        assertEquals(setOf(id), store.listArchiveIds(fork.id))
+        assertEquals(assembled.takeLast(128).toString(), after.read(ref, assembled.length - 128, 128).content)
+        assertTrue(runCatching { after.read("history://archive/${future.archiveId}") }.isFailure)
+        assertTrue(runCatching { before.read(ref) }.isFailure)
+        assertEquals(1, executions)
+    }
+
+    @Test
+    fun `android shell small output and archive IO failure return original JSON without replay`() = runTest {
+        val root = temporary.newFolder("shell_outputs")
+        val store = ToolOutputStore.inDirectory(root)
+        val conversationId = Uuid.random()
+        val archive = HistoryArchive(store, conversationId)
+        var stdout = "short output"
+        var executions = 0
+        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), conversationId, archive) { _, _, _ ->
+            executions++
+            HostShellResult(0, stdout.toByteArray(), byteArrayOf())
+        })
+        val args = buildJsonObject { put("command", "echo fixture") }
+        val small = tool.execute(args).single() as UIMessagePart.Text
+        assertEquals("short output", JsonInstant.parseToJsonElement(small.text).jsonObject.getValue("stdout").jsonPrimitive.content)
+        assertNull(small.metadata)
+        assertEquals(emptySet<String>(), store.listArchiveIds(conversationId))
+
+        // A file at the conversation directory makes archive creation fail without touching permissions.
+        assertTrue(root.resolve(conversationId.toString()).createNewFile())
+        stdout = "large result\n".repeat(4000)
+        val original = tool.execute(args).single() as UIMessagePart.Text
+        assertEquals(2, executions)
+        assertNull(original.metadata)
+        assertEquals(stdout, JsonInstant.parseToJsonElement(original.text).jsonObject.getValue("stdout").jsonPrimitive.content)
     }
 
     @Test

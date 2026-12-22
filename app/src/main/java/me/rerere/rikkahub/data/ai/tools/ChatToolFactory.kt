@@ -112,6 +112,7 @@ class ChatToolFactory(
             assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess, workspaceBindingIsCurrent,
         )
         val useExternalSearch = shouldUseExternalWebSearch(assistant, model)
+        val archive = HistoryArchive(toolOutputStore, conversationId)
         val tools = buildList {
             // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
             // Rebuilding the tool set mid-loop would make the request prefix unstable and is harder to resume.
@@ -130,7 +131,7 @@ class ChatToolFactory(
             if (useExternalSearch) {
                 addAll(createSearchTools(settings))
             }
-            addAll(localTools.getTools(assistant.localTools, conversationId))
+            addAll(localTools.getTools(assistant.localTools, conversationId, archive))
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
             }
@@ -175,7 +176,7 @@ class ChatToolFactory(
                 addAll(createSearchTools(settings))
             }
         }
-        return tools.map(HistoryArchive(toolOutputStore, conversationId)::wrap)
+        return tools.map(archive::wrap)
     }
 
     private suspend fun createWorkspaceToolsIfReady(
