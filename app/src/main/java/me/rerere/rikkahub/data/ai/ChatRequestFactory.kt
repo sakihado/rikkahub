@@ -263,11 +263,21 @@ class ChatRequestFactory(
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
             ).generateCompression(turn.providerSetting, prepared.step, turn.assistant.streamOutput)
         }
-        check(!isIncompleteHandoff(result.finishReason)) { "Incomplete handoff: ${result.finishReason}" }
+        if (isIncompleteHandoff(result.finishReason)) {
+            throw me.rerere.rikkahub.data.ai.context.ContextStateException(
+                "INCOMPLETE_HANDOFF",
+                "Incomplete handoff: ${result.finishReason}",
+            )
+        }
         val summary = result.message.compressionSummaryOrNull()
-            ?: error(context.getString(R.string.chat_page_compress_tool_call_response))
+            ?: throw me.rerere.rikkahub.data.ai.context.ContextStateException(
+                "HANDOFF_TOOL_CALL_REJECTED",
+                context.getString(R.string.chat_page_compress_tool_call_response),
+            )
         trace("handoff_output", me.rerere.rikkahub.data.ai.context.estimateText(summary).toInt())
-        return summary.ifBlank { error("Failed to generate compressed summary") }
+        return summary.ifBlank {
+            throw me.rerere.rikkahub.data.ai.context.ContextStateException("EMPTY_HANDOFF", "Failed to generate compressed summary")
+        }
     }
 
     /**

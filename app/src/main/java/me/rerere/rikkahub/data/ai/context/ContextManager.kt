@@ -9,6 +9,7 @@ import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MaintenanceRecord
+import me.rerere.rikkahub.data.model.withRecord
 
 internal data class PreparedContext(
     val request: StepRequest,
@@ -39,8 +40,33 @@ internal class ContextManager(
     }
 
     suspend fun compact(history: ContextHistory, keep: Int, instructions: String): ContextHistory {
-        val plan = history.handoffPlan(null, keep) ?: error("没有可安全交接的完整历史，检查保护项与保留范围")
-        return summarize(history, plan, false, instructions)
+        val start = System.nanoTime()
+        val plan = history.handoffPlan(null, keep)
+            ?: throw ContextStateException("NO_COMPACTABLE_HISTORY", "没有可安全交接的完整历史，检查保护项与保留范围")
+        val before = (history.active.sumOf { estimateParts(it.parts) } +
+            estimateText(history.checkpoint?.handoff.orEmpty())).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val protected = history.units.count { it.pinned || it.temporary }
+        val compacted = summarize(history, plan, false, instructions)
+        val after = (compacted.active.sumOf { estimateParts(it.parts) } +
+            estimateText(compacted.checkpoint?.handoff.orEmpty())).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return ContextHistory(
+            compacted.original,
+            compacted.state.withRecord(
+                MaintenanceRecord(
+                    time = System.currentTimeMillis(),
+                    reason = "manual",
+                    result = "handoff",
+                    before = before,
+                    after = after,
+                    target = 0,
+                    recentTokens = 0,
+                    protectedCount = protected,
+                    batches = 0,
+                    trimmed = 0,
+                    elapsedMs = elapsed(start),
+                ),
+            ),
+        )
     }
 
     suspend fun prepare(

@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.ai.context
 import java.security.MessageDigest
 import java.util.WeakHashMap
 import kotlinx.serialization.Serializable
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -12,6 +14,39 @@ import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
+
+internal interface DiagnosticErrorCode {
+    val errorCode: String
+}
+
+internal class ContextStateException(
+    override val errorCode: String,
+    message: String,
+) : IllegalStateException(message), DiagnosticErrorCode
+
+internal class ContextArgumentException(
+    override val errorCode: String,
+    message: String,
+) : IllegalArgumentException(message), DiagnosticErrorCode
+
+internal val TERMINAL_INTERRUPTED_STOPS = setOf(
+    AssistantStopReason.ERROR,
+    AssistantStopReason.CANCELLED,
+    AssistantStopReason.TRUNCATED,
+)
+
+/** Partial first-turn plain text retained by [withoutUncommittedPreview] is settled history, not an active buffer. */
+internal val UIMessage.isSettledInterruptedText: Boolean
+    get() = role == MessageRole.ASSISTANT &&
+        stopReason in TERMINAL_INTERRUPTED_STOPS &&
+        committedPartCount == 0 &&
+        getTools().isEmpty() &&
+        parts.none { it.incomplete }
+
+internal val UIMessage.hasUncommittedParts: Boolean
+    get() = committedPartCount != null &&
+        committedPartCount != parts.size &&
+        !isSettledInterruptedText
 
 // Immutable canonical parts are shared across streaming snapshots. Do not serialize the history per token.
 private val versions = WeakHashMap<UIMessagePart, String>()

@@ -48,8 +48,10 @@ internal fun JsonObject.stringArg(key: String): String =
 internal fun JsonObject.intArg(key: String): Int =
     requireNotNull((get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull) { "Expected integer: $key" }
 
-private fun JsonObject.flag(key: String): Boolean =
+internal fun JsonObject.boolArg(key: String): Boolean =
     requireNotNull((get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull) { "Expected boolean: $key" }
+
+private fun JsonObject.flag(key: String): Boolean = boolArg(key)
 
 internal fun Conversation.messageById(id: Uuid) = requireNotNull(
     getMessageNodeByMessageId(id)?.messages?.firstOrNull { it.id == id }

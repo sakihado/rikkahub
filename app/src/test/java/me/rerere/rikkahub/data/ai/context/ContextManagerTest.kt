@@ -148,4 +148,88 @@ class ContextManagerTest {
         assertTrue(error is CancellationException)
         assertTrue(history.state.checkpoints.isEmpty())
     }
+
+    @Test
+    fun `settled interrupted plain text reply can be compacted and records manual maintenance`() = runTest {
+        val interrupted = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning("r1"),
+                UIMessagePart.Reasoning("r2"),
+                UIMessagePart.Reasoning("r3"),
+                UIMessagePart.Text("partial answer before network drop"),
+            ),
+            committedPartCount = 0,
+            stopReason = me.rerere.ai.ui.AssistantStopReason.ERROR,
+        )
+        val turns = listOf(
+            UIMessage.user("q1"),
+            interrupted,
+            UIMessage.user("q2"),
+            UIMessage.assistant("a2"),
+            UIMessage.user("q3"),
+            UIMessage.assistant("a3"),
+        )
+        val source = ContextHistory(turns, state)
+        assertTrue(source.statusFor(interrupted.id)!!.editable)
+        assertEquals(4, ContextPlanner.compactableCount(source.modelBranch, 2))
+
+        var capturedSource: List<UIMessage> = emptyList()
+        val compacted = ContextManager(null) { projection, _ ->
+            capturedSource = projection.messages
+            "handoff covering interrupted turn"
+        }.compact(source, keep = 2, instructions = "")
+
+        assertEquals(4, compacted.checkpoint?.covered?.size)
+        assertTrue(capturedSource[1].toText().contains("Assistant response ended early (ERROR)"))
+        assertFalse(interrupted.toText().contains("Assistant response ended early"))
+        assertEquals(listOf("q3", "a3"), compacted.active.map { it.toText() })
+        val record = compacted.state.records.single()
+        assertEquals("manual", record.reason)
+        assertEquals("handoff", record.result)
+        assertTrue(record.before > 0)
+
+        val blocked = runCatching {
+            ContextManager(null) { _, _ -> "unused" }.compact(source, keep = 6, instructions = "")
+        }.exceptionOrNull()
+        assertTrue(blocked is ContextStateException)
+        assertEquals("NO_COMPACTABLE_HISTORY", (blocked as DiagnosticErrorCode).errorCode)
+    }
+
+    @Test
+    fun `abandoned historical incomplete tool turn does not block later compaction while active or tail stays protected`() = runTest {
+        val unfinishedTool = UIMessagePart.Tool(toolCallId = "abandoned", toolName = "read", input = "{}")
+        val historicalInterrupted = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(unfinishedTool, UIMessagePart.Text("stopped before tool ran")),
+            committedPartCount = 2,
+            stopReason = me.rerere.ai.ui.AssistantStopReason.CANCELLED,
+        )
+        val messages = listOf(
+            UIMessage.user("turn1"),
+            historicalInterrupted,
+            UIMessage.user("turn2"),
+            UIMessage.assistant("answer2"),
+            UIMessage.user("turn3"),
+            UIMessage.assistant("answer3"),
+        )
+        val source = ContextHistory(messages, state)
+        val compacted = ContextManager(null) { _, _ -> "handoff past abandoned tool" }
+            .compact(source, keep = 2, instructions = "")
+
+        assertEquals(4, compacted.checkpoint?.covered?.size)
+        // Incomplete historical message is kept whole rather than stripped to a tool-only orphan
+        val preserved = compacted.active.first { it.id == historicalInterrupted.id }
+        assertEquals(historicalInterrupted.parts, preserved.parts)
+        assertFalse(compacted.active.any { it.toText() == "answer2" })
+        assertTrue(compacted.active.any { it.toText() == "answer3" })
+
+        // Still-running or malformed uncommitted messages remain hard barriers
+        val runningMidway = historicalInterrupted.copy(
+            committedPartCount = 0,
+            stopReason = me.rerere.ai.ui.AssistantStopReason.RUNNING,
+        )
+        val withRunning = ContextHistory(listOf(UIMessage.user("turn1"), runningMidway, UIMessage.user("turn2"), UIMessage.assistant("a2")), state)
+        assertEquals(0, ContextPlanner.compactableCount(withRunning.modelBranch, 0))
+    }
 }

@@ -185,7 +185,11 @@ internal class ContextHistory(
         val excluded = message.id in state.excludedMessages
         val summary = if (excluded) null else summary(message)
         val editable = message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
-            message.parts.none { it.incomplete } && (message.committedPartCount == null || message.committedPartCount == message.parts.size)
+            message.stopReason !in setOf(
+                me.rerere.ai.ui.AssistantStopReason.RUNNING,
+                me.rerere.ai.ui.AssistantStopReason.AWAITING_APPROVAL,
+            ) &&
+            message.parts.none { it.incomplete } && !message.hasUncommittedParts
         val body = when {
             excluded -> "EXCLUDED"
             texts.isEmpty() -> "NONE"

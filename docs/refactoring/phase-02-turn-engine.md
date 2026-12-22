@@ -11,7 +11,9 @@
 **目标职责切分（严禁在 2,400 行 `ChatService.kt` 外再套一层空壳委托）**：
 1. **`ConversationSession`**：产品层唯一内存权威，分离只读流 `committed: StateFlow<Conversation>`（已确认状态）与 `preview: StateFlow<TurnPreview?>`（可丢弃的流式单消息覆盖层，不构第二棵会话树）。
 2. **`TurnEngine` + `LocalModelBackendAdapter`**：每轮单一执行宿主，接收结构化 `TurnEvent` 顺序归约至 `ConversationSession`；`LocalModelBackendAdapter` 仅驱动既有 `runAgent`，不持有 DAO / Repository 写句柄。
-3. **`CrossSessionCoordinator`**：从 `ChatService` 物理迁出跨会话诊断授权、提案、连续内存租约（15/30/60 分钟、30 次、6 次/分）与目标动作派发。**原样保留既有 `Answered(CONSUMED)` 同步写前落盘屏障与仅限本机批准约束，不新增任何崩溃恢复日志。**
+3. **`CrossSessionCoordinator`**：从 `ChatService` 物理迁出跨会话诊断授权、提案、连续内存租约（15/30/60 分钟、30 次、6 次/分）与目标动作派发。**原样保留既有 `Answered(CONSUMED)` 同步写前落盘屏障与仅限本机批准约束，不新增任何崩溃恢复日志**；同时补齐两项诊断可观测性能力：
+   - **手动压缩阶段追踪**：将手动/调试 `Compress` 任务接入 `diagnostics.progress` 阶段推进（规划 → 调模型摘要 → 落盘完成/失败）与 `ContextTrace` 时间线事件。
+   - **强制手动单次审批的真实请求导出（`dump_request`）**：仅对已加入 `debug_sessions` 跟踪的目标会话，在内存环形暂存最近一步的投影 `StepRequest` 与 `AIRequestInterceptor` 捕获的真实出站 HTTP JSON（硬性剥离 `Authorization / x-api-key / ?key=` 等密钥并将大体积 Base64 折叠为长度+SHA256 占位）；在 `debug_action` 新增 `dump_request`，**强制 `leaseId = null` 且隐藏连续授权选项（即使存在活跃连续租约也必须本机手动单次点击批准）**，批准后将完整 JSON 投递至观察者绑定的普通工作区 `/workspace/.debug/`（未绑工作区时支持分页回读）。
 4. **生成后辅助协调器（如 `PostTurnCoordinator`）**：从 `ChatService` 物理迁出自动标题、聊天建议、记忆整理触发等生成完成后辅助任务。
 5. **`ConversationFacade`（及瘦身后的会话编排层）**：统一收拢 Android、语音、Web 与协调器的会话订阅和动作入口（`initialize`、`submit`、`perform`、`observeCommitted/observePreview`）；**拆分完成后 `ChatService.kt`（若保留作内部编排或门面实现）物理代码行数必须 `<= 900` 行**。
 
@@ -36,7 +38,7 @@
   - [ ] **副作用写前屏障断言**：副作用工具执行前必先同步提交 `outcomeUnknown = true`；注入该次写库失败时，工具实现函数调用计数 `== 0`；写前屏障成功后模拟中断重开，工具不会自动重放。
   - [ ] **Stop 保正文防半截调用断言**：在首个 checkpoint 前及工具参数流中途触发取消，断言已展示正文被安全持久化保存，半截工具参数不会变成可执行调用，且 `committedPartCount` 边界准确。
   - [ ] **审批单次续跑断言**：待审批消息落盘可恢复；批准/拒绝仅作用于对应分支与仍 pending 的调用，决策持久化后仅启动 `1` 次续跑循环，旧收集器不叠加。
-  - [ ] **跨会话协调回归**：`ChatDiagnosticsTest`、`DebugActionsTest`、`DebugSendRequestTest` 全部通过，`CONSUMED` 写前屏障与拒绝 Web `/tool-approval` 越权保持有效；`./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
+  - [ ] **跨会话协调与手动报文导出回归**：`ChatDiagnosticsTest`、`DebugActionsTest`、`DebugSendRequestTest` 全部通过，`CONSUMED` 写前屏障与拒绝 Web `/tool-approval` 越权保持有效；`Compress` 动作产出阶段进度与 trace 事件；`dump_request` 在活跃连续租约下依然 `100%` 强制要求本机手动单次批准且导出内容不含真实 API Key/Token；`./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
 - **节点 2 真机调试验收**（按 [验收手册](acceptance.md) 执行）：
   - [ ] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-AUTH-001](acceptance.md#e2e-auth-001)（自证 `CrossSessionCoordinator`）、[E2E-RUN-001](acceptance.md#e2e-run-001) 与 [E2E-RUN-002](acceptance.md#e2e-run-002)，并在真机与浏览器各做一次流式显示与工具审批烟雾确认。
 

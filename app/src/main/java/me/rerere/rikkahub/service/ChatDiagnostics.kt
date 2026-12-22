@@ -15,9 +15,22 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.rikkahub.data.ai.context.ContextArgumentException
+import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.context.DiagnosticErrorCode
 import java.io.File
 import java.util.ArrayDeque
 import kotlin.uuid.Uuid
+
+private fun Throwable?.diagnosticErrorClass(): String? = when (val active = this?.takeUnless { it is CancellationException }) {
+    null -> null
+    is ContextStateException -> "IllegalStateException"
+    is ContextArgumentException -> "IllegalArgumentException"
+    else -> active.javaClass.simpleName
+}
+
+private fun Throwable?.diagnosticErrorCode(explicit: String? = null): String? =
+    explicit ?: (this?.takeUnless { it is CancellationException } as? DiagnosticErrorCode)?.errorCode
 
 private const val MAX_TRACE_EVENTS = 256
 private const val MAX_TARGETS = 32
@@ -159,6 +172,7 @@ data class DebugRequestRecord(
     val targetRequestId: String? = null,
     internal val scopeKey: String? = null,
     val errorClass: String? = null,
+    val errorCode: String? = null,
     val result: JsonObject? = null,
     val replyPreview: String? = null,
     val replyTruncated: Boolean = false,
@@ -386,8 +400,8 @@ class ChatDiagnostics internal constructor(
                 requestId = requestId,
                 count = count,
                 bytes = bytes,
-                errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName,
-                errorCode = errorCode,
+                errorClass = error.diagnosticErrorClass(),
+                errorCode = error.diagnosticErrorCode(errorCode),
             )
             targetTrace.addLast(next)
             while (targetTrace.size > MAX_TRACE_EVENTS) targetTrace.removeFirst()
@@ -491,13 +505,15 @@ class ChatDiagnostics internal constructor(
         status: DebugRequestStatus,
         targetRequestId: String? = null,
         error: Throwable? = null,
+        errorCode: String? = null,
     ): DebugRequestRecord? = synchronized(lock) {
         val current = requests[requestId] ?: return@synchronized null
         val updated = current.copy(
             status = status,
             updatedAt = System.currentTimeMillis(),
             targetRequestId = targetRequestId ?: current.targetRequestId,
-            errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName ?: current.errorClass,
+            errorClass = error.diagnosticErrorClass() ?: current.errorClass,
+            errorCode = error.diagnosticErrorCode(errorCode) ?: current.errorCode,
         )
         requests[requestId] = updated
         revisions.value++
@@ -536,6 +552,7 @@ class ChatDiagnostics internal constructor(
         result: JsonObject? = null,
         persisted: Boolean = false,
         error: Throwable? = null,
+        errorCode: String? = null,
     ) {
         if (requestId == null) return
         synchronized(lock) {
@@ -552,7 +569,8 @@ class ChatDiagnostics internal constructor(
                 toolCalls = old.toolCalls + if (stage == "tool_started") 1 else 0,
                 replyId = replyId ?: old.replyId,
                 persisted = persisted,
-                errorClass = error?.takeUnless { it is CancellationException }?.javaClass?.simpleName ?: old.errorClass,
+                errorClass = error.diagnosticErrorClass() ?: old.errorClass,
+                errorCode = error.diagnosticErrorCode(errorCode) ?: old.errorCode,
                 result = result ?: old.result,
                 replyPreview = visible?.take(MAX_SHARED_REPLY_LENGTH),
                 replyTruncated = (visible?.length ?: 0) > MAX_SHARED_REPLY_LENGTH,
@@ -708,6 +726,7 @@ class ChatDiagnostics internal constructor(
         put("updatedAt", request.updatedAt)
         if (request.targetRequestId == null) put("targetRequestId", JsonNull) else put("targetRequestId", request.targetRequestId!!)
         if (request.errorClass == null) put("errorClass", JsonNull) else put("errorClass", request.errorClass!!)
+        if (request.errorCode == null) put("errorCode", JsonNull) else put("errorCode", request.errorCode)
         if (request.replyId != null) {
             put("replyId", request.replyId.toString())
             if (request.replyPreview == null) put("reply", JsonNull) else put("reply", request.replyPreview!!)

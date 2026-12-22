@@ -343,6 +343,16 @@ class ChatDiagnosticsTest {
             assertTrue(snapshot.contains("\"turn\":\"t1\""))
             assertFalse(snapshot.contains("secret"))
             assertFalse(d.traceJson(observer, "d1", 0, 64).contains("CancellationException"))
+            val codedId = d.ensureProposal(observer, "compress-1", "d1", "compress", "", "v", ConversationAction.Compress("", 16)).requestId
+            d.consumeProposal(observer, "compress-1", approved = true)
+            d.updateRequest(codedId, DebugRequestStatus.ACCEPTED, codedId)
+            val codedError = me.rerere.rikkahub.data.ai.context.ContextStateException("NO_COMPACTABLE_HISTORY", "sensitive internal hint")
+            d.progress(codedId, "compress", DebugExecution.FAILED, error = codedError)
+            d.record(target, "compress", "failed", requestId = codedId, error = codedError)
+            val receiptJson = d.conversationJson(observer, "d1", codedId)
+            assertTrue(receiptJson.contains("\"errorClass\":\"IllegalStateException\""))
+            assertTrue(receiptJson.contains("\"errorCode\":\"NO_COMPACTABLE_HISTORY\""))
+            assertFalse(receiptJson.contains("sensitive internal hint"))
             coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
         } finally {
             root.deleteRecursively()

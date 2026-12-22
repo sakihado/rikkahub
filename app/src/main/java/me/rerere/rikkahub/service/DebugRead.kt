@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -136,6 +137,7 @@ internal suspend fun debugReadView(
     }
     return when (view) {
         DebugView.MESSAGES -> {
+            val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
                 node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, message) }
@@ -163,12 +165,24 @@ internal suspend fun debugReadView(
                                 return@row
                             }
                             val text = message.toText()
-                            put("text", text.take(1200))
-                            put("truncated", text.length > 1200)
+                            put("textChars", text.length)
+                            if (includeText) {
+                                put("text", text.take(1200))
+                                put("truncated", text.length > 1200)
+                            }
                             put("stopReason", message.stopReason?.name)
+                            put("partCount", message.parts.size)
+                            if (message.committedPartCount == null) {
+                                put("committedPartCount", JsonNull)
+                            } else {
+                                put("committedPartCount", message.committedPartCount!!)
+                            }
                             put("canContinue", message.id == chat.currentMessages.lastOrNull()?.id && message.canContinueFromBreakpoint())
                             put("parts", message.parts.partList())
-                            status?.let { put("context", JsonInstant.encodeToJsonElement(it)) }
+                            status?.let {
+                                val exported = if (includeText) it else it.copy(summary = null)
+                                put("context", JsonInstant.encodeToJsonElement(exported))
+                            }
                         })
                     }
                 }

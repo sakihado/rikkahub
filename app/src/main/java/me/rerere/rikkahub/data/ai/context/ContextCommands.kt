@@ -29,14 +29,21 @@ data class ContextCommand(
 data class ContextResponse(val text: String = "", val tokens: Int = 0, val nextOffset: Int? = null)
 
 internal fun ContextHistory.target(command: ContextCommand): UIMessage {
-    val status = statusFor(command.messageId) ?: error("消息已不在当前分支")
-    require(status.version == command.version) { "消息或上下文已变化，请重新打开详情" }
-    require(status.editable || command.action == ContextAction.READ) { "消息尚未完成，无法修改上下文" }
+    val status = statusFor(command.messageId)
+        ?: throw ContextStateException("MESSAGE_NOT_IN_BRANCH", "消息已不在当前分支")
+    if (status.version != command.version) {
+        throw ContextArgumentException("STALE_CONTEXT_VERSION", "消息或上下文已变化，请重新打开详情")
+    }
+    if (!status.editable && command.action != ContextAction.READ) {
+        throw ContextArgumentException("MESSAGE_NOT_EDITABLE", "消息尚未完成，无法修改上下文")
+    }
     when (command.action) {
         ContextAction.READ -> Unit // User-side tool card, not model recall.
         ContextAction.INCLUDE -> require(status.excluded && command.index == -1)
         ContextAction.EXCLUDE -> require(!status.excluded && command.index == -1)
-        else -> require(!status.excluded) { "消息已从上下文中排除，请先重新纳入" }
+        else -> if (status.excluded) {
+            throw ContextArgumentException("MESSAGE_EXCLUDED", "消息已从上下文中排除，请先重新纳入")
+        }
     }
     if (command.index != -1) require(status.tools.any { it.index == command.index })
     return byId.getValue(command.messageId)
@@ -44,7 +51,9 @@ internal fun ContextHistory.target(command: ContextCommand): UIMessage {
 
 internal fun ContextHistory.summarySource(command: ContextCommand): Pair<List<UIMessage>, String> {
     val message = target(command)
-    require(requireNotNull(statusFor(message.id)).canSummarize) { "请先解除正文保护，或检查协议限制" }
+    if (!requireNotNull(statusFor(message.id)).canSummarize) {
+        throw ContextArgumentException("CANNOT_SUMMARIZE_MESSAGE", "请先解除正文保护，或检查协议限制")
+    }
     val text = "[Historical ${message.role.name} body]\n${message.bodyText}"
     return listOf(UIMessage.user(text)) to """
         Condense only the supplied historical ${message.role.name} body in its original language.
@@ -80,7 +89,9 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
             it.messageId == message.id && (command.index < 0 || it.partIndex == command.index) &&
                 netTokens(units(message.id)[it.partIndex]) > 0
         }
-        require(owner != null || targets.isNotEmpty()) { "没有可安全裁剪且有收益的工具材料" }
+        if (owner == null && targets.isEmpty()) {
+            throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
+        }
         next = next.copy(trimmed = trimmed(targets, manual = true, owner = owner).state.trimmed)
     }
     when (command.action) {

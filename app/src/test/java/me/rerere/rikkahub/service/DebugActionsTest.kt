@@ -204,4 +204,46 @@ class DebugActionsTest {
         d.authorize(observer, chat.id, DebugTargetSnapshot(chat.id, ""))
         assertNull(d.shapeFor(observer, "d2"))
     }
+
+    @Test
+    fun `messages view exposes committedPartCount and supports lightweight includeText false mode`() = runTest {
+        val interrupted = UIMessage(
+            role = me.rerere.ai.core.MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Reasoning("thought"), UIMessagePart.Text("partial visible answer")),
+            committedPartCount = 0,
+            stopReason = me.rerere.ai.ui.AssistantStopReason.ERROR,
+        )
+        val summarized = UIMessage.assistant("long original body text")
+        val baseHistory = ContextHistory(listOf(message, interrupted, summarized), ConversationContext())
+        val withSummary = baseHistory.applyCommand(
+            me.rerere.rikkahub.data.ai.context.ContextCommand(
+                messageId = summarized.id,
+                version = baseHistory.statusFor(summarized.id)!!.version,
+                action = me.rerere.rikkahub.data.ai.context.ContextAction.SUMMARY,
+                text = "custom summary body",
+            ),
+            null,
+        )
+        val targetChat = chat.copy(
+            messageNodes = listOf(
+                MessageNode(messages = listOf(message)),
+                MessageNode(messages = listOf(interrupted)),
+                MessageNode(messages = listOf(summarized)),
+            ),
+            contextState = withSummary.state,
+        )
+        val metaOnly = read(""" "view":"messages","limit":3,"includeText":false """, targetChat)
+        val rows = metaOnly.getValue("messages").jsonArray
+        val summarizedRow = rows[0].jsonObject
+        val interruptedRow = rows[1].jsonObject
+
+        assertFalse("text" in summarizedRow)
+        assertFalse("truncated" in summarizedRow)
+        assertEquals(22, interruptedRow.getValue("textChars").jsonPrimitive.content.toInt())
+        assertEquals(2, interruptedRow.getValue("partCount").jsonPrimitive.content.toInt())
+        assertEquals(0, interruptedRow.getValue("committedPartCount").jsonPrimitive.content.toInt())
+        assertFalse(metaOnly.toString().contains("partial visible answer"))
+        assertFalse(metaOnly.toString().contains("custom summary body"))
+        assertTrue(summarizedRow.getValue("context").jsonObject.containsKey("summaryTokens"))
+    }
 }

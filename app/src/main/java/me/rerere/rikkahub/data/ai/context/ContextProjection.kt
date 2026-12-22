@@ -42,10 +42,18 @@ internal data class RequestBudget(
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
 
     fun requireFits() {
-        check(bodyBytes <= bodyLimit) { "Request body exceeds the configured limit. Reduce attachments or tool outputs." }
-        check(inputTokens <= inputLimit) {
-            "Estimated input ($inputTokens tokens) exceeds the available window ($inputLimit). " +
-                "Check protected content and one-time restores, reduce this request or compact older history."
+        if (bodyBytes > bodyLimit) {
+            throw ContextStateException(
+                "REQUEST_BODY_TOO_LARGE",
+                "Request body exceeds the configured limit. Reduce attachments or tool outputs.",
+            )
+        }
+        if (inputTokens > inputLimit) {
+            throw ContextStateException(
+                "INPUT_WINDOW_EXCEEDED",
+                "Estimated input ($inputTokens tokens) exceeds the available window ($inputLimit). " +
+                    "Check protected content and one-time restores, reduce this request or compact older history.",
+            )
         }
     }
 }

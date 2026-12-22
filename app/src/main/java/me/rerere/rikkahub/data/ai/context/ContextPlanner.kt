@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.rikkahub.data.model.CoveredSlice
@@ -47,9 +49,13 @@ internal object ContextPlanner {
     /** A manual tail is a lower bound. Never leave a reply detached from its request. */
     fun compactableCount(messages: List<UIMessage>, keep: Int): Int {
         var cut = (messages.size - keep.coerceAtLeast(0)).coerceAtLeast(0)
-        val open = messages.indexOfFirst { message ->
-            message.getTools().any { !it.isExecuted } ||
-                (message.committedPartCount != null && message.committedPartCount != message.parts.size)
+        val lastUser = messages.indexOfLast { it.role == MessageRole.USER }
+        val open = messages.withIndex().indexOfFirst { (index, message) ->
+            val inLatestTurn = lastUser < 0 || index >= lastUser
+            message.stopReason == AssistantStopReason.RUNNING ||
+                message.stopReason == AssistantStopReason.AWAITING_APPROVAL ||
+                message.hasUncommittedParts ||
+                (inLatestTurn && (message.parts.any { it.incomplete } || message.canContinueFromBreakpoint()))
         }
         if (open >= 0) cut = minOf(cut, open)
         while (cut > 0 && cut < messages.size && messages[cut].role != MessageRole.USER) cut--
@@ -100,9 +106,8 @@ internal data class HandoffPlan(
     val batch: CompletedBatch?,
     val slices: List<CoveredSlice>,
     val projection: ContextProjection,
-) {
-    val estimatedTokens get() = projection.messages.sumOf { estimateParts(it.parts) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-}
+    val estimatedTokens: Int = projection.messages.sumOf { estimateParts(it.parts) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+)
 
 /** Progress over whole turns is independent of the sparse list of parts actually replaced. */
 internal fun ContextHistory.handoffPlan(
@@ -129,18 +134,27 @@ internal fun ContextHistory.handoffPlan(
         val group = units(message.id).take(limit).filterNot { it.covered }
         val available = group.filterNot { it.hard || (!relax && window?.soft(it) == true) }
         if (available.isEmpty()) return
-        // Never split a signed replay, trailing protocol parts, or a multi-call group containing a decision.
+        // Never split a signed replay, incomplete execution, trailing protocol parts, or a multi-call group containing a decision.
         val locked = (group - available.toSet()).mapNotNull { it.batch }.toSet()
         if (available.size != group.size && group.any { !it.part.metadata.isNullOrEmpty() ||
+                it.part.incomplete ||
                 it.part is UIMessagePart.Reasoning || it.part is UIMessagePart.Tool &&
                 it.part.followingPartCount > 0 }) return
         val selected = available.filterNot { it.batch in locked }.mapTo(linkedSetOf()) { it.index }
         if (selected.isEmpty()) return
         val part = project(message) { it.index in selected } ?: return
         if (part.parts.all { it is UIMessagePart.Reasoning }) return
-        source += part
-        slices += CoveredSlice(message.id, selected.toList())
         tokens += estimateParts(part.parts)
+        source += if (part.stopReason in TERMINAL_INTERRUPTED_STOPS) {
+            part.copy(
+                parts = part.parts + UIMessagePart.Text(
+                    "[Note: Assistant response ended early (${part.stopReason}); do not treat unfinished statements as completed.]",
+                ),
+            )
+        } else {
+            part
+        }
+        slices += CoveredSlice(message.id, selected.toList())
     }
     var cursor = start
     // Reconsider past exceptions only after their protection has actually been removed.
@@ -167,5 +181,11 @@ internal fun ContextHistory.handoffPlan(
         }
     }
     if (slices.isEmpty()) return null
-    return HandoffPlan(cursor - start, batch, slices, ContextProjection(checkpoint, source))
+    return HandoffPlan(
+        count = cursor - start,
+        batch = batch,
+        slices = slices,
+        projection = ContextProjection(checkpoint, source),
+        estimatedTokens = tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+    )
 }
