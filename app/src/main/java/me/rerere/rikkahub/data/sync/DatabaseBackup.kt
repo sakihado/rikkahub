@@ -24,14 +24,7 @@ internal object DatabaseBackup {
      */
     fun createFileSnapshot(context: Context, databaseFile: File, destination: File) {
         check(!destination.exists()) { "Backup snapshot already exists" }
-        require(databaseFile.isFile) { "Database file not found" }
-        val configuration = SQLiteConfiguration.configure(
-            context,
-            SQLiteDatabaseConfiguration(databaseFile.absolutePath, SQLiteDatabase.OPEN_READONLY)
-        )
-        SQLiteDatabase.openDatabase(configuration, null) {
-            error("Database is corrupt")
-        }.use { database ->
+        SQLiteConfiguration.openReadOnly(context, databaseFile).use { database ->
             database.execSQL("VACUUM main INTO ?", arrayOf(destination.absolutePath))
         }
     }

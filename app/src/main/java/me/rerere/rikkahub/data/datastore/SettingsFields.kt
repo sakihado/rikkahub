@@ -119,11 +119,15 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
 
         // 提供商
-        json(PROVIDERS, Settings::providers) { copy(providers = it) },
+        json(PROVIDERS, Settings::providers, decode = { providers(JsonInstant.parseToJsonElement(it)) }) {
+            copy(providers = it)
+        },
 
         // 助手
         uuid(SELECT_ASSISTANT, Settings::assistantId) { copy(assistantId = it) },
-        json(ASSISTANTS, Settings::assistants) { copy(assistants = it) },
+        json(ASSISTANTS, Settings::assistants, decode = { assistants(JsonInstant.parseToJsonElement(it)) }) {
+            copy(assistants = it)
+        },
         json(ASSISTANT_TAGS, Settings::assistantTags) { copy(assistantTags = it) },
 
         // 搜索
@@ -196,10 +200,13 @@ private val MISSING_KEY_DEFAULTS = Settings(
 )
 
 /** 解码出的是盘上的原始值，还没有经过 [normalized]。 */
-internal fun Preferences.toSettings(onIsolation: (String) -> Unit = {}): Settings {
+internal fun Preferences.toSettings(
+    references: ConversationReferences = ConversationReferences.Unavailable,
+    onIsolation: (String) -> Unit = {},
+): Settings {
     val lists = SettingsServiceLists(JsonInstant)
     val decoded = SETTINGS_FIELDS.fold(MISSING_KEY_DEFAULTS) { settings, field -> field.read(this, settings, lists) }
-    return lists.finish(decoded) { onIsolation(it.notice()) }
+    return lists.finish(decoded, references) { onIsolation(it.notice()) }
 }
 
 /**

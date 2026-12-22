@@ -38,6 +38,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
+import me.rerere.rikkahub.data.db.conversationReferences
 import me.rerere.rikkahub.data.model.Assistant
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
@@ -56,13 +57,16 @@ private var settingsDataStore: DataStore<Preferences>? = null
 // 进程内单例, 同一文件只能存在一个 DataStore 实例
 private val Context.settingsStore: DataStore<Preferences>
     get() = settingsDataStore ?: synchronized(SettingsStore::class) {
-        settingsDataStore ?: createSettingsDataStore(preferencesDataStoreFile(SETTINGS_STORE_NAME))
-            .also { settingsDataStore = it }
+        settingsDataStore ?: createSettingsDataStore(
+            preferencesDataStoreFile(SETTINGS_STORE_NAME),
+            references = conversationReferences(),
+        ).also { settingsDataStore = it }
     }
 
 internal fun createSettingsDataStore(
     file: File,
     scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    references: ConversationReferences = ConversationReferences.Unavailable,
 ): DataStore<Preferences> {
     return PreferenceDataStoreFactory.create(
         scope = scope,
@@ -71,16 +75,19 @@ internal fun createSettingsDataStore(
             PreferenceStoreV2Migration(),
             PreferenceStoreV3Migration(),
             PreferenceStoreV4Migration(),
-            PreferenceStoreV5Migration(),
+            PreferenceStoreV5Migration(references),
         ),
         produceFile = { file },
     )
 }
 
-internal fun Preferences.validatedSettings(onIsolation: (String) -> Unit = {}): Settings {
+internal fun Preferences.validatedSettings(
+    references: ConversationReferences = ConversationReferences.Unavailable,
+    onIsolation: (String) -> Unit = {},
+): Settings {
     val count = asMap()[SettingsStore.LAUNCH_COUNT]
     require(count == null || count is Int) { "Invalid launch count" }
-    return toSettings(onIsolation).normalized()
+    return toSettings(references, onIsolation).normalized()
 }
 
 /**
@@ -92,8 +99,11 @@ internal fun Preferences.validatedSettings(onIsolation: (String) -> Unit = {}): 
 class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
+    references: ConversationReferences = ConversationReferences.Unavailable,
 ) {
-    internal constructor(context: Context, scope: CoroutineScope) : this(context.settingsStore, scope)
+    internal constructor(context: Context, scope: CoroutineScope) : this(
+        context.settingsStore, scope, context.conversationReferences(),
+    )
 
     companion object {
         // 版本号
@@ -232,7 +242,7 @@ class SettingsStore internal constructor(
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
             try {
-                state.value = preferencesFlow.first().validatedSettings { isolationNotice = it }
+                state.value = preferencesFlow.first().validatedSettings(references) { isolationNotice = it }
                 loaded.complete(Unit)
             } catch (e: Exception) {
                 loaded.completeExceptionally(e)

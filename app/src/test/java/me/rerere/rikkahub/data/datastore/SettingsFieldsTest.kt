@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.datastore
 
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.mutablePreferencesOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.descriptors.elementNames
 import me.rerere.ai.core.ReasoningLevel
@@ -12,10 +13,14 @@ import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.ui.theme.CustomTheme
 import me.rerere.rikkahub.utils.JsonInstant
@@ -29,6 +34,136 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class SettingsFieldsTest {
+    @Test
+    fun `unrecognizable assistant objects cannot create a new implicit assistant`() {
+        for (input in listOf("[{}]", """[{"unrelated":true}]""")) {
+            val prefs = mutablePreferencesOf(SettingsStore.ASSISTANTS to input)
+            assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+        }
+    }
+
+    @Test
+    fun `partial provider recovery rejects a lost identity or an untrustworthy model list`() {
+        val provider = id(11)
+        val other = id(12)
+        val good = """{"id":"$provider","type":"google"}"""
+        for (bad in listOf(
+            "null", """{"type":"unknown","id":"bad"}""",
+            """{"id":"$other","type":"unknown","models":{}}""",
+            """{"id":"$other","type":"unknown","models":[null]}""",
+            """{"id":"$other","type":"unknown","models":[{"id":"bad"}]}""",
+        )) {
+            val prefs = mutablePreferencesOf(SettingsStore.PROVIDERS to "[$good,$bad]")
+            assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+        }
+    }
+
+    @Test
+    fun `older chats cannot inherit the current assistant or rebind a damaged pinned model`() {
+        val current = id(1)
+        val model = id(2)
+        val other = id(3)
+        val pinned = id(4)
+        val prefs = mutablePreferencesOf(
+            SettingsStore.SELECT_ASSISTANT to current.toString(),
+            SettingsStore.SELECT_MODEL to model.toString(),
+            SettingsStore.ASSISTANTS to """[{"id":"$current"},{"id":"$other","localTools":null}]""",
+            SettingsStore.PROVIDERS to """[{"type":"openai","id":"${id(5)}","models":[{"id":"$model"}]},
+                {"type":"future","id":"${id(6)}","models":[{"id":"$pinned"}]}]""",
+        )
+        fun load(assistantId: Uuid, config: String) = prefs.validatedSettings(
+            ConversationReferences { visit -> visit(assistantId.toString(), config) },
+        )
+        assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings() }
+        val old = Conversation.ofId(id(7), other)
+        val bound = old.copy(assistantId = current, config = ConversationConfig(chatModelId = pinned))
+        assertThrows(UnsafeServiceList::class.java) { load(old.assistantId, "") }
+        assertThrows(UnsafeServiceList::class.java) { load(current, JsonInstant.encodeToString(bound.config)) }
+        assertThrows(UnsafeServiceList::class.java) { load(current, "{") }
+        assertThrows(CancellationException::class.java) {
+            prefs.validatedSettings(ConversationReferences { throw CancellationException() })
+        }
+        val healthy = bound.copy(config = ConversationConfig(chatModelId = model))
+        val settings = load(current, JsonInstant.encodeToString(healthy.config))
+        assertEquals(healthy, healthy.bindConfig(settings))
+        assertEquals(model, settings.getChatModelOf(healthy)!!.id)
+        // A healthy document has no reason to open the conversation database.
+        val clean = mutablePreferencesOf().apply { putSettings(settings) }
+        assertEquals(settings, clean.validatedSettings(ConversationReferences { error("unexpected database read") }))
+    }
+
+    @Test
+    fun `mixed assistants and providers preserve healthy identities and bindings in order`() {
+        val first = id(1)
+        val current = id(2)
+        val model = id(3)
+        val server = id(4)
+        val p = id(5)
+        val q = id(6)
+        val prefs = mutablePreferencesOf(
+            SettingsStore.SELECT_ASSISTANT to current.toString(),
+            SettingsStore.SELECT_MODEL to model.toString(),
+            SettingsStore.ASSISTANTS to """[{"id":"$first"},{"id":"${id(7)}","localTools":null},
+                {"id":"$current","localTools":[],"mcpServers":["$server"],"chatModelId":"$model","future":1}]""",
+            SettingsStore.MCP_SERVERS to """[{"type":"sse","id":"$server"}]""",
+            SettingsStore.PROVIDERS to """[{"type":"openai","id":"$p","models":[{"id":"$model","modelId":"one"}]},
+                {"type":"future","id":"${id(8)}","models":[{"id":"${id(9)}"}],"apiKey":"synthetic-secret"},
+                {"type":"google","id":"$q"}]""",
+            SettingsStore.FAVORITE_MODELS to """["$model","${id(9)}"]""",
+        )
+        val notices = mutableListOf<String>()
+        val settings = prefs.validatedSettings(ConversationReferences {}) { notices.add(it) }
+        assertEquals(listOf("已隔离损坏配置：助手 1 项、服务商 1 项"), notices)
+        assertEquals(listOf(first, current), settings.assistants.map { it.id })
+        assertEquals(listOf(p, q), settings.providers.take(2).map { it.id })
+        assertEquals(current, settings.getCurrentAssistant().id)
+        assertEquals(emptyList<LocalToolOption>(), settings.getCurrentAssistant().localTools)
+        assertEquals(setOf(server), settings.getCurrentAssistant().mcpServers)
+        assertEquals(p, settings.getCurrentChatModel()!!.findProvider(settings.providers)!!.id)
+        assertEquals(listOf(model), settings.favoriteModels)
+        prefs.putSettings(settings)
+        assertEquals(settings, prefs.validatedSettings())
+    }
+
+    @Test
+    fun `ambiguous assistant and provider data cannot trigger automatic replacements`() {
+        val current = id(1)
+        val missing = id(2)
+        val model = id(3)
+        val good = """{"type":"openai","id":"${id(4)}","models":[{"id":"$model"}]}"""
+        val bad = """{"type":"future","id":"${id(5)}","models":[{"id":"$missing"}]}"""
+        val prefs = mutablePreferencesOf(SettingsStore.SELECT_ASSISTANT to current.toString())
+        for (input in listOf(
+            "null", "{}", "[null,1]", """[{"localTools":null}]""",
+            """[{"id":"$missing"},{"id":"$current","localTools":null}]""",
+            """[{"id":"$current"},{"id":"$current","chatModelId":"bad"}]""",
+        )) {
+            prefs[SettingsStore.ASSISTANTS] = input
+            assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+        }
+        prefs[SettingsStore.ASSISTANTS] = """[{"id":"$current"}]"""
+        for (input in listOf(
+            "null", "{}", "[null,1]", "[$bad]",
+            "[$good,${bad.replace(id(5).toString(), SEAN_AI_PROVIDER_ID.toString())}]",
+            "[$good,${bad.replace(id(5).toString(), id(4).toString())}]",
+            "[$good,${bad.replace(missing.toString(), model.toString())}]",
+        )) {
+            prefs[SettingsStore.PROVIDERS] = input
+            assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+        }
+        prefs[SettingsStore.PROVIDERS] = "[$good,$bad]"
+        for (key in listOf(
+            SettingsStore.SELECT_MODEL, SettingsStore.FAST_MODEL, SettingsStore.MEMORY_MODEL,
+            SettingsStore.TRANSLATE_MODEL, SettingsStore.OCR_MODEL, SettingsStore.IMAGE_GENERATION_MODEL,
+        )) {
+            prefs[key] = missing.toString()
+            assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+            prefs.remove(key)
+        }
+        prefs[SettingsStore.ASSISTANTS] = """[{"id":"$current"},{"id":"${id(6)}","chatModelId":"$missing"}]"""
+        assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings(ConversationReferences {}) }
+    }
+
     @Test
     fun `a damaged MCP server cannot pass grants to a duplicate UUID`() {
         val id = Uuid.random()

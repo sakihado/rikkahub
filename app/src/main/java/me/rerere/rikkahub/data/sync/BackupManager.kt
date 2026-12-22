@@ -17,6 +17,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import me.rerere.rikkahub.data.datastore.ConversationReferences
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsServiceLists
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -24,6 +25,7 @@ import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
+import me.rerere.rikkahub.data.db.conversationReferences
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.MediaCreationFiles
 import java.io.File
@@ -145,7 +147,8 @@ class BackupManager(
                         DatabaseBackup.removeSidecars(stagedDatabase)
                     }
 
-                    stageSettings(staging, json)
+                    val references = context.conversationReferences(stagedDatabase.takeIf { it.isFile })
+                    stageSettings(staging, json, references)
                     currentCoroutineContext().ensureActive()
                     restore.publish(staging)
                 } finally {
@@ -212,7 +215,11 @@ class BackupManager(
             (it as? JsonPrimitive)?.intOrNull ?: throw IllegalArgumentException("备份启动次数无效")
         } ?: 0
 
-        internal fun stageSettings(staging: File, json: Json) {
+        internal fun stageSettings(
+            staging: File,
+            json: Json,
+            references: ConversationReferences = ConversationReferences.Unavailable,
+        ) {
             val settingsFile = File(staging, "settings.json")
             if (!settingsFile.exists()) return
             val source = settingsFile.readText()
@@ -222,22 +229,28 @@ class BackupManager(
             val launchCount = root.launchCount()
             val lists = SettingsServiceLists(json)
             val base = try {
-                json.decodeFromJsonElement<Settings>(JsonObject(root - "searchServices" - "mcpServers"))
+                val other = root - "searchServices" - "mcpServers" - "assistants" - "providers"
+                json.decodeFromJsonElement<Settings>(JsonObject(other))
             } catch (_: IllegalArgumentException) {
                 throw IllegalArgumentException("无法读取备份配置")
             }
             val decoded = base.copy(
+                assistants = root["assistants"]?.let(lists::assistants) ?: base.assistants,
+                providers = root["providers"]?.let(lists::providers) ?: base.providers,
                 searchServices = root["searchServices"]?.let(lists::search) ?: base.searchServices,
                 mcpServers = root["mcpServers"]?.let(lists::mcp) ?: base.mcpServers,
             )
-            val settings = lists.finish(decoded) { isolated ->
-                // V1 changes MCP type names but not positions. Keep the pre-migration entries.
+            var partial = false
+            val settings = lists.finish(decoded, references) { isolated ->
+                // V1–V5 change entries, not their positions. Rescue the pre-migration values.
                 val original = isolated.originalEntries(json.parseToJsonElement(source).jsonObject)
                 PendingRestore.writeDurably(File(staging, PendingRestore.ISOLATED_SERVICES), json.encodeToString(original))
+                partial = true
             }
             require(!settings.init) { "Backup contains uninitialized settings" }
             // Persist the migrated value once, including generated IDs, for restart/retry consistency.
             PendingRestore.writeDurably(settingsFile, json.encodeSettings(settings, launchCount))
+            if (partial) PendingRestore.sealPartialRestore(staging)
         }
 
         private fun pendingRestore(context: Context) = PendingRestore(
@@ -252,7 +265,7 @@ class BackupManager(
             json: Json,
             onIsolation: (String) -> Unit = {},
         ): Boolean = withContext(Dispatchers.IO) {
-            pendingRestore(context).apply(onIsolation) { settingsJson ->
+            pendingRestore(context).apply(onIsolation, context.conversationReferences()) { settingsJson ->
                 SettingsStore.restoreBeforeInitialization(
                     context = context,
                     settings = json.decodeFromString<Settings>(settingsJson),

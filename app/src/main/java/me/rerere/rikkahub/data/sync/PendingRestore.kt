@@ -3,7 +3,12 @@ package me.rerere.rikkahub.data.sync
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.datastore.ConversationReferences
 import me.rerere.rikkahub.data.datastore.IsolatedServices
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.checkBindings
+import me.rerere.rikkahub.data.datastore.settingsDigest
+import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -36,6 +41,7 @@ internal class PendingRestore(
 
     suspend fun apply(
         onIsolation: (String) -> Unit = {},
+        references: ConversationReferences = ConversationReferences.Unavailable,
         restoreSettings: suspend (String) -> Unit,
     ): Boolean {
         // Completed restores must never be replayed, even if cleanup was interrupted.
@@ -59,14 +65,19 @@ internal class PendingRestore(
                 throw RestoreFailedException(e)
             }
         }
-        var notice: String? = null
+        var rejected: IsolatedServices? = null
         try {
             // Save only the rejected entries outside pending before installing any settings.
             // Kept in noBackupFilesDir, replaced by the next partial import, never exported.
             val isolated = File(pending, ISOLATED_SERVICES)
+            val settings = File(pending, "settings.json")
+            val receipt = File(pending, ISOLATION_RECEIPT)
+            if (!Files.notExists(receipt.toPath(), NOFOLLOW_LINKS)) {
+                check(receipt.readText() == isolationReceipt(settings, isolated)) { "Incomplete partial restore" }
+            }
             if (!Files.notExists(isolated.toPath(), NOFOLLOW_LINKS)) {
                 val raw = isolated.readText()
-                notice = Json.decodeFromString<IsolatedServices>(raw).notice()
+                rejected = Json.decodeFromString<IsolatedServices>(raw)
                 writeDurably(File(root, ISOLATED_SERVICES), raw)
             }
             entries.forEach { entry ->
@@ -81,8 +92,15 @@ internal class PendingRestore(
                     if (entry.install) move(source, target)
                 }
             }
-            val settings = File(pending, "settings.json")
-            if (settings.isFile) restoreSettings(settings.readText())
+            if (settings.isFile) {
+                val raw = settings.readText()
+                // The live DB can change between staging and restart. Check the final installed DB
+                // before writing Settings, while the file journal can still roll back all moves.
+                if (rejected != null && (rejected.assistants.isNotEmpty() || rejected.providers.isNotEmpty())) {
+                    rejected.checkBindings(JsonInstant.decodeFromString<Settings>(raw), references)
+                }
+                restoreSettings(raw)
+            }
         } catch (e: CancellationException) {
             // Like process interruption: retain the journal and retry the same staged IDs.
             throw e
@@ -103,7 +121,7 @@ internal class PendingRestore(
         val completed = File(root, "completed-${UUID.randomUUID()}")
         move(pending, completed)
         completed.deleteRecursively()
-        notice?.let(onIsolation)
+        rejected?.notice()?.let(onIsolation)
         return true
     }
 
@@ -157,6 +175,16 @@ internal class PendingRestore(
 
     companion object {
         const val ISOLATED_SERVICES = "isolated-services.json"
+        private const val ISOLATION_RECEIPT = "isolation.sha256"
+
+        // Internal staging only. The rescue file is also required for the startup binding check.
+        fun sealPartialRestore(staging: File) {
+            val isolated = File(staging, ISOLATED_SERVICES)
+            writeDurably(File(staging, ISOLATION_RECEIPT), isolationReceipt(File(staging, "settings.json"), isolated))
+        }
+
+        private fun isolationReceipt(settings: File, isolated: File) =
+            "${settings.settingsDigest()}:${isolated.settingsDigest()}"
 
         fun resolveInside(root: File, relativePath: String): File {
             require(relativePath.isNotBlank() && !relativePath.startsWith('/') &&

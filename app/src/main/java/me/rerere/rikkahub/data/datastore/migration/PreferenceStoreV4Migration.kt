@@ -36,31 +36,37 @@ class PreferenceStoreV4Migration : DataMigration<Preferences> {
  * 所以把这类助手的绑定清空，避免原本不生效的注入突然出现在新会话里。
  */
 internal fun migrateAssistantsConversationInjections(assistantsJson: String): String {
-    return runCatching {
+    return try {
         val root = JsonInstant.parseToJsonElement(assistantsJson) as? JsonArray
-            ?: return@runCatching assistantsJson
+            ?: return assistantsJson
 
         val migratedAssistants = JsonArray(
             root.map { assistant ->
                 val assistantObj = assistant as? JsonObject
                     ?: return@map assistant
-                if (FLAG !in assistantObj) return@map assistant
-
-                val allowed = assistantObj[FLAG]?.jsonPrimitiveOrNull?.booleanOrNull == true
-                JsonObject(
-                    assistantObj.toMutableMap().apply {
-                        remove(FLAG)
-                        if (allowed) {
-                            put("modeInjectionIds", JsonArray(emptyList()))
-                            put("lorebookIds", JsonArray(emptyList()))
-                        }
-                    }
-                )
+                assistantObj.migrateConversationInjections()
             }
         )
 
         JsonInstant.encodeToString(migratedAssistants)
-    }.getOrDefault(assistantsJson)
+    } catch (_: IllegalArgumentException) {
+        assistantsJson
+    }
+}
+
+internal fun JsonObject.migrateConversationInjections(): JsonObject {
+    if (FLAG !in this) return this
+
+    val allowed = this[FLAG]?.jsonPrimitiveOrNull?.booleanOrNull == true
+    return JsonObject(
+        toMutableMap().apply {
+            remove(FLAG)
+            if (allowed) {
+                put("modeInjectionIds", JsonArray(emptyList()))
+                put("lorebookIds", JsonArray(emptyList()))
+            }
+        }
+    )
 }
 
 private const val FLAG = "allowConversationPromptInjection"

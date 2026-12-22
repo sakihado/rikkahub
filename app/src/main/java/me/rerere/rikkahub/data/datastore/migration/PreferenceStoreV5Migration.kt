@@ -11,12 +11,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.rerere.rikkahub.data.datastore.ConversationReferences
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.validatedSettings
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 
-class PreferenceStoreV5Migration : DataMigration<Preferences> {
+internal class PreferenceStoreV5Migration(
+    private val references: ConversationReferences,
+) : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean {
         val version = currentData[SettingsStore.VERSION]
         return version == null || version < 5
@@ -31,7 +34,7 @@ class PreferenceStoreV5Migration : DataMigration<Preferences> {
 
         prefs[SettingsStore.VERSION] = 5
         // Last migration: validate before DataStore commits any of the legacy transformations.
-        return prefs.toPreferences().also { it.validatedSettings() }
+        return prefs.toPreferences().also { it.validatedSettings(references) }
     }
 
     override suspend fun cleanUp() {}
@@ -39,11 +42,13 @@ class PreferenceStoreV5Migration : DataMigration<Preferences> {
 
 /** 对提供商列表应用 [migrateProviderQuotaQuery] */
 internal fun migrateProvidersQuotaQuery(providersJson: String): String {
-    return runCatching {
+    return try {
         val root = JsonInstant.parseToJsonElement(providersJson) as? JsonArray
-            ?: return@runCatching providersJson
+            ?: return providersJson
         JsonInstant.encodeToString(JsonArray(root.map(::migrateProviderQuotaQuery)))
-    }.getOrDefault(providersJson)
+    } catch (_: IllegalArgumentException) {
+        providersJson
+    }
 }
 
 /**

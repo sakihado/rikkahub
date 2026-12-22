@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import me.rerere.rikkahub.data.db.conversationReferences
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -17,10 +18,15 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 /** Only prepare() touches the live path, before opening the process DataStore. */
-internal class SettingsRecovery(private val live: File, private val root: File) {
+internal class SettingsRecovery(
+    private val live: File,
+    private val root: File,
+    private val references: ConversationReferences = ConversationReferences.Unavailable,
+) {
     constructor(context: Context) : this(
         context.preferencesDataStoreFile(SETTINGS_STORE_NAME),
         File(context.noBackupFilesDir, "settings-snapshots"),
+        context.conversationReferences(),
     )
 
     private fun pending() = checkNotNull(root.listFiles()).filter { it.extension == "pending" }.also {
@@ -47,7 +53,7 @@ internal class SettingsRecovery(private val live: File, private val root: File) 
             check(original == null || original.length() > 0) { "Empty settings file" }
             return
         }
-        if (candidate.digest() != candidate.nameWithoutExtension) {
+        if (candidate.settingsDigest() != candidate.nameWithoutExtension) {
             Files.delete(candidate.toPath())
             error("Damaged settings recovery candidate")
         }
@@ -59,9 +65,9 @@ internal class SettingsRecovery(private val live: File, private val root: File) 
     private fun snapshot(): File {
         val attributes = Files.readAttributes(live.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         check(attributes.isRegularFile && attributes.size() <= MAX_BYTES)
-        val hash = live.digest()
+        val hash = live.settingsDigest()
         val target = File(root, "$hash.raw")
-        if (target.isFile && target.digest() == hash) return target
+        if (target.isFile && target.settingsDigest() == hash) return target
         val tmp = File.createTempFile("work-", ".tmp", root)
         try {
             live.inputStream().use { input ->
@@ -70,7 +76,7 @@ internal class SettingsRecovery(private val live: File, private val root: File) 
                     output.fd.sync()
                 }
             }
-            check(tmp.length() == attributes.size() && tmp.digest() == hash)
+            check(tmp.length() == attributes.size() && tmp.settingsDigest() == hash)
             Files.move(tmp.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
             snapshots().filterNot { it == target }.drop(3).forEach { Files.delete(it.toPath()) }
             return target
@@ -87,18 +93,18 @@ internal class SettingsRecovery(private val live: File, private val root: File) 
             if (source != null) {
                 require(source in snapshots() && source.length() in 1L..MAX_BYTES)
                 source.copyTo(candidate)
-                check(candidate.digest() == source.nameWithoutExtension)
+                check(candidate.settingsDigest() == source.nameWithoutExtension)
             }
             val job = SupervisorJob()
             try {
-                val disk = createSettingsDataStore(candidate, CoroutineScope(job + Dispatchers.IO))
-                disk.data.first().validatedSettings()
+                val disk = createSettingsDataStore(candidate, CoroutineScope(job + Dispatchers.IO), references)
+                disk.data.first().validatedSettings(references)
             } finally {
                 job.cancelAndJoin()
             }
             check(candidate.length() in 1L..MAX_BYTES)
             FileOutputStream(candidate, true).use { it.fd.sync() }
-            val target = File(root, "${candidate.digest()}.pending")
+            val target = File(root, "${candidate.settingsDigest()}.pending")
             // Separate activity instances can issue competing confirmations.
             synchronized(SettingsRecovery::class) {
                 check(pending() == null)
@@ -109,20 +115,20 @@ internal class SettingsRecovery(private val live: File, private val root: File) 
         }
     }
 
-    private fun File.digest(): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        inputStream().buffered().use { input ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().toHexString()
-    }
-
     private companion object {
         const val MAX_BYTES = 64L * 1024 * 1024
     }
+}
+
+internal fun File.settingsDigest(): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    inputStream().buffered().use { input ->
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().toHexString()
 }

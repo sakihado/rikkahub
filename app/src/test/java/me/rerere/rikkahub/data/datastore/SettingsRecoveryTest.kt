@@ -30,6 +30,115 @@ class SettingsRecoveryTest {
     private val root get() = File(temp.root, "settings-snapshots")
     private val recovery get() = SettingsRecovery(live, root)
 
+    @Test fun `lost rescue material cannot bypass binding recheck or install a partial archive`() = runBlocking {
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        File(staging, "settings.json").writeText("""{"assistants":[{"id":"$DEFAULT_ASSISTANT_ID"},null]}""")
+        BackupManager.stageSettings(staging, JsonInstant, ConversationReferences {})
+        assertTrue(File(staging, PendingRestore.ISOLATED_SERVICES).delete())
+        restore.publish(staging)
+        var writes = 0
+        val failure = runCatching { restore.apply(references = ConversationReferences {}) { writes++ } }.exceptionOrNull()
+        assertTrue(failure is RestoreFailedException)
+        assertEquals(0, writes)
+    }
+
+    @Test fun `legacy binding conflict blocks migration writes and candidate publication`() = runBlocking {
+        val other = "00000000-0000-0000-0000-000000000017"
+        val references = ConversationReferences { visit -> visit(other, "") }
+        seed(assistants = """[{"id":"$DEFAULT_ASSISTANT_ID"},{"id":"$other","localTools":null}]""")
+        val original = live.readBytes()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val rescue = SettingsRecovery(live, root, references)
+        try {
+            val failure = runCatching {
+                rescue.open(restore = {}) {
+                    SettingsStore(createSettingsDataStore(live, scope, references), scope, references)
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is UnsafeServiceList)
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+        assertArrayEquals(original, live.readBytes())
+        assertTrue(runCatching { rescue.stage(rescue.snapshots().single()) }.isFailure)
+        assertFalse(root.listFiles()!!.any { it.extension == "pending" })
+        assertArrayEquals(original, live.readBytes())
+    }
+
+    @Test fun `a new reference after staging aborts install before writing settings`() = runBlocking {
+        val other = "00000000-0000-0000-0000-000000000017"
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        val file = File(staging, "settings.json")
+        file.writeText("""{"assistants":[{"id":"$DEFAULT_ASSISTANT_ID"},{"id":"$other","localTools":null}]}""")
+        BackupManager.stageSettings(staging, JsonInstant, ConversationReferences {})
+        restore.publish(staging)
+        var writes = 0
+        val failure = runCatching {
+            restore.apply(references = ConversationReferences { visit -> visit(other, "") }) { writes++ }
+        }.exceptionOrNull()
+        assertTrue(failure is RestoreFailedException && failure.cause is UnsafeServiceList)
+        assertEquals(0, writes)
+        assertTrue(root.listFiles()!!.any { it.name.startsWith("failed-") })
+    }
+
+    @Test fun `legacy damaged assistant cannot publish its quick messages or erase protected bytes`() = runBlocking {
+        val damaged = """{"id":"00000000-0000-0000-0000-000000000017","localTools":null,
+            "quickMessages":[{"content":"synthetic-rejected"}]}"""
+        seed(
+            assistants = """[$damaged,{"id":"$DEFAULT_ASSISTANT_ID","quickMessages":[{"content":"kept"}],
+                "allowConversationPromptInjection":true,"modeInjectionIds":["unused-legacy-id"]}]"""
+        )
+        val original = live.readBytes()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val empty = ConversationReferences {}
+            val store = recovery.open(restore = {}) { SettingsStore(createSettingsDataStore(live, scope, empty), scope, empty) }
+            val settings = store.awaitLoaded()
+            assertEquals("已隔离损坏配置：助手 1 项", store.isolationNotice)
+            assertEquals("kept", settings.quickMessages.single().content)
+            assertEquals(setOf(settings.quickMessages.single().id), settings.assistants.single().quickMessageIds)
+            store.update { it.copy(titlePrompt = "modified") }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+        assertEquals("modified", restart())
+        assertTrue(recovery.snapshots().any { original.contentEquals(it.readBytes()) })
+    }
+
+    @Test fun `partial import isolates original assistants and providers before migration and survives retry`() = runBlocking {
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        val file = File(staging, "settings.json")
+        val raw = """{"assistants":[{"id":"$DEFAULT_ASSISTANT_ID","localTools":[]},
+            {"id":"00000000-0000-0000-0000-000000000017","localTools":null,
+             "allowConversationPromptInjection":true,"quickMessages":[{"content":"synthetic-rejected"}]}],
+            "providers":[{"id":"00000000-0000-0000-0000-000000000019","type":"future",
+             "apiKey":"synthetic-secret","balanceOption":{},"models":[]},{"type":"google"}]}"""
+        file.writeText(raw)
+        BackupManager.stageSettings(staging, JsonInstant, ConversationReferences {})
+        val staged = file.readText()
+        assertFalse(staged.contains("synthetic-"))
+        val settings = JsonInstant.decodeFromString<Settings>(staged)
+        assertEquals(DEFAULT_ASSISTANT_ID, settings.assistants.single().id)
+        val providerId = settings.providers.single().id
+        restore.publish(staging)
+        val cancelled = runCatching { restore.apply(references = ConversationReferences {}) { throw CancellationException() } }.exceptionOrNull()
+        assertTrue(cancelled is CancellationException)
+        var notice: String? = null
+        assertTrue(restore.apply(onIsolation = { notice = it }, references = ConversationReferences {}) {
+            assertEquals(providerId, JsonInstant.decodeFromString<Settings>(it).providers.single().id)
+        })
+        assertEquals("已隔离损坏配置：助手 1 项、服务商 1 项", notice)
+        val saved = File(root, PendingRestore.ISOLATED_SERVICES).readText()
+        assertTrue(saved.contains("allowConversationPromptInjection"))
+        assertTrue(saved.contains("balanceOption"))
+        assertTrue(saved.contains("synthetic-rejected"))
+        assertTrue(saved.contains("synthetic-secret"))
+        assertFalse(saved.contains("google"))
+    }
+
     @Test fun `healthy archive keeps services and defaults an absent count without quarantine`() {
         val staging = temp.newFolder("healthy")
         val file = File(staging, "settings.json")

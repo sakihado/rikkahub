@@ -10,6 +10,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.UnsafeServiceList
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.utils.JsonInstant
@@ -54,6 +55,33 @@ class BackupManagerTest {
     @After fun tearDown() {
         liveDatabase.close()
         directory.deleteRecursively()
+    }
+
+    @Test fun settingsOnlyRestoreCannotDropAnAssistantReferencedByTheLiveDatabase() = runBlocking {
+        val current = "00000000-0000-0000-0000-000000000001"
+        val other = "00000000-0000-0000-0000-000000000002"
+        val archive = File(directory, "assistant.zip")
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("settings.json"))
+            zip.write(
+                """{"assistantId":"$current","assistants":[{"id":"$current"},{"id":"$other","localTools":null}]}"""
+                    .toByteArray()
+            )
+            zip.closeEntry()
+        }
+        val db = liveDatabase.openHelper.writableDatabase
+        db.execSQL(
+            "INSERT INTO ConversationEntity(id, assistant_id, title, nodes, create_at, update_at) " +
+                "VALUES ('test', ?, '', '[]', 1, 1)",
+            arrayOf(other),
+        )
+        val failure = runCatching { manager.stageRestore(archive, false, false) }.exceptionOrNull()
+        assertTrue(failure is UnsafeServiceList)
+        assertFalse(File(context.noBackupFilesDir, "backup-restore/pending").exists())
+        assertEquals("live", probe(liveDatabase))
+        db.execSQL("UPDATE ConversationEntity SET assistant_id = ?", arrayOf(current))
+        manager.stageRestore(archive, false, false)
+        assertTrue(File(context.noBackupFilesDir, "backup-restore/pending/settings.json").isFile)
     }
 
     @Test fun oldArchiveIgnoresShmAndLeavesLiveDatabaseUntouchedUntilStartup() = runBlocking {

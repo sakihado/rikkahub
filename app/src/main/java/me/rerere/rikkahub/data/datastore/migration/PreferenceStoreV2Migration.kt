@@ -64,9 +64,9 @@ private val partTypeMapping = mapOf(
 )
 
 internal fun migrateAssistantsJson(assistantsJson: String): String {
-    return runCatching {
+    return try {
         val element = JsonInstant.parseToJsonElement(assistantsJson)
-        val root = element as? JsonArray ?: return@runCatching assistantsJson
+        val root = element as? JsonArray ?: return assistantsJson
         val migrated = JsonArray(
             root.map { assistant ->
                 val assistantObj = assistant as? JsonObject ?: return@map assistant
@@ -95,7 +95,9 @@ internal fun migrateAssistantsJson(assistantsJson: String): String {
             }
         )
         if (migrated == root) assistantsJson else JsonInstant.encodeToString(migrated)
-    }.getOrElse { assistantsJson }
+    } catch (_: IllegalArgumentException) {
+        assistantsJson
+    }
 }
 
 private fun migratePartsArray(parts: JsonArray): JsonArray {

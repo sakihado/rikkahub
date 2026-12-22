@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
@@ -42,6 +43,7 @@ class ConversationRepositoryLoneSurrogateTest {
             database = database,
             filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
             messageFtsManager = MessageFtsManager(database),
+            toolOutputStore = ToolOutputStore.inDirectory(File(directory, "tool-archives")),
         )
     }
 

@@ -6,8 +6,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
@@ -58,9 +60,9 @@ class PreferenceStoreV3Migration : DataMigration<Preferences> {
 internal fun migrateAssistantsQuickMessages(
     assistantsJson: String
 ): Pair<String, JsonArray> {
-    return runCatching {
+    return try {
         val root = JsonInstant.parseToJsonElement(assistantsJson) as? JsonArray
-            ?: return@runCatching assistantsJson to JsonArray(emptyList())
+            ?: return assistantsJson to JsonArray(emptyList())
 
         val allQuickMessages = mutableListOf<JsonElement>()
 
@@ -82,9 +84,6 @@ internal fun migrateAssistantsQuickMessages(
                     })
                 }
 
-                // 收集到全局列表
-                allQuickMessages.addAll(messagesWithIds)
-
                 // 提取 ID 列表构建 quickMessageIds
                 val ids = JsonArray(
                     messagesWithIds.mapNotNull { element ->
@@ -92,15 +91,26 @@ internal fun migrateAssistantsQuickMessages(
                     }
                 )
 
-                JsonObject(
+                val migrated = JsonObject(
                     assistantObj.toMutableMap().apply {
                         remove("quickMessages")
                         put("quickMessageIds", ids)
                     }
                 )
+                // Validate the effective V4 value before promoting a private fragment to global messages.
+                val decoded = try {
+                    JsonInstant.decodeFromJsonElement<Assistant>(migrated.migrateConversationInjections())
+                } catch (_: IllegalArgumentException) {
+                    return@map assistant
+                }
+                check(decoded.quickMessageIds.size == messagesWithIds.size) { "Invalid legacy quick messages" }
+                allQuickMessages.addAll(messagesWithIds)
+                migrated
             }
         )
 
         JsonInstant.encodeToString(migratedAssistants) to JsonArray(allQuickMessages)
-    }.getOrElse { assistantsJson to JsonArray(emptyList()) }
+    } catch (_: IllegalArgumentException) {
+        assistantsJson to JsonArray(emptyList())
+    }
 }
