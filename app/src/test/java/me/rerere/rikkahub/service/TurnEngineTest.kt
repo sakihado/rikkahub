@@ -1,0 +1,681 @@
+package me.rerere.rikkahub.service
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.RetryPolicy
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ServerToolStatus
+import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.prepareForResume
+import me.rerere.rikkahub.data.ai.UsageRecorder
+import me.rerere.rikkahub.data.ai.UsageSource
+import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
+import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.recoverInterruptedTurn
+import me.rerere.rikkahub.data.model.selectBranch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.lang.reflect.Proxy
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.uuid.Uuid
+
+class TurnEngineTest {
+    private val model = Model(modelId = "test-model")
+    private val providerSetting = ProviderSetting.OpenAI()
+    private val engine = TurnEngine()
+
+    @Test
+    fun `side-effect barrier commits outcomeUnknown synchronously before dispatch, aborts with zero calls on DB failure, and never auto-replays on reopen`() = runTest {
+        // 1. Injected DB write failure on the outcomeUnknown=true barrier -> 0 tool executions.
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("deploy"))))
+        val failingStore = FakeConversationStore(initial)
+        val failingSession = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, failingStore, {})
+        failingSession.initialize(load = { initial })
+
+        var failedToolCalls = 0
+        val writeTool = buildTool("write_file", isReadOnly = false) {
+            failedToolCalls++
+            listOf(UIMessagePart.Text("written"))
+        }
+        val provider1 = ScriptedProvider()
+        provider1.enqueueStream {
+            emitToolCall("call-1", "write_file", """{"path":"a.txt"}""")
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+        var sawOutcomeUnknownBarrier = false
+        failingStore.beforeWrite = {
+            val candidate = failingSession.committed.value.currentMessages.lastOrNull()
+                ?.getTools()?.singleOrNull { it.toolCallId == "call-1" }
+            if (candidate?.outcomeUnknown == true) {
+                sawOutcomeUnknownBarrier = true
+                assertEquals("Tool must not execute before its write-ahead barrier finishes", 0, failedToolCalls)
+                throw IOException("injected barrier write failure")
+            }
+        }
+
+        val failedOutcome = engine.runTurn(failingSession, turnId = "t-fail") {
+            PreparedTurn(
+                backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(
+                        provider = provider1,
+                        providerSetting = providerSetting,
+                        messages = history,
+                        tools = listOf(writeTool),
+                    ) to SimpleHooks(model)
+                }
+            )
+        }
+        assertTrue(sawOutcomeUnknownBarrier)
+        assertTrue(failedOutcome is TurnOutcome.Failed)
+        assertEquals(0, failedToolCalls)
+        assertTrue(failingSession.inbox.state.value.paused)
+
+        // 2. Write-ahead barrier succeeds, tool hangs / process crashes -> reopen + resume never auto-replays.
+        val source = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("deploy"))))
+        val liveStore = FakeConversationStore(source)
+        val liveSession = ConversationSession(source.id, Conversation.ofId(source.id), backgroundScope, liveStore, {})
+        liveSession.initialize(load = { source })
+
+        var crashedToolCalls = 0
+        val toolStarted = CompletableDeferred<Unit>()
+        val hangingWriteTool = buildTool("write_file", isReadOnly = false) {
+            crashedToolCalls++
+            toolStarted.complete(Unit)
+            awaitCancellation()
+        }
+        val provider2 = ScriptedProvider()
+        provider2.enqueueStream {
+            emitToolCall("call-2", "write_file", """{"path":"b.txt"}""")
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+
+        val runningJob = launch {
+            engine.runTurn(liveSession, turnId = "t-crash") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(
+                            provider = provider2,
+                            providerSetting = providerSetting,
+                            messages = history,
+                            tools = listOf(hangingWriteTool),
+                        ) to SimpleHooks(model)
+                    }
+                )
+            }
+        }
+        toolStarted.await()
+        assertEquals(1, crashedToolCalls)
+        // Snapshot the exact durable database state at the moment of crash (while tool is mid-flight).
+        val crashedDbSnapshot = checkNotNull(liveStore.persisted)
+        val durableTool = crashedDbSnapshot.currentMessages.last().getTools().single()
+        assertTrue("outcomeUnknown must already be durable on disk before tool executes", durableTool.outcomeUnknown)
+        assertEquals(AssistantStopReason.RUNNING, crashedDbSnapshot.currentMessages.last().stopReason)
+        runningJob.cancelAndJoin()
+
+        // Reopen from crashed database row: recovery marks it interrupted without executing any tool.
+        val reopenedConversation = crashedDbSnapshot.recoverInterruptedTurn()
+        val reopenedStore = FakeConversationStore(reopenedConversation)
+        val reopenedSession = ConversationSession(source.id, Conversation.ofId(source.id), backgroundScope, reopenedStore, {})
+        reopenedSession.initialize(load = { reopenedConversation })
+        assertEquals(1, crashedToolCalls)
+        val recoveredReply = reopenedSession.committed.value.currentMessages.last()
+        assertEquals(AssistantStopReason.ERROR, recoveredReply.stopReason)
+        assertTrue(recoveredReply.getTools().single().outcomeUnknown)
+
+        // Even if breakpoint resume is triggered, outcomeUnknown converts to Pending approval (zero auto-replay).
+        val preparedResume = checkNotNull(recoveredReply.prepareForResume())
+        val replyNodeId = reopenedSession.committed.value.messageNodes.last().id
+        reopenedSession.update { it.upsertMessage(replyNodeId, preparedResume) }
+        reopenedSession.flush()
+        assertTrue(reopenedSession.committed.value.isAwaitingToolApproval)
+
+        val replaySafeTool = buildTool("write_file", isReadOnly = false) {
+            crashedToolCalls++
+            listOf(UIMessagePart.Text("replayed"))
+        }
+        val resumeOutcome = engine.runTurn(reopenedSession, turnId = "t-resume", resumeMessageId = recoveredReply.id) {
+            PreparedTurn(
+                backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(
+                        provider = provider2,
+                        providerSetting = providerSetting,
+                        messages = history,
+                        tools = listOf(replaySafeTool),
+                    ) to SimpleHooks(model)
+                }
+            )
+        }
+        assertEquals(TurnOutcome.AwaitingApproval(setOf("call-2")), resumeOutcome)
+        assertEquals("Interrupted side-effect tool must never auto-replay without fresh approval", 1, crashedToolCalls)
+        assertEquals(1, provider2.calls)
+    }
+
+    @Test
+    fun `pending approval persists across reopen, respects branch and pending boundaries, and starts exactly one continuation collector`() = runTest {
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("run batch"))))
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {})
+        session.initialize(load = { initial })
+
+        var alphaCalls = 0
+        var betaCalls = 0
+        var activeCollectors = 0
+        var maxConcurrentCollectors = 0
+        val tools = listOf(
+            buildTool("alpha", isReadOnly = false, needsApproval = true) {
+                alphaCalls++
+                listOf(UIMessagePart.Text("alpha-ok"))
+            },
+            buildTool("beta", isReadOnly = false, needsApproval = true) {
+                betaCalls++
+                listOf(UIMessagePart.Text("beta-ok"))
+            },
+            buildDebugActionToolStub(),
+        )
+        val provider = ScriptedProvider(
+            onStreamEntered = {
+                activeCollectors++
+                maxConcurrentCollectors = maxOf(maxConcurrentCollectors, activeCollectors)
+            },
+            onStreamExited = { activeCollectors-- },
+        )
+        provider.enqueueStream {
+            emitToolCall("call-a", "alpha", "{}")
+            emitToolCall("call-b", "beta", "{}")
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+
+        var completedCount = 0
+        val firstOutcome = engine.runTurn(session, turnId = "t-await") {
+            PreparedTurn(
+                backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
+                },
+                onCompleted = { completedCount++ },
+            )
+        }
+        assertEquals(TurnOutcome.AwaitingApproval(setOf("call-a", "call-b")), firstOutcome)
+        assertEquals(0, completedCount)
+        assertEquals(0, activeCollectors)
+        assertEquals(1, maxConcurrentCollectors)
+        assertEquals(0, alphaCalls)
+        assertEquals(0, betaCalls)
+        assertFalse(session.canStartNextTurn)
+        assertEquals(AssistantStopReason.AWAITING_APPROVAL, store.persisted!!.currentMessages.last().stopReason)
+
+        // Simulate process restart & reopen: pending approval survives recoverInterruptedTurn().
+        val reopenedData = store.persisted!!.recoverInterruptedTurn()
+        val reopenedStore = FakeConversationStore(reopenedData)
+        val reopened = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, reopenedStore, {})
+        reopened.initialize(load = { reopenedData })
+        assertTrue(reopened.committed.value.isAwaitingToolApproval)
+        val awaitingNode = reopened.committed.value.messageNodes.last()
+        val awaitingMessageId = awaitingNode.currentMessage.id
+
+        // Add an alternate branch and select it: approving call-a on the wrong branch must be rejected.
+        reopened.update { chat ->
+            val altNode = awaitingNode.copy(
+                messages = awaitingNode.messages + UIMessage.assistant("other branch"),
+                selectIndex = 1,
+            )
+            chat.copy(messageNodes = chat.messageNodes.dropLast(1) + altNode)
+        }
+        reopened.flush()
+        val writesBeforeWrongBranch = reopenedStore.writes.size
+        var continuations = 0
+        assertFalse(
+            engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Approved) { continuations++ }
+        )
+        assertEquals(writesBeforeWrongBranch, reopenedStore.writes.size)
+        assertEquals(0, continuations)
+        assertTrue(reopened.committed.value.messageNodes.last().messages.first().getTools().all { it.isPending })
+
+        // Switch back to branch 0.
+        reopened.update { it.selectBranch(awaitingNode.id, 0) }
+        reopened.flush()
+
+        // Unknown call ID does nothing.
+        assertFalse(engine.resolveToolApproval(reopened, "missing", ToolApprovalState.Approved) { continuations++ })
+        assertEquals(0, continuations)
+
+        // Approve call-a: persists decision, but call-b is still pending -> 0 continuations.
+        assertTrue(engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Approved) { continuations++ })
+        assertEquals(0, continuations)
+        assertEquals(
+            ToolApprovalState.Approved,
+            reopenedStore.persisted!!.currentMessages.last().getTools().first { it.toolCallId == "call-a" }.approvalState,
+        )
+
+        // Duplicate / conflicting decision on already-decided call-a is ignored.
+        assertFalse(engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Denied("too late")) { continuations++ })
+        assertEquals(
+            ToolApprovalState.Approved,
+            reopenedStore.persisted!!.currentMessages.last().getTools().first { it.toolCallId == "call-a" }.approvalState,
+        )
+
+        // Deny call-b: decision must be persisted BEFORE the single continuation starts.
+        provider.enqueueStream {
+            emitText("t1", "batch finished")
+            emit(StreamChunk.Finish("stop"))
+        }
+        var secondOutcome: TurnOutcome? = null
+        val decided = engine.resolveToolApproval(reopened, "call-b", ToolApprovalState.Denied("rejected")) { persistedBeforeRun ->
+            continuations++
+            val persistedTools = checkNotNull(reopenedStore.persisted).currentMessages.last().getTools()
+            assertEquals(ToolApprovalState.Approved, persistedTools.first { it.toolCallId == "call-a" }.approvalState)
+            assertEquals(ToolApprovalState.Denied("rejected"), persistedTools.first { it.toolCallId == "call-b" }.approvalState)
+            assertFalse(persistedBeforeRun.isAwaitingToolApproval)
+            secondOutcome = engine.runTurn(reopened, turnId = "t-continue") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
+                    },
+                    onCompleted = { completedCount++ },
+                )
+            }
+        }
+        assertTrue(decided)
+        assertEquals(1, continuations)
+        assertEquals(TurnOutcome.Completed, secondOutcome)
+        assertEquals(1, completedCount)
+        assertEquals(1, maxConcurrentCollectors)
+        assertEquals(0, activeCollectors)
+        assertEquals(1, alphaCalls)
+        assertEquals(0, betaCalls)
+        val finalReply = checkNotNull(reopenedStore.persisted).currentMessages.last()
+        assertEquals(awaitingMessageId, finalReply.id)
+        assertEquals(AssistantStopReason.COMPLETED, finalReply.stopReason)
+        assertEquals("batch finished", finalReply.toText())
+    }
+
+    @Test
+    fun `preserves reasoning signatures, server tools, annotations, images, notices, tool batches, and non-duplicated UsageRecorder accounting`() = runTest {
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("research"))))
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {})
+        session.initialize(load = { initial })
+
+        val recordedUsages = mutableListOf<UsageRecordEntity>()
+        val usageDao = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(UsageRecordDAO::class.java)) { _, method, args ->
+            if (method.name == "insert") {
+                recordedUsages += args[0] as UsageRecordEntity
+                Unit
+            } else error("Unexpected UsageRecordDAO call: ${method.name}")
+        } as UsageRecordDAO
+        val usageRecorder = UsageRecorder(usageDao, backgroundScope)
+
+        val step1ReasoningMeta = buildJsonObject {
+            put("signature", "sig-step-1")
+            put("encrypted_content", "enc-payload-1")
+            put("origin", "anthropic")
+        }
+        val step2ReasoningMeta = buildJsonObject {
+            put("signature", "sig-step-2")
+            put("origin", "anthropic")
+        }
+        val serverToolMeta = buildJsonObject { put("provider_search_id", "srv-meta-1") }
+        val citation = UIMessageAnnotation.UrlCitation(title = "Spec", url = "https://example.com/spec")
+        val notice = UIMessagePart.Notice(title = "Shell", text = "background job finished")
+
+        val rawProvider = ScriptedProvider()
+        rawProvider.enqueueStream {
+            emit(StreamChunk.ReasoningStart("r1", metadata = step1ReasoningMeta))
+            emit(StreamChunk.ReasoningDelta("r1", "thinking first", metadata = step1ReasoningMeta))
+            emit(StreamChunk.ReasoningEnd("r1", metadata = step1ReasoningMeta))
+            emit(StreamChunk.ServerToolStart("srv-1", "web_search", input = buildJsonObject { put("q", "acp") }, metadata = serverToolMeta))
+            emit(
+                StreamChunk.ServerToolEnd(
+                    id = "srv-1",
+                    input = buildJsonObject { put("q", "acp") },
+                    output = buildJsonObject { put("hits", 3) },
+                    status = ServerToolStatus.COMPLETED,
+                    metadata = serverToolMeta,
+                )
+            )
+            emitToolCall("c1", "fetch_chart", """{"id":1}""")
+            emitToolCall("c2", "read_note", """{"id":2}""")
+            emit(StreamChunk.Usage(TokenUsage(promptTokens = 120, completionTokens = 45, cachedTokens = 30)))
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+        rawProvider.enqueueStream {
+            emit(StreamChunk.ReasoningStart("r2", metadata = step2ReasoningMeta))
+            emit(StreamChunk.ReasoningDelta("r2", "thinking second", metadata = step2ReasoningMeta))
+            emit(StreamChunk.ReasoningEnd("r2", metadata = step2ReasoningMeta))
+            emitText("t2", "Here is the report.")
+            emit(StreamChunk.ImageSnapshot("img-1", "data:image/png;base64,AAAA"))
+            emit(StreamChunk.ImageEnd("img-1"))
+            emit(StreamChunk.Annotations(listOf(citation)))
+            emit(StreamChunk.Usage(TokenUsage(promptTokens = 200, completionTokens = 60, cachedTokens = 100)))
+            emit(StreamChunk.Finish("stop"))
+        }
+
+        val tools = listOf(
+            buildTool("fetch_chart", isReadOnly = true) {
+                listOf(UIMessagePart.Text("chart-ready"), UIMessagePart.Image("file:///tmp/chart.png"))
+            },
+            buildTool("read_note", isReadOnly = true) {
+                listOf(UIMessagePart.Text("note-body"))
+            },
+        )
+        var noticePending = true
+        val wrappedProvider = usageRecorder.wrap(
+            rawProvider,
+            UsageTag(UsageSource.CHAT, assistantId = initial.assistantId, conversationId = initial.id),
+        )
+
+        val outcome = engine.runTurn(session, turnId = "t-fidelity") {
+            PreparedTurn(
+                backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    val hooks = object : AgentHooks by SimpleHooks(model) {
+                        override suspend fun pendingParts(): List<UIMessagePart> =
+                            if (noticePending && rawProvider.calls == 1) {
+                                noticePending = false
+                                listOf(notice)
+                            } else {
+                                emptyList()
+                            }
+                    }
+                    AgentRequest(wrappedProvider, providerSetting, history, tools) to hooks
+                }
+            )
+        }
+        runCurrent()
+
+        assertEquals(TurnOutcome.Completed, outcome)
+        val saved = checkNotNull(store.persisted).currentMessages.last()
+        val reasonings = saved.parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals(2, reasonings.size)
+        assertEquals("sig-step-1", reasonings[0].metadata?.get("signature")?.toString()?.trim('"'))
+        assertEquals("enc-payload-1", reasonings[0].metadata?.get("encrypted_content")?.toString()?.trim('"'))
+        assertEquals("anthropic", reasonings[0].metadata?.get("origin")?.toString()?.trim('"'))
+        assertEquals("sig-step-2", reasonings[1].metadata?.get("signature")?.toString()?.trim('"'))
+
+        val serverTool = saved.parts.filterIsInstance<UIMessagePart.ServerTool>().single()
+        assertEquals("srv-1", serverTool.toolCallId)
+        assertEquals(ServerToolStatus.COMPLETED, serverTool.status)
+        assertEquals(serverToolMeta, serverTool.metadata)
+
+        val savedNotices = saved.parts.filterIsInstance<UIMessagePart.Notice>()
+        assertEquals(listOf(notice), savedNotices)
+
+        val savedTools = saved.getTools()
+        assertEquals(listOf("c1", "c2"), savedTools.map { it.toolCallId })
+        assertTrue(savedTools[0].output.any { it is UIMessagePart.Image && it.url == "file:///tmp/chart.png" })
+
+        val topImages = saved.parts.filterIsInstance<UIMessagePart.Image>()
+        assertEquals(1, topImages.size)
+        assertEquals(listOf(citation), saved.annotations)
+
+        assertEquals(320, saved.usage?.promptTokens)
+        assertEquals(105, saved.usage?.completionTokens)
+        assertEquals(200, saved.lastUsage?.promptTokens)
+        assertEquals(60, saved.lastUsage?.completionTokens)
+
+        // UsageRecorder must record each provider call exactly once (never double-counted).
+        assertEquals(2, recordedUsages.size)
+        assertEquals(listOf(120, 200), recordedUsages.map { it.promptTokens })
+        assertEquals(listOf(45, 60), recordedUsages.map { it.completionTokens })
+        assertEquals(listOf(30, 100), recordedUsages.map { it.cachedTokens })
+    }
+
+    @Test
+    fun `accurately distinguishes StepLimitReached, Truncated, Paused, Cancelled, and Failed terminal outcomes`() = runTest {
+        val readTool = buildTool("ping", isReadOnly = true) { listOf(UIMessagePart.Text("pong")) }
+
+        // 1. StepLimitReached -> pauses inbox, does not fire onCompleted.
+        run {
+            val session = newLoadedSession()
+            val provider = ScriptedProvider().apply {
+                enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
+            }
+            var completed = 0
+            val outcome = engine.runTurn(session, "t-limit") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(provider, providerSetting, history, listOf(readTool), maxSteps = 1) to SimpleHooks(model)
+                    },
+                    onCompleted = { completed++ },
+                )
+            }
+            assertEquals(TurnOutcome.StepLimitReached, outcome)
+            assertEquals(0, completed)
+            assertTrue(session.inbox.state.value.paused)
+            assertEquals(AssistantStopReason.STEP_LIMIT, session.committed.value.currentMessages.last().stopReason)
+        }
+
+        // 2. Truncated -> pauses inbox, tool is not executed, does not fire onCompleted.
+        run {
+            var calls = 0
+            val writeTool = buildTool("write", isReadOnly = false) { calls++; listOf(UIMessagePart.Text("ok")) }
+            val session = newLoadedSession()
+            val provider = ScriptedProvider().apply {
+                enqueueStream { emitToolCall("c1", "write", "{}"); emit(StreamChunk.Finish("max_tokens")) }
+            }
+            var completed = 0
+            val outcome = engine.runTurn(session, "t-trunc") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(provider, providerSetting, history, listOf(writeTool)) to SimpleHooks(model)
+                    },
+                    onCompleted = { completed++ },
+                )
+            }
+            assertEquals(TurnOutcome.Truncated, outcome)
+            assertEquals(0, calls)
+            assertEquals(0, completed)
+            assertTrue(session.inbox.state.value.paused)
+            assertEquals(AssistantStopReason.TRUNCATED, session.committed.value.currentMessages.last().stopReason)
+        }
+
+        // 3. Paused -> keeps inbox unpaused, stopReason RUNNING, does not fire onCompleted.
+        run {
+            val session = newLoadedSession()
+            val provider = ScriptedProvider().apply {
+                enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
+            }
+            var completed = 0
+            val outcome = engine.runTurn(session, "t-pause") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        val hooks = object : AgentHooks by SimpleHooks(model) {
+                            override suspend fun shouldPause(message: UIMessage): Boolean = true
+                        }
+                        AgentRequest(provider, providerSetting, history, listOf(readTool)) to hooks
+                    },
+                    onCompleted = { completed++ },
+                )
+            }
+            assertEquals(TurnOutcome.Paused, outcome)
+            assertEquals(0, completed)
+            assertFalse(session.inbox.state.value.paused)
+            assertEquals(AssistantStopReason.RUNNING, session.committed.value.currentMessages.last().stopReason)
+        }
+
+        // 4. Cancelled -> salvages visible text, reports Cancelled outcome, and rethrows CancellationException.
+        run {
+            val session = newLoadedSession()
+            val chunkVisible = CompletableDeferred<Unit>()
+            val provider = ScriptedProvider().apply {
+                enqueueStream {
+                    emitText("t1", "salvaged partial")
+                    chunkVisible.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val outcomes = mutableListOf<TurnOutcome>()
+            var caughtCancellation = false
+            val job = launch {
+                try {
+                    engine.runTurn(
+                        session = session,
+                        turnId = "t-cancel",
+                        callbacks = object : TurnCallbacks {
+                            override fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {
+                                outcomes += outcome
+                            }
+                        },
+                    ) {
+                        PreparedTurn(
+                            backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                                AgentRequest(provider, providerSetting, history) to SimpleHooks(model)
+                            }
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    caughtCancellation = true
+                    throw e
+                }
+            }
+            chunkVisible.await()
+            job.cancelAndJoin()
+            assertTrue(caughtCancellation)
+            assertTrue(outcomes.single() is TurnOutcome.Cancelled)
+            val saved = session.committed.value.currentMessages.last()
+            assertEquals(AssistantStopReason.CANCELLED, saved.stopReason)
+            assertEquals("salvaged partial", saved.toText())
+        }
+
+        // 5. Failed after a completed tool checkpoint -> pauses inbox and returns resumable Failed outcome.
+        run {
+            val session = newLoadedSession()
+            val provider = ScriptedProvider().apply {
+                enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
+                enqueueStream { throw IOException("network down") }
+            }
+            val outcome = engine.runTurn(session, "t-failed") {
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(provider, providerSetting, history, listOf(readTool)) to SimpleHooks(model)
+                    }
+                )
+            }
+            assertTrue(outcome is TurnOutcome.Failed)
+            val failed = outcome as TurnOutcome.Failed
+            assertTrue(session.inbox.state.value.paused)
+            val saved = session.committed.value.currentMessages.last()
+            assertEquals(AssistantStopReason.ERROR, saved.stopReason)
+            assertEquals(saved.id, failed.resumeMessageId)
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.newLoadedSession(): ConversationSession {
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("go"))))
+        val store = FakeConversationStore(initial)
+        return ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {}).also {
+            it.initialize(load = { initial })
+        }
+    }
+
+    private fun buildTool(
+        name: String,
+        isReadOnly: Boolean,
+        needsApproval: Boolean = false,
+        block: suspend (JsonElement) -> List<UIMessagePart>,
+    ): Tool = Tool(
+        name = name,
+        description = name,
+        parameters = { InputSchema.Obj(buildJsonObject {}) },
+        isReadOnly = isReadOnly,
+        needsApproval = { needsApproval },
+        execute = block,
+    )
+
+    private fun buildDebugActionToolStub(): Tool = Tool(
+        name = DEBUG_ACTION_TOOL_NAME,
+        description = "stub",
+        parameters = { InputSchema.Obj(buildJsonObject {}) },
+        isReadOnly = false,
+        needsApproval = { true },
+        execute = { error("debug_action must not execute generically") },
+    )
+
+    private class SimpleHooks(private val model: Model) : AgentHooks {
+        override suspend fun prepareStep(messages: List<UIMessage>): StepRequest =
+            StepRequest(messages, TextGenerationParams(model = model))
+    }
+
+    private class ScriptedProvider(
+        private val onStreamEntered: () -> Unit = {},
+        private val onStreamExited: () -> Unit = {},
+    ) : Provider<ProviderSetting> {
+        private val scripts = ArrayDeque<suspend FlowCollector<StreamChunk>.() -> Unit>()
+        var calls = 0
+            private set
+
+        fun enqueueStream(script: suspend FlowCollector<StreamChunk>.() -> Unit) {
+            scripts.addLast(script)
+        }
+
+        override suspend fun listModels(providerSetting: ProviderSetting): List<Model> = emptyList()
+
+        override suspend fun generateText(
+            providerSetting: ProviderSetting,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ): TextGenerationResult = error("Unexpected non-streaming call")
+
+        override suspend fun streamText(
+            providerSetting: ProviderSetting,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ): Flow<StreamChunk> {
+            calls++
+            val script = scripts.removeFirst()
+            return flow {
+                onStreamEntered()
+                try {
+                    script()
+                } finally {
+                    onStreamExited()
+                }
+            }
+        }
+    }
+}
+
+private suspend fun FlowCollector<StreamChunk>.emitText(id: String, text: String) {
+    emit(StreamChunk.TextStart(id))
+    emit(StreamChunk.TextDelta(id, text))
+    emit(StreamChunk.TextEnd(id))
+}
+
+private suspend fun FlowCollector<StreamChunk>.emitToolCall(id: String, name: String, input: String) {
+    emit(StreamChunk.ToolCallStart(id, name))
+    emit(StreamChunk.ToolCallDelta(id, inputDelta = input))
+    emit(StreamChunk.ToolCallEnd(id))
+}

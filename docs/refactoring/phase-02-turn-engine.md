@@ -35,9 +35,9 @@
   - [ ] `:app` 未新增 `provider is ProviderSetting.Xxx` 分支或全局 `getKoin()` / `KoinComponent` 隐式依赖。
 - **定量单测断言与本地集成门禁**（均使用可控挂起点，禁止靠 `delay/sleep` 拼时序）：
   - [x] **双速零写放大断言**：模拟单轮连续推送 20 个流式 chunk，中途穿插一次改标题 `flush`，断言 chunk 期间 `MessageNodeDAO` 写入计数 `== 0`，且改标题落盘未携带未提交的 `preview` 内容。
-  - [ ] **副作用写前屏障断言**：副作用工具执行前必先同步提交 `outcomeUnknown = true`；注入该次写库失败时，工具实现函数调用计数 `== 0`；写前屏障成功后模拟中断重开，工具不会自动重放。
+  - [x] **副作用写前屏障断言**：副作用工具执行前必先同步提交 `outcomeUnknown = true`；注入该次写库失败时，工具实现函数调用计数 `== 0`；写前屏障成功后模拟中断重开，工具不会自动重放。
   - [x] **Stop 保正文防半截调用断言**：在首个 checkpoint 前及工具参数流中途触发取消，断言已展示正文被安全持久化保存，半截工具参数不会变成可执行调用，且 `committedPartCount` 边界准确。
-  - [ ] **审批单次续跑断言**：待审批消息落盘可恢复；批准/拒绝仅作用于对应分支与仍 pending 的调用，决策持久化后仅启动 `1` 次续跑循环，旧收集器不叠加。
+  - [x] **审批单次续跑断言**：待审批消息落盘可恢复；批准/拒绝仅作用于对应分支与仍 pending 的调用，决策持久化后仅启动 `1` 次续跑循环，旧收集器不叠加。
   - [ ] **跨会话协调与手动报文导出回归**：`ChatDiagnosticsTest`、`DebugActionsTest`、`DebugSendRequestTest` 全部通过，`CONSUMED` 写前屏障与拒绝 Web `/tool-approval` 越权保持有效；`Compress` 动作产出阶段进度与 trace 事件；`dump_request` 在活跃连续租约下依然 `100%` 强制要求本机手动单次批准且导出内容不含真实 API Key/Token；`./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
 - **节点 2 真机调试验收**（按 [验收手册](acceptance.md) 执行）：
   - [ ] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-AUTH-001](acceptance.md#e2e-auth-001)（自证 `CrossSessionCoordinator`）、[E2E-RUN-001](acceptance.md#e2e-run-001) 与 [E2E-RUN-002](acceptance.md#e2e-run-002)，并在真机与浏览器各做一次流式显示与工具审批烟雾确认。

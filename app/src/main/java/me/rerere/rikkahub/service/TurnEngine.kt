@@ -1,0 +1,332 @@
+package me.rerere.rikkahub.service
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.AgentProgress
+import me.rerere.ai.agent.RetryAttempt
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.canContinueFromBreakpoint
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.withToolApproval
+import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
+import kotlin.uuid.Uuid
+
+/** Structured events emitted by a [TurnBackend] and sequentially reduced into [ConversationSession]. */
+sealed interface TurnEvent {
+    data class PreviewUpdated(val message: UIMessage) : TurnEvent
+
+    /** Synchronous write-ahead persistence barrier; must commit before returning to the backend. */
+    data class StepCheckpointed(val message: UIMessage) : TurnEvent
+
+    data class Retrying(val attempt: RetryAttempt) : TurnEvent
+
+    data class Finished(
+        val message: UIMessage,
+        val reason: AgentFinishReason,
+        val existingToolCallIds: Set<String> = emptySet(),
+        val availableToolNames: Set<String> = emptySet(),
+    ) : TurnEvent
+}
+
+interface TurnEventSink {
+    fun onProgress(progress: AgentProgress) {}
+    suspend fun onEvent(event: TurnEvent)
+}
+
+fun interface TurnBackend {
+    suspend fun run(messages: List<UIMessage>, sink: TurnEventSink)
+}
+
+sealed interface TurnOutcome {
+    sealed interface Settled : TurnOutcome
+    data object Completed : Settled
+    data class AwaitingApproval(val toolCallIds: Set<String>) : Settled
+    data object StepLimitReached : Settled
+    data object Truncated : Settled
+    data object Paused : Settled
+    data class Cancelled(val stage: String) : TurnOutcome
+    data class Failed(
+        val error: Throwable,
+        val stage: String,
+        val resumeMessageId: Uuid? = null,
+    ) : TurnOutcome
+}
+
+internal fun AgentFinishReason.toTurnOutcome(): TurnOutcome.Settled = when (this) {
+    AgentFinishReason.Completed -> TurnOutcome.Completed
+    is AgentFinishReason.AwaitingApproval -> TurnOutcome.AwaitingApproval(toolCallIds)
+    AgentFinishReason.StepLimitReached -> TurnOutcome.StepLimitReached
+    AgentFinishReason.Truncated -> TurnOutcome.Truncated
+    AgentFinishReason.Paused -> TurnOutcome.Paused
+}
+
+internal fun TurnOutcome.Settled.debugExecution(): DebugExecution = when (this) {
+    TurnOutcome.Completed -> DebugExecution.COMPLETED
+    is TurnOutcome.AwaitingApproval -> DebugExecution.WAITING_APPROVAL
+    TurnOutcome.Truncated -> DebugExecution.TRUNCATED
+    TurnOutcome.StepLimitReached -> DebugExecution.STEP_LIMIT
+    TurnOutcome.Paused -> DebugExecution.RUNNING
+}
+
+internal fun TurnOutcome.Settled.debugStage(): String =
+    if (this == TurnOutcome.Paused) "paused" else debugExecution().name.lowercase()
+
+internal class PreparedTurn(
+    val backend: TurnBackend,
+    val senderName: String = "",
+    val onDurableStep: suspend (UIMessage) -> Unit = {},
+    val onCompleted: suspend (Conversation) -> Unit = {},
+)
+
+internal interface TurnApprovalHandler {
+    fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean = false
+
+    suspend fun preparePendingMessage(message: UIMessage, existingToolCallIds: Set<String>): UIMessage = message
+
+    suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean = false
+}
+
+internal object NoOpTurnApprovalHandler : TurnApprovalHandler
+
+internal interface TurnCallbacks {
+    fun onTurnAccepted(turnId: String, stage: String) {}
+    fun onProgress(turnId: String, progress: AgentProgress, stage: String) {}
+    fun onPreview(turnId: String, message: UIMessage, senderName: String) {}
+    fun onRetrying(turnId: String, attempt: RetryAttempt) {}
+    fun onBackendReturned(turnId: String, reason: AgentFinishReason) {}
+    suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {}
+    fun onGenerationAborted(turnId: String, senderName: String) {}
+    fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {}
+}
+
+internal object NoOpTurnCallbacks : TurnCallbacks
+
+/** Single-turn reply target: history sent to the backend and the node receiving the assistant reply. */
+internal class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
+    val continuedMessageId: Uuid?
+        get() = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id
+}
+
+internal fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?): ReplyTarget {
+    val nodes = conversation.messageNodes
+    val history = if (regenerateNodeId != null) {
+        val index = nodes.indexOfFirst { it.id == regenerateNodeId }
+        check(index != -1) { "Message node $regenerateNodeId not found" }
+        conversation.currentMessages.take(index)
+    } else {
+        conversation.currentMessages
+    }
+    val nodeId = when {
+        history.lastOrNull()?.role == MessageRole.ASSISTANT -> nodes[history.lastIndex].id
+        regenerateNodeId != null -> regenerateNodeId
+        else -> Uuid.random()
+    }
+    return ReplyTarget(history, nodeId)
+}
+
+/**
+ * Per-turn single execution host.
+ *
+ * Reduces structured [TurnEvent]s sequentially into [ConversationSession]:
+ * `beginReply -> showPreview -> checkpoint / commitReply -> finishGeneration`.
+ */
+internal class TurnEngine {
+    suspend fun runTurn(
+        session: ConversationSession,
+        turnId: String,
+        regenerateNodeId: Uuid? = null,
+        resumeMessageId: Uuid? = null,
+        beforeBegin: suspend () -> Unit = {},
+        approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
+        callbacks: TurnCallbacks = NoOpTurnCallbacks,
+        prepare: suspend (conversation: Conversation) -> PreparedTurn,
+    ): TurnOutcome {
+        var stage = "context"
+        var generatedReplyId: Uuid? = null
+        var active: ReplyTurn? = null
+        var senderName = ""
+        var savedInFinally = false
+        callbacks.onTurnAccepted(turnId, stage)
+        session.resetReplyId(resumeMessageId)
+        try {
+            beforeBegin()
+            val conversation = session.update { latest ->
+                val untilNode = regenerateNodeId
+                    ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
+                    ?.takeIf { it != -1 }
+                    ?: latest.messageNodes.size
+                check(resumeMessageId == null || latest.messageNodes.lastOrNull()?.currentMessage?.id == resumeMessageId) {
+                    "Resume target changed"
+                }
+                latest.copy(chatSuggestions = emptyList()).withoutUnresumableToolCalls(untilNode, resumeMessageId)
+            }
+
+            var target = replyTargetOf(conversation, regenerateNodeId)
+            active = session.beginReply(turnId, conversation, target.nodeId, target.continuedMessageId)
+            val prepared = prepare(conversation)
+            senderName = prepared.senderName
+
+            var finishReason: AgentFinishReason? = null
+            try {
+                while (true) {
+                    val reply = checkNotNull(active)
+                    val replyNodeId = reply.nodeId
+                    var answeredAutomatically = false
+                    val sink = object : TurnEventSink {
+                        override fun onProgress(progress: AgentProgress) {
+                            stage = progress.name.lowercase()
+                            callbacks.onProgress(turnId, progress, stage)
+                        }
+
+                        override suspend fun onEvent(event: TurnEvent) {
+                            when (event) {
+                                is TurnEvent.PreviewUpdated -> {
+                                    session.processingStatus.value = null
+                                    session.showPreview(reply, event.message)
+                                    callbacks.onPreview(turnId, event.message, senderName)
+                                }
+
+                                is TurnEvent.StepCheckpointed -> {
+                                    session.checkpoint(reply, event.message, prepared.onDurableStep)
+                                }
+
+                                is TurnEvent.Retrying -> {
+                                    callbacks.onRetrying(turnId, event.attempt)
+                                }
+
+                                is TurnEvent.Finished -> {
+                                    callbacks.onBackendReturned(turnId, event.reason)
+                                    generatedReplyId = event.message.id
+                                    finishReason = event.reason
+                                    val intercept = approvalHandler.shouldIntercept(event.reason, event.availableToolNames)
+                                    val visibleMessage = if (intercept) {
+                                        approvalHandler.preparePendingMessage(event.message, event.existingToolCallIds)
+                                    } else {
+                                        event.message
+                                    }
+                                    session.commitReply(reply, visibleMessage)
+                                    if (intercept) {
+                                        val clearedAll = visibleMessage != event.message &&
+                                            visibleMessage.getTools().none { it.isPending }
+                                        val autoResolved = approvalHandler.tryAutoResolve(session, visibleMessage)
+                                        answeredAutomatically = clearedAll || autoResolved
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    prepared.backend.run(target.history, sink)
+                    if (answeredAutomatically && !session.committed.value.isAwaitingToolApproval) {
+                        val latest = session.committed.value
+                        val index = latest.messageNodes.indexOfFirst { it.id == replyNodeId }
+                        check(index >= 0 && latest.messageNodes[index].currentMessage.id == generatedReplyId)
+                        target = ReplyTarget(latest.currentMessages.take(index + 1), replyNodeId)
+                        active = session.beginReply(turnId, latest, replyNodeId, target.continuedMessageId)
+                        finishReason = null
+                        continue
+                    }
+                    break
+                }
+            } catch (e: Throwable) {
+                val reason = if (e is CancellationException) AssistantStopReason.CANCELLED else AssistantStopReason.ERROR
+                session.interruptReply(checkNotNull(active), reason)
+                throw e
+            } finally {
+                withContext(NonCancellable) {
+                    session.processingStatus.value = null
+                    val finished = session.finishGeneration(checkNotNull(active))
+                    savedInFinally = true
+                    callbacks.onGenerationSaved(turnId, finished, senderName)
+                }
+            }
+
+            val outcome = checkNotNull(finishReason).toTurnOutcome()
+            callbacks.onOutcome(turnId, outcome, generatedReplyId)
+            if (outcome == TurnOutcome.StepLimitReached || outcome == TurnOutcome.Truncated) {
+                session.inbox.pause()
+            }
+            if (outcome == TurnOutcome.Completed) {
+                prepared.onCompleted(session.committed.value)
+            }
+            return outcome
+        } catch (e: CancellationException) {
+            callbacks.onOutcome(turnId, TurnOutcome.Cancelled(stage), generatedReplyId)
+            withContext(NonCancellable) {
+                try {
+                    session.persistInterruption(active, resumeMessageId, AssistantStopReason.CANCELLED)
+                } catch (_: Exception) {
+                }
+            }
+            callbacks.onGenerationAborted(turnId, senderName)
+            throw e
+        } catch (e: Throwable) {
+            if (e !is Exception && e !is OutOfMemoryError) throw e
+            if (!savedInFinally) callbacks.onGenerationAborted(turnId, senderName)
+            session.inbox.pause()
+            try {
+                session.persistInterruption(active, resumeMessageId, AssistantStopReason.ERROR)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+            val tail = session.committed.value.messageNodes.lastOrNull()?.currentMessage
+            val resumeId = if (e is Exception) {
+                tail?.takeIf { it.id == session.replyMessageId.value && it.canContinueFromBreakpoint() }?.id
+            } else {
+                null
+            }
+            val failed = TurnOutcome.Failed(e, stage, resumeId)
+            callbacks.onOutcome(turnId, failed, generatedReplyId)
+            return failed
+        }
+    }
+
+    /**
+     * Persists a user approval/denial decision on the active branch's pending tool call and
+     * triggers [continueTurn] at most once after all pending calls on the branch are decided.
+     */
+    suspend fun resolveToolApproval(
+        session: ConversationSession,
+        toolCallId: String,
+        decision: ToolApprovalState,
+        disallowedToolNames: Set<String> = debugExecutionTools,
+        continueTurn: suspend (Conversation) -> Unit,
+    ): Boolean {
+        if (session.committed.value.currentMessages.any { message ->
+                message.getTools().any { it.toolCallId == toolCallId && it.toolName in disallowedToolNames }
+            }
+        ) {
+            return false
+        }
+        val updated = session.tryUpdate { it.withToolApproval(toolCallId, decision) } ?: return false
+        session.flush()
+        if (!updated.isAwaitingToolApproval) {
+            continueTurn(updated)
+        }
+        return true
+    }
+}
+
+// Setup may fail before the backend collector (and its inner finally) is entered.
+internal suspend fun ConversationSession.persistInterruption(
+    turn: ReplyTurn?,
+    resumeId: Uuid?,
+    reason: AssistantStopReason,
+) {
+    if (turn != null) {
+        if (interruptReply(turn, reason)) finishGeneration(turn)
+    } else if (resumeId != null) {
+        tryUpdate { latest ->
+            val tail = latest.messageNodes.lastOrNull() ?: return@tryUpdate null
+            val message = tail.currentMessage
+            if (message.id != resumeId || message.stopReason != AssistantStopReason.RUNNING) return@tryUpdate null
+            latest.upsertMessage(tail.id, message.interruptedReply(message, reason))
+        }?.let { flush() }
+    }
+}

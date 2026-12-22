@@ -58,11 +58,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
-import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ModelAbility
@@ -115,7 +113,6 @@ import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
-import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
@@ -162,36 +159,7 @@ class ChatService(
     private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
 ) {
-    /** 一次 agent 运行发给模型的消息，和回复要写进的节点 */
-    private class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
-        /** 接着已有的助手消息写时是它的 id，新开回复时为空 */
-        val continuedMessageId: Uuid? get() = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id
-    }
-
-    private fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?): ReplyTarget {
-        val nodes = conversation.messageNodes
-        val history = if (regenerateNodeId != null) {
-            val index = nodes.indexOfFirst { it.id == regenerateNodeId }
-            check(index != -1) { "Message node $regenerateNodeId not found" }
-            conversation.currentMessages.take(index)
-        } else {
-            conversation.currentMessages
-        }
-        val nodeId = when {
-            history.lastOrNull()?.role == MessageRole.ASSISTANT -> nodes[history.lastIndex].id
-            regenerateNodeId != null -> regenerateNodeId
-            else -> Uuid.random()
-        }
-        return ReplyTarget(history, nodeId)
-    }
-
-    /** 一轮生成的结果 */
-    private sealed interface TurnResult {
-        data class Finished(val reason: AgentFinishReason) : TurnResult
-
-        /** 没能完成：错误已经报告给用户，消息队列也已暂停 */
-        data object Failed : TurnResult
-    }
+    private val turnEngine = TurnEngine()
 
     private class InFlightForkPin(
         val sourceConversationId: Uuid,
@@ -847,8 +815,8 @@ class ChatService(
                 val result = if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
 
                 queued.reply?.completeWith(runCatching {
-                    check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
-                    check((result as? TurnResult.Finished)?.reason !is AgentFinishReason.AwaitingApproval) {
+                    check(result !is TurnOutcome.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
+                    check(result !is TurnOutcome.AwaitingApproval) {
                         context.getString(R.string.chat_page_voice_tool_approval)
                     }
                     session.committed.value.currentMessages
@@ -1298,27 +1266,22 @@ class ChatService(
                 try {
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
-                        if (session.committed.value.currentMessages.any { message ->
-                                message.getTools().any { it.toolCallId == toolCallId && it.toolName in debugExecutionTools }
-                            }) return@afterPreviousGeneration
                         val newApprovalState = when {
                             answer != null -> ToolApprovalState.Answered(answer)
                             approved -> ToolApprovalState.Approved
                             else -> ToolApprovalState.Denied(reason)
                         }
-
-                        val updated = session.tryUpdate { it.withToolApproval(toolCallId, newApprovalState) }
-                            ?: return@afterPreviousGeneration
-                        session.flush()
-
-                        // Only continue generation when all pending tools are handled
-                        if (!updated.isAwaitingToolApproval) {
+                        val handled = turnEngine.resolveToolApproval(
+                            session = session,
+                            toolCallId = toolCallId,
+                            decision = newApprovalState,
+                        ) { updated ->
                             val replyId = updated.messageNodes.lastOrNull()?.currentMessage?.id
                             val requestId = diagnostics.continuation(conversationId, replyId)
                             diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
                             runTurn(session, debugRequestId = requestId)
                         }
-
+                        if (!handled) return@afterPreviousGeneration
                         _generationDoneFlow.emit(conversationId)
                     }
                 } catch (e: Exception) {
@@ -1333,55 +1296,162 @@ class ChatService(
     // ---- 生成回复 ----
 
     /**
-     * 生成一轮回复：请求模型、执行工具，直到模型不再调用工具、有工具需要审批或达到步数上限。
+     * 生成一轮回复：委托 [TurnEngine] 驱动 [LocalModelBackendAdapter]，把结构化事件归约至 [ConversationSession]。
      *
      * 默认接着当前分支的末尾回复；[regenerateNodeId] 不为空时只发送这个节点之前的消息，回复作为它的新分支。
      * 发送的最后一条是助手消息时从它继续（比如审批之后），回复写回那条消息。
-     * 所有实际模型请求统一经过 prepareStep；上下文维护不改变当前回复或重启循环。
-     * 失败时报告错误、暂停消息队列并返回 [TurnResult.Failed]；取消时直接抛出。
+     * 失败时报告错误、暂停消息队列并返回 [TurnOutcome.Failed]；取消时直接向上传播。
      */
     private suspend fun runTurn(
         session: ConversationSession,
         regenerateNodeId: Uuid? = null,
         resumeMessageId: Uuid? = null,
         debugRequestId: String? = null,
-    ): TurnResult {
+    ): TurnOutcome {
         val conversationId = session.id
         val turnToken = diagnostics.nextTurnToken()
-        var stage = "context"
-        var generatedReplyId: Uuid? = null
-        var active: ReplyTurn? = null
-        diagnostics.progress(debugRequestId, stage)
-        diagnostics.record(
-            targetId = conversationId,
-            phase = "running",
-            kind = "accepted",
-            turn = turnToken,
-            requestId = debugRequestId,
-        )
-        refreshDiagnostics(session, phase = "running")
-        // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
-        session.resetReplyId(resumeMessageId)
-        // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
-        var senderName = ""
-        try {
-            val settings = settingsStore.awaitLoaded()
-            // 清掉上一轮的建议；没法继续执行的工具调用发给模型会被拒绝，先去掉。
-            // 重新生成时只清理要发给模型的节点，被重新生成的节点保持原样，旧回复留作分支
-            val conversation = session.update { latest ->
-                val untilNode = regenerateNodeId
-                    ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
-                    ?.takeIf { it != -1 }
-                    ?: latest.messageNodes.size
-                check(resumeMessageId == null || latest.messageNodes.lastOrNull()?.currentMessage?.id == resumeMessageId) { "Resume target changed" }
-                latest.copy(chatSuggestions = emptyList()).withoutUnresumableToolCalls(untilNode, resumeMessageId)
-            }
+        var settings: me.rerere.rikkahub.data.datastore.Settings? = null
+        return turnEngine.runTurn(
+            session = session,
+            turnId = turnToken,
+            regenerateNodeId = regenerateNodeId,
+            resumeMessageId = resumeMessageId,
+            beforeBegin = { settings = settingsStore.awaitLoaded() },
+            approvalHandler = object : TurnApprovalHandler {
+                override fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean =
+                    debugRequestId == null && reason is AgentFinishReason.AwaitingApproval &&
+                        DEBUG_ACTION_TOOL_NAME in availableToolNames
 
-            var target = replyTargetOf(conversation, regenerateNodeId)
-            // 接着上一条助手消息写时就是它，否则等第一次输出。要在 createContext 之前换掉，
-            // 它会挂起也可能失败，期间或失败后不能还指着上一轮的回复
-            active = session.beginReply(turnToken, conversation, target.nodeId, target.continuedMessageId)
-            val turn = requestFactory.createContext(settings, conversation) {
+                override suspend fun preparePendingMessage(
+                    message: UIMessage,
+                    existingToolCallIds: Set<String>,
+                ): UIMessage = registerDebugProposals(conversationId, message, existingToolCallIds)
+
+                override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
+                    var resolved = false
+                    for (tool in message.getTools()) {
+                        if (!tool.isPending || tool.toolName != DEBUG_ACTION_TOOL_NAME ||
+                            tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true
+                        ) continue
+                        val proposal = diagnostics.proposal(conversationId, tool.toolCallId) ?: continue
+                        if (proposal.leaseId == null) continue
+                        val decision = DebugCardDecision(tool.toolCallId, proposal.requestId, approved = true)
+                        if (resolveDebugSend(session, decision, automatic = true)) resolved = true
+                    }
+                    return resolved
+                }
+            },
+            callbacks = object : TurnCallbacks {
+                override fun onTurnAccepted(turnId: String, stage: String) {
+                    diagnostics.progress(debugRequestId, stage)
+                    diagnostics.record(conversationId, phase = "running", kind = "accepted", turn = turnId, requestId = debugRequestId)
+                    refreshDiagnostics(session, phase = "running")
+                }
+
+                override fun onProgress(turnId: String, progress: AgentProgress, stage: String) {
+                    if (!diagnostics.isTracked(conversationId) && debugRequestId == null) return
+                    diagnostics.progress(debugRequestId, stage)
+                    diagnostics.record(conversationId, "agent", stage, turnId, debugRequestId)
+                    refreshDiagnostics(session, stage)
+                }
+
+                override fun onPreview(turnId: String, message: UIMessage, senderName: String) {
+                    appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, message, senderName))
+                }
+
+                override fun onRetrying(turnId: String, attempt: RetryAttempt) {
+                    diagnostics.record(conversationId, "agent", "retrying", turnId, debugRequestId)
+                    logRetry(attempt)
+                    session.processingStatus.value = retryStatus(attempt)
+                }
+
+                override fun onBackendReturned(turnId: String, reason: AgentFinishReason) {
+                    Log.i(TAG, "runTurn: finished ($reason)")
+                    diagnostics.record(conversationId, phase = "agent_returned", kind = reason.debugStage(), turn = turnId, requestId = debugRequestId)
+                }
+
+                override suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {
+                    diagnostics.record(conversationId, "storage", "generation_saved", turnId, debugRequestId)
+                    refreshDiagnostics(session, phase = "saved")
+                    appEventBus.emit(
+                        AppEvent.ChatGenerationEnded(
+                            conversationId = conversationId,
+                            senderName = senderName,
+                            contentPreview = finished.currentMessages.lastOrNull()?.toText()?.take(50)?.trim() ?: "",
+                        )
+                    )
+                }
+
+                override fun onGenerationAborted(turnId: String, senderName: String) {
+                    appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+                }
+
+                override fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {
+                    when (outcome) {
+                        is TurnOutcome.Settled -> {
+                            val execution = outcome.debugExecution()
+                            val stageName = outcome.debugStage()
+                            val reply = if (debugRequestId != null && generatedReplyId != null) {
+                                session.committed.value.getMessageNodeByMessageId(generatedReplyId)?.currentMessage
+                                    ?.takeIf { it.id == generatedReplyId && it.role == MessageRole.ASSISTANT }?.toText()
+                            } else null
+                            diagnostics.record(conversationId, "turn", stageName, turnId, debugRequestId)
+                            diagnostics.progress(debugRequestId, stageName, execution, generatedReplyId, reply, persisted = true)
+                        }
+
+                        is TurnOutcome.Cancelled -> {
+                            diagnostics.record(conversationId, outcome.stage, "cancelled", turnId, debugRequestId)
+                            diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.CANCELLED)
+                        }
+
+                        is TurnOutcome.Failed -> when (val error = outcome.error) {
+                            is InvalidMcpServerNamesException -> {
+                                diagnostics.record(conversationId, outcome.stage, "context_failed", turnId, debugRequestId, error = error)
+                                diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
+                                addError(
+                                    error = IllegalStateException(
+                                        context.getString(R.string.error_mcp_invalid_server_name, error.names.joinToString(", "))
+                                    ),
+                                    conversationId = conversationId,
+                                )
+                            }
+
+                            is OutOfMemoryError -> {
+                                diagnostics.record(conversationId, outcome.stage, "request_failed", turnId, debugRequestId, error = error)
+                                diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
+                                Log.e(TAG, "runTurn: out of memory", error)
+                                Logging.log(TAG, "runTurn: $error")
+                                addError(
+                                    IllegalStateException(
+                                        "Out of memory while building the request. The conversation likely contains too many " +
+                                            "or too large images; remove some of them or start a new conversation.",
+                                        error
+                                    ),
+                                    conversationId,
+                                    title = context.getString(R.string.error_title_generation),
+                                )
+                            }
+
+                            else -> {
+                                diagnostics.record(conversationId, outcome.stage, "request_failed", turnId, debugRequestId, error = error)
+                                diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
+                                error.printStackTrace()
+                                addError(
+                                    error,
+                                    conversationId,
+                                    title = context.getString(R.string.error_title_generation),
+                                    resumeMessageId = outcome.resumeMessageId,
+                                )
+                                Logging.log(TAG, "runTurn: $error")
+                                Logging.log(TAG, error.stackTraceToString())
+                            }
+                        }
+                    }
+                }
+            },
+        ) { conversation ->
+            val loadedSettings = checkNotNull(settings)
+            val turn = requestFactory.createContext(loadedSettings, conversation) {
                 ContextHistory.recall(session.committed.value, regenerateNodeId, session.replyMessageId.value)
             }
             val maintenance = SessionContext(
@@ -1402,223 +1472,33 @@ class ChatService(
                 requestId = debugRequestId,
             )
             refreshDiagnostics(session, phase = "context_ready")
-            senderName = if (turn.assistant.useAssistantAvatar) {
+            val senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-
-            var finishReason: AgentFinishReason? = null
-            try {
-                while (true) {
-                    val reply = checkNotNull(active)
-                    val replyNodeId = reply.nodeId
-                    var answeredAutomatically = false
-                    val (request, hooks) = requestFactory.createAgent(
-                        turn = turn,
-                        messages = target.history,
-                        processingStatus = session.processingStatus,
-                        takePendingParts = session.inbox::takeNotices,
-                        // A delegated turn cannot follow a second chat's grants, even for reads.
-                        excludedToolNames = if (debugRequestId == null) emptySet() else allDebugTools,
-                        prepareContext = maintenance::prepare,
-                    )
-                    // [FORK-MERGE-POLICY: CHECKPOINTS] Keep synchronous durableHooks + single runAgent collector below;
-                    // drop upstream's flowOn collector & 30s saveTurnCheckpoint (never leave two runAgent loops).
-                    // No buffered flowOn between a preview and a persistence barrier: by the time
-                    // onCheckpoint runs, collect has published that exact MessageUpdated as a preview.
-                    val durableHooks = object : me.rerere.ai.agent.AgentHooks by hooks {
-                        override fun onProgress(progress: AgentProgress) {
-                            if (!diagnostics.isTracked(conversationId) && debugRequestId == null) return
-                            stage = progress.name.lowercase()
-                            diagnostics.progress(debugRequestId, stage)
-                            diagnostics.record(conversationId, "agent", stage, turnToken, debugRequestId)
-                            refreshDiagnostics(session, stage)
-                        }
-
-                        override suspend fun onCheckpoint(message: UIMessage) {
-                            session.checkpoint(reply, message, maintenance::onDurableStep)
-                        }
-                    }
-                    withContext(Dispatchers.IO) {
-                        runAgent(request, durableHooks).collect { event ->
-                            when (event) {
-                                is AgentEvent.MessageUpdated -> {
-                                    // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
-                                    session.processingStatus.value = null
-                                    session.showPreview(reply, event.message)
-                                    // 通知等边缘副作用由 ChatNotificationManager 消费；
-                                    // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
-                                    appEventBus.tryEmit(
-                                        AppEvent.ChatGenerationUpdate(conversationId, event.message, senderName)
-                                    )
-                                }
-
-                                is AgentEvent.Retrying -> {
-                                    diagnostics.record(conversationId, "agent", "retrying", turnToken, debugRequestId)
-                                    logRetry(event.attempt)
-                                    session.processingStatus.value = retryStatus(event.attempt)
-                                }
-
-                                is AgentEvent.Finished -> {
-                                    Log.i(TAG, "runTurn: finished (${event.reason})")
-                                    diagnostics.record(
-                                        targetId = conversationId,
-                                        phase = "agent_returned",
-                                        kind = event.reason.debugStage(),
-                                        turn = turnToken,
-                                        requestId = debugRequestId,
-                                    )
-                                    generatedReplyId = event.message.id
-                                    finishReason = event.reason
-                                    val register = debugRequestId == null && event.reason is AgentFinishReason.AwaitingApproval &&
-                                        request.tools.any { it.name == DEBUG_ACTION_TOOL_NAME }
-                                    val visibleMessage = if (register) {
-                                        val existingCalls = request.messages.lastOrNull()?.getTools().orEmpty()
-                                            .mapTo(mutableSetOf()) { it.toolCallId }
-                                        registerDebugProposals(conversationId, event.message, existingCalls)
-                                    } else event.message
-                                    session.commitReply(reply, visibleMessage)
-                                    // Only newly registered local proposals can have a lease. Never replay persisted cards.
-                                    if (register) {
-                                        answeredAutomatically = visibleMessage != event.message && visibleMessage.getTools().none { it.isPending }
-                                        for (tool in visibleMessage.getTools()) {
-                                            if (!tool.isPending || tool.toolName != DEBUG_ACTION_TOOL_NAME ||
-                                                tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true
-                                            ) continue
-                                            val proposal = diagnostics.proposal(conversationId, tool.toolCallId) ?: continue
-                                            if (proposal.leaseId == null) continue
-                                            val decision = DebugCardDecision(tool.toolCallId, proposal.requestId, approved = true)
-                                            if (resolveDebugSend(session, decision, automatic = true)) answeredAutomatically = true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (answeredAutomatically && !session.committed.value.isAwaitingToolApproval) {
-                        // Continue in the same task; the agent consumes the saved Answered result, never executes the tool.
-                        val latest = session.committed.value
-                        val index = latest.messageNodes.indexOfFirst { it.id == replyNodeId }
-                        check(index >= 0 && latest.messageNodes[index].currentMessage.id == generatedReplyId)
-                        target = ReplyTarget(latest.currentMessages.take(index + 1), replyNodeId)
-                        active = session.beginReply(turnToken, latest, replyNodeId, target.continuedMessageId)
-                        finishReason = null
-                        continue
-                    }
-                    break
-                }
-            } catch (e: Throwable) {
-                val reason = if (e is CancellationException) AssistantStopReason.CANCELLED else AssistantStopReason.ERROR
-                session.interruptReply(checkNotNull(active), reason)
-                throw e
-            } finally {
-                withContext(NonCancellable) {
-                    session.processingStatus.value = null
-                    // 可能被取消了，或者意外结束，兜底保存
-                    val finished = session.finishGeneration(checkNotNull(active))
-                    diagnostics.record(conversationId, "storage", "generation_saved", turnToken, debugRequestId)
-                    refreshDiagnostics(session, phase = "saved")
-                    // 生成结束：取消 Live Update 通知，后台时发送完成通知
-                    appEventBus.emit(
-                        AppEvent.ChatGenerationEnded(
-                            conversationId = conversationId,
-                            senderName = senderName,
-                            contentPreview = finished.currentMessages.lastOrNull()
-                                ?.toText()?.take(50)?.trim() ?: "",
-                        )
-                    )
-                }
+            val excludedTools = if (debugRequestId == null) emptySet() else allDebugTools
+            val backend = LocalModelBackendAdapter { history ->
+                requestFactory.createAgent(
+                    turn = turn,
+                    messages = history,
+                    processingStatus = session.processingStatus,
+                    takePendingParts = session.inbox::takeNotices,
+                    excludedToolNames = excludedTools,
+                    prepareContext = maintenance::prepare,
+                )
             }
-
-            val reason = checkNotNull(finishReason)
-            val execution = reason.debugExecution()
-            val replyId = generatedReplyId
-            val reply = if (debugRequestId != null && replyId != null) {
-                session.committed.value.getMessageNodeByMessageId(replyId)?.currentMessage
-                    ?.takeIf { it.id == replyId && it.role == MessageRole.ASSISTANT }?.toText()
-            } else null
-            diagnostics.record(conversationId, "turn", reason.debugStage(), turnToken, debugRequestId)
-            diagnostics.progress(debugRequestId, reason.debugStage(), execution, replyId, reply, persisted = true)
-            // 等待审批时这一轮还没结束，标题、建议和记忆整理等审批之后再做
-            if (reason == AgentFinishReason.StepLimitReached || reason == AgentFinishReason.Truncated) session.inbox.pause()
-            if (reason == AgentFinishReason.Completed) {
-                sessionManager.launchWithSession(conversationId) { generateTitle(conversationId) }
-                sessionManager.launchWithSession(conversationId) { generateSuggestion(conversationId) }
-                if (turn.assistant.enableMemory) memoryConsolidationScheduler.onTurnFinished(session.committed.value)
-            }
-            return TurnResult.Finished(reason)
-        } catch (e: CancellationException) {
-            diagnostics.record(conversationId, stage, "cancelled", turnToken, debugRequestId)
-            diagnostics.progress(debugRequestId, stage, DebugExecution.CANCELLED)
-            withContext(NonCancellable) { session.persistInterruption(active, resumeMessageId, AssistantStopReason.CANCELLED) }
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
-            throw e
-        } catch (e: InvalidMcpServerNamesException) {
-            diagnostics.record(conversationId, stage, "context_failed", turnToken, debugRequestId, error = e)
-            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
-            session.persistInterruption(active, resumeMessageId, AssistantStopReason.ERROR)
-            session.inbox.pause()
-            addError(
-                error = IllegalStateException(
-                    context.getString(R.string.error_mcp_invalid_server_name, e.names.joinToString(", "))
-                ),
-                conversationId = conversationId,
+            PreparedTurn(
+                backend = backend,
+                senderName = senderName,
+                onDurableStep = maintenance::onDurableStep,
+                onCompleted = { committed ->
+                    sessionManager.launchWithSession(conversationId) { generateTitle(conversationId) }
+                    sessionManager.launchWithSession(conversationId) { generateSuggestion(conversationId) }
+                    if (turn.assistant.enableMemory) memoryConsolidationScheduler.onTurnFinished(committed)
+                },
             )
-            return TurnResult.Failed
-        } catch (e: Exception) {
-            diagnostics.record(conversationId, stage, "request_failed", turnToken, debugRequestId, error = e)
-            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
-            // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
-            session.inbox.pause()
-            e.printStackTrace()
-            session.persistInterruption(active, resumeMessageId, AssistantStopReason.ERROR)
-            val target = session.committed.value.messageNodes.lastOrNull()?.currentMessage
-            addError(e, conversationId, title = context.getString(R.string.error_title_generation),
-                resumeMessageId = target?.takeIf { it.id == session.replyMessageId.value && it.canContinueFromBreakpoint() }?.id)
-            Logging.log(TAG, "runTurn: $e")
-            Logging.log(TAG, e.stackTraceToString())
-            return TurnResult.Failed
-        } catch (e: OutOfMemoryError) {
-            diagnostics.record(conversationId, stage, "request_failed", turnToken, debugRequestId, error = e)
-            diagnostics.progress(debugRequestId, stage, DebugExecution.FAILED, error = e)
-            // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
-            // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
-            // 抛出后那块大分配已随栈展开释放，可以继续运行
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
-            session.inbox.pause()
-            session.persistInterruption(active, resumeMessageId, AssistantStopReason.ERROR)
-            Log.e(TAG, "runTurn: out of memory", e)
-            Logging.log(TAG, "runTurn: $e")
-            addError(
-                IllegalStateException(
-                    "Out of memory while building the request. The conversation likely contains too many " +
-                        "or too large images; remove some of them or start a new conversation.",
-                    e
-                ),
-                conversationId,
-                title = context.getString(R.string.error_title_generation)
-            )
-            return TurnResult.Failed
-        }
-    }
-
-    // Setup may fail before the agent collector (and its finally) is entered.
-    private suspend fun ConversationSession.persistInterruption(
-        turn: ReplyTurn?, resumeId: Uuid?, reason: AssistantStopReason,
-    ) {
-        if (turn != null) {
-            if (interruptReply(turn, reason)) finishGeneration(turn)
-        } else if (resumeId != null) {
-            // A prepared breakpoint may already be durable before settings become available.
-            tryUpdate { latest ->
-                val tail = latest.messageNodes.lastOrNull() ?: return@tryUpdate null
-                val message = tail.currentMessage
-                if (message.id != resumeId || message.stopReason != AssistantStopReason.RUNNING) return@tryUpdate null
-                latest.upsertMessage(tail.id, message.interruptedReply(message, reason))
-            }?.let { flush() }
         }
     }
 
