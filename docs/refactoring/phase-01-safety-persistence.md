@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01B.2a · 同步检查点与可恢复索引。** 01B.1 和 01B.2a 已通过本地及主线代码验证；01B.2b 跨步附件和归档清理、统一候选实机验收尚未完成。01A.1 损坏专项仍按维护者决定暂缓。见[最新交接](#最新交接)。
+**当前批次：01B.2b · 跨步中间引用与归档清理。** 01B.1、01B.2a 及索引坏行隔离/被动读取解耦补丁（`6b0c0d29`）已通过本地及主线代码验证；01B.2b 跨步中间引用/跨进程清理与统一候选实机验收尚未完成。01A.1 损坏专项仍按维护者决定暂缓。见[最新交接](#最新交接)。
 
 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
@@ -178,6 +178,8 @@
 - 追加红测：`onDurableStep` 可能为一次性上下文再次写库。提取回调后 11 项中 1 项失败（`assertFalse(continued)`，外层状态 0 不代表 Gradle 成功）。回调留在写锁外，避免重入死锁；返回后再查取消、会话代次及目标。补测快照补全与终态派生失败重试。
 - 最终 `./tools/fast-check.sh app --tests '*Conversation*' --tests '*SessionContext*' --tests '*MessageFts*' --tests '*ContextHistory*'` 实际命中 16 类 141/141，`:app:compileGithubDebugAndroidTestKotlin` 编译成功。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 307、AI `UP-TO-DATE` 339，合计 646，失败/错误/跳过均为 0；新增 13 项逐名命中两轮。ARM64 本地默认不含 workspace。主线 `3fadf0d5` → [Run 51006074582](https://github.com/sakihado/rikkahub/actions/runs/51006074582)（`verify`）成功，`Unit Tests` 通过，`Build APKs (arm64)` 按模式跳过。
 - `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。另核对历史 1–36 均是 Git 原件，1–37 合成引用列只读对照一致；临时 SQLite 副本注入 36→37 事务失败后回滚，重试保持选中位置，原件未变。另用生产 `VACUUM main INTO` 语句对临时 37 版库的已提交 WAL 拍快照，单文件只读重开后最新消息和标记均在，外键与完整性检查通过。不是 Android ZIP/驱动实测。
-- 未验：`Migration_36_37_Test`、真实 `simple` 分词、Room 关闭重开/错误注入与并发回收仍需隔离环境。当前物理清理仍沿用旧实现，跨 checkpoint 仅保留起始快照，不保证保留全部中间引用或跨进程重试；不能把索引待办当作清理许可。暂勿据此关闭 01B。
+- 审查补丁 `6b0c0d29`（基线 `69586c3e`）：修复 01B.2a 三项边界——① `ConversationNodeReads` 在成功读页后仅跳过单条损坏节点（坏 UUID、非法 JSON、越界 `selectIndex`）且按读取行数推进分页游标，允许健康节点与分支正常建索引、清理该坏行旧 FTS 词项并确认 `message_fts_pending`（`rebuildAllIndexes` 不再被单条历史坏节点永久卡死，磁盘坏行仍原样保留），而真正读页异常或取消仍中止对账并保留待办与过期命中屏蔽；② `getConversationById` 恢复为纯被动读取，不在工具步中途抽干 checkpoint 待办或触发双倍整会话读库；③ `maintainCommittedConversation` 解耦索引修复与同会话移除附件核查，改经 `pruneAttachments` 独立校验 `upload/` 规范路径、全库 `hasFileReference`、已加载会话全部分支、队列、`submittingMessage` 与草稿，任一子项失败仍保持可重试（取消仍立即中止）。
+- `6b0c0d29` 验证：`ConversationIndexRecoveryTest` 新增 7 项并纳入 `tools/app-core-tests.txt`，`:app:compileGithubDebugAndroidTestKotlin` 编译通过；无筛选 `./tools/fast-check.sh pre-push` 实跑 App 314、AI 339，合计 653/653，失败/错误/跳过均 0；临时 SQLite WAL 对照验证注入 FTS 失败时过期词项隐藏、重开后坏行保留且健康分支可搜、模型排除继续生效。主线 `6b0c0d29` → [Run 51015284307](https://github.com/sakihado/rikkahub/actions/runs/51015284307)（`verify`）成功，`Unit Tests` 通过，`Build APKs (arm64)` 按模式跳过。
+- 未验：`Migration_36_37_Test`、真实 `simple` 分词、Room 关闭重开/错误注入与并发回收仍需隔离环境。当前跨 checkpoint 仅保留起始快照，不保证保留全部跨步中间引用、跨进程附件清理重试或单节点删归档（`ToolOutputStore`）；不能把索引待办当作清理许可。暂勿据此关闭 01B。
 - 回退：统一候选**安装前**保留升级前的完整备份并核对来源。迁移失败保留库及 WAL，必要时安全模式导出，先在副本验证恢复。已升 37 不直接退装只识别 36 的包，不清库、不改 `user_version`。回退业务逻辑仍保留 37 迁移和待办读取，先补齐索引及引用核对；必要时全写可信已知节点，保留同步屏障，不重放工具。
-- 下一步 01B.2b：从同节点删分支、跨步中间引用与清理失败重启的红测开始，核对其他会话/分叉、未选分支、队列、提交中消息和草稿，对归档验证所有权，无法证明孤立即保留。完成后再出统一候选，按 01B.1 交接验收。01C 尚未开始。
+- 下一步 01B.2b：从跨步中间附件引用、归档（`ToolOutputStore`）所有权核对与清理失败跨进程重启补偿的红测开始，无法证明孤立即保留。完成后再出统一候选，按 01B.1 交接验收。01C 尚未开始。

@@ -2,7 +2,7 @@
 
 **独立主线**：`sakihado/rikkahub` · `main`　**编制基线**：`799193b7`　**首读文件**：本文
 
-> **当前入口 → [Phase 01 · 配置安全、脏节点持久化与 Web 脱敏](refactoring/phase-01-safety-persistence.md)**。从 [最新交接](refactoring/phase-01-safety-persistence.md#最新交接) 继续 **01A.2b · 四类实体隔离**。01A.1 隔离故障专项暂缓；需对照旧行为时再查 [Phase 00 基线证据](refactoring/phase-00-baseline.md#最新交接)。
+> **当前入口 → [Phase 01 · 配置安全、脏节点持久化与 Web 脱敏](refactoring/phase-01-safety-persistence.md)**。按施工单顶部当前批次与 [最新交接](refactoring/phase-01-safety-persistence.md#最新交接) 继续推进（具体子批次以施工单为准）。01A.1 隔离故障专项暂缓；需对照旧行为时再查 [Phase 00 基线证据](refactoring/phase-00-baseline.md#最新交接)。
 
 本文、九份施工单与[统一运行时验收手册](refactoring/acceptance.md)替代 v3.1 单文件方案。总纲管理跨阶段决策、阶段状态和当前入口；施工单管理批次、局部契约与证据；手册维护复用卡，不另设进度表。**开始一次工作通常只需要总纲和当前施工单**，准备真机验收时再读手册规则和指定卡。仓库规范与本批真实源码仍须阅读。
 
