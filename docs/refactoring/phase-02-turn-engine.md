@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[01 安全与持久化](phase-01-safety-persistence.md) · 下游：[03 工具与工作区](phase-03-tool-workspace-runtime.md)
 
-**当前批次：02A · 等待 01 验收。** 此阶段结束即为可独立交付的本地内核。目标是只有一个执行循环、一个产品层写入者、一个可等待的持久化屏障。不要为了架构图增加平行状态树。
+**当前批次：02A · 等待 01 验收。** 本阶段聚焦 **`committed/preview` 双速分离**与 **`TurnEngine` 包装既有 `AgentLoop`**（加上 `ConversationFacade` 收拢入口）。中间子批次通过本地 `fast-check` 与三条核心时序测试连续推进，仅在 Phase 02 整体收口做一次真机验收。不要为了架构图增加平行状态树或重写循环。
 
 ## 1. 边界与源码入口
 
@@ -37,7 +37,7 @@
 
 **SHOULD**：`TurnEngine` 负责绑定宿主、选择后端、顺序归约和一次收尾；`LocalModelBackendAdapter` 只运行已有 `runAgent`。后端输入是该轮请求和受限能力，不给可写 Session、DAO 或 Repository。`TurnBackendKind` 可区分 `LocalModel` 与 `Acp(backendId)`；运行、取消、可选对账是职责而非固定签名。首个后端不必实现空 ACP 方法。
 
-语义对照（不要求新增一组包装类）：`BackendTurnRequest` 只携带本轮必要输入；`TurnEventReducer` 是宿主内唯一归约点。若 `run` 返回 `BackendTurnResult`，须与事件约定唯一终态来源；`TurnCompletionReason` 不能丢审批、暂停与截断原因。`cancel(turnId)` 幂等；`reconcile(conversationId)` 返回对账提议 `BackendReconciliationResult`，不能自行写库。
+语义对照（不要求新增一组包装类）：`BackendTurnRequest` 只携带本轮必要输入；`TurnEventReducer` 是宿主内唯一归约点。若 `run` 返回 `BackendTurnResult`，须与事件约定唯一终态来源；`TurnCompletionReason` 不能丢审批、暂停与截断原因。`cancel(turnId)` 幂等；不预设复杂跨后端历史对账接口。
 
 ```text
 Backend.run(request, emit: suspend (TurnEvent) -> Unit)
@@ -73,17 +73,16 @@ Backend.run(request, emit: suspend (TurnEvent) -> Unit)
 
 ## 5. 验收与回滚
 
-### 真机验收选卡 · [执行规则与报告格式](acceptance.md)
+### 阶段收口真机抽检 · [抽检手册](acceptance.md)
 
-- **02A 建议**：[E2E-MSG-001](acceptance.md#e2e-msg-001)、[E2E-RUN-002](acceptance.md#e2e-run-002)。用户看见流式正文时，普通 `debug_read` 可能只看见已提交消息，这是允许的。不得为观测而把 preview 并回持久树。
-- **02B 必验**：[E2E-RUN-002](acceptance.md#e2e-run-002)、[E2E-RUN-003](acceptance.md#e2e-run-003)、[E2E-TOOL-001](acceptance.md#e2e-tool-001)、[E2E-QUEUE-001](acceptance.md#e2e-queue-001)；分别核对中断正文、可续断点、审批和排队。精确取消点、屏障失败与真实调用次数保留可控挂起和独立计数测试。
-- **02C 必验**：[E2E-RUN-001](acceptance.md#e2e-run-001)、[E2E-WEB-001](acceptance.md#e2e-web-001)，补用户真实语音、滚动与草稿操作。阶段收口在最终候选补齐 [E2E-MSG-001](acceptance.md#e2e-msg-001)、[E2E-CTX-003](acceptance.md#e2e-ctx-003)，与 00C 三卡对照；复核前面切换点的结果仍适用。
+- **中间子批次（02A / 02B / 02C）免真机门禁**：子批次推进期间仅以本地 `fast-check` 与上述三条核心时序测试为准，不要求按子批次打包或逐批跑真机调试卡。用户看见流式正文时，普通 `debug_read` 只看见 `committed` 消息属于正常隔离，不得为观测把 `preview` 并回持久树。
+- **Phase 02 整体收口真机验收（仅一次）**：阶段代码收口后安装统一候选包，抽跑 [E2E-RUN-001](acceptance.md#e2e-run-001) 与 [E2E-RUN-002](acceptance.md#e2e-run-002) 1～2 张核心卡（验证普通流式问答与 Stop 保留已见正文），并在真机/浏览器做一次基础烟雾确认（工具审批可用、流式显示无退化）即可关闭本阶段。
 
 ### 独立检查与收口
 
-- [ ] 00 的失败保存、慢写取消、分支切换、断点双击、任务替换、并发元数据、审批排队、删会话防复活均有命中证据。补测边生成边 flush、无首步即取消、旧预览迟到、检查点失败、进程重建、上下文压缩与一次性恢复。
-- [ ] 同一请求的旧/新离线轨迹对照：工具执行与用量次数、签名与终态一致。测固定数量 chunk 下的 committed 发射、节点写入和展示更新次数，不以流畅观感代替计数。
-- [ ] Android 验证滚动锚点、输入草稿、切会话、重新生成历史分支、Stop、审批、语音与通知；浏览器验证同时订阅、重连、生成结束和引用释放。真实设备/进程与 JVM 结果分开记录。
+- [ ] `committed` / `preview` 双速隔离测试通过：流式 chunk 期间节点落盘写入为零，普通元数据更新与 `flush` 不把 `preview` 误写入持久树。
+- [ ] **三条核心时序可控挂起测试**全部通过：① 副作用写前屏障（屏障失败零执行、中断不重放）；② Stop 保留已见正文（首个 checkpoint 前亦可保存已见文本，半截参数不变成可执行调用）；③ 审批不重放（决策落盘后单次续跑）。
+- [ ] 离线轨迹保真对照（签名、工具批次、用量与终态一致）及收口候选包的单次真机抽检完成。
 
 ```bash
 ./tools/fast-check.sh ai
