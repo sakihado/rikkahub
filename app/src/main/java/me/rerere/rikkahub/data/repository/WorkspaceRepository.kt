@@ -307,6 +307,16 @@ class WorkspaceRepository(
         path: String,
     ): File? = withBackend(id) { it.localFile(area, path) }
 
+    /** 向本地工作区文件区写入调试导出文件（自动创建父目录，不受常规工具 2MB 写上限限制）；无本地落点的工作区返回 null */
+    suspend fun writeLocalDebugFile(
+        id: String,
+        relativePath: String,
+        content: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: return@withContext null
+        writeLocalWorkspaceDebugFile(workspace, manager, relativePath, content)
+    }
+
     suspend fun exportFile(
         id: String,
         area: WorkspaceStorageArea,
@@ -613,4 +623,22 @@ class WorkspaceRepository(
         private const val TAG = "WorkspaceRepository"
         private const val MAX_PREVIEW_BYTES = 512L * 1024
     }
+}
+
+internal fun writeLocalWorkspaceDebugFile(
+    workspace: WorkspaceEntity,
+    manager: WorkspaceManager,
+    relativePath: String,
+    content: String,
+): String? {
+    if (!workspace.capabilities().localFiles) return null
+    val cleanRelative = relativePath.trim().trimStart('/')
+    require(cleanRelative.isNotEmpty() && cleanRelative != ".") { "Invalid debug file path: $relativePath" }
+    manager.ensureWorkspace(workspace.root)
+    val rootfsPath = "${WorkspaceManager.ROOTFS_WORKSPACE_DIR}/$cleanRelative"
+    val target = manager.resolveRootfsFile(root = workspace.root, path = rootfsPath)
+    require(!target.exists() || target.isFile) { "Path is not a file: $relativePath" }
+    target.parentFile?.mkdirs()
+    target.writeText(content, Charsets.UTF_8)
+    return rootfsPath
 }

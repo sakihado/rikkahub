@@ -30,11 +30,15 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.repository.writeLocalWorkspaceDebugFile
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.workspace.WorkspaceManager
+import me.rerere.workspace.WorkspaceType
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -439,9 +443,10 @@ class CrossSessionCoordinatorTest {
             assertEquals("workspace", dumpRecord.result?.get("delivered")?.jsonPrimitive?.content)
             assertEquals("/workspace/.debug/${dumpProposal.requestId}.json", dumpRecord.result?.get("path")?.jsonPrimitive?.content)
 
-            val writtenFile = File(workspaceDir, ".debug/${dumpProposal.requestId}.json")
-            assertTrue("Expected dump file in bound observer workspace", writtenFile.isFile)
-            val exportedContent = writtenFile.readText()
+            val manager = checkNotNull(harness.workspaceManager)
+            val writtenFile = File(manager.filesDir(harness.workspaceRootName), ".debug/${dumpProposal.requestId}.json")
+            assertTrue("Expected dump file in newly initialized local workspace files/.debug/", writtenFile.isFile)
+            val exportedContent = manager.readText(harness.workspaceRootName, ".debug/${dumpProposal.requestId}.json")
             assertFalse(exportedContent.contains(providerApiKey))
             assertFalse(exportedContent.contains(claudeApiKey))
             assertFalse(exportedContent.contains(googleUrlKey))
@@ -451,6 +456,21 @@ class CrossSessionCoordinatorTest {
             assertTrue(exportedContent.contains("BASE64 len=${largeBase64.length} sha256="))
             assertTrue(exportedContent.contains("\"projectedStep\""))
             assertTrue(exportedContent.contains("\"outboundHttp\""))
+            assertNull(
+                "SSH workspaces have no local file drop and must return null for paginated fallback",
+                writeLocalWorkspaceDebugFile(
+                    harness.workspaceEntity.copy(type = WorkspaceType.SSH.name),
+                    manager,
+                    ".debug/ssh.json",
+                    "{}",
+                ),
+            )
+            assertTrue(
+                "Path traversal outside workspace root must be rejected",
+                runCatching {
+                    writeLocalWorkspaceDebugFile(harness.workspaceEntity, manager, "../../escape.json", "{}")
+                }.isFailure,
+            )
 
             // 6. Unbind observer workspace -> manual single-shot approval supports paginated readback via debug_read(view=dump)!
             harness.bindObserverWorkspace(enabled = false)
@@ -532,6 +552,15 @@ class CrossSessionCoordinatorTest {
         private val workspaceRoot: File? = null,
     ) {
         val workspaceUuid: Uuid = Uuid.random()
+        val workspaceRootName = "observer-ws"
+        val workspaceManager: WorkspaceManager? = workspaceRoot?.let { WorkspaceManager(baseDir = it) }
+        val workspaceEntity = WorkspaceEntity(
+            id = workspaceUuid.toString(),
+            name = "Observer Workspace",
+            root = workspaceRootName,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
         val observerAssistant = Assistant(
             id = Uuid.random(),
             workspaceId = if (workspaceRoot != null) workspaceUuid else null,
@@ -644,12 +673,9 @@ class CrossSessionCoordinatorTest {
                     fileName: String,
                     content: String,
                 ): String? {
-                    val root = workspaceRoot ?: return null
+                    val manager = workspaceManager ?: return null
                     if (workspaceId != workspaceUuid.toString()) return null
-                    val target = File(root, ".debug/$fileName")
-                    target.parentFile?.mkdirs()
-                    target.writeText(content, Charsets.UTF_8)
-                    return "/workspace/.debug/$fileName"
+                    return writeLocalWorkspaceDebugFile(workspaceEntity, manager, ".debug/$fileName", content)
                 }
 
                 override fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job =

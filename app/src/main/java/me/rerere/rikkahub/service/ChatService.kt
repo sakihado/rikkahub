@@ -51,7 +51,6 @@ import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
-import me.rerere.workspace.WorkspaceStorageArea
 
 class ChatService(
     private val context: Application,
@@ -284,19 +283,7 @@ class ChatService(
                 workspaceId: String,
                 fileName: String,
                 content: String,
-            ): String? {
-                val repo = workspaceRepository ?: return null
-                val workspace = repo.getById(workspaceId) ?: return null
-                if (!workspace.capabilities().localFiles) return null
-                val targetFile = repo.resolveFile(workspaceId, WorkspaceStorageArea.FILES, ".debug/$fileName")
-                if (targetFile != null) {
-                    targetFile.parentFile?.mkdirs()
-                    targetFile.writeText(content, Charsets.UTF_8)
-                } else {
-                    repo.writeText(workspaceId, ".debug/$fileName", content, overwrite = true)
-                }
-                return "/workspace/.debug/$fileName"
-            }
+            ): String? = workspaceRepository?.writeLocalDebugFile(workspaceId, ".debug/$fileName", content)
 
             override fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job =
                 launchGenerationJob(observerId, block = block)
