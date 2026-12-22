@@ -47,4 +47,10 @@
 
 - **当前状态**：01A 已完成（`24df09bd`）；01B 代码与本地 `pre-push` 727/727 测试已在 `e7f50f4b` 完成；重构方案已按 6 步直通主线完成精简重排。
 - **关键决策**：01A/01B 保持现状封板；原 08C/08D 的零耦合叶节点清场（三方导入器、废弃 `imggen` 及 `GenMediaEntity` 表、3 个旧本地工具、非中英多语言资源）提前为 `01D`，与 `01C` 一并完成后统一执行节点 1 真机验收。
+- **真机基线**：维护者确认已装 `e7f50f4b`，核对 Release Run `51038586076` 成功；这是 01B 包，不是节点 1 候选包。
+- **`E2E-MSG-001` 独立基线 PASS**：五项调试工具已挂载，仅操作获准的无工作区合成会话，保留既有测试记录。
+- **回执**：`send(answer=false) → edit → select(0)` 各一次，均 `execution=completed`、`persisted=true`、`toolCalls=0`，无重发、无代批。
+- **回读**：`debug_read(messages)` 节点 4→5，仅新增一个用户节点；同节点 A/B 编辑后选 B、切回后仅 A 选中，原记录保留，未新增助手回复或生成轮次。
+- **收尾**：保留新增双分支节点；`phase=idle`、`awaitingApproval=false`，队列为空且 `paused=false`。
+- **节点 1 BLOCKED**：01C/01D 未完成，当前 Room v37；待候选包就绪，先完整备份再覆盖升级，验证 v38 迁移、历史搜索、Web 选模型与脱敏，并重跑本卡。
 - **下一步**：从 `EventsRoutes.kt`、`SettingsRoutes.kt` 与 `WebDto.kt` 开始实施 `01C` Web 设置出口最小白名单脱敏，补齐伪密钥哨兵测试并通过 `./tools/fast-check.sh pre-push --with-web`。
