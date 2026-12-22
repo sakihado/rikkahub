@@ -91,10 +91,6 @@ fun dataSourceModule(loadedStore: SettingsStore) = module {
     }
 
     single {
-        get<AppDatabase>().genMediaDao()
-    }
-
-    single {
         get<AppDatabase>().messageNodeDao()
     }
 

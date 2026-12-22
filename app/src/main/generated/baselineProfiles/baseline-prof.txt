@@ -48490,7 +48490,6 @@ Lme/rerere/rikkahub/Screen$Debug;
 Lme/rerere/rikkahub/Screen$Extensions;
 Lme/rerere/rikkahub/Screen$Favorite;
 Lme/rerere/rikkahub/Screen$History;
-Lme/rerere/rikkahub/Screen$ImageGen;
 Lme/rerere/rikkahub/Screen$Log;
 Lme/rerere/rikkahub/Screen$MediaCreation;
 Lme/rerere/rikkahub/Screen$MediaCreationSessions;
@@ -50664,13 +50663,6 @@ Lme/rerere/rikkahub/data/db/dao/FolderDAO_Impl$Companion;
 SPLme/rerere/rikkahub/data/db/dao/FolderDAO_Impl$Companion;-><init>()V
 SPLme/rerere/rikkahub/data/db/dao/FolderDAO_Impl$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLme/rerere/rikkahub/data/db/dao/FolderDAO_Impl$Companion;->getRequiredConverters()Ljava/util/List;
-Lme/rerere/rikkahub/data/db/dao/GenMediaDAO;
-Lme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl;
-SPLme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl;-><clinit>()V
-Lme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl$Companion;
-SPLme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl$Companion;-><init>()V
-SPLme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-SPLme/rerere/rikkahub/data/db/dao/GenMediaDAO_Impl$Companion;->getRequiredConverters()Ljava/util/List;
 Lme/rerere/rikkahub/data/db/dao/ManagedFileDAO;
 Lme/rerere/rikkahub/data/db/dao/ManagedFileDAO_Impl;
 SPLme/rerere/rikkahub/data/db/dao/ManagedFileDAO_Impl;-><clinit>()V
@@ -51469,7 +51461,6 @@ SPLme/rerere/rikkahub/data/repository/FolderRepository$getFoldersOfAssistant$$in
 SPLme/rerere/rikkahub/data/repository/FolderRepository$getFoldersOfAssistant$$inlined$map$1$2;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 Lme/rerere/rikkahub/data/repository/FolderRepository$getFoldersOfAssistant$$inlined$map$1$2$1;
 SPLme/rerere/rikkahub/data/repository/FolderRepository$getFoldersOfAssistant$$inlined$map$1$2$1;-><init>(Lme/rerere/rikkahub/data/repository/FolderRepository$getFoldersOfAssistant$$inlined$map$1$2;Lkotlin/coroutines/Continuation;)V
-Lme/rerere/rikkahub/data/repository/GenMediaRepository;
 Lme/rerere/rikkahub/data/repository/LightConversationEntity;
 SPLme/rerere/rikkahub/data/repository/LightConversationEntity;-><clinit>()V
 SPLme/rerere/rikkahub/data/repository/LightConversationEntity;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJJLjava/lang/String;)V
@@ -54958,7 +54949,6 @@ Lme/rerere/rikkahub/ui/pages/extensions/workspace/WorkspaceTerminalSessionManage
 Lme/rerere/rikkahub/ui/pages/extensions/workspace/WorkspaceVM;
 Lme/rerere/rikkahub/ui/pages/favorite/FavoriteVM;
 Lme/rerere/rikkahub/ui/pages/history/HistoryVM;
-Lme/rerere/rikkahub/ui/pages/imggen/ImgGenVM;
 Lme/rerere/rikkahub/ui/pages/mediacreation/MediaCreationSessionsVM;
 Lme/rerere/rikkahub/ui/pages/mediacreation/MediaCreationVM;
 Lme/rerere/rikkahub/ui/pages/memory/MemoryFileVM;
