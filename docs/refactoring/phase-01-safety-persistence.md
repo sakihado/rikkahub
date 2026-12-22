@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01B.2a · 同步检查点与可恢复索引。** 01B.1 已通过主线验证；01B.2b 跨步附件和归档清理、统一候选实机验收尚未完成。01A.1 损坏专项仍按维护者决定暂缓。见[最新交接](#最新交接)。
+**当前批次：01B.2a · 同步检查点与可恢复索引。** 01B.1 和 01B.2a 已通过本地及主线代码验证；01B.2b 跨步附件和归档清理、统一候选实机验收尚未完成。01A.1 损坏专项仍按维护者决定暂缓。见[最新交接](#最新交接)。
 
 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
@@ -176,7 +176,7 @@
 - 红测：`./tools/fast-check.sh app --tests '*ConversationCheckpointPersistenceTest'` 旧回调 7 项失败 6；扩展 10 项失败 3（未初始化、未入库预置内容、重复身份）。临时 SQLite 初版复现旧正文命中 1、打断重建后待办 0。修正后定向 138/138，Android 测试源码编译通过。五次内容变化加终态：6 次同步主写，维护钩子从 6 次减为 1 次（JVM，非 Android FTS 实测）；普通连续用户保存仍即时处理。
 - 独立验证：Python 临时 SQLite WAL 使用 36 原建表、KSP 生成的 36→37 SQL、生产 FTS 标记与查询条件，FTS5 使用内置 `unicode61` 而非 Android `simple`。验证旧内容/映射保留、登记失败主写回滚、5 步合并、重开及索引确认失败回滚、过期命中隔离、按最新值幂等修复、模型排除、重建中断续作、双连接删除互斥、外键及完整性。合成数据与 SQL 对照不等于完整 Kotlin/Room 链路或真实进程强杀。
 - 追加红测：`onDurableStep` 可能为一次性上下文再次写库。提取回调后 11 项中 1 项失败（`assertFalse(continued)`，外层状态 0 不代表 Gradle 成功）。回调留在写锁外，避免重入死锁；返回后再查取消、会话代次及目标。补测快照补全与终态派生失败重试。
-- 最终 `./tools/fast-check.sh app --tests '*Conversation*' --tests '*SessionContext*' --tests '*MessageFts*' --tests '*ContextHistory*'` 实际命中 16 类 141/141，`:app:compileGithubDebugAndroidTestKotlin` 编译成功。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 307、AI `UP-TO-DATE` 339，合计 646，失败/错误/跳过均为 0；新增 13 项逐名命中两轮。ARM64 本地默认不含 workspace。主线按 `verify` 交付。
+- 最终 `./tools/fast-check.sh app --tests '*Conversation*' --tests '*SessionContext*' --tests '*MessageFts*' --tests '*ContextHistory*'` 实际命中 16 类 141/141，`:app:compileGithubDebugAndroidTestKotlin` 编译成功。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 307、AI `UP-TO-DATE` 339，合计 646，失败/错误/跳过均为 0；新增 13 项逐名命中两轮。ARM64 本地默认不含 workspace。主线 `3fadf0d5` → [Run 51006074582](https://github.com/sakihado/rikkahub/actions/runs/51006074582)（`verify`）成功，`Unit Tests` 通过，`Build APKs (arm64)` 按模式跳过。
 - `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。另核对历史 1–36 均是 Git 原件，1–37 合成引用列只读对照一致；临时 SQLite 副本注入 36→37 事务失败后回滚，重试保持选中位置，原件未变。另用生产 `VACUUM main INTO` 语句对临时 37 版库的已提交 WAL 拍快照，单文件只读重开后最新消息和标记均在，外键与完整性检查通过。不是 Android ZIP/驱动实测。
 - 未验：`Migration_36_37_Test`、真实 `simple` 分词、Room 关闭重开/错误注入与并发回收仍需隔离环境。当前物理清理仍沿用旧实现，跨 checkpoint 仅保留起始快照，不保证保留全部中间引用或跨进程重试；不能把索引待办当作清理许可。暂勿据此关闭 01B。
 - 回退：统一候选**安装前**保留升级前的完整备份并核对来源。迁移失败保留库及 WAL，必要时安全模式导出，先在副本验证恢复。已升 37 不直接退装只识别 36 的包，不清库、不改 `user_version`。回退业务逻辑仍保留 37 迁移和待办读取，先补齐索引及引用核对；必要时全写可信已知节点，保留同步屏障，不重放工具。
