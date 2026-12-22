@@ -1,5 +1,12 @@
 name: Build APKs
 
+# One decision for the run title, cancellation group and packaging gate.
+# Manual input wins; for a push only the tip commit is considered.
+run-name: &lane >-
+  RikkaHub / ${{ github.ref_name }} / ${{ inputs.mode ||
+  contains(github.event.head_commit.message, '[both]') && 'both' ||
+  contains(github.event.head_commit.message, '[apk]') && 'release' || 'verify' }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -7,30 +14,36 @@ on:
         description: Run tests only, or package after tests pass
         type: choice
         required: true
-        default: release
+        default: verify
         options:
           - verify
           - release
           - both
   push:
     branches: [main]
+    # Keep Markdown packaged under src/ (e.g. built-in skills) in CI.
     paths-ignore:
+      - '*.md'
       - 'docs/**/*.md'
-      - 'README*.md'
-      - 'AGENTS.md'
-      - 'tools/FAST_CHECK.md'
+      - '.agents/**/*.md'
+      - 'tools/**/*.md'
+      - '*/README.md'
+      - 'web-ui/AGENTS.md'
+      - 'web-ui/CLAUDE.md'
 
 permissions:
   contents: read
 
-# A manual verification must not cancel an in-flight APK delivery.
+# Verification must not cancel an in-flight delivery.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'release' }}
+  group: *lane
   cancel-in-progress: true
 
 jobs:
   test:
     name: Unit Tests
+    outputs:
+      lane: *lane
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -133,7 +146,7 @@ jobs:
   build:
     name: Build APKs (arm64)
     needs: test
-    if: github.event_name == 'push' || inputs.mode == 'release' || inputs.mode == 'both'
+    if: endsWith(needs.test.outputs.lane, ' / release') || endsWith(needs.test.outputs.lane, ' / both')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -206,7 +219,7 @@ jobs:
 
       - name: Build and collect ARM64 APKs
         env:
-          MODE: ${{ inputs.mode || 'release' }}
+          MODE: ${{ endsWith(needs.test.outputs.lane, ' / both') && 'both' || 'release' }}
         run: |
           set -euo pipefail
           chmod +x gradlew

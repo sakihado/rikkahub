@@ -18,80 +18,26 @@ Material 3 look (cards with dividers, plain forms).
   app/src/main/java/me/rerere/rikkahub/ui/components/ui/CardGroup.kt) instead of a card with dividers.
 - Favor larger corner radii, filled/tonal containers, and whole-row click targets.
 
-## Build, Test, and Development Commands
+## Development and delivery
 
-```bash
-./gradlew assembleGithubDebug    # 构建 GitHub 渠道的 Debug APK
-./gradlew assembleGithubRelease  # 构建 GitHub Release / 每日构建用的 APK
-./gradlew bundlePlayRelease      # 构建上架 Google Play 的 AAB
-./gradlew test                   # 运行所有模块的 JVM 单元测试
-./gradlew lint                   # 运行 Android Lint
-./gradlew spotlessApply          # 用 ktlint 格式化相对 origin/master 改动过的 Kotlin 文件
-./gradlew spotlessCheck          # 只检查格式不改文件
-```
-
-### Fast Local Verification (AI Agents)
-
-Select a bounded scope instead of always compiling the App or recreating CI locally.
-See `tools/FAST_CHECK.md` for argument semantics, reporting and limitations.
-
-```bash
-./tools/fast-check.sh ai          # AI/provider/message compile + all AI JVM tests
-./tools/fast-check.sh app         # App Kotlin/KSP compile + core App tests (default)
-./tools/fast-check.sh resources   # Resource linking / required Manifest processing; no APK
-./tools/fast-check.sh web         # Frontend type generation + TypeScript check; no Gradle
-./tools/fast-check.sh pre-push    # Once ready: AI + App compile/resources + core App tests
-./tools/fast-check.sh pre-push --with-web  # Include frontend checks when web-ui changed
-./tools/fast-check.sh app --tests '*ConversationSignatureRecoveryTest'
-./tools/fast-check.sh pre-push --plan     # Inspect commands only; NOT verification
-```
-
-- Use module checks during the editing loop, then one integration check per completed batch.
-  Public models/interfaces and cross-module changes require the integration pass.
-- `app` / `pre-push` use `tools/app-core-tests.txt`, shared with CI. An explicit `--tests`
-  replaces the default App filters. Quote spaces/wildcards. Legacy explicit `:task` calls
-  remain supported but no longer prepend App compilation.
-- One Gradle invocation per check, with `--no-daemon`; keep existing memory limits/caches.
-  Do not use `clean`, `--rerun-tasks` or parallel wrapper invocations routinely. The wrapper
-  uses a per-checkout lock and does not unconditionally stop other daemons. Interrupted PRoot
-  tasks may still need targeted cleanup; this is not a guarantee of no orphan processes.
-- The wrapper checks staged/unstaged whitespace and retains logs/result under Git metadata.
-  Inspect the current command result/JUnit reports, not stale reports or notifications alone.
-- Do not run full `spotlessCheck` **or `spotlessApply`** for routine fast verification: both
-  use the `origin/master` ratchet and can touch/check historical branch changes. Format only
-  explicitly selected edited files. `git diff --check` is not a full formatter/linter.
-- Never run local Release/AAB/R8 as a routine check. Leave APK builds and host/device-sensitive
-  tests to Actions. The current branch workflow does not claim full Android Lint, emulator
-  coverage or live API verification. Follow `/workspace/LOCAL_BUILD.md` for device constraints.
-- No fixed time or percentage-of-bugs guarantee. Test execution is often cheap; compilation,
-  configuration and cache misses dominate. Run long checks in the background and report progress.
-
-### End-to-End Ship & Release Delivery Pipeline (Default for Code Changes)
-
-Unless the user explicitly asks to keep changes local or skip CI/release delivery, follow this
-complete pipeline after finishing code edits on `main`:
-
-1. **Local verification**: Run `./tools/fast-check.sh pre-push` (add `--with-web` if `web-ui`
-   changed; also run `./tools/fast-check.sh :workspace:test` or `:speech:test` when those modules
-   changed). Wait until all checks pass.
-2. **Commit & push directly**: Review `git status`, commit the changes cleanly, and push directly
-   to `origin main`. For docs-only changes excluded by the workflow, stop after push; do not
-   wait for an APK. See `tools/FAST_CHECK.md` for manual modes and path filters.
-3. **Confirm Actions run started**: Verify the new run on `sakihado/rikkahub` (not `upstream`)
-   with `gh run list -R sakihado/rikkahub -b main -e push -w build-fileapi-debug.yml -L 3` (matching `HEAD` SHA)
-   and report the Run ID and URL to the user.
-4. **Watch in background & download**: Start a background shell task (`run_in_background=true`,
-   never block in foreground or manually poll):
-   ```bash
-   python3 /workspace/watch_ci_download.py --sha "$(git rev-parse HEAD)"
-   ```
-   (or pass the confirmed `<run_id>` directly). The script waits for completion, downloads
-   `rikkahub-apks` into `/workspace/ci-artifacts/<run_id>/`, and prints `RELEASE_APK=<path>`.
-5. **Deliver unsigned Release APK**: When the background task completes with exit code `0`,
-   immediately call `workspace_export_file` with `source_path` set to the `RELEASE_APK`
-   (`app-github-arm64-v8a-release-unsigned.apk`, **no signing needed**) to export it to the
-   user's phone `Download/RikkaHub` folder. If CI fails, inspect the failed job/step logs and
-   report the cause concisely.
+- Work directly on `main` in `sakihado/rikkahub`. Temporary branches are for experiments, disruptive
+  work or parallel tasks; no routine PR or `develop`. Check local state; never overwrite others' work,
+  force-push or change signing, permissions or data compatibility without approval.
+- Read relevant code and instructions as needed. Use `tools/FAST_CHECK.md` for command details,
+  `../LOCAL_BUILD.md` for device constraints and the current phase sheet for architecture work.
+  Keep reports brief; ask about consequential decisions rather than routine implementation.
+- Iterate with targeted checks. Before pushing a completed code batch run `./tools/fast-check.sh pre-push`
+  once without test filters (`--with-web` for web-ui; add `:workspace:test` / `:speech:test` when touched).
+  Docs only: review diff, no Gradle. Check actual results. Run long tasks in the background; serialize
+  Gradle with `--no-daemon`, preserve caches and memory limits. No routine clean, forced reruns,
+  repository-wide Spotless or local Release/AAB/R8.
+- Unless asked otherwise, commit and push verified batches to `origin main`. Ordinary pushes run tests
+  only. For user-facing delivery, device acceptance or a requested APK, mark the **tip commit** `[apk]`
+  (Release) or `[both]` (Release + Debug). Tests must pass before packaging. No empty trigger commits.
+- Confirm the matching SHA, run mode and URL. No download watcher for docs or verify. For APK runs,
+  start `python3 /workspace/watch_ci_download.py <run_id>` in the background; on success immediately
+  export `RELEASE_APK` via `workspace_export_file` to `Download/RikkaHub`. Report failures, not inferred
+  passes. See `tools/FAST_CHECK.md` for manual runs and filters.
 
 ### Upstream Merge Policy (Fork vs. Upstream Decisions)
 

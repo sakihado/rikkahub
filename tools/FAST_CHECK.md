@@ -90,23 +90,27 @@ python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
 
 These tests use temporary Git checkouts and fake Gradle/pnpm commands. They do not compile the app, stop daemons, use API credentials or execute provider calls.
 
-## Ship & release delivery after `pre-push` passes
+## CI and delivery
 
-`sakihado/rikkahub` is independent. Use `main`; treat `upstream` as a source for reviewed changes only.
-The workflow retains the historical filename `build-fileapi-debug.yml`. Pushes to `main` run tests and
-package the unsigned ARM64 Release. Pushes limited to `docs/**/*.md`, root `README*.md`, root `AGENTS.md`
-and `tools/FAST_CHECK.md` skip the workflow: stop after push. No scheduled build or tag publication on `main`.
+Push verified batches to `origin main` (`sakihado/rikkahub`, not `upstream`). A single workflow runs
+per eligible push. The **last commit message** selects the mode, case-insensitive; `[both]` wins.
 
-Manual runs: select **Build APKs** on `main` or use
-`gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=verify`.
-`verify` runs the same tests without packaging (no APK watcher); `release` adds Release; `both` adds Release
-and Debug. Confirm branch, full SHA and event; pass the confirmed run ID for a manual APK run, not `--sha`.
-Do not duplicate a pending build. Old branches retain their original workflow definitions.
+| Tip marker | Mode | After the same remote tests pass |
+| --- | --- | --- |
+| none | `verify` | Stop; no APK |
+| `[apk]` | `release` | Unsigned ARM64 Release |
+| `[both]` | `both` | Release and Debug |
 
-Unless the user asks not to push or build:
+Documentation paths in `.github/workflows/build-fileapi-debug.yml` are ignored only when the entire
+push is excluded, even if marked. Packaged Markdown under `src/` still counts as code. Temporary branches
+based on this workflow do not auto-run. Legacy branches retain their own definitions.
 
-1. Commit verified changes and `git push origin main`.
-2. Confirm the GitHub Actions run for `HEAD` is queued/running on `sakihado/rikkahub` (`gh run list -R sakihado/rikkahub -b main -e push -w build-fileapi-debug.yml -L 3`) and share the run link.
-3. Launch a background watcher (`run_in_background=true`):
-   `python3 /workspace/watch_ci_download.py --sha "$(git rev-parse HEAD)"` (or pass `<run_id>`).
-4. Once notified of exit code `0`, immediately export the downloaded `RELEASE_APK` (`app-github-arm64-v8a-release-unsigned.apk`, unsigned) to the phone's `Download/RikkaHub` folder via `workspace_export_file`.
+To build an already pushed commit at the branch tip, check for an existing run first, then if needed use
+`gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=release`.
+Manual mode overrides commit markers; `verify` is the default. No empty commits or duplicate requests.
+
+Confirm the exact head SHA, mode and URL via
+`gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "$(git rev-parse HEAD)" --json databaseId,headSha,event,displayTitle,status,url`.
+For APK runs only, start `python3 /workspace/watch_ci_download.py <run_id>` in the background
+(`--sha "$(git rev-parse HEAD)"` also works for pushes). Export the reported `RELEASE_APK` on success.
+Verify-only returns `NO_APK=verify` (exit 2), not a test verdict. For CI failures inspect the failed step.
