@@ -12,7 +12,7 @@
   <string name="asr_button_stop">停止</string>
   <string name="assistant_detail_basic_desc">配置名称、头像、模型和参数</string>
   <string name="assistant_detail_extensions_desc">管理提示词注入、世界书和技能等扩展</string>
-  <string name="assistant_detail_local_tools_desc">启用本地工具（如 JavaScript 引擎）</string>
+  <string name="assistant_detail_local_tools_desc">选择此助手可以使用的本地工具</string>
   <string name="assistant_detail_mcp_desc">为助手配置 MCP 服务器工具</string>
   <string name="assistant_detail_memory_desc">管理助手记忆和最近的聊天引用</string>
   <string name="assistant_detail_prompt_desc">设置系统提示、消息模板和正则规则</string>
@@ -76,8 +76,6 @@
   <string name="assistant_page_local_tools_ask_user_title">询问用户</string>
   <string name="assistant_page_local_tools_clipboard_desc">读取或写入设备剪贴板中的纯文本</string>
   <string name="assistant_page_local_tools_clipboard_title">剪贴板</string>
-  <string name="assistant_page_local_tools_javascript_engine_desc">使用 QuickJS 引擎执行 JavaScript 代码，进行计算和脚本处理</string>
-  <string name="assistant_page_local_tools_javascript_engine_title">JavaScript 引擎</string>
   <string name="assistant_page_local_tools_time_info_desc">从设备获取当前日期、星期、时间和时区信息</string>
   <string name="assistant_page_local_tools_time_info_title">时间信息</string>
   <string name="assistant_page_local_tools_tts_desc">让AI使用您所选的TTS服务为您朗读文本</string>
@@ -1250,19 +1248,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="log_page_record_requests_desc">捕获请求标头、正文和响应元数据</string>
   <string name="chat_message_tool_recent_chats">查看最近的对话</string>
   <string name="chat_message_tool_conversation_search">搜索历史：%1$s</string>
-  <string name="assistant_page_local_tools_screen_time_title">屏幕时间</string>
-  <string name="assistant_page_local_tools_screen_time_desc">让AI读取你的应用屏幕使用时间</string>
-  <string name="assistant_page_local_tools_screen_time_permission_required">请在设置中授予“使用情况访问权限”以使用屏幕使用时间</string>
-  <string name="chat_message_tool_screen_time">读取屏幕时间</string>
-  <string name="tool_ui_screen_time_total">总屏幕时间</string>
-  <string name="permission_calendar_read">读取日历</string>
-  <string name="permission_calendar_read_desc">读取日历事件，以回答您与日程相关的问题</string>
-  <string name="permission_calendar_write">写入日历</string>
-  <string name="permission_calendar_write_desc">代表您创建日历事件</string>
-  <string name="assistant_page_local_tools_calendar_title">日历</string>
-  <string name="assistant_page_local_tools_calendar_desc">让AI查询和创建日历事件</string>
-  <string name="chat_message_tool_calendar_query">查询日历事件</string>
-  <string name="chat_message_tool_calendar_create">创建事件: %1$s</string>
   <string name="chat_page_move_to_folder">移动到文件夹</string>
   <string name="chat_page_remove_from_folder">移出文件夹</string>
   <string name="chat_page_create_folder">新建文件夹</string>

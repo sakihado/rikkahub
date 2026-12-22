@@ -12,7 +12,7 @@
   <string name="asr_button_stop">Stop</string>
   <string name="assistant_detail_basic_desc">Configure name, avatar, model, and parameters</string>
   <string name="assistant_detail_extensions_desc">Manage quick messages, prompt injections, lorebooks and skills</string>
-  <string name="assistant_detail_local_tools_desc">Enable local tools like JavaScript engine</string>
+  <string name="assistant_detail_local_tools_desc">Choose which local tools this assistant can use</string>
   <string name="assistant_detail_mcp_desc">Configure MCP server tools for the assistant</string>
   <string name="assistant_detail_memory_desc">Manage assistant memory and recent chat references</string>
   <string name="assistant_detail_prompt_desc">Set system prompts, message templates, and regex rules</string>
@@ -78,8 +78,6 @@
   <string name="assistant_page_local_tools_session_diagnostics_desc">Read authorized chat history, configuration and events. Actions require approval or temporary execution access.</string>
   <string name="assistant_page_local_tools_clipboard_desc">Read or write plain text from the device clipboard</string>
   <string name="assistant_page_local_tools_clipboard_title">Clipboard</string>
-  <string name="assistant_page_local_tools_javascript_engine_desc">Execute JavaScript code with QuickJS engine for calculations and scripting</string>
-  <string name="assistant_page_local_tools_javascript_engine_title">JavaScript Engine</string>
   <string name="assistant_page_local_tools_time_info_desc">Get current date, weekday, time, and timezone info from the device</string>
   <string name="assistant_page_local_tools_time_info_title">Time Info</string>
   <string name="assistant_page_local_tools_tts_desc">Let the AI read text aloud to you using your selected TTS service</string>
@@ -425,10 +423,6 @@
   <string name="permission_notification">Notification</string>
   <string name="permission_notification_desc">Send notifications</string>
   <string name="permission_notification_card_desc">Allow notifications to see the progress of background tasks such as AI generation and the web server</string>
-  <string name="permission_calendar_read">Read Calendar</string>
-  <string name="permission_calendar_read_desc">Read calendar events to answer your schedule-related questions</string>
-  <string name="permission_calendar_write">Write Calendar</string>
-  <string name="permission_calendar_write_desc">Create calendar events on your behalf</string>
   <string name="permission_permanently_denied">Permanently Denied</string>
   <string name="permission_required">Required</string>
   <string name="photo">Photo</string>
@@ -1286,15 +1280,6 @@
   <string name="log_page_record_requests_desc">Capture request headers, bodies, and response metadata</string>
   <string name="chat_message_tool_recent_chats">View recent chats</string>
   <string name="chat_message_tool_conversation_search">Search history: %1$s</string>
-  <string name="assistant_page_local_tools_screen_time_title">Screen Time</string>
-  <string name="assistant_page_local_tools_screen_time_desc">Let the AI read your app screen usage time</string>
-  <string name="assistant_page_local_tools_screen_time_permission_required">Please grant the Usage access permission in settings to use screen time</string>
-  <string name="chat_message_tool_screen_time">Read screen time</string>
-  <string name="tool_ui_screen_time_total">Total screen time</string>
-  <string name="assistant_page_local_tools_calendar_title">Calendar</string>
-  <string name="assistant_page_local_tools_calendar_desc">Let the AI query and create calendar events</string>
-  <string name="chat_message_tool_calendar_query">Query calendar events</string>
-  <string name="chat_message_tool_calendar_create">Create event: %1$s</string>
   <string name="chat_page_move_to_folder">Move to Folder</string>
   <string name="chat_page_remove_from_folder">Remove from Folder</string>
   <string name="chat_page_create_folder">New Folder</string>

@@ -219,13 +219,32 @@ class SettingsFieldsTest {
     }
 
     @Test
+    fun `retired tools are skipped without changing assistant identity or retained tool order`() {
+        val id = Uuid.random()
+        val raw = """{"id":"$id","name":"legacy","localTools":[
+            {"type":"javascript_engine"},{"type":"clipboard"},{"type":"screen_time"},
+            {"type":"ask_user"},{"type":"calendar"},{"type":"time_info"}
+        ]}"""
+        val assistant = JsonInstant.decodeFromString<Assistant>(raw)
+        val expected = listOf(LocalToolOption.Clipboard, LocalToolOption.AskUser, LocalToolOption.TimeInfo)
+        assertEquals(id, assistant.id)
+        assertEquals("legacy", assistant.name)
+        assertEquals(expected, assistant.localTools)
+        val encoded = JsonInstant.encodeToString(assistant)
+        for (type in listOf("javascript_engine", "screen_time", "calendar")) {
+            assertFalse(encoded.contains("\"$type\""))
+        }
+        assertEquals(expected, JsonInstant.decodeFromString<Assistant>(encoded).localTools)
+    }
+
+    @Test
     fun `unknown local tools do not discard assistant or authorize new tools`() {
         val id = Uuid.random()
         val raw = """[{"id":"$id","future":1,"localTools":[
-            {"type":"javascript_engine","future":true},{"type":"future_tool"},
-            {"type":"screen_time"},null,{},42,{"type":[]},{"type":"calendar"}
+            {"type":"clipboard","future":true},{"type":"future_tool"},{"type":"javascript_engine"},
+            {"type":"screen_time"},null,{},42,{"type":[]},{"type":"calendar"},{"type":"tts"}
         ]}]"""
-        val expected = listOf(LocalToolOption.JavascriptEngine, LocalToolOption.ScreenTime, LocalToolOption.Calendar)
+        val expected = listOf(LocalToolOption.Clipboard, LocalToolOption.Tts)
         val prefs = mutablePreferencesOf(SettingsStore.ASSISTANTS to raw, SettingsStore.SELECT_ASSISTANT to id.toString())
         val loaded = prefs.validatedSettings()
         assertEquals(id, loaded.assistantId)
@@ -239,12 +258,13 @@ class SettingsFieldsTest {
     fun `backup migration and staging never turn unsupported tools into defaults`() {
         val migrated = SettingsJsonMigrator.migrate(
             """{"assistants":[{"localTools":[{"type":"future_tool"}]},{"localTools":[]},{},
-                {"localTools":[{"type":"calendar"},{"type":"future_tool"}]}]}"""
+                {"localTools":[{"type":"calendar"},{"type":"javascript_engine"},{"type":"screen_time"}]},
+                {"localTools":[{"type":"calendar"},{"type":"future_tool"},{"type":"ask_user"}]}]}"""
         )
         val staged = JsonInstant.encodeToString(JsonInstant.decodeFromString<Settings>(migrated))
         val restored = JsonInstant.decodeFromString<Settings>(staged)
         assertEquals(
-            listOf(emptyList(), emptyList(), listOf(LocalToolOption.TimeInfo), listOf(LocalToolOption.Calendar)),
+            listOf(emptyList(), emptyList(), listOf(LocalToolOption.TimeInfo), emptyList(), listOf(LocalToolOption.AskUser)),
             restored.assistants.map { it.localTools },
         )
     }

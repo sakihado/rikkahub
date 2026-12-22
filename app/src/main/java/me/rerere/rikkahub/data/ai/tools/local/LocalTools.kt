@@ -36,8 +36,6 @@ class LocalTools(
         File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
     }
 
-    val javascriptTool by lazy { buildJavascriptTool() }
-
     val timeTool by lazy { buildTimeInfoTool() }
 
     val clipboardTool by lazy { buildClipboardTool(context) }
@@ -45,12 +43,6 @@ class LocalTools(
     val ttsTool by lazy { buildTextToSpeechTool(eventBus, ttsManager, settingsStore) }
 
     val askUserTool by lazy { buildAskUserTool() }
-
-    val screenTimeTool by lazy { buildScreenTimeTool(context, eventBus) }
-
-    val calendarQueryTool by lazy { buildCalendarQueryTool(context) }
-
-    val calendarCreateTool by lazy { buildCalendarCreateTool(context) }
 
     val chartDisplayTool by lazy { buildChartDisplayTool() }
 
@@ -75,9 +67,6 @@ class LocalTools(
 
     fun getTools(options: List<LocalToolOption>, conversationId: Uuid): List<Tool> {
         val tools = mutableListOf<Tool>()
-        if (options.contains(LocalToolOption.JavascriptEngine)) {
-            tools.add(javascriptTool)
-        }
         if (options.contains(LocalToolOption.TimeInfo)) {
             tools.add(timeTool)
         }
@@ -89,13 +78,6 @@ class LocalTools(
         }
         if (options.contains(LocalToolOption.AskUser)) {
             tools.add(askUserTool)
-        }
-        if (options.contains(LocalToolOption.ScreenTime)) {
-            tools.add(screenTimeTool)
-        }
-        if (options.contains(LocalToolOption.Calendar)) {
-            tools.add(calendarQueryTool)
-            tools.add(calendarCreateTool)
         }
         if (options.contains(LocalToolOption.ChartDisplay)) {
             tools.add(chartDisplayTool)
