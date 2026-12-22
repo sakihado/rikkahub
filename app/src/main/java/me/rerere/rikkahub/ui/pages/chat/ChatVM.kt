@@ -57,8 +57,6 @@ import me.rerere.rikkahub.service.DraftKey
 import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
-import me.rerere.rikkahub.utils.UiState
-import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.web.ApiException
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -82,7 +80,6 @@ class ChatVM(
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
     private val chatDraftManager: ChatDraftManager,
-    val updateChecker: UpdateChecker,
     private val analytics: FirebaseAnalytics,
     private val filesManager: FilesManager,
     private val favoriteRepository: FavoriteRepository,
@@ -395,14 +392,6 @@ class ChatVM(
             chatService.perform(_conversationId, ConversationAction.Search(enableWebSearch, builtInSearch))
         }
     }
-
-    // Update checker
-    val updateState = updateChecker.visibleUpdateState(settingsStore.settingsFlow)
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
-            UiState.Loading,
-        )
 
     /**
      * 处理消息发送

@@ -2,12 +2,30 @@ name: Build APKs
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Run tests only, or package after tests pass
+        type: choice
+        required: true
+        default: release
+        options:
+          - verify
+          - release
+          - both
   push:
-    branches:
-      - feat/gemini-file-api
+    branches: [main]
+    paths-ignore:
+      - 'docs/**/*.md'
+      - 'README*.md'
+      - 'AGENTS.md'
+      - 'tools/FAST_CHECK.md'
 
+permissions:
+  contents: read
+
+# A manual verification must not cancel an in-flight APK delivery.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'release' }}
   cancel-in-progress: true
 
 jobs:
@@ -115,6 +133,7 @@ jobs:
   build:
     name: Build APKs (arm64)
     needs: test
+    if: github.event_name == 'push' || inputs.mode == 'release' || inputs.mode == 'both'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -185,15 +204,23 @@ jobs:
           }
           JSON
 
-      - name: Build release + debug (arm64)
+      - name: Build and collect ARM64 APKs
+        env:
+          MODE: ${{ inputs.mode || 'release' }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleGithubRelease assembleGithubDebug -PrequireSdcardRo=true -x lintVitalGithubRelease -x lintVitalAnalyzeGithubRelease --build-cache --no-daemon
-
-      - name: Collect arm64 APKs
-        run: |
+          tasks=(assembleGithubRelease)
+          if [[ "$MODE" == both ]]; then
+            tasks+=(assembleGithubDebug)
+          fi
+          ./gradlew "${tasks[@]}" -PrequireSdcardRo=true -x lintVitalGithubRelease -x lintVitalAnalyzeGithubRelease --build-cache --no-daemon
           mkdir -p out
-          find app/build/outputs/apk/github -name "*arm64-v8a*.apk" -exec cp {} out/ \;
+          apk_dir=app/build/outputs/apk/github
+          cp "$apk_dir/release/app-github-arm64-v8a-release-unsigned.apk" out/
+          if [[ "$MODE" == both ]]; then
+            cp "$apk_dir/debug/app-github-arm64-v8a-debug.apk" out/
+          fi
           ls -lh out
 
       - name: Upload APKs

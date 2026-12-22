@@ -150,7 +150,7 @@ internal fun DiagnosticTargetSheet(vm: ChatVM, settings: Settings, onDismiss: ()
                     }
                 } else null,
                 actions = {
-                    IconButton(onClick = onDismiss) { Icon(HugeIcons.Cancel01, stringResource(R.string.update_card_close)) }
+                    IconButton(onClick = onDismiss) { Icon(HugeIcons.Cancel01, stringResource(R.string.action_close)) }
                 },
             )
             OutlinedTextField(

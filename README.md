@@ -1,3 +1,5 @@
+> **Independent build:** `sakihado/rikkahub` is based on [RikkaHub](https://github.com/rikkahub/rikkahub). It does not check for upstream app updates. The website and Play Store downloads below are upstream releases.
+
 <div align="center">
   <img src="docs/icon.png" alt="App Icon" width="100" />
   <h1>RikkaHub</h1>

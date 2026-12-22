@@ -686,7 +686,6 @@
   <string name="setting_display_page_show_thinking_content_title">แสดงเนื้อหาการคิด</string>
   <string name="setting_display_page_show_token_usage_desc">แสดงการใช้ Token และจำนวนข้อความ</string>
   <string name="setting_display_page_show_token_usage_title">แสดงสถิติ Token &amp; บริบท</string>
-  <string name="setting_display_page_show_updates_desc">เลือกว่าจะแสดงการแจ้งเตือนอัปเดตแอปหรือไม่</string>
   <string name="setting_display_page_volume_key_scroll_desc">เลื่อนหน้าด้วยปุ่มปรับระดับเสียง เหมาะสำหรับหน้าจอ e-ink</string>
   <string name="setting_display_page_volume_key_scroll_ratio">ระยะการเลื่อน</string>
   <string name="setting_display_page_volume_key_scroll_title">เลื่อนหน้าด้วยปุ่มปรับระดับเสียง</string>
@@ -787,7 +786,6 @@
   <string name="setting_page_chat_storage">การจัดการพื้นที่จัดเก็บ</string>
   <string name="setting_page_chat_storage_desc">%1$d ไฟล์, %2$.2f MB</string>
   <string name="setting_page_code_display_settings">การแสดงโค้ด</string>
-  <string name="setting_display_page_show_updates_title">แสดงการอัปเดต</string>
   <string name="setting_display_page_show_user_avatar_desc">แสดงอวตารผู้ใช้ในข้อความแชทหรือไม่</string>
   <string name="setting_display_page_show_user_avatar_title">แสดงอวตารผู้ใช้</string>
   <string name="setting_display_page_skip_crop_image_desc">ข้ามหน้าจอการครอปหลังจากนำเข้าภาพหรือถ่ายภาพ</string>
@@ -826,7 +824,7 @@
   <string name="setting_page_preferences_theme">ธีม</string>
   <string name="setting_page_preferences_theme_desc">สีไดนามิก ธีม โหมดมืด AMOLED</string>
   <string name="setting_page_preferences_notification">การแจ้งเตือน</string>
-  <string name="setting_page_preferences_notification_desc">การแจ้งเตือนการอัปเดต การแจ้งเตือนเมื่อสร้างข้อความ หน้าต่างลอยเบื้องหลัง</string>
+  <string name="setting_page_preferences_notification_desc">การแจ้งเตือนเมื่อสร้างข้อความ หน้าต่างลอยเบื้องหลัง</string>
   <string name="setting_page_theme_setting">ธีม</string>
   <string name="setting_page_theme_setting_desc">ปรับแต่งชุดสีของแอป</string>
   <string name="setting_theme_page_preset_themes">ธีมสำเร็จรูป</string>
@@ -1121,11 +1119,6 @@
   <string name="translator_page_translate">แปลภาษา</string>
   <string name="tts">TTS</string>
   <string name="unpin_chat">เลิกปักหมุดแชท</string>
-  <string name="update_card_check_failed">ตรวจสอบการอัปเดตไม่สำเร็จ</string>
-  <string name="update_card_close">ปิด</string>
-  <string name="update_card_downloading">กำลังดาวน์โหลด โปรดดูความคืบหน้าที่แถบสถานะ</string>
-  <string name="update_card_new_version_found">พบเวอร์ชันใหม่ %s</string>
-  <string name="update_card_unknown_error">เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ</string>
   <string name="upload_file">อัปโหลดไฟล์</string>
   <string name="workspace_detail_tab_files">ไฟล์</string>
   <string name="workspace_detail_import_file">นำเข้าไฟล์</string>
@@ -1314,12 +1307,6 @@
   <string name="chat_page_voice_resume_queue">คิวข้อความถูกหยุดชั่วคราว โปรดดำเนินการต่อก่อน</string>
   <string name="chat_page_voice_pending_tools">โปรดจัดการคำขออนุมัติเครื่องมือที่ค้างอยู่ก่อน</string>
   <string name="chat_page_voice_configure_key">กำหนดค่าคีย์ API ของ ASR ก่อน</string>
-  <string name="setting_update_reminder_enabled">เปิดการแจ้งเตือนการอัปเดตอยู่</string>
-  <string name="setting_update_reminder_paused_until">หยุดชั่วคราวจนถึง %1$s</string>
-  <string name="setting_update_reminder_pause_title">หยุดการแจ้งเตือนการอัปเดตชั่วคราว</string>
-  <string name="setting_update_reminder_pause_description">เลือกระยะเวลาที่จะหยุดการแจ้งเตือนการอัปเดตชั่วคราว การแจ้งเตือนจะกลับมาโดยอัตโนมัติ</string>
-  <string name="setting_update_reminder_pause_days">%1$d วัน</string>
-  <string name="setting_update_reminder_resume_now">กลับมาแจ้งเตือนทันที</string>
   <string name="imggen_page_selected_count">เลือกแล้ว: %1$d</string>
   <string name="imggen_page_select_image">เลือกรูปภาพ</string>
   <string name="workspace_detail_compatibility_mode">โหมดความเข้ากันได้</string>
@@ -1953,4 +1940,5 @@
   <string name="media_creation_page_add_reference_image">เพิ่มรูปภาพอ้างอิง</string>
   <string name="setting_provider_page_remove_provider_override">ลบการแทนที่ของผู้ให้บริการ</string>
   <string name="error_card_copy_message">คัดลอกข้อความข้อผิดพลาด</string>
+  <string name="action_close">ปิด</string>
 </resources>

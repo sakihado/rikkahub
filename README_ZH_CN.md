@@ -1,3 +1,5 @@
+> **独立维护版**：`sakihado/rikkahub` 基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 开发，不检查上游应用更新。下方官网和 Google Play 下载链接指向上游版本。
+
 <div align="center">
   <img src="docs/icon.png" alt="App 图标" width="100" />
   <h1>RikkaHub</h1>

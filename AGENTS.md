@@ -69,16 +69,16 @@ See `tools/FAST_CHECK.md` for argument semantics, reporting and limitations.
 ### End-to-End Ship & Release Delivery Pipeline (Default for Code Changes)
 
 Unless the user explicitly asks to keep changes local or skip CI/release delivery, follow this
-complete pipeline after finishing code edits on `feat/gemini-file-api`:
+complete pipeline after finishing code edits on `main`:
 
 1. **Local verification**: Run `./tools/fast-check.sh pre-push` (add `--with-web` if `web-ui`
    changed; also run `./tools/fast-check.sh :workspace:test` or `:speech:test` when those modules
    changed). Wait until all checks pass.
 2. **Commit & push directly**: Review `git status`, commit the changes cleanly, and push directly
-   to `origin feat/gemini-file-api` (use `[skip ci]` only for docs-only updates that should not
-   re-trigger APK builds).
+   to `origin main`. For docs-only changes excluded by the workflow, stop after push; do not
+   wait for an APK. See `tools/FAST_CHECK.md` for manual modes and path filters.
 3. **Confirm Actions run started**: Verify the new run on `sakihado/rikkahub` (not `upstream`)
-   with `gh run list -R sakihado/rikkahub -b feat/gemini-file-api -L 3` (matching `HEAD` SHA)
+   with `gh run list -R sakihado/rikkahub -b main -e push -w build-fileapi-debug.yml -L 3` (matching `HEAD` SHA)
    and report the Run ID and URL to the user.
 4. **Watch in background & download**: Start a background shell task (`run_in_background=true`,
    never block in foreground or manually poll):
@@ -95,7 +95,8 @@ complete pipeline after finishing code edits on `feat/gemini-file-api`:
 
 ### Upstream Merge Policy (Fork vs. Upstream Decisions)
 
-When merging `upstream/master` into `feat/gemini-file-api`, several overlapping modules intentionally
+The independent `main` does not check for or offer upstream app updates. Keep this boundary
+when importing changes. When merging `upstream/master` into `main`, several overlapping modules intentionally
 use this fork's stronger architecture instead of upstream's parallel implementation. Conflict hotspots
 carry inline `[FORK-MERGE-POLICY: <TAG>]` anchor comments (`git grep "FORK-MERGE-POLICY"` lists all sites):
 
@@ -138,7 +139,7 @@ carry inline `[FORK-MERGE-POLICY: <TAG>]` anchor comments (`git grep "FORK-MERGE
   `! git grep -n "ChatDraftStore\|saveTurnCheckpoint" -- "*.kt"`
 
 App 有一个 `distribution` 维度的 product flavor：`github`（默认）和 `play`，共用同一个 applicationId。
-渠道差异用 `BuildConfig.IS_PLAY_STORE` 判断（如 Play 版不检查更新、不显示更新提醒）。
+渠道差异用 `BuildConfig.IS_PLAY_STORE` 判断。
 
 ## Module Structure
 

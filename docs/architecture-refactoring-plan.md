@@ -1,6 +1,6 @@
 # RikkaHub 执行基座渐进重构计划 v4.0 · 工程施工版
 
-**适用分支**：`feat/gemini-file-api`　**编制基线**：`799193b7`　**首读文件**：本文
+**适用分支**：`main`　**编制基线**：`799193b7`　**首读文件**：本文
 
 > **当前入口 → [Phase 01 · 配置安全、脏节点持久化与 Web 脱敏](refactoring/phase-01-safety-persistence.md)**。当前 **01A.2**（01A.1 隔离故障专项暂缓），先核对该页交接与 [Phase 00 基线证据](refactoring/phase-00-baseline.md#最新交接)。
 
