@@ -1,99 +1,47 @@
-# Phase 02 · 会话双速状态、TurnEngine 与统一门面
+# Phase 02 · 双速会话、`TurnEngine` 与 `ChatService` 彻底拆解
 
-[返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[01 安全与持久化](phase-01-safety-persistence.md) · 下游：[03 工具与工作区](phase-03-tool-workspace-runtime.md)
+[返回总纲](../architecture-refactoring-plan.md) · 前置：[01 安全与清场](phase-01-safety-persistence.md) · 下游：[03 工具与工作区](phase-03-tool-workspace-runtime.md)
 
-**当前批次：02A · 等待 01 验收。** 本阶段聚焦 **`committed/preview` 双速分离**与 **`TurnEngine` 包装既有 `AgentLoop`**（加上 `ConversationFacade` 收拢入口）。中间子批次通过本地 `fast-check` 与三条核心时序测试连续推进，仅在 Phase 02 整体收口做一次真机验收。不要为了架构图增加平行状态树或重写循环。
+**当前批次：02A · 等待 Phase 01 收口。** 本阶段一次性完成对 `ChatService.kt`（现约 2,400 行）的手术：**分离 `committed/preview` 双速状态、用 `TurnEngine` 包住既有 `AgentLoop`、建立 `ConversationFacade` 门面，并将跨会话诊断协调与生成后辅助任务物理拆出**，绝不留到后续阶段二进宫。
 
-## 1. 边界与源码入口
+## 1. 物理拆分边界与源码入口
 
-**不做**真实 ACP、工具并发、DSL 全迁移、RP 清理、Provider 重写、双速 SSE 新协议或跨会话租约重设计。保留当前通知、诊断、压缩、标题、建议与记忆调度，07 再拆协调器。02 完成前 Web 必须仍可见流式内容。
+追踪 `app/src/main/java/me/rerere/rikkahub/service/`（`ConversationSession.kt`、`ConversationSessionManager.kt`、`ConversationAction.kt`、`ConversationInbox.kt`、`ChatService.kt`、`ChatDiagnostics.kt`、`SessionContext.kt`）、`data/ai/{ChatRequestFactory,UsageRecorder}.kt`、`:ai` 的 `agent/{Agent,AgentLoop}.kt` 以及 `ChatVM`、语音、悬浮窗、前台服务和 `web/routes/` 调用方。
 
-从 `app/src/main/java/me/rerere/rikkahub/` 追踪：
+**目标职责切分（严禁在 2,400 行 `ChatService.kt` 外再套一层空壳委托）**：
+1. **`ConversationSession`**：产品层唯一内存权威，分离只读流 `committed: StateFlow<Conversation>`（已确认状态）与 `preview: StateFlow<TurnPreview?>`（可丢弃的流式单消息覆盖层，不构第二棵会话树）。
+2. **`TurnEngine` + `LocalModelBackendAdapter`**：每轮单一执行宿主，接收结构化 `TurnEvent` 顺序归约至 `ConversationSession`；`LocalModelBackendAdapter` 仅驱动既有 `runAgent`，不持有 DAO / Repository 写句柄。
+3. **`CrossSessionCoordinator`**：从 `ChatService` 物理迁出跨会话诊断授权、提案、连续内存租约（15/30/60 分钟、30 次、6 次/分）与目标动作派发。**原样保留既有 `Answered(CONSUMED)` 同步写前落盘屏障与仅限本机批准约束，不新增任何崩溃恢复日志。**
+4. **生成后辅助协调器（如 `PostTurnCoordinator`）**：从 `ChatService` 物理迁出自动标题、聊天建议、记忆整理触发等生成完成后辅助任务。
+5. **`ConversationFacade`（及瘦身后的会话编排层）**：统一收拢 Android、语音、Web 与协调器的会话订阅和动作入口（`initialize`、`submit`、`perform`、`observeCommitted/observePreview`）；**拆分完成后 `ChatService.kt`（若保留作内部编排或门面实现）物理代码行数必须 `<= 900` 行**。
 
-- `service/ConversationSession.kt`、`ConversationSessionManager.kt`、`ConversationAction.kt`、`ConversationInbox.kt`、`ChatDraftManager.kt`。列出所有 `state.value`、`update`、`tryUpdate`、`flush`、`updateMetadata`、`replace`、`setJob` 调用；区分产品读取与展示读取。
-- `service/ChatService.kt`：初始化、发送/继续/重新生成、断点、审批、`runTurn`、`markInterrupted`、`persistInterruption`、`finishGeneration`、队列派发、调试提案。`data/model/Conversation.kt` 的 `upsertMessage` 与 `ConversationMessages.kt` 的审批、删除、分支、恢复规则。
-- `data/ai/ChatRequestFactory.kt`、`UsageRecorder.kt`、`service/SessionContext.kt`；`ai/src/main/java/me/rerere/ai/agent/{Agent,AgentLoop}.kt`、`ui/{Message,UIMessagePart,StreamChunkHandler}.kt`。核对 `prepareStep`、`previewStep` 与 `finishStep` 的差别。
-- `ui/pages/chat/{ChatVM,VoiceMode,VoiceSessionController}.kt`、`web/routes/{ConversationRoutes,EventsRoutes}.kt`、`service/ChatNotificationManager.kt`、悬浮窗、前台服务、`di/AppModule.kt`。先 `git grep -n 'ChatService' -- '*.kt'`，不要仅按类名猜边界。
+## 2. 核心正向数据流契约（MUST）
 
-## 2. 02A · 分离展示与提交
+- **02A 双速隔离契约**：
+  - 流式文本、思考 chunk、工具参数拼接与计时只更新 `preview`（绑定 `conversationId`、`incarnation`、`turnId`、目标节点/消息 ID 与基准版本），期间 `committed` 引用不变、数据库节点写入为零。
+  - 改标题、置顶、收藏、策略更新与空闲回收 `flush` 只读写 `committed`，绝不把 `preview` 合成视图反写进持久树（UI/Web 过渡期可在展示边缘合成只读视图，但严禁传给持久化、上下文、搜索或工具；SSE 断开必须释放会话引用）。
+  - 保持既有锁序（`initializationMutex` → `writeMutex` → 会话轻量状态更新），挂起操作期间不持 monitor 锁、不跨网络持 `writeMutex`。
+- **02B `TurnEngine` 归约与保真契约**：
+  - `AgentEvent.MessageUpdated` 流式预览归约为 `PreviewUpdated`；`AgentHooks.onCheckpoint(message)` 归约为同步屏障 `StepCheckpointed`（携带精确 `UIMessage`，调用 01 的增量写确认落盘并校验代次/目标后才返回及触发 `SessionContext.onDurableStep`，严禁异步队列抢先返回）。
+  - 精确区分并保留终态：`AwaitingApproval`（持久化含 pending 决策消息并阻塞队列）、`Completed`（仅真实完成才触发标题/建议/记忆整理）、`StepLimitReached`、`Truncated`、`Paused`、`Cancelled`（继续向上传播协程取消）与 `Failed`。
+  - 完整保留 `Reasoning` 签名/`encrypted_content`/`origin`、`ServerTool`、`UIMessageAnnotation`、图片、`Notice`、工具批次与 `UsageRecorder.wrap` 独立计量（不拆成字符串重拼，不重复入账）。
 
-**MUST**：`ConversationSession` 仍是唯一权威。`committed` 表示已由产品操作接受的内存状态，`lastWritten` 是最后成功写入的基线，二者不必瞬间相等。`preview` 是可丢弃的展示覆盖层，不是第二份 `Conversation`。只在持久化成功后对外确认需要耐久性的提交。
+## 3. 刚性验收门禁
 
-**SHOULD**：用 `committed: StateFlow<Conversation>` 和 `preview: StateFlow<TurnPreview?>` 暴露只读流。`TurnPreview` 至少能定位会话代次、当前任务/轮次、目标节点、消息、对应提交版本和完整 `UIMessage`。同一轮中按 ID 合并，不能假设目标一定在列表末尾。历史回复重新生成时保护旧分支；切换分支后旧流不能写到新选中消息。校验代次和目标要在实际更新处，不只在挂起前。
-
-| 动作 | 允许改变什么 | 验证重点 |
-| --- | --- | --- |
-| 流式文本、思考、参数拼接、只读工具开始计时 | 当前预览、进度或通知 | 提交树引用不变，节点写入为零；Android 不为每个 chunk 重算整树和上下文 |
-| 标题、置顶、收藏、策略更新、回收 flush | 当前已提交状态的目标字段 | 不把展示合成结果反写，不吞并更新的元数据 |
-| 同步 checkpoint | 校验目标，提交该次精确快照并等待 01 的写入 | 成功后解除对应覆盖；新到的预览不能被旧确认清除 |
-| Stop / 网络失败 / 截断 | 仅显式中断收尾可接受当前安全的部分输出 | 保存可展示内容不等于批准工具或推进可重放范围 |
-| 删除、撤销、任务替换 | 停止/等待约定任务，替换代次，清理所属预览 | 迟到事件、旧 finally 和回调均不能影响后继任务 |
-
-**迁移次序**：先建立会话能力和隔离测试，再在同一可交付批次接通生成写端与展示读端，或保留旧路径未切换直至两端齐备。展示兼容投影只能在 UI/Web 边缘生成，不得传给持久化、上下文、导出、搜索、诊断执行或工具。Web 过渡期可用旧 DTO 适配，记录临时开销与 07 移除点。
-
-锁与取消：绘制实际挂起点。保留 `initializationMutex`、`writeMutex` 与会话 monitor 现有顺序；不要在 monitor 内挂起、持锁等待依赖同一锁的任务或跨网络持写锁。保留 `replace` 等待任务、`expectedIncarnation` 锁内检查、引用计数、`activeJobs`、审批排队与 `jobToken` 所有权。`NonCancellable` 仅用于必要收尾，不包裹整个执行。
-
-## 3. 02B · 包住 AgentLoop，不重写它
-
-**SHOULD**：`TurnEngine` 负责绑定宿主、选择后端、顺序归约和一次收尾；`LocalModelBackendAdapter` 只运行已有 `runAgent`。后端输入是该轮请求和受限能力，不给可写 Session、DAO 或 Repository。`TurnBackendKind` 可区分 `LocalModel` 与 `Acp(backendId)`；运行、取消、可选对账是职责而非固定签名。首个后端不必实现空 ACP 方法。
-
-语义对照（不要求新增一组包装类）：`BackendTurnRequest` 只携带本轮必要输入；`TurnEventReducer` 是宿主内唯一归约点。若 `run` 返回 `BackendTurnResult`，须与事件约定唯一终态来源；`TurnCompletionReason` 不能丢审批、暂停与截断原因。`cancel(turnId)` 幂等；不预设复杂跨后端历史对账接口。
-
-```text
-Backend.run(request, emit: suspend (TurnEvent) -> Unit)
-  → 宿主检查 conversationId / incarnation / turnId / 任务与目标身份
-  → 顺序归约 preview、显式决策、checkpoint 或终态
-  → checkpoint 返回 = 对应写入成功且已校验；失败向上传播
-```
-
-### 真实事件映射（MUST）
-
-| 既有信号 | 目标语义 | 禁止的简化 |
-| --- | --- | --- |
-| `AgentEvent.MessageUpdated` | 接收富快照。它既可来自流式 `preview`，也可来自 `update` 后紧接 `onCheckpoint`、审批变化或计时。前者走 `PreviewUpdated`，后续提交以明确的屏障/结束信号为准。 | 看到更新就写库，或丢掉所有非 checkpoint 更新。 |
-| `AgentHooks.onCheckpoint(message)` | `StepCheckpointed` 携带精确 `UIMessage` 和原因。校验并同步写入，确认实际目标与内容后才执行 `SessionContext.onDurableStep`。 | `flowOn` 缓冲、异步队列先返回、读任意最新预览代替参数。 |
-| `AgentEvent.Finished(AwaitingApproval)` | 显式提交含 pending 决策的消息，发出 `ApprovalRequired`；保持审批卡、队列阻塞及本机调试提案约束。 | 仅等下一次 checkpoint；把等待当成功或继续执行。 |
-| `Finished(Completed / StepLimitReached / Truncated / Paused)` | 记录精确原因，按各自规则暂停、续跑或结束。只有真正完成才触发完成后的标题、建议与记忆整理。 | 抹平为 `Completed`；`run` 返回和终态事件各结算一次。 |
-| `Retrying(RetryAttempt)`、`UsageRecorded(TokenUsage, TurnUsageScope)` | 保留现有重试和进度。`UsageRecorded` 如需使用，标明请求、来源与统计口径；保留 `UsageRecorder.wrap` 的独立计量，不重复入账。 | 持久化/收集器异常当网络重试；子任务改父 `lastUsage`。 |
-| `CancellationException`、普通异常 | 区分 `Cancelled` 与 `Failed`，在可控收尾内处理当前部分消息、`stopReason`、未决工具和通知；取消继续向上传播。 | 吞掉取消、旧任务清新预览、无输出时凭空新增空回复。 |
-
-**保真**：不得将已组装消息拆成字符串重拼。保留 `Reasoning.signature` 等签名信息、`encrypted_content`、`origin`、`ServerTool`、`UIMessageAnnotation`、图片、`Notice`、`stepCount`、工具批次、调用 ID、执行标记和模型用量。`previewStep` 的可视化结果不回灌成下一步骤的原始输入。
-
-**三条时序必须有可控挂起测试**：
-
-1. 副作用工具：准备执行 → `outcomeUnknown=true` 同步提交 → 才能执行 → 结果与清除标记再提交。前一屏障失败，执行计数必须为零；中间崩溃重启不得自动重放。
-2. 停止或失败：锁定该轮目标 → 从已确认部分及本轮有效输出构造中断快照 → 结束思考并保留安全边界 → 等写入 → 释放本轮槽位。首个 checkpoint 前也要能保存已展示正文；不能把半截参数变成可执行调用，不能把 `committedPartCount` 机械设为 `parts.size`。进程硬杀只能保证最后成功屏障。
-3. 审批恢复：待审批状态先可恢复 → 用户决策只作用于正确分支和仍 pending 的调用 → 决策持久化 → 才续跑。保留 `Answered`、`Denied`、新鲜本机提案与已消费防重放。一次合法续跑只进入一次循环；不要叠加旧收集器。
-
-## 4. 02C · 统一客户端入口
-
-**SHOULD**：从 `ConversationAction` 提取 `ConversationFacade`，语义为初始化/引用获取与释放、`submit(Immediate)`、`perform(action)`、观察 committed/preview、任务状态和错误。`initialize` 可返回 `ConversationSnapshot`，`perform` 返回 `ActionResult`，`observeCommitted/observePreview` 对外只读。保留 `requestId` 与立即占队列/任务槽的调用时机。旧 `ChatService` 可内部委托，不能变成一组无边界的整对象转发。
-
-先核对 Android、语音、Web 的真实调用方，按入口迁移；SSE 连接断开必须释放引用。局部订阅活动消息，稳定节点不因每个 token 重算；语音播放、通知、后台 Notice 只触发既定次数。上下文维护仍发生在 `prepareStep` 前，不能在回复结束补跑一轮。单独记录尚依赖旧服务的内部协调者，交给 07。
-
-## 5. 验收与回滚
-
-### 阶段收口真机抽检 · [抽检手册](acceptance.md)
-
-- **中间子批次（02A / 02B / 02C）免真机门禁**：子批次推进期间仅以本地 `fast-check` 与上述三条核心时序测试为准，不要求按子批次打包或逐批跑真机调试卡。用户看见流式正文时，普通 `debug_read` 只看见 `committed` 消息属于正常隔离，不得为观测把 `preview` 并回持久树。
-- **Phase 02 整体收口真机验收（仅一次）**：阶段代码收口后安装统一候选包，抽跑 [E2E-RUN-001](acceptance.md#e2e-run-001) 与 [E2E-RUN-002](acceptance.md#e2e-run-002) 1～2 张核心卡（验证普通流式问答与 Stop 保留已见正文），并在真机/浏览器做一次基础烟雾确认（工具审批可用、流式显示无退化）即可关闭本阶段。
-
-### 独立检查与收口
-
-- [ ] `committed` / `preview` 双速隔离测试通过：流式 chunk 期间节点落盘写入为零，普通元数据更新与 `flush` 不把 `preview` 误写入持久树。
-- [ ] **三条核心时序可控挂起测试**全部通过：① 副作用写前屏障（屏障失败零执行、中断不重放）；② Stop 保留已见正文（首个 checkpoint 前亦可保存已见文本，半截参数不变成可执行调用）；③ 审批不重放（决策落盘后单次续跑）。
-- [ ] 离线轨迹保真对照（签名、工具批次、用量与终态一致）及收口候选包的单次真机抽检完成。
-
-```bash
-./tools/fast-check.sh ai
-./tools/fast-check.sh app --tests '*ConversationSession*' --tests '*ConversationInbox*' --tests '*ConversationCheckpoint*'
-./tools/fast-check.sh pre-push --with-web
-```
-
-补跑新增 Engine/Reducer 测试并核对默认门禁。**回滚顺序**：调用方 → 后端切换 → 会话适配。关闭新写端后才能恢复旧写端，不允许双跑对照真实副作用。保留 01 的安全保护与增量写入；旧读端不能把合成预览传进持久化。
+- **结构与物理瘦身硬指标**：
+  - [ ] `ChatService.kt` 物理行数 `<= 900` 行（若直接由 `ConversationFacade` 等替代则原大文件已消解）；单轮 `TurnEngine`、跨会话 `CrossSessionCoordinator`、生成后辅助调度各自独立成文件。
+  - [ ] `:app` 未新增 `provider is ProviderSetting.Xxx` 分支或全局 `getKoin()` / `KoinComponent` 隐式依赖。
+- **定量单测断言与本地集成门禁**（均使用可控挂起点，禁止靠 `delay/sleep` 拼时序）：
+  - [ ] **双速零写放大断言**：模拟单轮连续推送 20 个流式 chunk，中途穿插一次改标题 `flush`，断言 chunk 期间 `MessageNodeDAO` 写入计数 `== 0`，且改标题落盘未携带未提交的 `preview` 内容。
+  - [ ] **副作用写前屏障断言**：副作用工具执行前必先同步提交 `outcomeUnknown = true`；注入该次写库失败时，工具实现函数调用计数 `== 0`；写前屏障成功后模拟中断重开，工具不会自动重放。
+  - [ ] **Stop 保正文防半截调用断言**：在首个 checkpoint 前及工具参数流中途触发取消，断言已展示正文被安全持久化保存，半截工具参数不会变成可执行调用，且 `committedPartCount` 边界准确。
+  - [ ] **审批单次续跑断言**：待审批消息落盘可恢复；批准/拒绝仅作用于对应分支与仍 pending 的调用，决策持久化后仅启动 `1` 次续跑循环，旧收集器不叠加。
+  - [ ] **跨会话协调回归**：`ChatDiagnosticsTest`、`DebugActionsTest`、`DebugSendRequestTest` 全部通过，`CONSUMED` 写前屏障与拒绝 Web `/tool-approval` 越权保持有效；`./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
+- **节点 2 真机调试验收**（按 [验收手册](acceptance.md) 执行）：
+  - [ ] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-AUTH-001](acceptance.md#e2e-auth-001)（自证 `CrossSessionCoordinator`）、[E2E-RUN-001](acceptance.md#e2e-run-001) 与 [E2E-RUN-002](acceptance.md#e2e-run-002)，并在真机与浏览器各做一次流式显示与工具审批烟雾确认。
 
 ### 最新交接
 
-- 最近完成 / 提交：无。设计偏差与验证证据：尚无。
-- 尚待验证：02A 双速隔离、02B 时序与保真、02C 双端和语音。
-- 下一步：复核 01 的实际写入签名和 00 的失败/取消基线，盘点所有会话读写者，先写隔离测试。
+- **当前状态**：未开始，等待 Phase 01 收口。
+- **范围裁定**：已将原 Phase 07A（`CrossSessionCoordinator` 剥离）与生成后辅助任务拆分合并入本阶段，确保对 `ChatService.kt` 一次手术拆透至 `<= 900` 行。
+- **下一步**：Phase 01 通过节点 1 验收后，盘点 `ConversationSession` 全部读写调用点，先落地 `02A` 双速状态流与零写放大单测。

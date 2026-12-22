@@ -80,7 +80,7 @@ python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
 
 ### 00B.3 八类 ACP 离线轨迹
 
-每条轨迹包含方向、原始 JSON-RPC 帧、能力声明、期望语义和来源（合成/脱敏实测）。先查仓库样本；缺样本按 [04 协议契约](phase-04-acp-backend.md) 构造，禁止把合成称为实测。00 验证 JSON、顺序、关联、可重复读取与预期表自洽；04 接入真实实现后才称为 Backend 行为测试。
+每条轨迹包含方向、原始 JSON-RPC 帧、能力声明、期望语义和来源（合成/脱敏实测）。先查仓库样本；缺样本按 [06 协议契约](phase-06-acp-backend.md) 构造，禁止把合成称为实测。00 验证 JSON、顺序、关联、可重复读取与预期表自洽；06 接入真实实现后才称为 Backend 行为测试。
 
 | ID | 输入 | 期望语义 |
 | --- | --- | --- |

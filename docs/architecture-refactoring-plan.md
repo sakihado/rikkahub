@@ -1,141 +1,86 @@
-# RikkaHub 执行基座渐进重构计划 v4.0 · 工程施工版
+# RikkaHub 执行基座重构总纲 · 直通精简版
 
 **独立主线**：`sakihado/rikkahub` · `main`　**编制基线**：`799193b7`　**首读文件**：本文
 
-> **当前入口 → [Phase 01 · 配置安全、脏节点持久化与 Web 脱敏](refactoring/phase-01-safety-persistence.md)**。按施工单顶部当前批次与 [最新交接](refactoring/phase-01-safety-persistence.md#最新交接) 继续推进（具体子批次以施工单为准）。01A.1 隔离故障专项暂缓；需对照旧行为时再查 [Phase 00 基线证据](refactoring/phase-00-baseline.md#最新交接)。
+> **当前入口 → [Phase 01 · 安全、持久化、Web 脱敏与叶节点清场](refactoring/phase-01-safety-persistence.md)**。01A 与 01B 代码已封板，按施工单继续推进 `01C → 01D → 节点 1 真机调试验收`。需核对重构前行为基线时查 [Phase 00](refactoring/phase-00-baseline.md#最新交接)。
 
-本文、九份施工单与[统一运行时验收手册](refactoring/acceptance.md)替代 v3.1 单文件方案。总纲管理跨阶段决策、阶段状态和当前入口；施工单管理批次、局部契约与证据；手册维护阶段收口抽检卡，不另设进度表。**开始一次工作通常只需要总纲和当前施工单**，阶段收口抽检时再读手册规则和指定卡。仓库规范与本批真实源码仍须阅读。
+本文、六份有效施工单（01–06，另留已封板的 00 基线）与 [运行时验收手册](refactoring/acceptance.md) 构成唯一有效方案。**单次会话开工只读本文、当前施工单与相关真实源码**，到达里程碑验收节点时再读验收手册指定卡片。
 
-## 0. 适度工程与复杂度熔断原则（最高优先级）
+## 1. 核心目标与工程尺度
 
-> **最高优先级声明**：RikkaHub 定位为个人/小规模使用的客户端，已有完整备份兜底，必须严控实现复杂度与 Token 消耗。**本条原则的优先级高于本文后续章节及各份施工单中的非核心异常恢复、派生一致性与清理要求**；凡与本条冲突的非核心要求，一律按本条降级或熔断。
+本次重构服务于一个明确目标：**清理历史死代码与旧 RP 包袱、物理拆解超大上帝文件（`ChatService.kt`）、理顺流式展示与持久化的双速执行内核，大幅降低后续 AI Agent 开发与维护时的理解成本和 Token 消耗。**
 
-- **P0 必保**：正常业务与历史消息可读、不清空全库/全量配置、权限隔离、不把数据或密钥发错服务、真实副作用写前屏障与防重放。
-- **P1 允许局部降级**：局部旧数据损坏、外部会话断连、索引未同步等，优先采用“保留原件、局部只读/提示用户手动恢复或重建会话”，禁止为此造复杂自动修复引擎。
-- **P2 尽力而为（禁止阻塞主线）**：崩溃瞬间的孤立文件残留、临时状态丢失、未经实测证明瓶颈的高级缓存，一律从简。
-- **复杂度熔断线**：任何辅助需求（清理、索引、缓存、对账、统计）一旦需要新增独立持久化日志、新数据库表、跨模块协调状态机或在核心流式热路径增加扫描，默认停止扩展并降级为最简实现。
-- **交接与验收减负**：每份施工单末尾的「最新交接」只保留当前最新状态与关键偏差（**严格控制在 25 行以内**），历史批次细节交给 Git log，禁止累加流水账；真机调试卡（L3）仅在**阶段整体收口或重大运行时切换**时抽跑 1～2 张核心卡，普通中间代码批次通过本地 `fast-check` 即可连续推进。
+- **客户端定位与工程尺度**：RikkaHub 是有完整备份兜底的个人/小规模客户端。
+  - **必保底线（MUST）**：历史会话与分支可读、不静默清空配置或数据库、权限与工具归属隔离、密钥不经 Web 接口出境、真实副作用执行前先完成同步持久化屏障（屏障失败零执行、中断重启不自动重放）。
+  - **局部异常从简**：面对局部旧数据损坏、外部 Agent 断连或状态不一致，一律采用**保留原件、局部跳过或失效重建**；**严禁为清理、索引、缓存、对账新增独立持久化日志、辅助数据库表或跨进程补偿状态机**。
+- **稳定外壳（不推倒重来）**：
+  1. 保持 `Conversation → MessageNode(selectIndex) → UIMessage → UIMessagePart`（`ConversationEntity.nodes = "[]"`，节点表为消息存储）及全部思考签名/密文、工具批次、`committedPartCount`、`outcomeUnknown`、`usage/lastUsage` 兼容，不拆消息表。
+  2. 保持 `ContextProjection` / `context_state`（工具 checkpoint、上下文 handoff、Web `commitSeq` 三者独立）、会话池引用计数与 `ChatDraftManager` 草稿移交不变。
+  3. 保持五大 Provider 传输与反代兼容层不变；保持 `filesDir/{conversation_tool_archives,upload,skills,workspaces,media_creation}` 持久路径契约不变（容器内 `/tool_outputs/` 仅为临时路径）。
 
-## 1. 目标与取舍
+## 2. 五条执行不变量与四条红线（MUST）
 
-RikkaHub 要在 Android 和 Web 上稳定承载长会话、多步工具调用、PRoot/SSH 工作区和外部 Agent。本次只替换一轮执行的组织方式，保留成熟交互和领域数据。判断重构是否有用，看新增后端是否还得改本地循环、改流式展示是否还得动持久化、加工具是否还得维护多套注册入口。
-
-- **不重写**消息树、Compose/React 前端、现有 Provider 传输与反代兼容层；不为追赶上游合并牺牲分叉能力。不重建第二套聊天系统再整体切换。
-- **先保行为再换实现**。复用 `ConversationSessionManager`、`ConversationAction`、`AgentLoop`、`ChatRequestFactory`、`ContextProjection`、`SessionContext` 等现存能力。目标架构中的名称表示职责，不要求逐个建类、建模块或更名。
-- **设计冻结，进度可变**。只有实际源码、测试、协议、测量或明确产品需求改变决策时，才修订受影响的契约并说明依据。不要在每次开工前重做整体方案评审。
-- **成功可以分段交付**。00–02 验收后，安全、增量存储和本地执行内核就是一项完整成果。ACP 等能力另有验收；未做子代理或高级缓存不否定前面的交付。没有测量，不宣称加速或缓存命中提升。
-
-## 2. 如何读要求
-
-| 级别 | 决策权限 |
+| 不变量 | 核心契约 |
 | --- | --- |
-| **MUST** | 不得削弱的行为、兼容、安全与验收条件。不能满足就停在可恢复边界，写明阻塞，不能改弱测试来过关。 |
-| **SHOULD** | 首选实现。允许依据源码、测试或测量选更简单的等价方案；记录偏差、理由和验证。 |
-| **MAY** | 可选优化或独立产品能力。无收益证据可不启动；改变产品范围、删除用户能力、改变授权或做不可逆迁移须先取得维护者确认。 |
+| **A · 单一权威** | 已加载的 `ConversationSession` 是产品层唯一内存真相；只在最新内存态上做变换，禁止拿旧快照或远端镜像整份覆写。 |
+| **B · 单一提交路径** | Backend 只产出结构化事件，绝不直接改 `Conversation` 或写 Room；Provider 与工具不得绕过宿主提交会话。 |
+| **C · 明确工具所有者** | 严格区分 `RIKKAHUB_LOCAL`、`ACP_REMOTE_AGENT`、`ACP_CLIENT_BRIDGE`、`SUBAGENT`；非本地所有者在本地执行率恒为零。 |
+| **D · 预览隔离** | 流式输出只更新瞬态 `preview`；普通 `flush`、元数据更新和空闲回收不得将 `preview` 混入持久树。 |
+| **E · 生命周期与屏障** | 长任务绑定 `conversationId`、`incarnation`、`turnId`；副作用写前屏障失败不启动执行，旧任务迟到收尾不得污染后继轮次。 |
 
-阶段表中的「核心 / 演进 / 选做」决定**是否启动**，三种级别决定**启动后怎么做**。MUST 聚焦 §0 中的 P0 核心保证；各施工单中的非核心异常恢复、派生一致性与清理要求均受 §0 复杂度熔断线约束。选做项一旦启用，相关 P0 MUST 同样生效。现有保证从第一天起不得退化；新增保证在负责阶段落地，过渡缺口要显式记录，禁止在 Phase 00 把目标状态冒充现状。
+**四条工程红线**：
+1. **配置先保原件**：修改或迁移前先向 `noBackupFilesDir/settings-snapshots/` 原子写入原始字节快照，整体解析失败进只读恢复页（01A 已落地）。
+2. **QuickJS 模块边界**：删除 `:app` 的 `JavascriptTool` 时，必须保留 `:common`（`QuickJSFetch`）与 `:search`（`CustomJsSearchService`）的 QuickJS 依赖。
+3. **序列化向后兼容**：`JsonInstant` 与 `:ai` 保持 `ignoreUnknownKeys = true`；清退旧 RP 界面时保留底层模型与数据库空壳字段，确保历史备份与旧库零迁移报错。
+4. **Room 历史不可删改**：保留 `1.json`..`37.json` 全部历史 Schema；表结构变更递增版本号，提交新 Schema JSON、`AutoMigrationSpec` 与真实 SQLite 迁移测试。
 
-## 3. 稳定外壳（MUST）
-
-1. `Conversation → MessageNode(selectIndex) → UIMessage → UIMessagePart` 可读旧数据。单轮多步追加在同一助手消息，保留所有分支、模型快照、工具输入输出与注解、图片、`ServerTool`、`Notice`、思考来源/签名/密文、`stepIndex`、`followingPartCount`、`committedPartCount`、`outcomeUnknown`、`usage` 与 `lastUsage`。不为执行引擎拆表搬迁聊天记录。
-2. 保留会话引用计数和空闲回收、初始化与写锁、`incarnation`、`jobToken`、队列与后台唤醒、`ChatDraftManager` 的按助手草稿及所有权移交。滚动锚点、重生成分支、断点卡、语音、悬浮窗、通知和跨端操作不得静默退化。
-3. `data/ai/context/` 与 `ConversationEntity.context_state` 保持兼容。单条排除、保护、水位、一次性恢复、交接链与分支选择继续生效。**工具执行 checkpoint、上下文 handoff、Web 提交序号是三件事**。参阅 `docs/context-management.md`、`docs/conversation-debugging.md`。
-4. `ConversationEntity.nodes` 仍写 `"[]"`，节点表才是消息存储。会话列表的持久化 `preview` 摘要列不等于流式 `TurnPreview`。附件、归档、分叉和删除按实际引用管理。
-5. 保持 `filesDir/conversation_tool_archives/{conversationId}/{archiveId}.txt`、`filesDir/upload/`、`filesDir/skills/`、`filesDir/workspaces/`、`filesDir/media_creation/`。容器内 `/tool_outputs/` 是临时共享路径，不能充当持久归档。
-
-## 4. 五个执行不变量（MUST）
-
-| 编号 | 约束 | 可观察的失败信号 |
-| --- | --- | --- |
-| A · 单一权威 | 已加载的 `ConversationSession` 是产品层唯一真相。只在最新内存状态上做变换。远端 session 是镜像，旧快照不能整份写回。 | 迟到任务复活删除会话；改标题丢消息；加载覆盖新分支。 |
-| B · 单一提交路径 | Backend 只交付结构化事件；不直接改 `Conversation`、写 Room 或操纵节点。Provider 和工具不得绕过宿主提交会话。工具自身业务副作用与会话写入分开。 | 两套循环、两次扣量或 Backend 自行持久化。 |
-| C · 明确工具所有者 | 区分 `RIKKAHUB_LOCAL`、`ACP_REMOTE_AGENT`、`ACP_CLIENT_BRIDGE`、`SUBAGENT`。执行、审批与展示分离；来源不明不得自动执行。 | 同名远端工具触发本地实现，或历史回放再次派发。 |
-| D · 预览隔离 | 流式输出只更新瞬态层；普通 `flush`、元数据写入和回收不能提交它。只有显式操作、同步 checkpoint 或终态收尾能改变已提交内容。**可展示的中断内容不等于可重放的完整步骤。** | 随机落盘半截工具参数，或 Stop 后已经收到的正文消失。 |
-| E · 生命周期 | 长任务关联 `conversationId`、`turnId` 和所有权/取消句柄；同步持久化屏障失败不得启动副作用。区分等待审批、暂停、完成、失败、取消；旧执行不能清理后继任务。显式后台任务要有可追踪的移交、停止与通知规则。 | 双重终态、失去归属的命令、取消后写回或重启自动重放。 |
-
-## 5. 五条工程红线（MUST）
-
-1. **配置先保原件，再动序列化。** 01 先处理 `PreferencesStore.kt` 的文件损坏替换、迁移、解码、直接写入和 `halt(1)`。原子快照至 `noBackupFilesDir/settings-snapshots/`；坏单项隔离，整体失败只读，未经明确恢复不准默认值覆盖原件。
-2. **QuickJS 不是死依赖。** 即使删除 App 的 `JavascriptTool`，保留 `common/build.gradle.kts`、`search/build.gradle.kts` 和 `gradle/libs.versions.toml` 的 QuickJS，保护 `QuickJSFetch` 与 `CustomJsSearchService`。只评估去掉 App 直接依赖；JVM substitute 另验。
-3. **旧设置能读。** `JsonInstant` 和 `:ai` 保持 `ignoreUnknownKeys = true`。未知字段和未知多态 `type` 不是一回事。先逐项容错 `localTools`，后迁移稳定字符串 ID，最后才删除旧工具。旧配置、备份和新配置走同一兼容规则。
-4. **Room 历史不可删改。** `app/schemas/me.rerere.rikkahub.data.db.AppDatabase/1.json` 至 `36.json` 及后续已发布版本全部保留。表列变更从届时版本递增，提交新 Schema、迁移实现和迁移测试；自动删除要有明确的 `AutoMigrationSpec`。不能靠清库或破坏性回退解决。
-5. **旧 RP 先断执行，后清 UI。** 05 移出模板、历史占位符、动态注入、输入输出正则四类改写。保留仅 System 段的变量展开与稳定取值；历史代码、JSON、签名原样保留。08 才按确认范围清理 UI 和旧字段。
-
-## 6. 目标执行路径
+## 3. 目标执行路径
 
 ```text
-Android / Web / 语音 / 诊断命令 → ConversationFacade → Session 管理与动作调度
-                                              │
-                                      TurnEngine（每轮一个宿主）
-                                        ├─ LocalModelBackend → AgentLoop → 现有 Providers
-                                        └─ AcpBackend → stdio JSON-RPC → 外部 Agent
-                                              │ 两者产生同一族富消息事件
-                                              ▼
-                           顺序归约 → ConversationSession ┬─ preview → 仅展示
-                                                          └─ committed → saveDelta → 提交通知
+Android / Web / 语音 / 跨会话协调器(CrossSessionCoordinator)
+        │
+ConversationFacade ──→ ConversationSessionManager（会话池与动作调度）
+                              │
+                      TurnEngine（每轮单一宿主，外部挂接生成后协调器）
+                        ├─ LocalModelBackendAdapter → AgentLoop → 现有 Providers
+                        └─ AcpBackend → stdio JSON-RPC → 外部 Agent CLI
+                              │ 产出同一族结构化 TurnEvent
+                              ▼
+             顺序归约 → ConversationSession ┬─ preview（仅流式展示 / Web 快通道）
+                                            └─ committed → saveDelta → commitSeq 通知
 ```
 
-本地工具由既有循环在执行权、审批与屏障成立后调用 `ToolRuntime`；远端工具只镜像或响应明确的桥接请求。`WorkspaceRuntime` 提供环境，不成为另一个会话存储。跨会话协调器只走窄命令接口；可选子执行使用独立内存宿主。兼容层可短期共存，但同一事件只能有一个写入者。
+## 4. 六步直通路线图与真机验收节点（阶段状态只在此表登记）
 
-## 7. 路线图与进度（阶段状态只在这里登记）
+按顺序单线直通推进，**同一核心模块只开一次刀，不留二进宫**。中间代码批次免装机，全流程仅在 **4 个里程碑节点**打包执行自动调试真机验收：
 
-| 阶段与施工单 | 进入条件 | 独立成果与优先级 | 状态 |
+| 阶段与施工单 | 核心交付内容 | 真机验收节点 | 状态 |
 | --- | --- | --- | --- |
-| [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 干净基线或已隔离他人改动 | 核心：默认门禁、请求与协议样本、00C 真机行为基线 | 已验收 |
-| [01 · 配置、存储与 Web 脱敏](refactoring/phase-01-safety-persistence.md) | 00 | 核心：配置可救、增量写、出口无密钥 | 施工中 |
-| [02 · 会话与执行内核](refactoring/phase-02-turn-engine.md) | 01 | 核心：双速会话、统一执行与调用入口 | 未开始 |
-| [03 · 工具与工作区](refactoring/phase-03-tool-workspace-runtime.md) | 02 | 演进：所有权、既有审批收拢与归档复用；03C 默认跳过 | 未开始 |
-| [04 · ACP 后端](refactoring/phase-04-acp-backend.md) | 02、03 核心批次 | 演进：第二后端、审批、取消与朴素恢复 | 未开始 |
-| [05 · 请求编译](refactoring/phase-05-prompt-compiler.md) | 02、03 核心批次；默认在 04 后 | 演进：去旧 RP 改写、System 8 变量与确定性全量编译；跨轮增量默认不做 | 未开始 |
-| [06 · 子代理与并发](refactoring/phase-06-subagent-concurrency.md) | 02、03 核心批次；子执行复核 05 | 选做：两项独立产品能力 | 待决策 |
-| [07 · 协调器与双速 Web](refactoring/phase-07-coordinator-web.md) | 01、02、03 核心批次；不依赖 06 | 演进：诊断职责平移与双速 SSE（不连续回退 snapshot）；类型生成选做 | 未开始 |
-| [08 · 凭据、备份与清理](refactoring/phase-08-credentials-cleanup.md) | 01；按子项复核 03、05、07 | 专项决策：迁移、删除、资源清理分别批准 | 待决策 |
+| [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 默认测试门禁、五类请求黄金样本、A1–A8 轨迹、00C 真机基线 | 00C 基线已建 | 已验收 |
+| [01 · 安全、持久化、Web 脱敏与清场](refactoring/phase-01-safety-persistence.md) | 01A/01B（已封板）+ 01C Web 白名单脱敏 + 01D 叶节点死代码/旧表/多语言清场 | **节点 1**（升级 + `E2E-MSG-001` + Web 烟雾） | 施工中 |
+| [02 · 双速会话、TurnEngine 与服务拆解](refactoring/phase-02-turn-engine.md) | `committed/preview` 分离、`TurnEngine`、门面收拢、`ChatService` 拆出协调器压至 ≤900 行 | **节点 2**（协调器自证 + `E2E-RUN-001/002`） | 未开始 |
+| [03 · 工具执行权、审批收拢与归档统一](refactoring/phase-03-tool-workspace-runtime.md) | `ToolExecutionOwner` 拦截、既有审批收拢、工作区快照、大输出统一复用 `ToolOutputStore` | 并入节点 3 | 未开始 |
+| [04 · 确定性请求编译与旧 RP 清退](refactoring/phase-04-prompt-compiler.md) | 拔除 4 类旧 RP 改写链并删 RP UI、System 8 变量、确定性全量编译与附件内存去重 | **节点 3**（`E2E-TOOL-001` + `E2E-CTX-003`） | 未开始 |
+| [05 · 双速 Web SSE](refactoring/phase-05-web-sse.md) | 40ms `message_preview` 快通道 + `node_commit` 慢通道（序号不连续即回退 `snapshot`） | 并入节点 4 | 未开始 |
+| [06 · ACP 外部 Agent 垂直接入](refactoring/phase-06-acp-backend.md) | 双向 stdio 传输、工具镜像与权限响应、`session/load` 朴素恢复（不一致即失效重建） | **节点 4**（`E2E-WEB-001` + `E2E-ACP-001`） | 未开始 |
 
-按编号推进；先决条件只表示技术依赖，不允许擅自跨阶段。阶段状态用「未开始 / 施工中 / 待验证 / 阻塞 / 已验收 / 待决策 / 已暂缓」。进入待决策项，列出收益、代价和默认保留行为，取得范围决定再开工或暂缓。暂缓写明原因与重启条件，不能记为通过。收口时同步更新本表和顶部入口；下次会话才进下一阶段。
+## 5. 明确不做（Out of Scope · 严禁自行启动）
 
-## 8. 施工与退出纪律
+以下项目已确认移出重构范围，任何会话不得自行启动或预留复杂扩展架子：
+- **不做凭据物理拆库（Vault）与 Backup v2 双格式迁移**：Web 泄漏由 01C 白名单脱敏闭环，持久化与备份保持现有单配置架构。
+- **不做产品级子代理（`SubagentRuntime`）与只读工具并发批调度**：保持现有记忆整理路径与串行工具执行。
+- **不做重型派生与生成设施**：不做 `@ToolParam` / `typedTool` DSL 与 `ToolView` 迁移、不做磁盘附件派生缓存、不做跨轮 `PromptEpoch` 增量前缀状态机、不做 Kotlin→TS 类型生成器、不再扩写任何文件/归档引用 GC。
 
-**一个会话最多一个 Phase，一个 Phase 可有多个批次。** 每批是可验证、可提交、可回退的行为变化。单主线模型亲自读、改、验，不派发写代码子代理。产品的子代理功能与施工方式无关。
+## 6. 施工、三道门禁与跨会话交接纪律
 
-1. 日常直接在 `main` 施工。按[仓库规范](../AGENTS.md)核对工作区、当前交接和相关源码；已知且未变的信息不重复调查。涉及前端再读 `web-ui/AGENTS.md`。冲突先隔离，不覆盖他人修改。
-   历史分支与构建记录用于追溯。日常不必同步上游；引入上游改动时再核对合并策略，不恢复上游应用更新检查或提示。
-2. 按风险核对挂起、锁、取消及写入边界，明确可回退点；仅在重大取舍或阻塞时先讨论。源码决定现状，MUST 决定目标。
-3. 回归、复杂逻辑和数据变更应有能区分新旧行为的测试。按需局部验证，代码批次按仓库规则做一次无筛选集成检查，补齐受影响模块和必验项。已覆盖的不重复跑；以实际任务与报告为准。
+**一个会话最多推进一个 Phase（可分多个可独立回退的提交批次）**；单主线模型亲自读、改、验，不派写代码子代理。遵循 [仓库规范](../AGENTS.md) 与 [交付规则](../tools/FAST_CHECK.md#ci-and-delivery)。
 
-### 两个交付点，四层证据
+1. **三道刚性验收门禁**（每份施工单以此为准，缺一不可）：
+   - **结构与瘦身静态指标**：用明确的物理拆解指标、`wc -l` 行数上限与 `rg` 零残留检查防止“只套新壳不拆旧码”。
+   - **定量单测断言 + 本地集成门禁**：施工单列出的定量 JUnit 断言必须实跑命中，且批次收口通过无筛选 `./tools/fast-check.sh pre-push`（触及 Web 加 `--with-web`，触及工作区加 `:workspace:test`，触及资源加 `resources`）。纯文档改动只审 diff，不跑 Gradle。
+   - **里程碑真机调试验收**：中间代码批次默认 `verify` 不打包；到达上述 **节点 1～4** 时标记 `[apk]` 打包，按 [运行时验收手册](refactoring/acceptance.md) 用自动调试会话跑通指定卡片后再切换总纲阶段状态与顶部入口。
+2. **极简交接（≤20 行）**：施工单末尾 `### 最新交接` 只保留当前状态、关键偏差与下一步具体动作（严格控制在 20 行以内），历史批次细节全部交给 `git log`，严禁累加流水账。
 
-- **代码批次**：L1 编译/资源/类型检查 + L2 确定性测试与回放。普通中间代码批次通过本地 `fast-check` 后直接推进并推送（默认 `verify`）；仅需交付或阶段收口真机抽检才打包。纯重构文档改动只审查差异，不跑 Gradle、不等 APK。详见[交付规则](../tools/FAST_CHECK.md#ci-and-delivery)。
-- **运行时收口抽检**：仅在**阶段整体收口或重大运行时切换**时执行，不再作为每个中间子批次的强制门禁。需要 L3 时按施工单从[运行时验收手册](refactoring/acceptance.md)抽跑 1～2 张核心卡（或执行施工单约定的简化真机烟雾检查），配合必要的 L4 真实界面/存储核对即可。00C 为重构前基线对照。
-- **关闭阶段**：等待阶段收口真机确认时维持「待验证」或「阻塞」，不得切换顶部入口。抽跑调试卡时按四态记录结果与适用范围；若重新安装导致会话中断，下一次先完成收口核对，不默认重发操作。
+**新会话启动提示词（直接复制）：**
 
-### 每阶段退出检查（十项）
-
-- [ ] 1. 必选批次与已启用子项的定向、集成检查有实际运行结果；没运行的不能写通过。
-- [ ] 2. 旧聊天、分支、签名、工具结果和既有归档可读；用脱敏样本，不提交用户数据。
-- [ ] 3. 相关 Android 交互无退化；触及 Web、设备或外部进程时在阶段收口有对应验证。缺设备的收口项标「待验证」。
-- [ ] 4. 没有新增全局 `getKoin()` / `KoinComponent` 隐式依赖。
-- [ ] 5. `:app` 请求与执行链不新增 `provider is ProviderSetting.Xxx` 分支。
-- [ ] 6. 流式临时态没有新增误落盘路径；02 起完整满足 D，前置基线缺口不可冒充已修复。
-- [ ] 7. 没有 Backend 越过引擎改写会话或写库；没有第二条执行循环。
-- [ ] 8. 核心新逻辑覆盖正常、边界、失败、取消及 P0 写前屏障测试并核实被选中；辅助需求严格遵守 §0 复杂度熔断线。
-- [ ] 9. 受影响模块单测已运行；阶段收口已完成施工单约定的 1～2 张核心抽检卡或简化实机检查，未覆盖项如实记录。
-- [ ] 10. 差异可审查、提交可定位、回滚可执行。迁移另有备份/恢复兜底；按仓库交付规则报告推送与 CI 状态。
-
-## 9. 跨会话接力
-
-每次更新当前施工单末尾的**最新交接**时，**只保留当前最新状态、关键设计偏差与下一步待办，严格控制在 25 行以内**；历史子批次细节、红测过程与逐轮命令流水全部交给 Git log，**严禁在施工单末尾累加历史流水账**。与代码同提时用唯一提交标题，不写自指哈希。阶段状态只在总纲更新，具体批次只改施工单顶部和末尾。未达阶段收口条件不移交为完成。
-
-**交接记录格式**（示意，不是已完成的批次）：
-
-```text
-批次 / 状态 / 提交线索：
-已改行为 / 与计划的偏差及理由：
-实际命令、环境、JUnit 或 CI 证据：
-适用时：已装构建来源 / 调试卡号与四态结论 / L4 独立检查 / 清理：
-未验证、失败或暂缓项 / 回滚方式：
-下一步：具体文件、首个动作和通过条件
-```
-
-**新会话直接复制：**
-
-> 在 `main` 按 `docs/architecture-refactoring-plan.md` 当前入口和施工单最新交接，推进最小可交付批次。按需查阅相关规范和源码，遵守 MUST，不派写代码子代理。真机验收时按卡核对构建与授权。简记证据、未验证项和下一步，不跨阶段。
+> 在 `main` 按 `docs/architecture-refactoring-plan.md` 当前入口和对应施工单的「最新交接」，推进当前阶段的最小可交付批次。严格遵守总纲不变量、Out of Scope 禁令与施工单三道验收门禁，不派写代码子代理。中间批次跑通 `fast-check` 直接推进，到达里程碑节点再打包做真机调试验收；收尾更新 20 行以内最新交接，不跨阶段。
