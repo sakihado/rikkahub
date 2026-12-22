@@ -8,13 +8,20 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -78,11 +85,19 @@ suspend fun createWorkspaceTools(
         ?.takeIf { workspace.capabilities().backgroundShell }
         ?.let { manager -> conversationId?.let { BackgroundShell(manager, it) } }
 
+    val revoked = "The workspace binding or host access changed; request the tool again in the current workspace."
+    suspend fun readText(path: String) = workspaceRepository.readTextInRootfs(workspaceId, path, hostAccess)
     return buildList {
-        add(createReadFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
+        add(createReadFileTool(layout, ::needsApproval, ::readText) { path ->
+            workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
+        })
         if (workspace.capabilities().fileWriteTools) {
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
-            add(createEditFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
+            add(createEditFileTool(layout, ::needsApproval, ::readText) { path, text ->
+                // Reading and preparing a batch can suspend before the only write.
+                check(bindingIsCurrent()) { revoked }
+                workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite = true, hostAccess)
+            })
         }
         add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, cwd, background, hostAccess))
         if (background != null) {
@@ -95,7 +110,6 @@ suspend fun createWorkspaceTools(
     }.map { tool ->
         // The layout belongs to the turn that built the tool table. Never use its host mounts
         // after the live session has moved to another workspace or revoked that host grant.
-        val revoked = "The workspace binding or host access changed; request the tool again in the current workspace."
         tool.copy(
             approvalPolicy = { args ->
                 if (!bindingIsCurrent()) Requirement.Reject(revoked) else {
@@ -117,12 +131,11 @@ private val IMAGE_EXTENSIONS = setOf(
 private fun String.isImagePath(): Boolean =
     substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
 
-private fun createReadFileTool(
-    workspaceId: String,
+internal fun createReadFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
-    workspaceRepository: WorkspaceRepository,
-    hostAccess: Boolean,
+    readText: suspend (String) -> String,
+    readImage: suspend (String) -> List<UIMessagePart>,
 ) = Tool(
     name = "workspace_read_file",
     isReadOnly = true,
@@ -130,33 +143,44 @@ private fun createReadFileTool(
         Read a file using the assistant's bound workspace Rootfs. Paths must be absolute inside Rootfs.
         Use ${layout.workspaceDir} for the workspace files area.
         Supports UTF-8 text files and image files (png, jpg, jpeg, gif, webp, bmp, svg, heic, heif, avif, ico).
+        Text is paged on line boundaries with original line endings. If hasMore, pass nextOffset as offset to continue.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 putPathProperty(layout, required = true)
+                put("offset", buildJsonObject {
+                    put("type", "integer")
+                    put("minimum", 1)
+                    put("description", "First line of text to return (1-based, defaults to 1).")
+                })
+                put("limit", buildJsonObject {
+                    put("type", "integer")
+                    put("minimum", 1)
+                    put("description", "Maximum number of lines. Pages also have a JSON size limit.")
+                })
             },
             required = listOf("path"),
         )
     },
     approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = needsApproval("workspace_read_file")) },
-    execute = {
-        val path = workspaceFilePath(layout, it.jsonObject, "path")
+    execute = { input ->
+        val args = input.jsonObject
+        val path = workspaceFilePath(layout, args, "path")
         if (path.isImagePath()) {
-            workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
+            readImage(path)
         } else {
-            val text = workspaceRepository.readTextInRootfs(workspaceId, path, hostAccess)
-            listOf(
-                UIMessagePart.Text(
-                    buildJsonObject {
-                        put("path", path)
-                        put("text", text)
-                    }.toString()
-                )
-            )
+            val offset = args.positiveInt("offset", 1)
+            val limit = args.positiveInt("limit", Int.MAX_VALUE)
+            listOf(UIMessagePart.Text(workspaceTextPage(path, readText(path), offset, limit)))
         }
     },
 )
+
+private fun JsonObject.positiveInt(name: String, default: Int): Int {
+    val value = this[name] ?: return default
+    return requireNotNull(value.jsonPrimitive.intOrNull?.takeIf { it > 0 }) { "$name must be a positive integer" }
+}
 
 private fun createWriteFileTool(
     workspaceId: String,
@@ -197,69 +221,114 @@ private fun createWriteFileTool(
     },
 )
 
-private fun createEditFileTool(
-    workspaceId: String,
+internal data class WorkspaceEdit(val oldText: String, val newText: String, val replaceAll: Boolean)
+
+/** The pending card and the executor must interpret the same request, including invalid mixed forms. */
+internal fun JsonObject.workspaceEdits(): List<WorkspaceEdit> {
+    fun parse(item: JsonObject, label: String): WorkspaceEdit {
+        fun text(key: String): String = requireNotNull((item[key] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+            "$label$key must be a string"
+        }
+        val old = text("old_text")
+        require(old.isNotEmpty()) { "${label}old_text must not be empty" }
+        val all = item["replace_all"]?.let {
+            requireNotNull((it as? JsonPrimitive)?.booleanOrNull) { "${label}replace_all must be a boolean" }
+        } ?: false
+        return WorkspaceEdit(old, text("new_text"), all)
+    }
+
+    val batch = this["edits"] ?: return listOf(parse(this, ""))
+    require("old_text" !in this && "new_text" !in this && "replace_all" !in this) {
+        "Provide either edits or a single old_text/new_text pair, not both"
+    }
+    require(batch is JsonArray && batch.isNotEmpty()) { "edits must be a non-empty array" }
+    return batch.mapIndexed { index, item ->
+        require(item is JsonObject) { "Edit ${index + 1} must be an object" }
+        parse(item, "Edit ${index + 1}: ")
+    }
+}
+
+internal fun createEditFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
-    workspaceRepository: WorkspaceRepository,
-    hostAccess: Boolean,
+    readText: suspend (String) -> String,
+    writeAbsoluteText: suspend (String, String) -> WorkspaceFileEntry,
 ) = Tool(
     name = "workspace_edit_file",
     description = """
         Edit a UTF-8 text file using the assistant's bound workspace Rootfs. Paths must be absolute inside Rootfs.
         Use ${layout.workspaceDir} for the workspace files area.
-        Provide old_text and new_text. By default old_text must occur exactly once; set replace_all=true to replace every occurrence.
+        Provide either old_text and new_text or an ordered edits array for one file, not both.
+        Each edit sees the previous edits. If any edit fails, nothing is written.
+        By default old_text must occur exactly once; set replace_all=true to replace every occurrence.
         If no exact match is found, whitespace-tolerant line matching is attempted automatically.
     """.trimIndent().replace("\n", " "),
     parameters = {
+        val fields = buildJsonObject {
+            put("old_text", buildJsonObject {
+                put("type", "string")
+                put("description", "Exact text to replace")
+            })
+            put("new_text", buildJsonObject {
+                put("type", "string")
+                put("description", "Replacement text")
+            })
+            put("replace_all", buildJsonObject {
+                put("type", "boolean")
+                put("description", "Whether to replace every occurrence. Defaults to false.")
+            })
+        }
         InputSchema.Obj(
             properties = buildJsonObject {
                 putPathProperty(layout, required = true)
-                put("old_text", buildJsonObject {
-                    put("type", "string")
-                    put("description", "Exact text to replace")
-                })
-                put("new_text", buildJsonObject {
-                    put("type", "string")
-                    put("description", "Replacement text")
-                })
-                put("replace_all", buildJsonObject {
-                    put("type", "boolean")
-                    put("description", "Whether to replace every occurrence. Defaults to false.")
+                fields.forEach { (name, field) -> put(name, field) }
+                put("edits", buildJsonObject {
+                    put("type", "array")
+                    put("description", "Non-empty list of replacements to apply in order, with one final write.")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("properties", fields)
+                        put("required", buildJsonArray { add("old_text"); add("new_text") })
+                    })
                 })
             },
-            required = listOf("path", "old_text", "new_text"),
+            required = listOf("path"),
         )
     },
     approvalPolicy = { workspaceFileApproval(layout, it, writing = true, requiresConfirmation = needsApproval("workspace_edit_file")) },
-    execute = {
-        val params = it.jsonObject
+    execute = { input ->
+        val params = input.jsonObject
         val path = workspaceFilePath(layout, params, "path", writing = true)
-        val oldText = params.string("old_text") ?: error("old_text is required")
-        val newText = params.string("new_text") ?: error("new_text is required")
-        val replaceAll = params["replace_all"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
-        require(oldText.isNotEmpty()) { "old_text must not be empty" }
-
-        val original = workspaceRepository.readTextInRootfs(workspaceId, path, hostAccess)
-        // 逐级尝试 exact -> line_trimmed -> block_anchor 替换器, 见 TextReplacers.kt
-        val result = try {
-            replaceText(original, oldText, newText, replaceAll)
-        } catch (e: IllegalArgumentException) {
-            error("${e.message} (path: $path)")
+        val edits = params.workspaceEdits()
+        val original = readText(path)
+        var updated = original
+        var replacements = 0
+        val strategies = linkedSetOf<String>()
+        edits.forEachIndexed { index, edit ->
+            currentCoroutineContext().ensureActive()
+            val result = try {
+                replaceText(updated, edit.oldText, edit.newText, edit.replaceAll)
+            } catch (e: IllegalArgumentException) {
+                error("Edit ${index + 1} of ${edits.size}: ${e.message} (path: $path)")
+            }
+            updated = result.updated
+            replacements += result.replacements
+            if (result.strategy != ExactReplacer.name) strategies += result.strategy
         }
-        val entry = workspaceRepository.writeAbsoluteText(workspaceId, path, result.updated, overwrite = true, hostAccess)
-        val diff = generateUnifiedDiff(original, result.updated, entry.path)
+        // One diff against the original, never an intermediate result or a second write.
+        val metadata = generateUnifiedDiff(original, updated, path)?.let { DiffMetadata(diff = it).toMetadata() }
+        currentCoroutineContext().ensureActive()
+        val entry = writeAbsoluteText(path, updated)
         listOf(
             UIMessagePart.Text(
                 text = buildJsonObject {
                     put("path", entry.path)
-                    put("replacements", result.replacements)
-                    if (result.strategy != ExactReplacer.name) put("matchStrategy", result.strategy)
+                    put("replacements", replacements)
+                    if (strategies.isNotEmpty()) put("matchStrategy", strategies.joinToString(","))
                     put("sizeBytes", entry.sizeBytes)
                     put("updatedAt", entry.updatedAt)
                 }.toString(),
-                // diff 存入 metadata 供 UI 渲染 diff view, 不会随工具结果发送给 API
-                metadata = diff?.let { d -> DiffMetadata(diff = d).toMetadata() },
+                metadata = metadata,
             )
         )
     },

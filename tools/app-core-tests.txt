@@ -13,6 +13,8 @@ me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
+me.rerere.rikkahub.data.ai.tools.TextReplacersTest
+me.rerere.rikkahub.data.ai.tools.WorkspaceFileToolsTest
 me.rerere.rikkahub.service.ConversationSessionTest
 me.rerere.rikkahub.service.ConversationPreviewTest
 me.rerere.rikkahub.service.TurnEngineTest

@@ -71,7 +71,7 @@ class WorkspaceManager(
      * PRoot 会跳过不存在的源目录, 这时 Rootfs 里对应路径落回 Rootfs 自身:
      * 写入能「成功」, 文件却不在挂载源里, 文件工具也读不到。工作区挂载失效时直接报错。
      */
-    private fun requireMountsAvailable(extraMounts: List<WorkspaceBindMount>) {
+    internal fun requireMountsAvailable(extraMounts: List<WorkspaceBindMount>) {
         val unavailable = extraMounts.filterNot { it.source.isDirectory }
         if (unavailable.isNotEmpty()) {
             throw WorkspaceMountUnavailableException(unavailable.map { it.target })
@@ -360,7 +360,7 @@ class WorkspaceManager(
     }
 
     private fun requireValidRoot(root: String) {
-        require(root.matches(ROOT_NAME_REGEX)) {
+        require(root != "." && root != ".." && root.matches(ROOT_NAME_REGEX)) {
             "Invalid workspace root name: $root"
         }
     }

@@ -3,6 +3,15 @@ package me.rerere.workspace
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFileAttributeView
+import java.util.UUID
 
 /** 本机上的工作区: 文件落在 [WorkspaceManager] 管理的目录下, 命令在 PRoot Rootfs 内执行 */
 class LocalWorkspaceBackend(
@@ -61,13 +70,16 @@ class LocalWorkspaceBackend(
         manager.exportRootfsFile(root, path, outputStream, hostAccess = hostAccess, extraMounts = extraMounts)
     }
 
-    // 在 Rootfs 内用 shell 写入: Rootfs 里的绝对路径软链只有 PRoot 内才能正确解析
     override fun writeAbsoluteText(path: String, text: String, overwrite: Boolean): WorkspaceFileEntry {
         val normalized = layout.normalizeAbsolutePath(path)
             ?: throw IllegalArgumentException("Path must be an absolute path inside Rootfs: $path")
         require(!layout.isReadOnly(normalized)) {
             "Path is mounted read-only: $path. Write inside /workspace instead, or use workspace_export_file to export artifacts to Download/RikkaHub."
         }
+        require(layout.normalizeToolPath(path) != null) { "Path is outside the accessible workspace mounts: $path" }
+        writeWorkspaceFile(normalized, text, overwrite)?.let { return it }
+
+        // Absolute symlink targets and non-files-area mounts must be resolved inside PRoot.
         val pathArg = normalized.shellQuote()
         val result = runCommand(
             action = "Write file",
@@ -91,6 +103,59 @@ class LocalWorkspaceBackend(
             stdin = text.toByteArray(Charsets.UTF_8),
         )
         return result.stdout.parseEntry()
+    }
+
+    /** Null means PRoot owns path resolution. Never retry a failed host write through the shell. */
+    private fun writeWorkspaceFile(path: String, text: String, overwrite: Boolean): WorkspaceFileEntry? {
+        val prefix = "${layout.workspaceDir}/"
+        if (!path.startsWith(prefix)) return null
+        // Resolve bind mounts before touching the host. Do not canonicalize away a symlink.
+        val location = manager.resolveRootfsPath(root, path, hostAccess, extraMounts)
+        if (location.rootDir != manager.filesDir(root) || location.relativePath != path.removePrefix(prefix)) return null
+        manager.requireMountsAvailable(extraMounts)
+        val target = location.rootDir.toPath().resolve(location.relativePath).toAbsolutePath()
+        if (target.hasSymbolicLink()) return null
+        val permissions = if (Files.exists(target, NOFOLLOW_LINKS)) {
+            require(overwrite) { "File already exists: $path" }
+            require(Files.isRegularFile(target, NOFOLLOW_LINKS)) { "Path is not a file: $path" }
+            require(Files.isWritable(target)) { "File is not writable: $path" }
+            Files.getPosixFilePermissions(target, NOFOLLOW_LINKS)
+        } else null
+
+        val parent = requireNotNull(target.parent)
+        Files.createDirectories(parent)
+        check(!parent.hasSymbolicLink()) { "Workspace directory changed during write: $path" }
+        val temp = parent.resolve(".workspace-${UUID.randomUUID()}.tmp")
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        // Exclusive creation and writing use one open handle. Never reopen a temporary path for writes.
+        val output = Files.newOutputStream(temp, CREATE_NEW, WRITE, NOFOLLOW_LINKS)
+        try {
+            output.use { it.write(bytes) }
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Workspace write cancelled")
+            check(!target.hasSymbolicLink()) { "Workspace path changed during write: $path" }
+            val attributes = Files.getFileAttributeView(temp, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)
+            if (permissions != null) attributes.setPermissions(permissions)
+            val modified = attributes.readAttributes().lastModifiedTime().toMillis()
+            if (overwrite) {
+                Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            } else {
+                // ATOMIC_MOVE alone can clobber a racing creator. Publish only if still absent.
+                Files.createLink(target, temp)
+            }
+            return WorkspaceFileEntry(path, target.fileName.toString(), false, bytes.size.toLong(), modified)
+        } finally {
+            // Cleanup failure after publication must not turn a successful write into a retry.
+            temp.toFile().delete()
+        }
+    }
+
+    private fun Path.hasSymbolicLink(): Boolean {
+        var current = requireNotNull(this.root)
+        for (segment in this) {
+            current = current.resolve(segment)
+            if (Files.isSymbolicLink(current)) return true
+        }
+        return false
     }
 
     override fun localFile(area: WorkspaceStorageArea, path: String): File {

@@ -132,6 +132,25 @@ class TextReplacersTest {
     }
 
     @Test
+    fun `block anchor rejects unrelated middle lines even when the anchors and height match`() {
+        val original = "start\n    saveInvoice()\n\n    closeAccount()\nend"
+        val unrelated = "start\n    drawBox()\n\n    updateImage()\nend"
+        assertEquals(0, BlockAnchorReplacer.findMatches(original, unrelated, "replacement").size)
+        assertThrows(IllegalArgumentException::class.java) {
+            replaceText(original, unrelated, "replacement", replaceAll = true)
+        }
+    }
+
+    @Test
+    fun `block anchor requires at least half the nonempty interior lines at the same positions`() {
+        val reference = "start\na\nb\nc\nd\nend"
+        fun matches(middle: String) = BlockAnchorReplacer.findMatches("start\n$middle\nend", reference, "x").size
+        assertEquals(1, matches(" a \nx\n c\ny"))
+        assertEquals(0, matches(" a \nx\ny\nz"))
+        assertEquals(0, matches("d\nc\nb\na"))
+    }
+
+    @Test
     fun `block anchor requires at least three lines`() {
         // 两行的 old_text 中间行写错时不应启用锚点匹配
         assertThrows(IllegalArgumentException::class.java) {

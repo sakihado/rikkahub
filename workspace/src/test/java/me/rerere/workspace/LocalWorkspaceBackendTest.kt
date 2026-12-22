@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 
 class LocalWorkspaceBackendTest {
     @get:Rule
@@ -64,6 +65,108 @@ class LocalWorkspaceBackendTest {
             backend.writeAbsoluteText("/skills/../upload/evil.txt", "blocked", overwrite = true)
         }
         assertTrue(traversalErr.message!!.contains("read-only"))
+    }
+
+    @Test
+    fun ordinaryWorkspaceWritesPublishOnceWithoutLaunchingShell() {
+        val runner = RecordingShell()
+        val (manager, _) = createManager(runner)
+        val backend = manager.backend(root)
+        val path = "/workspace/folder/a file.sh"
+        val file = File(manager.filesDir(root), "folder/a file.sh")
+        val first = backend.writeAbsoluteText("/workspace/folder/./a file.sh", "旧内容", overwrite = false)
+        assertEquals(path, first.path)
+        assertEquals(file.name, first.name)
+        assertEquals(file.length(), first.sizeBytes)
+        assertEquals(file.lastModified(), first.updatedAt)
+        assertFalse(first.isDirectory)
+        assertEquals("旧内容", file.readText())
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.writeAbsoluteText(path, "should not overwrite", overwrite = false)
+        }
+        assertTrue(file.setExecutable(true))
+        val permissions = Files.getPosixFilePermissions(file.toPath())
+        val replacement = "#!/bin/sh\necho 新内容\n"
+        file.inputStream().use { old ->
+            val entry = backend.writeAbsoluteText(path, replacement, overwrite = true)
+            // A stream already open on the old inode must not see truncated or replaced bytes.
+            assertEquals("旧内容", old.readBytes().decodeToString())
+            assertEquals(replacement, file.readText())
+            assertEquals(replacement.toByteArray().size.toLong(), entry.sizeBytes)
+            assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
+        }
+        assertFalse(file.parentFile!!.list()!!.any { it.startsWith(".workspace-") })
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.writeAbsoluteText("/workspace/folder", "not a file", overwrite = true)
+        }
+        assertEquals(0, runner.calls.size)
+    }
+
+    @Test
+    fun leafParentAndDanglingSymlinksDelegateToShellWithoutHostWrites() {
+        val runner = RecordingShell()
+        val (manager, _) = createManager(runner)
+        manager.ensureWorkspace(root)
+        val files = manager.filesDir(root).toPath()
+        val outside = tempFolder.newFolder("outside")
+        val original = File(outside, "original.txt").apply { writeText("unchanged") }
+        Files.createSymbolicLink(files.resolve("leaf"), original.toPath())
+        Files.createSymbolicLink(files.resolve("dir"), outside.toPath())
+        Files.createSymbolicLink(files.resolve("dangling"), File(outside, "missing").toPath())
+        val backend = manager.backend(root)
+        val paths = listOf("/workspace/leaf", "/workspace/dir/child/new", "/workspace/dangling")
+        for (path in paths) {
+            runner.resultPath = path
+            assertEquals(path, backend.writeAbsoluteText(path, "via shell", overwrite = true).path)
+            val call = runner.calls.last()
+            assertTrue(call.command.contains(path))
+            assertEquals("via shell", call.stdin!!.decodeToString())
+        }
+        assertEquals(paths.size, runner.calls.size)
+        assertTrue(Files.isSymbolicLink(files.resolve("leaf")))
+        assertTrue(Files.isSymbolicLink(files.resolve("dangling")))
+        assertEquals(listOf("original.txt"), outside.list()!!.toList())
+        assertEquals("unchanged", original.readText())
+    }
+
+    @Test
+    fun rootfsAndNestedMountsUseShellAndRejectedPathsNeverWrite() {
+        val runner = RecordingShell()
+        val (manager, _) = createManager(runner)
+        val nested = tempFolder.newFolder("mounted")
+        val backend = manager.backend(root, extraMounts = listOf(
+            WorkspaceBindMount(nested, "/workspace/mount", MountAccess.WRITABLE_ASK),
+        ))
+        val paths = listOf("/tmp/a", "/workspace-other/a", "/workspace/mount/a", "/skills/a")
+        for (path in paths) {
+            runner.resultPath = path
+            assertEquals(path, backend.writeAbsoluteText(path, "test", overwrite = true).path)
+        }
+        for (path in listOf("/upload/file", "/workspace/mount/../a", "/workspace/../a", "/../workspace/a")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                backend.writeAbsoluteText(path, "denied", overwrite = true)
+            }
+        }
+        for (invalidRoot in listOf(".", "..")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                manager.backend(invalidRoot).writeAbsoluteText("/workspace/new", "denied", overwrite = true)
+            }
+        }
+        assertTrue(nested.delete())
+        assertThrows(WorkspaceMountUnavailableException::class.java) {
+            backend.writeAbsoluteText("/workspace/new", "denied", overwrite = true)
+        }
+        assertEquals(paths.size, runner.calls.size)
+        assertTrue(manager.filesDir(root).list()!!.isEmpty())
+    }
+
+    private class RecordingShell : WorkspaceShellRunner {
+        val calls = mutableListOf<WorkspaceShellContext>()
+        var resultPath = ""
+        override fun execute(context: WorkspaceShellContext): WorkspaceCommandResult {
+            calls += context
+            return WorkspaceCommandResult(0, "f\u00009\u0000100\u0000$resultPath\u0000", "")
+        }
     }
 
     @Test

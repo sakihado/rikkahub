@@ -142,7 +142,7 @@ object LineTrimmedReplacer : LineWindowReplacer() {
 }
 
 /**
- * 第三级: old_text 至少 3 行时, 仅用首尾行做锚点匹配, 容忍中间行的细微差异。
+ * 第三级: 首尾行作锚点；中间非空行至少一半在相同位置匹配，不能只凭锚点和行数猜测。
  */
 object BlockAnchorReplacer : LineWindowReplacer() {
     override val name: String = "block_anchor"
@@ -150,8 +150,17 @@ object BlockAnchorReplacer : LineWindowReplacer() {
     override fun isApplicable(oldTrimmed: List<String>): Boolean =
         oldTrimmed.size >= 3 && oldTrimmed.first().isNotEmpty() && oldTrimmed.last().isNotEmpty()
 
-    override fun windowMatches(windowTrimmed: List<String>, oldTrimmed: List<String>): Boolean =
-        windowTrimmed.first() == oldTrimmed.first() && windowTrimmed.last() == oldTrimmed.last()
+    override fun windowMatches(windowTrimmed: List<String>, oldTrimmed: List<String>): Boolean {
+        if (windowTrimmed.first() != oldTrimmed.first() || windowTrimmed.last() != oldTrimmed.last()) return false
+        var compared = 0
+        var matches = 0
+        for (i in 1 until oldTrimmed.lastIndex) {
+            if (windowTrimmed[i].isEmpty() && oldTrimmed[i].isEmpty()) continue
+            compared++
+            if (windowTrimmed[i] == oldTrimmed[i]) matches++
+        }
+        return compared > 0 && matches * 2 >= compared
+    }
 }
 
 private class LineWithOffset(

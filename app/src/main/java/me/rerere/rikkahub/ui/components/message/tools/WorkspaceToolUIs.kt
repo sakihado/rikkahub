@@ -42,6 +42,7 @@ import me.rerere.hugeicons.stroke.FileEdit
 import me.rerere.hugeicons.stroke.FileView
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.WORKSPACE_EXPORT_FILE_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.workspaceEdits
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.ui.components.ai.BackgroundTaskLog
@@ -73,16 +74,27 @@ object EditFileToolUI : ToolUIRenderer {
 
     /**
      * 执行后读取输出部件 metadata 中的全文件 diff;
-     * 未执行 (如等待审批) 时基于入参的 old_text/new_text 片段生成预览 diff
+     * 待审批时只按入参顺序逐项展示片段，不读盘、不提前合并可能相互依赖的编辑。
      */
-    private fun diffOf(context: ToolUIContext): String? {
+    internal fun diffOf(context: ToolUIContext): String? {
         if (context.tool.isExecuted) {
             return context.tool.output.firstOrNull()?.metadataAs<DiffMetadata>()?.diff
         }
         val path = context.arguments.getStringContent("path") ?: return null
-        val oldText = context.arguments.getStringContent("old_text") ?: return null
-        val newText = context.arguments.getStringContent("new_text") ?: return null
-        return generateUnifiedDiff(oldText, newText, path)
+        val args = context.arguments.jsonObjectOrNull ?: return null
+        val edits = try {
+            args.workspaceEdits()
+        } catch (_: IllegalArgumentException) {
+            return null // Incomplete streamed arguments: fall back to the raw request.
+        }
+        return edits.mapIndexedNotNull { index, edit ->
+            val label = buildString {
+                append(path)
+                if (edits.size > 1) append(" [${index + 1}/${edits.size}]")
+                if (edit.replaceAll) append(" [replace_all]")
+            }
+            generateUnifiedDiff(edit.oldText, edit.newText, label)
+        }.joinToString("\n").ifEmpty { null }
     }
 
     override fun hasSummary(context: ToolUIContext): Boolean = diffOf(context) != null
@@ -174,9 +186,9 @@ object ReadFileToolUI : ToolUIRenderer {
         return if (path != null) stringResource(R.string.tool_ui_read_file, path) else stringResource(R.string.tool_ui_read_file_default)
     }
 
-    /** 已执行时从输出 JSON 读取文件内容 */
-    private fun textOf(context: ToolUIContext): String? =
-        context.content.getStringContent("text")
+    /** 错误交给默认 JSON 预览，不能把超长行提示渲染成空源码。 */
+    internal fun textOf(context: ToolUIContext): String? =
+        if (context.content.getStringContent("error") != null) null else context.content.getStringContent("text")
 
     override fun hasSummary(context: ToolUIContext): Boolean = textOf(context) != null
 

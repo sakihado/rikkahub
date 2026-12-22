@@ -13,7 +13,7 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.uuid.Uuid
 
-private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
+internal const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
 private const val SHELL_INLINE_STDOUT_CHARS = 16 * 1024
 private const val SHELL_STDERR_PREVIEW_CHARS = 1024
