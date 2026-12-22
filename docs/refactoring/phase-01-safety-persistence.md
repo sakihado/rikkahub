@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01B.1 · 脏节点与主事务。** 01A 统一候选正常升级与限定回读通过，01A.1 损坏专项按维护者决定暂缓。见[最新交接](#最新交接)。Phase 01 仍施工中；未切换工具步的索引与清理时机。
+**当前批次：01B.2a · 同步检查点与可恢复索引。** 01B.1 已通过主线验证；01B.2b 跨步附件和归档清理、统一候选实机验收尚未完成。01A.1 损坏专项仍按维护者决定暂缓。见[最新交接](#最新交接)。
 
 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
@@ -153,7 +153,7 @@
 - 未验：无升级前 T04 合成归档对照；新增 `BackupManagerTest` 仅编译，隔离 Android ZIP/数据库引用、隔离提示和大配置启动耗时仍待实测。候选新增引用校验并复用快照摘要，未改原子切换。01A.1 损坏恢复专项按原决定暂缓，不计通过，阶段收口复核；勿损坏真实配置。
 - 保留合成对照，回滚边界同上。维护者随后确认启动 01B。
 
-### 最新交接
+### 01B.1 交接
 
 - 01B.1 / `main` 基线 `840aa20b`，提交线索 `perf(storage): persist dirty conversation nodes and acknowledge the main transaction`。仅切主写入；01B.2 派生工作、重启补偿与真机验收未完成。未改 Room Schema、消息格式、Agent 循环或 Web。
 - 写入口：`ConversationSession.flush` 在 `writeMutex` 内取最新值，沿用 `prepareWrite` → 绑定配置及补模型快照 → `ChatService.conversationStore`。`commitContext`、同步 `onCheckpoint`、终态和普通变更仍使用该路径。按列编辑、空草稿、`replace` 和 `incarnation` 的边界保留。分叉（先复制归档）、Chatbox/DeepSeek 导入和调试新建走整批插入；中断恢复对加载到的已知节点全写。
@@ -166,3 +166,18 @@
 - `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。无筛选 `./tools/fast-check.sh pre-push` 成功，App 294 实跑、AI `UP-TO-DATE` 339，共 633，失败/错误/跳过均 0。`tools/app-core-tests.txt` 新增 `ConversationNodeWritesTest`，10 项及 `ConversationSessionTest` 新增 4 项在定向和默认报告逐名核实。本机 ARM64 默认不含 workspace。主线 `ba2b56c3` → [Run 50993272090](https://github.com/sakihado/rikkahub/actions/runs/50993272090)（`verify`）成功，`Unit Tests` 通过，`Build APKs (arm64)` 按模式跳过。
 - 回退：同结构下可对可信基线启用 `rewriteKnown = true` 全写已知节点，保留限定删除、收藏事务、冲突中止及同步屏障；不能恢复跳过坏行后清空该会话全部节点的旧写法。先核对未完成索引及引用，不确定的文件保留，不重放工具。
 - 下一步 01B.2：先做工具步、终态与崩溃重启的失败对照。上述 6 次保存仍进入 6 次维护钩子（JVM 计数，不是 Android FTS 实测）；引入写入原因、提交结果和可重启补偿，核对 checkpoint 分支身份；再分离 FTS 与附件/归档清理，复查旧分支、队列、提交中附件、草稿及其他会话。未实现前不提前关闭同步维护。01B 统一候选再验 E2E-MSG-001 → E2E-DATA-001、E2E-ARC-001 与独立 Room/文件证据，不复用 01A 的装机结论。
+
+### 最新交接
+
+- 01B.2a / `main` 基线 `c3ab4b66`，提交线索 `fix(storage): guard durable checkpoints and recover pending message indexes`。范围限同步屏障、索引延后和补偿；不是 01B 全部验收。维护者已同意 Room 36→37 并要求装机前备份。本批不发 APK，不动实机库。
+- 保留 AgentLoop 单收集器 `MessageUpdated → upsertMessage → onCheckpoint`，不引入排队或定时写。`ConversationWriteReason` 区分用户、工具步、终态、恢复。写锁内仍取最新会话、补配置和模型快照、同步提交；节点 ID、选中分支、消息身份和持久字段不符即拦截。事务已成功则先确认基线，再核对写入期间的分支变化。自动上下文准备及一次性保留消费使用同样的延后维护时机，用户显式操作和终态仍补维护。没有变更 `outcomeUnknown`、工具审批或请求协议。
+- `commitConversation` 返回本次写入/删除的节点 ID，节点有变更才在同一事务登记 `message_fts_pending`。只存会话 ID，主键合并重复工作，父行删除级联；Room `AutoMigration(36,37)` + `37.json`，保留历史 1–36，旧表与消息格式不变。正式迁移取代开发中临时的 `onOpen` 建表方案，应用和备份暂存继续共用工厂。
+- 终态、编辑、导入、恢复、打开和两类消息搜索可补索引，不依赖尾消息是否 `COMPLETED`。补偿在事务内复查待办并读取当前磁盘全部节点，差量更新 FTS/rowid 与清标记同成败。缺页、坏行或索引失败不确认，取消继续抛出；修复前两种搜索均隐藏该会话的旧命中，可能暂时少结果。手动重建清索引与登记全量待办同事务。未给旧版本已存在的索引缺失推断待办，必要时手动重建。
+- 红测：`./tools/fast-check.sh app --tests '*ConversationCheckpointPersistenceTest'` 旧回调 7 项失败 6；扩展 10 项失败 3（未初始化、未入库预置内容、重复身份）。临时 SQLite 初版复现旧正文命中 1、打断重建后待办 0。修正后定向 138/138，Android 测试源码编译通过。五次内容变化加终态：6 次同步主写，维护钩子从 6 次减为 1 次（JVM，非 Android FTS 实测）；普通连续用户保存仍即时处理。
+- 独立验证：Python 临时 SQLite WAL 使用 36 原建表、KSP 生成的 36→37 SQL、生产 FTS 标记与查询条件，FTS5 使用内置 `unicode61` 而非 Android `simple`。验证旧内容/映射保留、登记失败主写回滚、5 步合并、重开及索引确认失败回滚、过期命中隔离、按最新值幂等修复、模型排除、重建中断续作、双连接删除互斥、外键及完整性。合成数据与 SQL 对照不等于完整 Kotlin/Room 链路或真实进程强杀。
+- 追加红测：`onDurableStep` 可能为一次性上下文再次写库。提取回调后 11 项中 1 项失败（`assertFalse(continued)`，外层状态 0 不代表 Gradle 成功）。回调留在写锁外，避免重入死锁；返回后再查取消、会话代次及目标。补测快照补全与终态派生失败重试。
+- 最终 `./tools/fast-check.sh app --tests '*Conversation*' --tests '*SessionContext*' --tests '*MessageFts*' --tests '*ContextHistory*'` 实际命中 16 类 141/141，`:app:compileGithubDebugAndroidTestKotlin` 编译成功。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 307、AI `UP-TO-DATE` 339，合计 646，失败/错误/跳过均为 0；新增 13 项逐名命中两轮。ARM64 本地默认不含 workspace。主线按 `verify` 交付。
+- `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。另核对历史 1–36 均是 Git 原件，1–37 合成引用列只读对照一致；临时 SQLite 副本注入 36→37 事务失败后回滚，重试保持选中位置，原件未变。另用生产 `VACUUM main INTO` 语句对临时 37 版库的已提交 WAL 拍快照，单文件只读重开后最新消息和标记均在，外键与完整性检查通过。不是 Android ZIP/驱动实测。
+- 未验：`Migration_36_37_Test`、真实 `simple` 分词、Room 关闭重开/错误注入与并发回收仍需隔离环境。当前物理清理仍沿用旧实现，跨 checkpoint 仅保留起始快照，不保证保留全部中间引用或跨进程重试；不能把索引待办当作清理许可。暂勿据此关闭 01B。
+- 回退：统一候选**安装前**保留升级前的完整备份并核对来源。迁移失败保留库及 WAL，必要时安全模式导出，先在副本验证恢复。已升 37 不直接退装只识别 36 的包，不清库、不改 `user_version`。回退业务逻辑仍保留 37 迁移和待办读取，先补齐索引及引用核对；必要时全写可信已知节点，保留同步屏障，不重放工具。
+- 下一步 01B.2b：从同节点删分支、跨步中间引用与清理失败重启的红测开始，核对其他会话/分叉、未选分支、队列、提交中消息和草稿，对归档验证所有权，无法证明孤立即保留。完成后再出统一候选，按 01B.1 交接验收。01C 尚未开始。

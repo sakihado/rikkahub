@@ -9,6 +9,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import java.time.Instant
 
@@ -73,12 +74,20 @@ class MessageFtsManager(private val database: AppDatabase) {
 
     private val db get() = database.openHelper.writableDatabase
 
-    /**
-     * 增量更新会话的索引：只重写新增或内容变了的消息，删掉已不存在的消息。
-     * 每次保存会话都会调用，长会话里大部分消息没变，不必整份删掉重新分词。
-     */
+    /** Insert this marker inside the transaction that changed the message rows, never afterwards. */
+    internal fun markPending(conversationId: String) {
+        db.execSQL(
+            "INSERT OR IGNORE INTO message_fts_pending(conversation_id) VALUES (?)",
+            arrayOf(conversationId),
+        )
+    }
+
+    /** Incremental FTS diff. Only the caller holding a current Room snapshot may acknowledge work. */
     suspend fun indexConversation(conversation: Conversation) = database.withTransaction {
-        val conversationId = conversation.id.toString()
+        indexConversationInTransaction(conversation.id.toString(), conversation.messageNodes)
+    }
+
+    internal fun indexConversationInTransaction(conversationId: String, nodes: List<MessageNode>) {
         val indexed = HashMap<String, IndexedMessage>()
         val stale = mutableListOf<Long>()
         db.query(
@@ -94,7 +103,7 @@ class MessageFtsManager(private val database: AppDatabase) {
                 if (indexed.putIfAbsent(it.getString(2), row) != null) stale.add(row.rowid)
             }
         }
-        conversation.messageNodes.forEach { node ->
+        nodes.forEach { node ->
             val nodeId = node.id.toString()
             node.messages.forEach { message ->
                 val text = message.extractFtsText()
@@ -120,17 +129,38 @@ class MessageFtsManager(private val database: AppDatabase) {
         }
     }
 
-    suspend fun deleteConversation(conversationId: String) = database.withTransaction {
+    internal fun acknowledgeIndex(conversationId: String) {
+        db.execSQL("DELETE FROM message_fts_pending WHERE conversation_id = ?", arrayOf(conversationId))
+    }
+
+    internal fun pendingConversationIds(): List<String> = db.query(
+        "SELECT conversation_id FROM message_fts_pending ORDER BY conversation_id"
+    ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+
+    internal fun hasPendingIndex(conversationId: String): Boolean = db.query(
+        "SELECT 1 FROM message_fts_pending WHERE conversation_id = ?",
+        arrayOf(conversationId),
+    ).use { it.moveToFirst() }
+
+    internal fun deleteConversationInTransaction(conversationId: String) {
         db.execSQL(
             "DELETE FROM message_fts WHERE rowid IN (SELECT fts_rowid FROM message_fts_rowid WHERE conversation_id = ?)",
             arrayOf(conversationId)
         )
         db.execSQL("DELETE FROM message_fts_rowid WHERE conversation_id = ?", arrayOf(conversationId))
+        acknowledgeIndex(conversationId)
     }
 
-    suspend fun deleteAll() = database.withTransaction {
+    suspend fun deleteConversation(conversationId: String) = database.withTransaction {
+        deleteConversationInTransaction(conversationId)
+    }
+
+    // Clearing and scheduling are atomic: a cancelled rebuild must not leave a clean-looking empty index.
+    internal suspend fun scheduleRebuild() = database.withTransaction {
         db.execSQL("DELETE FROM message_fts")
         db.execSQL("DELETE FROM message_fts_rowid")
+        db.execSQL("INSERT OR IGNORE INTO message_fts_pending(conversation_id) SELECT id FROM ConversationEntity")
+        pendingConversationIds()
     }
 
     suspend fun search(
@@ -169,6 +199,9 @@ class MessageFtsManager(private val database: AppDatabase) {
             FROM message_fts
             JOIN conversationentity AS conversation ON conversation.id = message_fts.conversation_id
             WHERE message_fts.text MATCH ?
+            AND NOT EXISTS (
+                SELECT 1 FROM message_fts_pending p WHERE p.conversation_id = conversation.id
+            )
             $assistantFilter
             $visibility
             ORDER BY ${sort.orderBy}

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
@@ -33,9 +34,11 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
                 "INSERT INTO writes VALUES('$op', $row.id); END")
         }
         val changed = original.upsertMessage(b.id, b.currentMessage.copy(stepCount = 2))
-        repository.commitConversation(original, changed)
+        val commit = repository.commitConversation(original, changed)
+        assertEquals(setOf(b.id), commit.committedNodeIds)
+        assertTrue(commit.removedNodeIds.isEmpty())
         val renamed = changed.copy(title = "new title")
-        repository.commitConversation(changed, renamed)
+        assertTrue(!repository.commitConversation(changed, renamed).nodesChanged)
         db.query("SELECT op, node FROM writes").use {
             assertEquals(1, it.count)
             assertTrue(it.moveToFirst())
@@ -43,7 +46,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
             assertEquals(b.id.toString(), it.getString(1))
         }
         val shorter = renamed.copy(messageNodes = renamed.messageNodes.drop(1))
-        repository.commitConversation(renamed, shorter)
+        assertEquals(setOf(a.id), repository.commitConversation(renamed, shorter).removedNodeIds)
         val loaded = checkNotNull(repository.getConversationById(original.id))
         assertEquals(shorter.messageNodes, loaded.messageNodes)
         assertEquals(shorter.title, loaded.title)
@@ -61,8 +64,67 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         val shorter = original.copy(title = "changed", messageNodes = listOf(b))
         assertTrue(runCatching { repository.commitConversation(original, shorter) }.isFailure)
         assertTrue(database.favoriteDao().existsByRefKey(ref))
+        assertTrue(!repository.hasPendingIndex(id))
         assertEquals(original.title, database.conversationDao().getConversationById(id)!!.title)
         assertEquals(listOf(a, b).map { it.id.toString() }, database.messageNodeDao().getNodesOfConversation(id).map { it.id })
+    }
+
+    @Test
+    fun pendingCheckpointIndexSurvivesRoomCloseAndIsRebuiltFromCommittedRows() = runBlocking {
+        val message = UIMessage.assistant("oldbranchtoken").copy(stopReason = AssistantStopReason.COMPLETED)
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(message)))
+        repository.insertConversation(conversation)
+        val changedMessage = message.copy(parts = UIMessage.assistant("newbranchtoken").parts)
+        val changed = conversation.upsertMessage(conversation.messageNodes.single().id, changedMessage)
+        repository.commitConversation(conversation, changed)
+        assertTrue(repository.hasPendingIndex(changed.id.toString()))
+
+        reopenDatabase()
+        assertTrue(repository.hasPendingIndex(changed.id.toString()))
+        val hits = repository.searchMessages("newbranchtoken")
+        assertEquals(listOf(changedMessage.id.toString()), hits.map { it.messageId })
+        assertTrue(repository.searchMessages("oldbranchtoken").isEmpty())
+        assertTrue(!repository.hasPendingIndex(changed.id.toString()))
+    }
+
+    @Test
+    fun failedIndexCommitHidesStaleMatchesAndRetriesTheLatestRevision() = runBlocking {
+        val before = original.upsertMessage(a.id, a.currentMessage.copy(parts = UIMessage.user("obsoleteword").parts))
+        repository.insertConversation(before)
+        val next = before.upsertMessage(a.id, before.currentMessages.first().copy(parts = UIMessage.user("interimword").parts))
+        repository.commitConversation(before, next)
+        val db = database.openHelper.writableDatabase
+        db.execSQL(
+            "CREATE TRIGGER fail_index BEFORE DELETE ON message_fts_pending " +
+                "BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        assertTrue(repository.searchMessages("obsoleteword").isEmpty())
+        assertTrue(repository.searchMessagesForModel("obsoleteword", setOf(original.assistantId)).isEmpty())
+        assertTrue(repository.hasPendingIndex(id))
+        val latest = next.upsertMessage(a.id, next.currentMessages.first().copy(parts = UIMessage.user("latestword").parts))
+        repository.commitConversation(next, latest)
+        db.execSQL("DROP TRIGGER fail_index")
+        reopenDatabase()
+        assertEquals(latest.messageNodes, repository.getConversationById(original.id)!!.messageNodes)
+        assertTrue(!repository.hasPendingIndex(id))
+        assertEquals(id, repository.searchMessages("latestword").single().conversationId)
+        assertTrue(repository.searchMessages("interimword").isEmpty())
+    }
+
+    @Test
+    fun interruptedRebuildCanResumeAndDeletionDoesNotResurrectAQueuedConversation() = runBlocking {
+        repository.insertConversation(original)
+        val other = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("keptword"))))
+        repository.insertConversation(other)
+        val stopped = runCatching { repository.rebuildAllIndexes { _, _ -> error("interrupt") } }
+        assertTrue(stopped.isFailure)
+        reopenDatabase()
+        assertTrue(repository.hasPendingIndex(id) != repository.hasPendingIndex(other.id.toString()))
+        repository.commitConversation(original, original.copy(messageNodes = listOf(b)))
+        repository.deleteConversation(original)
+        assertTrue(!repository.hasPendingIndex(id))
+        assertEquals(other.id.toString(), repository.searchMessages("keptword").single().conversationId)
+        assertTrue(repository.searchMessages("a").none { it.conversationId == id })
     }
 
     @Test
@@ -96,6 +158,10 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         assertEquals(2, loaded.messageNodes.size)
         val changed = loaded.upsertMessage(b.id, b.currentMessage.copy(stepCount = 2))
         repository.commitConversation(loaded, changed)
+        repository.getConversationById(original.id)
+        assertTrue(repository.hasPendingIndex(id))
+        assertTrue(!repository.rebuildAllIndexes())
+        assertTrue(repository.hasPendingIndex(id))
         assertEquals(broken, database.messageNodeDao().getNodesOfConversation(id).single { it.id == broken.id })
     }
 }

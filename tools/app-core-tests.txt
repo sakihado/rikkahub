@@ -12,6 +12,7 @@ me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
 me.rerere.rikkahub.service.ConversationSessionTest
+me.rerere.rikkahub.service.ConversationCheckpointPersistenceTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest
 me.rerere.rikkahub.service.ConversationInboxTest
 me.rerere.rikkahub.service.AcpFixtureTest

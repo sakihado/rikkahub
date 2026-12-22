@@ -87,7 +87,7 @@ class ConversationRepositoryLoneSurrogateTest : ConversationRepositoryFixture() 
         repository.insertConversation(conversation)
         val before = indexedRowids()
         repository.commitConversation(conversation, conversation)
-        repository.indexConversation(conversation)
+        repository.reconcilePendingIndex(conversation.id.toString())
 
         assertEquals(before, indexedRowids())
     }

@@ -1,0 +1,206 @@
+package me.rerere.rikkahub.service
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.ui.ModelSnapshot
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.selectBranch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import kotlin.uuid.Uuid
+
+class ConversationCheckpointPersistenceTest {
+    private val reply = UIMessage.assistant("same").copy(committedPartCount = 1, stepCount = 1)
+    private val other = reply.copy(id = Uuid.random())
+    private val node = MessageNode(messages = listOf(reply, other))
+    private val initial = Conversation.ofId(Uuid.random(), messages = listOf(node))
+    private val store = FakeConversationStore(initial)
+
+    private fun scenario(test: suspend ConversationSession.() -> Unit) = runTest {
+        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), this, store, {})
+        session.initialize(load = { initial })
+        session.test()
+    }
+
+    @Test
+    fun `a checkpoint cannot acknowledge an uninitialized session`() = runTest {
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        val failure = runCatching { session.checkpoint(node.id, reply) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
+    fun `a preset on a new conversation is not an acknowledged database row`() = runTest {
+        val fresh = FakeConversationStore()
+        val session = ConversationSession(initial.id, initial, this, fresh, {})
+        session.initialize(load = { null }, create = { initial })
+        session.flush()
+        assertTrue(fresh.writes.isEmpty())
+        session.checkpoint(node.id, reply)
+        assertTrue(session.existsInDatabase)
+        assertEquals(1, fresh.writes.size)
+        assertEquals(null, fresh.writes.single().first)
+        assertEquals(reply, fresh.persisted!!.currentMessages.single())
+    }
+
+    @Test
+    fun `ambiguous message identity cannot acknowledge a selected branch`() = scenario {
+        update { it.copy(messageNodes = listOf(node.copy(messages = listOf(reply, reply)))) }
+        assertTrue(runCatching { checkpoint(node.id, reply) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
+    fun `identical parts on an unselected branch cannot acknowledge a checkpoint`() = scenario {
+        update { it.selectBranch(node.id, 1) }
+        assertTrue(runCatching { checkpoint(node.id, reply) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, store.writes.size)
+    }
+
+    @Test
+    fun `same message on a different node is not the target`() = scenario {
+        assertTrue(runCatching { checkpoint(Uuid.random(), reply) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, store.writes.size)
+    }
+
+    @Test
+    fun `a preview with matching parts but another commit boundary cannot pass`() = scenario {
+        update { it.upsertMessage(node.id, reply.copy(committedPartCount = 0)) }
+        assertTrue(runCatching { checkpoint(node.id, reply) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, store.writes.size)
+    }
+
+    @Test
+    fun `switch while committing blocks continuation without rewinding the acknowledged baseline`() = scenario {
+        val next = reply.copy(stepCount = 2)
+        val first = update { it.upsertMessage(node.id, next) }
+        store.beforeWrite = { update { it.selectBranch(node.id, 1) } }
+        val failure = runCatching { checkpoint(node.id, next) }.exceptionOrNull()
+        assertSame(first, store.persisted)
+        assertTrue(failure is IllegalStateException)
+        store.beforeWrite = {}
+        flush()
+        assertSame(first, store.writes.last().first)
+        assertEquals(other, store.persisted!!.currentMessages.single())
+    }
+
+    @Test
+    fun `no checkpoint returns before commit and a clean user flush drains maintenance once`() = runTest {
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { initial })
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        store.beforeWrite = { entered.complete(Unit); release.await() }
+        store.afterCommit = { calls++ }
+        val next = reply.copy(stepCount = 2)
+        session.update { it.upsertMessage(node.id, next) }
+        val writer = launch { session.checkpoint(node.id, next) }
+        entered.await()
+        assertFalse(writer.isCompleted)
+        assertSame(initial, store.persisted)
+        release.complete(Unit)
+        writer.join()
+        assertEquals(next, store.persisted!!.currentMessages.single())
+        session.checkpoint(node.id, next)
+        assertEquals(0, calls)
+        session.flush()
+        session.flush()
+        assertEquals(1, calls)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test
+    fun `five tool barriers commit synchronously and terminal maintenance runs once`() = scenario {
+        var calls = 0
+        store.afterCommit = { calls++ }
+        repeat(5) { step ->
+            val message = reply.copy(stepCount = step + 2)
+            update { it.upsertMessage(node.id, message) }
+            checkpoint(node.id, message)
+            assertEquals(message, store.persisted!!.currentMessages.single())
+        }
+        finishGeneration()
+        println("checkpoint sequence: writes=${store.writes.size} maintenance=$calls")
+        assertEquals(6, store.writes.size)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `a branch switch during the second context write also stops tool continuation`() = scenario {
+        val next = reply.copy(stepCount = 2)
+        update { it.upsertMessage(node.id, next) }
+        var ran = false
+        var continued = false
+        val failure = runCatching {
+            checkpoint(node.id, next) {
+                ran = true
+                assertEquals(next, store.persisted!!.currentMessages.single())
+                store.beforeWrite = { update { it.selectBranch(node.id, 1) } }
+                update { it.copy(title = "context changed") }
+                flush(ConversationWriteReason.CHECKPOINT)
+            }
+            continued = true
+        }.exceptionOrNull()
+        assertTrue(ran)
+        assertFalse(continued)
+        assertTrue(failure is IllegalStateException)
+        assertEquals(2, store.writes.size)
+    }
+
+    @Test
+    fun `model snapshot preparation is allowed but not replacement of a known snapshot`() = scenario {
+        val expected = reply.copy(stepCount = 2)
+        val filled = expected.copy(modelSnapshot = ModelSnapshot("test", "Test"))
+        update { it.upsertMessage(node.id, expected) }
+        store.prepare = { it.upsertMessage(node.id, filled) }
+        checkpoint(node.id, expected)
+        assertEquals(filled, store.persisted!!.currentMessages.single())
+        val conflict = filled.copy(modelSnapshot = ModelSnapshot("other", "Other"))
+        assertTrue(runCatching { checkpoint(node.id, conflict) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test
+    fun `derived failure on terminal retries without replaying the durable step`() = scenario {
+        val message = reply.copy(stepCount = 2)
+        var acknowledged = 0
+        var attempts = 0
+        store.maintenanceComplete = false
+        store.afterCommit = { attempts++ }
+        update { it.upsertMessage(node.id, message) }
+        checkpoint(node.id, message) { acknowledged++ }
+        finishGeneration()
+        assertEquals(1, attempts)
+        store.maintenanceComplete = true
+        flush()
+        flush()
+        assertEquals(2, attempts)
+        assertEquals(1, acknowledged)
+        assertEquals(2, store.writes.size)
+    }
+
+    @Test
+    fun `failed barrier does not advance baseline or permit the next tool`() = scenario {
+        val failure = IOException("main write failed")
+        store.beforeWrite = { throw failure }
+        val message = reply.copy(stepCount = 2)
+        update { it.upsertMessage(node.id, message) }
+        var acknowledged = false
+        val result = runCatching { checkpoint(node.id, message) { acknowledged = true } }
+        assertFalse(acknowledged)
+        assertSame(failure, result.exceptionOrNull())
+        assertSame(initial, store.persisted)
+        store.beforeWrite = {}
+        checkpoint(node.id, message)
+        assertSame(initial, store.writes.single().first)
+    }
+}

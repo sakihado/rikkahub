@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
+import me.rerere.rikkahub.data.db.fts.MessageSearchResult
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
@@ -341,6 +342,7 @@ class ConversationRepository(
         }
 
     suspend fun getConversationById(uuid: Uuid): Conversation? {
+        reconcilePendingIndex(uuid.toString())
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
             val nodes = loadMessageNodes(entity.id)
@@ -373,7 +375,7 @@ class ConversationRepository(
 
     suspend fun insertConversation(conversation: Conversation) {
         commitConversation(null, conversation)
-        indexConversation(conversation)
+        reconcilePendingIndex(conversation.id.toString())
     }
 
     /** Only the session's committed snapshot (or its load-time recovery source) can authorize removal. */
@@ -407,10 +409,42 @@ class ConversationRepository(
             }
         }
         if (writes.inserts.isNotEmpty()) messageNodeDAO.insertAll(writes.inserts)
+        val result = ConversationCommit(
+            committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
+                .mapTo(mutableSetOf()) { Uuid.parse(it.id) },
+            removedNodeIds = writes.removedNodeIds,
+        )
+        if (result.nodesChanged) messageFtsManager.markPending(id)
+        result
     }
 
-    internal suspend fun indexConversation(conversation: Conversation) {
-        messageFtsManager.indexConversation(conversation)
+    internal suspend fun hasPendingIndex(conversationId: String): Boolean =
+        withContext(Dispatchers.IO) { messageFtsManager.hasPendingIndex(conversationId) }
+
+    /** Never acknowledge from a stale session snapshot or a partial decode. */
+    internal suspend fun reconcilePendingIndex(id: String): Boolean = try {
+        if (hasPendingIndex(id)) {
+            database.withTransaction {
+                // Another search, a subsequent commit or deletion may have won the writer lock.
+                if (messageFtsManager.hasPendingIndex(id)) {
+                    val nodes = loadMessageNodesInTransaction(id, requireComplete = true)
+                    messageFtsManager.indexConversationInTransaction(id, nodes)
+                    messageFtsManager.acknowledgeIndex(id)
+                }
+            }
+        }
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Search excludes pending conversations, so even failed removals cannot leak stale text.
+        Log.w(TAG, "Message index repair deferred: ${e.javaClass.simpleName}")
+        false
+    }
+
+    private suspend fun reconcilePendingIndexes() {
+        val pending = withContext(Dispatchers.IO) { messageFtsManager.pendingConversationIds() }
+        pending.forEach { reconcilePendingIndex(it) }
     }
 
     suspend fun deleteConversation(conversation: Conversation) {
@@ -421,14 +455,12 @@ class ConversationRepository(
             conversation
         }
         val conversationId = conversation.id.toString()
-        messageFtsManager.deleteConversation(conversationId)
         database.withTransaction {
+            messageFtsManager.deleteConversationInTransaction(conversationId)
             // 收藏表和会话没有外键，要单独删
             favoriteDAO.deleteNodeFavoritesOfConversation(conversationId)
             // message_node 会通过 CASCADE 自动删除
-            conversationDAO.delete(
-                conversationToConversationEntity(conversation)
-            )
+            conversationDAO.delete(conversationToConversationEntity(conversation))
         }
         filesManager.deleteChatFiles(fullConversation.files)
         toolOutputStore.deleteConversation(conversation.id)
@@ -438,23 +470,26 @@ class ConversationRepository(
         keyword: String,
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
-    ) = messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    ): List<MessageSearchResult> {
+        reconcilePendingIndexes()
+        return messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    }
 
     /** Search tool shared by normal requests and memory consolidation, never the user's search UI. */
-    suspend fun searchMessagesForModel(keyword: String, assistantIds: Set<Uuid>) =
-        messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true)
+    suspend fun searchMessagesForModel(keyword: String, assistantIds: Set<Uuid>): List<MessageSearchResult> {
+        reconcilePendingIndexes()
+        return messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true)
+    }
 
-    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
-        messageFtsManager.deleteAll()
-        val allIds = conversationDAO.getAllIds()
-        val total = allIds.size
-        allIds.forEachIndexed { index, id ->
-            val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
-            val nodes = loadMessageNodes(entity.id)
-            val conversation = conversationEntityToConversation(entity, nodes)
-            messageFtsManager.indexConversation(conversation)
-            onProgress(index + 1, total)
+    /** Per-conversation failures stay pending. Report them without crashing the search screen. */
+    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }): Boolean {
+        val pending = messageFtsManager.scheduleRebuild()
+        var complete = true
+        pending.forEachIndexed { index, id ->
+            if (!reconcilePendingIndex(id)) complete = false
+            onProgress(index + 1, pending.size)
         }
+        return complete
     }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
@@ -582,48 +617,57 @@ class ConversationRepository(
         )
     }
 
-    private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> {
-        val favoriteNodeIds = favoriteDAO
+    private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> =
+        database.withTransaction { loadMessageNodesInTransaction(conversationId) }
+
+    private suspend fun loadMessageNodesInTransaction(
+        conversationId: String,
+        requireComplete: Boolean = false,
+    ): List<MessageNode> {
+        val favoriteNodeIds = if (requireComplete) emptySet() else favoriteDAO
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             .toSet()
-
-        return database.withTransaction {
-            val nodes = mutableListOf<MessageNode>()
-            var offset = 0
-            val pageSize = 64
-            while (true) {
-                val page = try {
-                    messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
-                } catch (e: SQLiteBlobTooBigException) {
-                    e.printStackTrace()
-                    offset += pageSize
-                    continue
-                } catch (e: CancellationException) {
-                    // CancellationException 是 IllegalStateException 的子类，必须先重新抛出，否则取消后会在事务内无限循环
-                    throw e
-                } catch (e: IllegalStateException) {
-                    e.printStackTrace()
-                    offset += pageSize
-                    continue
-                }
-                if (page.isEmpty()) break
-                page.forEach { entity ->
-                    val messages = decodeNodeMessages(entity) ?: return@forEach
-                    val nodeId = Uuid.parse(entity.id)
-                    nodes.add(
-                        MessageNode(
-                            id = nodeId,
-                            messages = messages,
-                            selectIndex = entity.selectIndex,
-                            isFavorite = favoriteNodeIds.contains(nodeId)
-                        )
-                    )
-                }
-                offset += page.size
+        val nodes = mutableListOf<MessageNode>()
+        var offset = 0
+        val pageSize = 64
+        while (true) {
+            val page = try {
+                messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
+            } catch (e: SQLiteBlobTooBigException) {
+                if (requireComplete) throw e
+                e.printStackTrace()
+                offset += pageSize
+                continue
+            } catch (e: CancellationException) {
+                // CancellationException 是 IllegalStateException 的子类，必须先重新抛出，否则取消后会在事务内无限循环
+                throw e
+            } catch (e: IllegalStateException) {
+                if (requireComplete) throw e
+                e.printStackTrace()
+                offset += pageSize
+                continue
             }
-            nodes
+            if (page.isEmpty()) break
+            page.forEach { entity ->
+                val messages = decodeNodeMessages(entity)
+                if (messages == null) {
+                    check(!requireComplete) { "Incomplete conversation cannot be indexed" }
+                    return@forEach
+                }
+                val nodeId = Uuid.parse(entity.id)
+                nodes.add(
+                    MessageNode(
+                        id = nodeId,
+                        messages = messages,
+                        selectIndex = entity.selectIndex,
+                        isFavorite = favoriteNodeIds.contains(nodeId)
+                    )
+                )
+            }
+            offset += page.size
         }
+        return nodes
     }
 
     private fun decodeNodeMessages(entity: MessageNodeEntity): List<UIMessage>? {

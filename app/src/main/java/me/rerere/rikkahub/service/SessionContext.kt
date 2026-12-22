@@ -60,7 +60,7 @@ internal class SessionContext(
         } ?: prepared.state
         if (result != history.state) {
             val start = System.nanoTime()
-            session.commitContext(history, result)
+            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT)
             trace("commit_ms", elapsed(start).toInt())
         }
         val live = ContextHistory(messages, result)
@@ -81,7 +81,12 @@ internal class SessionContext(
         if (pending.isEmpty()) return
         val history = ContextHistory(session.state.value)
         val used = pending.intersect(history.liveRetain.toSet())
-        if (used.isNotEmpty()) session.commitContext(history, history.state.copy(retain = history.state.retain - used))
+        if (used.isNotEmpty()) {
+            session.commitContext(
+                history, history.state.copy(retain = history.state.retain - used),
+                reason = ConversationWriteReason.CHECKPOINT,
+            )
+        }
         pending = emptySet()
     }
 
@@ -97,6 +102,7 @@ internal suspend fun ConversationSession.commitContext(
     result: ConversationContext,
     clearSuggestions: Boolean = false,
     requireIdle: Boolean = false,
+    reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
 ) {
     currentCoroutineContext().ensureActive()
     val updated = update { latest ->
@@ -108,7 +114,7 @@ internal suspend fun ConversationSession.commitContext(
         )
     }
     try {
-        flush()
+        flush(reason)
     } catch (error: Exception) {
         tryUpdate { latest ->
             if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)

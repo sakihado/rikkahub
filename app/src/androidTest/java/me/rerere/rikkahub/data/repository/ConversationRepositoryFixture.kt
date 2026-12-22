@@ -21,6 +21,15 @@ abstract class ConversationRepositoryFixture {
     @Before
     fun setUp() {
         directory = Files.createTempDirectory(context.cacheDir.toPath(), "conversation-test-").toFile()
+        openDatabase()
+    }
+
+    protected fun reopenDatabase() {
+        database.close()
+        openDatabase()
+    }
+
+    private fun openDatabase() {
         database = AppDatabaseFactory.create(context, File(directory, "db").path)
         repository = ConversationRepository(
             conversationDAO = database.conversationDao(),

@@ -27,6 +27,8 @@ import kotlin.uuid.Uuid
 private const val TAG = "ConversationSession"
 private const val IDLE_TIMEOUT_MS = 5_000L
 
+enum class ConversationWriteReason { USER_EDIT, CHECKPOINT, TERMINAL, RECOVERY }
+
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
     /**
@@ -36,10 +38,10 @@ interface ConversationStore {
     suspend fun prepareWrite(): (Conversation) -> Conversation
 
     /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. */
-    suspend fun write(previous: Conversation?, current: Conversation)
+    suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason)
 
     /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
-    suspend fun afterWrite(previous: Conversation?, current: Conversation)
+    suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean
 }
 
 /**
@@ -129,40 +131,83 @@ class ConversationSession(
      * 把内存此刻的状态落库。落库串行执行，每次都读取最新状态，后执行的一定带着更新的内容；
      * 和上次落库相比没有修改，或者是还没内容的新会话时不写。
      */
-    suspend fun flush(): Conversation {
-        if (!isInitialized) return state.value
+    suspend fun flush(): Conversation = flush(ConversationWriteReason.USER_EDIT)
+
+    internal suspend fun checkpoint(
+        nodeId: Uuid,
+        message: UIMessage,
+        onDurableStep: suspend (UIMessage) -> Unit = {},
+    ) {
+        val expectedIncarnation = incarnation
+        fun validateTarget(conversation: Conversation) {
+            check(incarnation == expectedIncarnation) { "Conversation replaced during checkpoint" }
+            val node = checkNotNull(conversation.messageNodes.singleOrNull { it.id == nodeId }) {
+                "Checkpoint target node changed"
+            }
+            val current = node.currentMessage
+            // prepareWrite may fill an absent model snapshot. Synthetic status is not serialized.
+            check(node.messages.count { it.id == message.id } == 1 &&
+                current == message.copy(
+                    modelSnapshot = message.modelSnapshot ?: current.modelSnapshot,
+                    isSynthetic = current.isSynthetic,
+                )
+            ) { "Checkpoint target message or selected branch changed" }
+        }
+        flush(ConversationWriteReason.CHECKPOINT, ::validateTarget)
+        // This callback can synchronously flush one-time context state. Do not hold writeMutex.
+        currentCoroutineContext().ensureActive()
+        onDurableStep(message)
+        currentCoroutineContext().ensureActive()
+        validateTarget(state.value)
+    }
+
+    internal suspend fun flush(
+        reason: ConversationWriteReason,
+        validate: (Conversation) -> Unit = {},
+    ): Conversation {
+        val checkpoint = reason == ConversationWriteReason.CHECKPOINT
+        if (!isInitialized) {
+            check(!checkpoint) { "Cannot checkpoint an unloaded conversation" }
+            return state.value
+        }
         return writeMutex.withLock {
             val latest = state.value
-            if (latest === lastWritten) {
-                finishMaintenance()
+            // A preset on a new chat is not a committed baseline for the agent.
+            if (latest === lastWritten && (!checkpoint || existsInDatabase)) {
+                validate(latest)
+                if (!checkpoint) finishMaintenance(reason)
                 return@withLock latest
             }
             // 还没内容的新会话不落库，也不能提前固定配置：会话开始前聊天页的修改要写回助手
             if (!existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
+                check(!checkpoint) { "Cannot checkpoint an empty draft" }
                 return@withLock latest
             }
             val current = update(store.prepareWrite())
+            validate(current)
             val previous = lastWritten.takeIf { existsInDatabase }
             currentCoroutineContext().ensureActive()
             // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
             // Carry failures across the context boundary without copying the original exception.
             withContext(NonCancellable) {
-                runCatching { store.write(previous, current) }
+                runCatching { store.write(previous, current, reason) }
             }.getOrThrow()
             lastWritten = current
             existsInDatabase = true
             lastFlushedAt = System.currentTimeMillis()
             if (pendingMaintenance == null) pendingMaintenance = PendingMaintenance(previous)
-            finishMaintenance()
+            // A branch switch during SQL must stop continuation without rewinding the commit.
+            validate(state.value)
+            currentCoroutineContext().ensureActive()
+            if (!checkpoint) finishMaintenance(reason)
             current
         }
     }
 
-    private suspend fun finishMaintenance() {
+    private suspend fun finishMaintenance(reason: ConversationWriteReason) {
         val pending = pendingMaintenance ?: return
         currentCoroutineContext().ensureActive()
-        store.afterWrite(pending.previous, lastWritten)
-        pendingMaintenance = null
+        if (store.afterWrite(pending.previous, lastWritten, reason)) pendingMaintenance = null
     }
 
     /**
@@ -247,7 +292,7 @@ class ConversationSession(
                 updateAt = Instant.now(),
             )
         }
-        flush()
+        flush(ConversationWriteReason.TERMINAL)
     }
 
     // 从队列取出到写入会话历史之间，附件仍需作为有效引用保留。

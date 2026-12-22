@@ -7,6 +7,13 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.uuid.Uuid
 
+internal class ConversationCommit(
+    val committedNodeIds: Set<Uuid>,
+    val removedNodeIds: Set<Uuid>,
+) {
+    val nodesChanged get() = committedNodeIds.isNotEmpty() || removedNodeIds.isNotEmpty()
+}
+
 internal class ConversationNodeWrites(
     val inserts: List<MessageNodeEntity>,
     val updates: List<MessageNodeEntity>,

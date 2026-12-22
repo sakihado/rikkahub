@@ -197,15 +197,19 @@ class ChatService(
             return { it.bindConfig(settings).fillModelSnapshots(settings) }
         }
 
-        override suspend fun write(previous: Conversation?, current: Conversation) {
-            conversationRepo.commitConversation(previous, current)
+        override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason) {
+            conversationRepo.commitConversation(previous, current, rewriteKnown = reason == ConversationWriteReason.RECOVERY)
         }
 
-        override suspend fun afterWrite(previous: Conversation?, current: Conversation) {
-            conversationRepo.indexConversation(current)
+        override suspend fun afterWrite(
+            previous: Conversation?, current: Conversation, reason: ConversationWriteReason,
+        ): Boolean {
+            check(reason != ConversationWriteReason.CHECKPOINT)
+            if (!conversationRepo.reconcilePendingIndex(current.id.toString())) return false
             if (previous != null && previous.messageNodes !== current.messageNodes) {
                 withContext(Dispatchers.IO) { deleteUnreferencedFiles(previous, current) }
             }
+            return true
         }
     }
 
@@ -526,8 +530,8 @@ class ChatService(
         if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
         val recovered = bound.recoverInterruptedTurn()
         if (recovered !== bound) {
-            conversationRepo.commitConversation(bound, recovered, rewriteKnown = true)
-            conversationRepo.indexConversation(recovered)
+            conversationStore.write(bound, recovered, ConversationWriteReason.RECOVERY)
+            conversationRepo.reconcilePendingIndex(recovered.id.toString())
         }
         return recovered
     }
@@ -1328,11 +1332,7 @@ class ChatService(
                         }
 
                         override suspend fun onCheckpoint(message: UIMessage) {
-                            val persisted = session.flush()
-                            check(persisted.getMessageNodeByMessageId(message.id)?.currentMessage?.parts == message.parts) {
-                                "Checkpoint target changed before it could be saved"
-                            }
-                            maintenance.onDurableStep(message)
+                            session.checkpoint(replyNodeId, message, maintenance::onDurableStep)
                         }
                     }
                     withContext(Dispatchers.IO) {
