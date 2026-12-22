@@ -123,6 +123,8 @@ import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
+import me.rerere.rikkahub.utils.JsonInstant
+import java.io.File
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
@@ -192,11 +194,108 @@ class ChatService(
         data object Failed : TurnResult
     }
 
+    private class InFlightForkPin(
+        val sourceConversationId: Uuid,
+        val attachmentUrls: Set<String>,
+    )
+
+    private val inFlightForkLock = Any()
+    private val inFlightForks = LinkedHashSet<InFlightForkPin>()
+
+    private val referenceCleanupStore = PendingReferenceCleanupStore(
+        storageFile = PendingReferenceCleanupStore.defaultFile(context.noBackupFilesDir),
+        json = JsonInstant,
+    )
+
+    private val referenceCleanupEnv = object : ReferenceCleanupEnvironment {
+        override val uploadsDir: File
+            get() = context.filesDir.resolve(FileFolders.UPLOAD)
+
+        override suspend fun settingsReferencedUrls(): Set<String> =
+            settingsStore.awaitLoaded().referencedLocalFileUrls()
+
+        override suspend fun hasDatabaseFileReference(url: String): Boolean =
+            conversationRepo.hasFileReference(url)
+
+        override fun liveMemoryFileReferences(): Set<String> {
+            val forkUrls = synchronized(inFlightForkLock) {
+                inFlightForks.flatMapTo(LinkedHashSet()) { it.attachmentUrls }
+            }
+            val sessionUrls = sessionManager.snapshot().flatMap { session ->
+                session.state.value.messageNodes.flatMap { node -> node.messages.flatMap { it.parts } } +
+                    session.inbox.state.value.messages.flatMap { it.parts } +
+                    listOfNotNull(session.submittingMessage).flatMap { it.parts }
+            }.localFileUrls()
+            return sessionUrls + chatDraftManager.allReferencedLocalFileUrls() + forkUrls
+        }
+
+        override suspend fun deleteUploadedFile(file: File): Boolean =
+            filesManager.deleteUploadedFile(file)
+
+        override suspend fun conversationExistsInDatabase(conversationId: Uuid): Boolean =
+            conversationRepo.existsConversationById(conversationId)
+
+        override suspend fun hasDatabaseArchiveReference(conversationId: Uuid, archiveId: String): Boolean =
+            conversationRepo.hasArchiveReference(conversationId, archiveId)
+
+        override fun liveArchiveState(
+            conversationId: Uuid,
+            activeFlushConversationId: Uuid?,
+        ): LiveArchiveState {
+            val pinnedByFork = synchronized(inFlightForkLock) {
+                inFlightForks.any { it.sourceConversationId == conversationId }
+            }
+            val session = sessionManager.get(conversationId)
+            val busy = pinnedByFork || (conversationId != activeFlushConversationId && session?.isGenerating == true)
+            return LiveArchiveState(
+                busy = busy,
+                referencedArchiveIds = session?.state?.value?.toolArchiveIds().orEmpty(),
+            )
+        }
+
+        override suspend fun deleteArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean =
+            conversationRepo.deleteToolArchives(conversationId, archiveIds)
+
+        override suspend fun listStoredArchiveIds(conversationId: Uuid): Set<String>? =
+            conversationRepo.listToolArchiveIds(conversationId)
+
+        override suspend fun hasCompleteReadableNodes(conversationId: Uuid): Boolean =
+            conversationRepo.hasCompleteReadableNodes(conversationId)
+
+        override suspend fun deleteConversationArchives(conversationId: Uuid): Boolean =
+            conversationRepo.deleteConversationToolArchives(conversationId)
+    }
+
+    internal suspend fun reconcilePendingReferenceCleanups(
+        scopeConversationId: Uuid? = null,
+        activeFlushConversationId: Uuid? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        referenceCleanupStore.reconcile(
+            env = referenceCleanupEnv,
+            scopeConversationId = scopeConversationId,
+            activeFlushConversationId = activeFlushConversationId,
+        )
+    }
+
     private val conversationStore = object : ConversationStore {
         override suspend fun prepareWrite(): (Conversation) -> Conversation {
             // 会话落库即视为开始，此时把助手的配置固定到会话上
             val settings = settingsStore.awaitLoaded()
             return { it.bindConfig(settings).fillModelSnapshots(settings) }
+        }
+
+        override suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean =
+            conversationRepo.hasPendingIndex(conversationId.toString()) ||
+                referenceCleanupStore.hasPendingFor(conversationId)
+
+        override suspend fun beforeWrite(
+            conversationId: Uuid,
+            removed: RemovedConversationReferences,
+            reason: ConversationWriteReason,
+        ): Any? = referenceCleanupStore.stageBeforeCommit(conversationId, removed)
+
+        override suspend fun endWrite(stageToken: Any?) {
+            referenceCleanupStore.releaseCommitStage(stageToken as? Long)
         }
 
         override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason) {
@@ -205,10 +304,28 @@ class ChatService(
 
         override suspend fun afterWrite(
             previous: Conversation?, current: Conversation, reason: ConversationWriteReason,
+        ): Boolean = afterWrite(previous, current, diffRemovedReferences(previous, current), reason)
+
+        override suspend fun afterWrite(
+            previous: Conversation?,
+            current: Conversation,
+            removed: RemovedConversationReferences,
+            reason: ConversationWriteReason,
         ): Boolean {
             check(reason != ConversationWriteReason.CHECKPOINT)
             return withContext(Dispatchers.IO) {
-                maintainCommittedConversation(previous, current, conversationRepo::reconcilePendingIndex, ::pruneAttachments)
+                maintainCommittedConversation(
+                    current = current,
+                    removed = removed,
+                    reconcileIndex = conversationRepo::reconcilePendingIndex,
+                    reconcileReferences = { candidates ->
+                        referenceCleanupStore.ensureRecorded(current.id, candidates)
+                        reconcilePendingReferenceCleanups(
+                            scopeConversationId = current.id,
+                            activeFlushConversationId = current.id,
+                        )
+                    },
+                )
             }
         }
     }
@@ -254,6 +371,14 @@ class ChatService(
 
     init {
         chatDraftManager.setOrphanAttachmentHandler(::cleanupUnreferencedAttachmentUrls)
+        if (PendingReferenceCleanupStore.hasPendingFile(context.noBackupFilesDir)) {
+            appScope.launch(Dispatchers.IO) {
+                try {
+                    reconcilePendingReferenceCleanups()
+                } catch (_: Exception) {
+                }
+            }
+        }
         appScope.launch {
             backgroundShellManager.noticeEvents.collect { event ->
                 when (event) {
@@ -530,8 +655,17 @@ class ChatService(
         if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
         val recovered = bound.recoverInterruptedTurn()
         if (recovered !== bound) {
-            conversationStore.write(bound, recovered, ConversationWriteReason.RECOVERY)
-            conversationRepo.reconcilePendingIndex(recovered.id.toString())
+            val removed = diffRemovedReferences(bound, recovered)
+            val token = runCatching { referenceCleanupStore.stageBeforeCommit(recovered.id, removed) }.getOrNull()
+            try {
+                conversationStore.write(bound, recovered, ConversationWriteReason.RECOVERY)
+            } finally {
+                referenceCleanupStore.releaseCommitStage(token)
+            }
+        }
+        conversationRepo.reconcilePendingIndex(recovered.id.toString())
+        if (referenceCleanupStore.hasPendingFor(recovered.id)) {
+            reconcilePendingReferenceCleanups(scopeConversationId = recovered.id)
         }
         return recovered
     }
@@ -580,34 +714,12 @@ class ChatService(
 
     private fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
         if (candidates.isEmpty()) return
-        appScope.launch(Dispatchers.IO) { pruneAttachments(candidates) }
-    }
-
-    /** Recheck live references after the last suspending disk lookup. Never trust an arbitrary file URL. */
-    private suspend fun pruneAttachments(candidates: Set<String>): Boolean {
-        try {
-            val uploads = context.filesDir.resolve(FileFolders.UPLOAD)
-            val eligible = candidates.filter { url ->
-                val file = url.toUri().toFile()
-                file.parentFile == uploads && file.toUri().toString() == url && file.isFile &&
-                    file.canonicalFile == context.filesDir.canonicalFile.resolve(FileFolders.UPLOAD).resolve(file.name) &&
-                    !conversationRepo.hasFileReference(url)
+        appScope.launch(Dispatchers.IO) {
+            try {
+                referenceCleanupStore.recordAttachments(candidates)
+            } catch (_: Exception) {
             }
-            if (eligible.isEmpty()) return true
-            // 未打开的会话由上面的数据库检查保护；再复查所有内存分支、排队、提交中消息与草稿。
-            val sessionReferences = sessionManager.snapshot().flatMap { session ->
-                session.state.value.messageNodes.flatMap { node -> node.messages.flatMap { it.parts } } +
-                    session.inbox.state.value.messages.flatMap { it.parts } +
-                    listOfNotNull(session.submittingMessage).flatMap { it.parts }
-            }.localFileUrls()
-            val unused = eligible - sessionReferences - chatDraftManager.allReferencedLocalFileUrls()
-            if (unused.isNotEmpty()) filesManager.deleteChatFiles(unused.map { it.toUri() })
-            return true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Attachment check deferred: ${e.javaClass.simpleName}")
-            return false
+            reconcilePendingReferenceCleanups()
         }
     }
 
@@ -2070,16 +2182,33 @@ class ChatService(
         diagnostics.revokeConversation(conversationId)
         val discardedDraftUrls = chatDraftManager.discard(DraftKey.Conversation(conversationId))
         val session = sessionManager.getOrCreate(conversationId)
-        discardQueuedMessages(session)
+        val discardedQueueUrls = collectAndDiscardQueuedMessages(session)
         session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
-            conversationRepo.getConversationById(conversationId)?.let { conversationRepo.deleteConversation(it) }
-            // 数据库那份不知道只在内存里出现过的附件
-            previous?.let { filesManager.deleteChatFiles(it.files) }
+            val stored = conversationRepo.getConversationById(conversationId)
+            val candidateUrls = stored?.attachmentUrls().orEmpty() +
+                previous?.attachmentUrls().orEmpty() +
+                discardedDraftUrls +
+                discardedQueueUrls
+            val candidateArchives = stored?.toolArchiveIds().orEmpty() +
+                previous?.toolArchiveIds().orEmpty()
+            val token = runCatching {
+                referenceCleanupStore.stageConversationDeletion(conversationId, candidateUrls, candidateArchives)
+            }.getOrNull()
+            try {
+                if (stored != null) conversationRepo.deleteConversationRecord(stored)
+            } finally {
+                referenceCleanupStore.releaseCommitStage(token)
+            }
         }
         sessionManager.removeIfIdle(session)
         // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] ChatDraftManager.discard above notifies active ChatVM via onDiscarded;
         // also clear conversation-scoped host shell approvals here.
-        cleanupUnreferencedAttachmentUrls(discardedDraftUrls)
+        withContext(Dispatchers.IO) {
+            try {
+                reconcilePendingReferenceCleanups(scopeConversationId = conversationId)
+            } catch (_: Exception) {
+            }
+        }
         shellApprovalStore?.clearConversation(conversationId.toString())
         // 后台命令随会话一起终止, 撤销删除也不会恢复; 终止要等宽限期, 不阻塞删除
         appScope.launch { backgroundShellManager.killConversation(conversationId) }
@@ -2098,12 +2227,16 @@ class ChatService(
         (persisted + loaded).distinct().forEach { deleteConversation(it) }
     }
 
-    private fun discardQueuedMessages(session: ConversationSession) {
+    private fun collectAndDiscardQueuedMessages(session: ConversationSession): Set<String> {
         session.inbox.pause()
+        val urls = LinkedHashSet<String>()
         session.inbox.state.value.messages.forEach { queued ->
-            (session.inbox.remove(queued.id) as? QueuedMessage)?.let(::cleanupQueuedAttachments)
+            (session.inbox.remove(queued.id) as? QueuedMessage)?.let { removed ->
+                urls.addAll(removed.parts.localFileUrls())
+            }
         }
         session.inbox.takeNotices()
+        return urls
     }
 
     // ---- 翻译消息 ----
@@ -2185,15 +2318,42 @@ class ChatService(
         conversationId: Uuid,
         messageId: Uuid
     ): Conversation {
-        val source = withLoadedSession(conversationId) { it.state.value }
-        val existingTitles = conversationRepo.getTitlesOfAssistant(source.assistantId)
-        val fork = source.fork(messageId, existingTitles, copyFile = ::copyChatFile)
-            ?: throw NotFoundException("Message not found")
-        // 新会话直接落库，打开时再从数据库加载
-        val forkConversation = conversationStore.prepareWrite()(fork)
-        conversationRepo.insertFork(source.id, forkConversation)
-        memoryConsolidationScheduler.onConversationForked(forkConversation)
-        return forkConversation
+        val (source, pin) = withLoadedSession(conversationId) { session ->
+            val current = session.state.value
+            if (current.getMessageNodeByMessageId(messageId) == null) {
+                throw NotFoundException("Message not found")
+            }
+            val forkPin = InFlightForkPin(current.id, current.attachmentUrls())
+            synchronized(inFlightForkLock) { inFlightForks.add(forkPin) }
+            current to forkPin
+        }
+        val copiedUploadUrls = LinkedHashSet<String>()
+        var forkId: Uuid? = null
+        try {
+            val existingTitles = conversationRepo.getTitlesOfAssistant(source.assistantId)
+            val fork = source.fork(messageId, existingTitles, copyFile = { url ->
+                copyChatFile(url).also { copied ->
+                    if (copied != url) copiedUploadUrls.add(copied)
+                }
+            }) ?: throw NotFoundException("Message not found")
+            forkId = fork.id
+            // 新会话直接落库，打开时再从数据库加载
+            val forkConversation = conversationStore.prepareWrite()(fork)
+            conversationRepo.insertFork(source.id, forkConversation)
+            memoryConsolidationScheduler.onConversationForked(forkConversation)
+            return forkConversation
+        } catch (e: Throwable) {
+            if (copiedUploadUrls.isNotEmpty()) {
+                withContext(NonCancellable) {
+                    val persisted = forkId != null &&
+                        runCatching { conversationRepo.existsConversationById(forkId) }.getOrDefault(true)
+                    if (!persisted) cleanupUnreferencedAttachmentUrls(copiedUploadUrls)
+                }
+            }
+            throw e
+        } finally {
+            synchronized(inFlightForkLock) { inFlightForks.remove(pin) }
+        }
     }
 
     private fun copyChatFile(url: String): String =

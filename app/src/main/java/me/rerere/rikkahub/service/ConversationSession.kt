@@ -37,17 +37,27 @@ internal suspend fun maintainCommittedConversation(
     reconcileIndex: suspend (String) -> Boolean,
     cleanup: suspend (Set<String>) -> Boolean,
 ): Boolean {
-    val indexed = reconcileIndex(current.id.toString())
-    if (previous == null || previous.messageNodes === current.messageNodes) return indexed
-    val candidates = previous.attachmentUrls()
-    if (candidates.isEmpty()) return indexed
-    val removed = candidates - current.attachmentUrls()
-    val cleaned = removed.isEmpty() || cleanup(removed)
-    return indexed && cleaned
+    val removed = diffRemovedReferences(previous, current).excludingLive(current)
+    return maintainCommittedConversation(
+        current = current,
+        removed = removed,
+        reconcileIndex = reconcileIndex,
+        reconcileReferences = { candidates ->
+            candidates.attachmentUrls.isEmpty() || cleanup(candidates.attachmentUrls)
+        },
+    )
 }
 
-private fun Conversation.attachmentUrls(): Set<String> =
-    messageNodes.flatMap { node -> node.messages.flatMap { it.parts } }.localFileUrls()
+internal suspend fun maintainCommittedConversation(
+    current: Conversation,
+    removed: RemovedConversationReferences,
+    reconcileIndex: suspend (String) -> Boolean,
+    reconcileReferences: suspend (RemovedConversationReferences) -> Boolean,
+): Boolean {
+    val indexed = reconcileIndex(current.id.toString())
+    val cleaned = reconcileReferences(removed.excludingLive(current))
+    return indexed && cleaned
+}
 
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
@@ -57,11 +67,31 @@ interface ConversationStore {
      */
     suspend fun prepareWrite(): (Conversation) -> Conversation
 
+    /** True when either pending FTS repair or deferred reference cleanup remains from an earlier run. */
+    suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean = false
+
+    /** Stage removed references durably before the main commit so a post-commit crash can reconcile them. */
+    suspend fun beforeWrite(
+        conversationId: Uuid,
+        removed: RemovedConversationReferences,
+        reason: ConversationWriteReason,
+    ): Any? = null
+
+    /** Release any in-flight commit guard acquired by [beforeWrite]. */
+    suspend fun endWrite(stageToken: Any?) {}
+
     /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. */
     suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason)
 
     /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
     suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean
+
+    suspend fun afterWrite(
+        previous: Conversation?,
+        current: Conversation,
+        removed: RemovedConversationReferences,
+        reason: ConversationWriteReason,
+    ): Boolean = afterWrite(previous, current, reason)
 }
 
 /**
@@ -89,8 +119,14 @@ class ConversationSession(
     // 上次落库、加载或新建时的状态，内存还是这个实例就说明没有要落库的修改；只在 writeMutex 内修改
     private var lastWritten: Conversation = initial
 
-    // Only under writeMutex. A failed follow-up must also be retried by an otherwise clean flush.
-    private class PendingMaintenance(val previous: Conversation?)
+    // Guarded by synchronized(this): captures intermediate references added & dropped in memory between flushes.
+    private var inMemoryRemoved = RemovedConversationReferences()
+
+    // Only under writeMutex. Accumulates every removed reference across checkpoints and failed maintenance retries.
+    private class PendingMaintenance(
+        val firstBaseline: Conversation?,
+        val removed: RemovedConversationReferences,
+    )
     private var pendingMaintenance: PendingMaintenance? = null
 
     @Volatile
@@ -126,8 +162,15 @@ class ConversationSession(
                 existsInDatabase = loaded != null
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
+                val pending = loaded != null && store.hasPendingMaintenance(id)
+                pendingMaintenance = if (pending) {
+                    PendingMaintenance(conversation, RemovedConversationReferences())
+                } else {
+                    null
+                }
             }
             synchronized(this) {
+                inMemoryRemoved = RemovedConversationReferences()
                 _state.value = conversation
                 isInitialized = true
             }
@@ -141,8 +184,10 @@ class ConversationSession(
     @Synchronized
     fun tryUpdate(transform: (Conversation) -> Conversation?): Conversation? {
         check(isInitialized) { "Conversation $id is not loaded yet" }
-        val updated = transform(_state.value) ?: return null
+        val before = _state.value
+        val updated = transform(before) ?: return null
         require(updated.id == id)
+        inMemoryRemoved += diffRemovedReferences(before, updated)
         _state.value = updated
         return updated
     }
@@ -194,6 +239,16 @@ class ConversationSession(
             val latest = state.value
             // A preset on a new chat is not a committed baseline for the agent.
             if (latest === lastWritten && (!checkpoint || existsInDatabase)) {
+                val drained = synchronized(this@ConversationSession) {
+                    inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
+                }
+                if (!drained.isEmpty) {
+                    val existing = pendingMaintenance
+                    pendingMaintenance = PendingMaintenance(
+                        firstBaseline = if (existing != null) existing.firstBaseline else lastWritten.takeIf { existsInDatabase },
+                        removed = (existing?.removed ?: RemovedConversationReferences()) + drained,
+                    )
+                }
                 validate(latest)
                 if (!checkpoint) finishMaintenance(reason)
                 return@withLock latest
@@ -206,16 +261,56 @@ class ConversationSession(
             val current = update(store.prepareWrite())
             validate(current)
             val previous = lastWritten.takeIf { existsInDatabase }
-            currentCoroutineContext().ensureActive()
+            val drained = synchronized(this@ConversationSession) {
+                inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
+            }
+            val existing = pendingMaintenance
+            val combinedRemoved = (existing?.removed ?: RemovedConversationReferences()) +
+                drained + diffRemovedReferences(previous, current)
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (e: CancellationException) {
+                synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
+                throw e
+            }
+            val stageToken = if (!combinedRemoved.isEmpty) {
+                try {
+                    store.beforeWrite(id, combinedRemoved, reason)
+                } catch (e: CancellationException) {
+                    synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
+                    throw e
+                } catch (e: Exception) {
+                    try {
+                        Log.w(TAG, "Cleanup staging deferred before commit: ${e.javaClass.simpleName}")
+                    } catch (_: Exception) {
+                    }
+                    null
+                }
+            } else {
+                null
+            }
             // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
             // Carry failures across the context boundary without copying the original exception.
-            withContext(NonCancellable) {
-                runCatching { store.write(previous, current, reason) }
+            val commitResult = withContext(NonCancellable) {
+                try {
+                    runCatching { store.write(previous, current, reason) }
+                } finally {
+                    try {
+                        store.endWrite(stageToken)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            commitResult.onFailure {
+                synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
             }.getOrThrow()
             lastWritten = current
             existsInDatabase = true
             lastFlushedAt = System.currentTimeMillis()
-            if (pendingMaintenance == null) pendingMaintenance = PendingMaintenance(previous)
+            pendingMaintenance = PendingMaintenance(
+                firstBaseline = if (existing != null) existing.firstBaseline else previous,
+                removed = combinedRemoved,
+            )
             // A branch switch during SQL must stop continuation without rewinding the commit.
             validate(state.value)
             currentCoroutineContext().ensureActive()
@@ -227,7 +322,12 @@ class ConversationSession(
     private suspend fun finishMaintenance(reason: ConversationWriteReason) {
         val pending = pendingMaintenance ?: return
         currentCoroutineContext().ensureActive()
-        if (store.afterWrite(pending.previous, lastWritten, reason)) pendingMaintenance = null
+        val effectiveRemoved = pending.removed.excludingLive(lastWritten)
+        if (store.afterWrite(pending.firstBaseline, lastWritten, effectiveRemoved, reason)) {
+            pendingMaintenance = null
+        } else {
+            pendingMaintenance = PendingMaintenance(pending.firstBaseline, effectiveRemoved)
+        }
     }
 
     /**
@@ -287,6 +387,7 @@ class ConversationSession(
             writeMutex.withLock {
                 write(state.value.takeIf { isInitialized })
                 synchronized(this) {
+                    inMemoryRemoved = RemovedConversationReferences()
                     _state.value = conversation
                     isInitialized = true
                     incarnation++

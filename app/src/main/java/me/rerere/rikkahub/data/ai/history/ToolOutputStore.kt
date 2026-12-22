@@ -92,8 +92,42 @@ class ToolOutputStore private constructor(
         }
     }
 
-    suspend fun deleteConversation(conversationId: Uuid) = withContext(Dispatchers.IO) {
-        conversationDirectory(conversationId.toString()).deleteRecursively()
+    suspend fun deleteConversation(conversationId: Uuid): Boolean = withContext(Dispatchers.IO) {
+        val dir = conversationDirectory(conversationId.toString())
+        !dir.exists() || (dir.deleteRecursively() && !dir.exists())
+    }
+
+    /** Delete specific archive files owned by [conversationId]. Returns true only when none remain on disk. */
+    suspend fun deleteArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean = withContext(Dispatchers.IO) {
+        if (archiveIds.isEmpty()) return@withContext true
+        val dirId = conversationId.toString()
+        if (!isSafeSegment(dirId)) return@withContext true
+        var allDeleted = true
+        for (archiveId in archiveIds) {
+            ensureActive()
+            if (!isSafeSegment(archiveId)) continue
+            val file = archiveFile(dirId, archiveId)
+            if (file.exists() && (!file.delete() || file.exists())) {
+                allDeleted = false
+            }
+        }
+        val dir = conversationDirectory(dirId)
+        if (dir.isDirectory && dir.list()?.isEmpty() == true) {
+            dir.delete()
+        }
+        allDeleted
+    }
+
+    /** Returns safe archive IDs currently stored on disk for [conversationId], or null if the directory could not be listed. */
+    suspend fun listArchiveIds(conversationId: Uuid): Set<String>? = withContext(Dispatchers.IO) {
+        val dir = conversationDirectory(conversationId.toString())
+        if (!dir.exists()) return@withContext emptySet()
+        val entries = dir.listFiles() ?: return@withContext null
+        entries.asSequence()
+            .filter { it.isFile && it.name.endsWith(".txt") }
+            .map { it.name.removeSuffix(".txt") }
+            .filter(::isSafeSegment)
+            .toSet()
     }
 
     private fun readCharacterRange(file: File, offset: Int, limit: Int): String {
@@ -134,6 +168,8 @@ class ToolOutputStore private constructor(
         private const val DEFAULT_READ_LIMIT = 8_000
         private const val MAX_READ_LIMIT = 16_000
         internal fun inDirectory(root: File) = ToolOutputStore(root)
+        internal fun isValidArchiveId(value: String): Boolean =
+            value.isNotBlank() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
         private const val SNIPPET_RADIUS = 240
     }

@@ -111,4 +111,21 @@ class ToolOutputStoreTest {
         assertTrue(reader.read(ref).content.endsWith(output))
         assertEquals("old reply", reader.read(reader.search("old reply").single().ref).content)
     }
+
+    @Test
+    fun `selective archive deletion removes only targeted files and tidies empty conversation directory`() = runTest {
+        val store = ToolOutputStore.inDirectory(temporary.root)
+        val conversationId = Uuid.random()
+        val first = store.write(conversationId, "first archive")
+        val second = store.write(conversationId, "second archive")
+        assertEquals(setOf(first.archiveId, second.archiveId), store.listArchiveIds(conversationId))
+
+        assertTrue(store.deleteArchives(conversationId, setOf(first.archiveId, "../ignored")))
+        assertEquals(setOf(second.archiveId), store.listArchiveIds(conversationId))
+        assertEquals("second archive", store.read(conversationId, second.archiveId))
+
+        assertTrue(store.deleteArchives(conversationId, setOf(second.archiveId)))
+        assertEquals(emptySet<String>(), store.listArchiveIds(conversationId))
+        assertFalse(temporary.root.resolve(conversationId.toString()).exists())
+    }
 }

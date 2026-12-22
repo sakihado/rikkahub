@@ -17,6 +17,7 @@ abstract class ConversationRepositoryFixture {
     private lateinit var directory: File
     protected lateinit var database: AppDatabase
     protected lateinit var repository: ConversationRepository
+    protected lateinit var toolOutputStore: ToolOutputStore
 
     @Before
     fun setUp() {
@@ -31,6 +32,7 @@ abstract class ConversationRepositoryFixture {
 
     private fun openDatabase() {
         database = AppDatabaseFactory.create(context, File(directory, "db").path)
+        toolOutputStore = ToolOutputStore.inDirectory(File(directory, "tool-archives"))
         repository = ConversationRepository(
             conversationDAO = database.conversationDao(),
             messageNodeDAO = database.messageNodeDao(),
@@ -38,7 +40,7 @@ abstract class ConversationRepositoryFixture {
             database = database,
             filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
             messageFtsManager = MessageFtsManager(database),
-            toolOutputStore = ToolOutputStore.inDirectory(File(directory, "tool-archives")),
+            toolOutputStore = toolOutputStore,
         )
     }
 

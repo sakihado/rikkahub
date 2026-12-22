@@ -45,8 +45,10 @@ import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.HostShellExecutor
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.RootPhoneController
+import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.HostBridgeDaemon
 import me.rerere.rikkahub.service.MediaCreationService
+import me.rerere.rikkahub.service.PendingReferenceCleanupStore
 import me.rerere.rikkahub.service.WebServerService
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.DatabaseUtil
@@ -301,6 +303,9 @@ class RikkaHubApp : Application() {
     private fun syncManagedFiles() {
         get<AppScope>().launch(Dispatchers.IO) {
             runCatching {
+                if (PendingReferenceCleanupStore.hasPendingFile(noBackupFilesDir)) {
+                    get<ChatService>().reconcilePendingReferenceCleanups()
+                }
                 get<FilesManager>().syncFolder()
             }.onFailure {
                 Log.e(TAG, "syncManagedFiles failed", it)

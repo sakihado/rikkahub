@@ -9,6 +9,7 @@ import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -26,9 +27,9 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.ai.context.readContext
-import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
+import me.rerere.rikkahub.service.toolArchiveIds
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import java.time.Instant
@@ -52,6 +53,30 @@ class ConversationRepository(
 
     suspend fun hasFileReference(fileUrl: String): Boolean =
         messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl))
+
+    suspend fun hasArchiveReference(conversationId: Uuid, archiveId: String): Boolean =
+        messageNodeDAO.hasArchiveReference(conversationId.toString(), JsonInstant.encodeToString(archiveId))
+
+    internal suspend fun deleteToolArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean =
+        toolOutputStore.deleteArchives(conversationId, archiveIds)
+
+    internal suspend fun listToolArchiveIds(conversationId: Uuid): Set<String>? =
+        toolOutputStore.listArchiveIds(conversationId)
+
+    internal suspend fun deleteConversationToolArchives(conversationId: Uuid): Boolean =
+        toolOutputStore.deleteConversation(conversationId)
+
+    internal suspend fun hasCompleteReadableNodes(conversationId: Uuid): Boolean =
+        database.withTransaction {
+            var skipped = false
+            readConversationNodes(
+                forIndex = true,
+                onSkipped = { skipped = true },
+            ) { limit, offset ->
+                messageNodeDAO.getNodesOfConversationPaged(conversationId.toString(), limit, offset)
+            }
+            !skipped
+        }
 
     suspend fun getRecentConversations(assistantId: Uuid, limit: Int = 10): List<Conversation> {
         return conversationDAO.getRecentConversationsOfAssistant(
@@ -362,10 +387,21 @@ class ConversationRepository(
     }
 
     suspend fun insertFork(sourceId: Uuid, fork: Conversation) {
-        val archiveIds = fork.messageNodes.asSequence().flatMap { it.messages }.flatMap { it.getTools() }
-            .mapNotNull { it.archive()?.archiveId }.toSet()
+        val archiveIds = fork.toolArchiveIds()
         toolOutputStore.copyReferenced(sourceId, fork.id, archiveIds)
-        insertConversation(fork)
+        try {
+            insertConversation(fork)
+        } catch (e: Throwable) {
+            withContext(NonCancellable) {
+                if (!runCatching { existsConversationById(fork.id) }.getOrDefault(true)) {
+                    try {
+                        toolOutputStore.deleteConversation(fork.id)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            throw e
+        }
     }
 
     suspend fun insertConversation(conversation: Conversation) {
@@ -442,13 +478,7 @@ class ConversationRepository(
         pending.forEach { reconcilePendingIndex(it) }
     }
 
-    suspend fun deleteConversation(conversation: Conversation) {
-        // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
-        val fullConversation = if (conversation.messageNodes.isEmpty()) {
-            getConversationById(conversation.id) ?: conversation
-        } else {
-            conversation
-        }
+    internal suspend fun deleteConversationRecord(conversation: Conversation) {
         val conversationId = conversation.id.toString()
         database.withTransaction {
             messageFtsManager.deleteConversationInTransaction(conversationId)
@@ -457,7 +487,18 @@ class ConversationRepository(
             // message_node 会通过 CASCADE 自动删除
             conversationDAO.delete(conversationToConversationEntity(conversation))
         }
-        filesManager.deleteChatFiles(fullConversation.files)
+    }
+
+    suspend fun deleteConversation(conversation: Conversation) {
+        // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
+        val fullConversation = if (conversation.messageNodes.isEmpty()) {
+            getConversationById(conversation.id) ?: conversation
+        } else {
+            conversation
+        }
+        deleteConversationRecord(fullConversation)
+        val unreferenced = fullConversation.files.filter { uri -> !hasFileReference(uri.toString()) }
+        if (unreferenced.isNotEmpty()) filesManager.deleteChatFiles(unreferenced)
         toolOutputStore.deleteConversation(conversation.id)
     }
 

@@ -205,6 +205,15 @@ class FilesManager(
             )
         }
 
+    suspend fun deleteUploadedFile(file: File): Boolean = withContext(Dispatchers.IO) {
+        val deletedFromDisk = !file.exists() || (runCatching { file.delete() }.getOrDefault(false) && !file.exists())
+        if (!deletedFromDisk) return@withContext false
+        getRelativePathInFilesDir(file)?.let { path ->
+            repository.deleteByPath(path)
+        }
+        true
+    }
+
     fun deleteChatFiles(uris: List<Uri>) {
         val relativePaths = mutableSetOf<String>()
         uris.filter { it.toString().startsWith("file:") }.forEach { uri ->

@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Conversation
@@ -186,5 +187,37 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         assertTrue(!repository.hasPendingIndex(id))
         assertEquals(updated.id.toString(), repository.searchMessages("freshword").single().messageId)
         assertEquals(broken, database.messageNodeDao().getNodesOfConversation(id).single { it.id == broken.id })
+        assertTrue(!repository.hasCompleteReadableNodes(original.id))
+    }
+
+    @Test
+    fun archiveLookupScansBranchesAndFailedForkCleansUpCopiedArchives() = runBlocking {
+        val archive = toolOutputStore.write(original.id, "large tool output")
+        val toolMsg = UIMessage.assistant("").copy(
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "call_1",
+                    toolName = "workspace_shell",
+                    input = "{}",
+                    output = listOf(UIMessagePart.Text("preview", metadata = archive.metadata)),
+                )
+            )
+        )
+        val branched = original.copy(
+            messageNodes = listOf(
+                a.copy(messages = listOf(a.currentMessage, toolMsg), selectIndex = 0),
+                b,
+            )
+        )
+        repository.insertConversation(branched)
+        assertTrue(repository.hasCompleteReadableNodes(branched.id))
+        assertTrue(repository.hasArchiveReference(branched.id, archive.archiveId))
+        assertTrue(!repository.hasArchiveReference(Uuid.random(), archive.archiveId))
+
+        // Colliding node ID forces insertConversation(fork) to abort after copyReferenced ran.
+        val collidingFork = Conversation.ofId(Uuid.random(), messages = branched.messageNodes)
+        assertTrue(runCatching { repository.insertFork(branched.id, collidingFork) }.isFailure)
+        assertEquals(emptySet<String>(), toolOutputStore.listArchiveIds(collidingFork.id))
+        assertEquals(setOf(archive.archiveId), toolOutputStore.listArchiveIds(branched.id))
     }
 }
