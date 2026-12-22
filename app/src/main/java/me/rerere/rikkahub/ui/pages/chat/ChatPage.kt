@@ -85,6 +85,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
 import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
@@ -482,9 +483,11 @@ private fun ChatPageContent(
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->
+            val display by vm.display.collectAsStateWithLifecycle(initialValue = ConversationDisplay(conversation, null))
             ChatList(
                 innerPadding = innerPadding,
-                conversation = conversation,
+                conversation = display.committed,
+                displayNodes = remember(display) { display.nodes },
                 state = chatListState,
                 previewListState = previewListState,
                 selectionState = selectionState,

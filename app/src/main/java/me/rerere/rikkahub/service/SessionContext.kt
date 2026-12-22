@@ -46,7 +46,7 @@ internal class SessionContext(
         messages: List<UIMessage>,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
-        val history = ContextHistory(messages, session.state.value.contextState)
+        val history = ContextHistory(messages, session.committed.value.contextState)
         val prepared = try {
             manager.prepare(history, { trace("fallback", 1) }, project)
         } catch (e: Exception) {
@@ -54,7 +54,7 @@ internal class SessionContext(
             throw e
         }
         currentCoroutineContext().ensureActive()
-        check(history.matches(session.state.value)) { "Conversation changed before dispatch" }
+        check(history.matches(session.committed.value)) { "Conversation changed before dispatch" }
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state
@@ -79,7 +79,7 @@ internal class SessionContext(
         previousSteps = message.stepCount ?: 0
         message.lastUsage?.promptTokens?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return
-        val history = ContextHistory(session.state.value)
+        val history = ContextHistory(session.committed.value)
         val used = pending.intersect(history.liveRetain.toSet())
         if (used.isNotEmpty()) {
             session.commitContext(
@@ -91,7 +91,7 @@ internal class SessionContext(
     }
 
     suspend fun compact(keep: Int, instructions: String) {
-        val history = ContextHistory(session.state.value)
+        val history = ContextHistory(session.committed.value)
         val result = manager.compact(history, keep, instructions)
         session.commitContext(history, result.state, clearSuggestions = true)
     }

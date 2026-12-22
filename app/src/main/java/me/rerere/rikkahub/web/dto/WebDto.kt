@@ -372,7 +372,10 @@ fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
     createAt = createAt.toEpochMilli(),
 )
 
-fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
+fun Conversation.toDto(
+    isGenerating: Boolean = false,
+    displayNodes: List<MessageNode> = messageNodes,
+): ConversationDto {
     val history = ContextHistory(this)
     val sources = mutableSetOf<kotlin.uuid.Uuid>()
     var units = 0
@@ -380,7 +383,7 @@ fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
         id = id.toString(),
         assistantId = assistantId.toString(),
         title = title,
-        messages = messageNodes.map { node -> node.toDto().copy(contextStatus = history.statuses[node.currentMessage.id]) },
+        messages = displayNodes.map { node -> node.toDto().copy(contextStatus = history.statuses[node.currentMessage.id]) },
         contextPolicy = contextState.policy,
         maintenance = contextState.records,
         handoffs = history.checkpoints.map { entry ->

@@ -86,7 +86,7 @@ class ConversationReferenceCleanupTest {
                 addAll(draftUrls)
                 addAll(pinnedForkUrls)
                 for (session in liveSessions.values) {
-                    addAll(session.state.value.attachmentUrls())
+                    addAll(session.committed.value.attachmentUrls())
                     for (queued in session.inbox.state.value.messages) {
                         for (part in queued.parts) {
                             if (part is UIMessagePart.Image && part.url.startsWith("file://")) add(part.url)
@@ -127,7 +127,7 @@ class ConversationReferenceCleanupTest {
                     (conversationId != activeFlushConversationId && session?.isGenerating == true)
                 return LiveArchiveState(
                     busy = busy,
-                    referencedArchiveIds = session?.state?.value?.toolArchiveIds().orEmpty(),
+                    referencedArchiveIds = session?.committed?.value?.toolArchiveIds().orEmpty(),
                 )
             }
 

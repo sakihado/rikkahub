@@ -428,18 +428,9 @@ class ConversationRepository(
         val full = rewriteKnown || previous != null &&
             (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
         val writes = planNodeWrites(previous, current, rewriteKnown = full)
-        writes.removedNodeIds.chunked(500).forEach { removed ->
-            check(messageNodeDAO.deleteInConversation(id, removed.map { it.toString() }) == removed.size) {
-                "Stored nodes changed before removal"
-            }
+        writes.applyTo(messageNodeDAO, id) { removed ->
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }
-        for (row in writes.updates) {
-            check(messageNodeDAO.updateInConversation(id, row.id, row.nodeIndex, row.messages, row.selectIndex) == 1) {
-                "Stored node missing from conversation"
-            }
-        }
-        if (writes.inserts.isNotEmpty()) messageNodeDAO.insertAll(writes.inserts)
         val result = ConversationCommit(
             committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
                 .mapTo(mutableSetOf()) { Uuid.parse(it.id) },

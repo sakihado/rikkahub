@@ -8,13 +8,18 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.finishReasoning
@@ -106,9 +111,24 @@ class ConversationSession(
     private val onIdle: (Uuid) -> Unit,
     private val onGenerationFinished: (Uuid, Throwable?) -> Unit = { _, _ -> },
 ) {
-    // 会话状态
-    private val _state = MutableStateFlow(initial)
-    val state: StateFlow<Conversation> = _state.asStateFlow()
+    // Only confirmed edits, checkpoints and terminal messages enter the write path.
+    private val _committed = MutableStateFlow(initial)
+    val committed: StateFlow<Conversation> = _committed.asStateFlow()
+    private val _preview = MutableStateFlow<TurnPreview?>(null)
+    val preview: StateFlow<TurnPreview?> = _preview.asStateFlow()
+
+    // Guarded by the session monitor. Never suspend while publishing either flow.
+    private var activeReply: ReplyTurn? = null
+    private var baseVersion = 0L
+
+    // A collector can be behind either flow. Sample both together instead of overlaying a
+    // buffered chunk on a newer checkpoint, another branch or a replaced conversation.
+    internal fun observeDisplay(): Flow<ConversationDisplay> = combine(committed, preview) { _, _ ->
+        synchronized(this) {
+            ConversationDisplay(committed.value, preview.value?.takeIf { it.baseVersion == baseVersion })
+        }
+    }.distinctUntilChanged()
+
     private val initializationMutex = Mutex()
     private val writeMutex = Mutex()
 
@@ -158,7 +178,6 @@ class ConversationSession(
             val conversation = loaded ?: create()
             require(conversation.id == id)
             writeMutex.withLock {
-                lastWritten = conversation
                 existsInDatabase = loaded != null
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
@@ -168,11 +187,12 @@ class ConversationSession(
                 } else {
                     null
                 }
-            }
-            synchronized(this) {
-                inMemoryRemoved = RemovedConversationReferences()
-                _state.value = conversation
-                isInitialized = true
+                synchronized(this) {
+                    inMemoryRemoved = RemovedConversationReferences()
+                    _committed.value = conversation
+                    lastWritten = committed.value
+                    isInitialized = true
+                }
             }
         }
     }
@@ -184,12 +204,108 @@ class ConversationSession(
     @Synchronized
     fun tryUpdate(transform: (Conversation) -> Conversation?): Conversation? {
         check(isInitialized) { "Conversation $id is not loaded yet" }
-        val before = _state.value
+        val before = _committed.value
         val updated = transform(before) ?: return null
         require(updated.id == id)
+        val invalidated = activeReply?.settled == false && !before.sameReplyBase(updated, replyMessageId.value)
+        if (invalidated) activeReply = null
+        return publishCommitted(updated, clearPreview = invalidated)
+    }
+
+    private fun publishCommitted(updated: Conversation, clearPreview: Boolean): Conversation {
+        val before = committed.value
         inMemoryRemoved += diffRemovedReferences(before, updated)
-        _state.value = updated
-        return updated
+        if (clearPreview) baseVersion++
+        _committed.value = updated
+        if (clearPreview) _preview.value = null
+        // StateFlow keeps the old instance for an equal value. Use that very instance as the
+        // flush baseline, including for no-op transformations in prepareWrite.
+        return committed.value
+    }
+
+    @Synchronized
+    internal fun resetReplyId(resumeId: Uuid? = null) {
+        check(activeReply == null) { "Another reply is still active" }
+        _replyMessageId.value = resumeId
+    }
+
+    @Synchronized
+    internal fun beginReply(turnId: String, source: Conversation, nodeId: Uuid, continuedId: Uuid?): ReplyTurn {
+        check(isInitialized && activeReply?.settled != false && source.id == id &&
+            source.sameReplyBase(committed.value, continuedId)
+        ) {
+            "Conversation changed before reply"
+        }
+        if (continuedId != null) {
+            check(source.messageNodes.single { it.id == nodeId }.currentMessage.id == continuedId)
+        }
+        val turn = ReplyTurn(id, incarnation, turnId, nodeId)
+        activeReply = turn
+        _replyMessageId.value = continuedId
+        return turn
+    }
+
+    private fun requireReply(turn: ReplyTurn, message: UIMessage) {
+        check(activeReply === turn && !turn.settled && turn.incarnation == incarnation && turn.conversationId == id) {
+            "Stale reply"
+        }
+        check(message.role == MessageRole.ASSISTANT)
+        val boundId = replyMessageId.value
+        if (boundId == null) {
+            check(committed.value.getMessageNodeByMessageId(message.id) == null) { "Duplicate reply id" }
+            _replyMessageId.value = message.id
+        } else {
+            check(boundId == message.id) { "Reply identity changed" }
+        }
+    }
+
+    @Synchronized
+    internal fun showPreview(turn: ReplyTurn, message: UIMessage) {
+        requireReply(turn, message)
+        _preview.value = TurnPreview(id, incarnation, turn.turnId, turn.nodeId, baseVersion, message)
+    }
+
+    internal fun commitReply(turn: ReplyTurn, message: UIMessage) = publishReply(turn, message, terminal = true)
+
+    @Synchronized
+    private fun publishReply(turn: ReplyTurn, message: UIMessage, terminal: Boolean) {
+        requireReply(turn, message)
+        if (!terminal) {
+            check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
+        }
+        val latest = committed.value
+        val base = latest.messageNodes.lastOrNull { it.id == turn.nodeId }?.currentMessage
+        val enriched = if (base?.id == message.id && base.modelSnapshot != null && message.modelSnapshot == null) {
+            message.copy(modelSnapshot = base.modelSnapshot)
+        } else message
+        turn.settled = terminal
+        publishCommitted(latest.upsertMessage(turn.nodeId, enriched), clearPreview = true)
+    }
+
+    /** Only a terminal interruption may salvage the visible, non-executable tail. */
+    @Synchronized
+    internal fun interruptReply(turn: ReplyTurn, reason: AssistantStopReason): Boolean {
+        if (activeReply !== turn || turn.settled) return false
+        require(reason == AssistantStopReason.ERROR || reason == AssistantStopReason.CANCELLED)
+        val current = committed.value.messageNodes.lastOrNull { it.id == turn.nodeId }?.currentMessage
+            ?.takeIf { it.id == replyMessageId.value }
+        val visible = preview.value?.message ?: current
+        if (visible == null) {
+            turn.settled = true
+            return true
+        }
+        commitReply(turn, visible.interruptedReply(current, reason))
+        return true
+    }
+
+    internal suspend fun checkpoint(
+        turn: ReplyTurn,
+        message: UIMessage,
+        onDurableStep: suspend (UIMessage) -> Unit = {},
+    ) {
+        currentCoroutineContext().ensureActive()
+        publishReply(turn, message, terminal = false)
+        checkpoint(turn.nodeId, message, turn, onDurableStep)
     }
 
     /**
@@ -201,10 +317,12 @@ class ConversationSession(
     internal suspend fun checkpoint(
         nodeId: Uuid,
         message: UIMessage,
+        turn: ReplyTurn? = null,
         onDurableStep: suspend (UIMessage) -> Unit = {},
     ) {
         val expectedIncarnation = incarnation
         fun validateTarget(conversation: Conversation) {
+            if (turn != null) synchronized(this) { requireReply(turn, message) }
             check(incarnation == expectedIncarnation) { "Conversation replaced during checkpoint" }
             val node = checkNotNull(conversation.messageNodes.singleOrNull { it.id == nodeId }) {
                 "Checkpoint target node changed"
@@ -223,7 +341,7 @@ class ConversationSession(
         currentCoroutineContext().ensureActive()
         onDurableStep(message)
         currentCoroutineContext().ensureActive()
-        validateTarget(state.value)
+        validateTarget(committed.value)
     }
 
     internal suspend fun flush(
@@ -233,10 +351,10 @@ class ConversationSession(
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
             check(!checkpoint) { "Cannot checkpoint an unloaded conversation" }
-            return state.value
+            return committed.value
         }
         return writeMutex.withLock {
-            val latest = state.value
+            val latest = committed.value
             // A preset on a new chat is not a committed baseline for the agent.
             if (latest === lastWritten && (!checkpoint || existsInDatabase)) {
                 val drained = synchronized(this@ConversationSession) {
@@ -312,7 +430,7 @@ class ConversationSession(
                 removed = combinedRemoved,
             )
             // A branch switch during SQL must stop continuation without rewinding the commit.
-            validate(state.value)
+            validate(committed.value)
             currentCoroutineContext().ensureActive()
             if (!checkpoint) finishMaintenance(reason)
             current
@@ -357,7 +475,7 @@ class ConversationSession(
         return writeMutex.withLock {
             if (incarnation != expectedIncarnation) return@withLock false
             val (before, updated) = synchronized(this) {
-                val before = _state.value
+                val before = _committed.value
                 before to update(transform)
             }
             persist(updated)
@@ -385,34 +503,40 @@ class ConversationSession(
         // 正在进行的加载结束后才替换，否则加载结果会盖掉替换后的状态
         initializationMutex.withLock {
             writeMutex.withLock {
-                write(state.value.takeIf { isInitialized })
+                write(committed.value.takeIf { isInitialized })
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
-                    _state.value = conversation
-                    isInitialized = true
+                    activeReply = null
+                    baseVersion++
                     incarnation++
+                    _committed.value = conversation
+                    _preview.value = null
+                    lastWritten = committed.value
+                    isInitialized = true
                 }
-                lastWritten = conversation
                 pendingMaintenance = null
                 this.existsInDatabase = existsInDatabase
                 lastFlushedAt = if (existsInDatabase) System.currentTimeMillis() else null
             }
         }
         processingStatus.value = null
-        replyMessageId.value = null
+        _replyMessageId.value = null
         generationStartedAt.value = null
     }
 
     // 失败和取消也必须保存已收到的内容，且保存完成前不能释放生成任务。
-    suspend fun finishGeneration(): Conversation = withContext(NonCancellable) {
-        update { current ->
+    internal suspend fun finishGeneration(turn: ReplyTurn? = null): Conversation = withContext(NonCancellable) {
+        tryUpdate { current ->
+            if (activeReply !== turn) return@tryUpdate null
+            check(turn == null || turn.settled) { "Unsettled reply" }
+            activeReply = null
             current.copy(
                 messageNodes = current.messageNodes.map { node ->
                     node.copy(messages = node.messages.map { it.finishReasoning() })
                 },
                 updateAt = Instant.now(),
             )
-        }
+        } ?: return@withContext committed.value
         flush(ConversationWriteReason.TERMINAL)
     }
 
@@ -429,7 +553,8 @@ class ConversationSession(
 
     // 最近一轮正在写的助手消息，这一轮还没有输出时为空。重新生成较早的消息时它不在会话末尾，
     // 生成期间那个节点还可能被切到别的分支，只能按 id 找
-    val replyMessageId = MutableStateFlow<Uuid?>(null)
+    private val _replyMessageId = MutableStateFlow<Uuid?>(null)
+    val replyMessageId: StateFlow<Uuid?> = _replyMessageId.asStateFlow()
 
     // 最近一次生成任务开始的时间，用来认出这一轮报的错。在任务启动前同步记下，任务里报的错不会早于它
     val generationStartedAt = MutableStateFlow<Long?>(null)
@@ -449,7 +574,7 @@ class ConversationSession(
      * 压缩也占任务槽，所以压缩期间同样不会开始。
      */
     val canStartNextTurn: Boolean
-        get() = _generationJob.value == null && !state.value.isAwaitingToolApproval
+        get() = _generationJob.value == null && !committed.value.isAwaitingToolApproval
 
     val isInUse: Boolean
         get() = refCount.get() > 0 || _generationJob.value != null ||
@@ -501,7 +626,7 @@ class ConversationSession(
     @Synchronized
     internal fun startBreakpointJob(messageId: Uuid, createLazyJob: (UIMessage) -> Job): Boolean {
         if (!isInitialized || getJob() != null) return false
-        val target = state.value.messageNodes.lastOrNull()?.currentMessage ?: return false
+        val target = committed.value.messageNodes.lastOrNull()?.currentMessage ?: return false
         if (target.id != messageId || !target.canContinueFromBreakpoint()) return false
         setJob(createLazyJob(target), cancelPrevious = false)
         return true
@@ -548,6 +673,8 @@ class ConversationSession(
 
     @Synchronized
     fun cleanup() {
+        activeReply = null
+        _preview.value = null
         _generationJob.value = null
         cancelJobs()
         idleCheckJob?.cancel()

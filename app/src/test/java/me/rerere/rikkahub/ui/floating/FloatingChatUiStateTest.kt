@@ -52,6 +52,18 @@ class FloatingChatUiStateTest {
     }
 
     @Test
+    fun `a preview supplies text but cannot advertise an unconfirmed approval`() {
+        val chat = Conversation.ofId(Uuid.random(), messages = listOf(UIMessage.user("q").toMessageNode()))
+        val pending = pendingToolReply()
+        val overlay = pending.copy(parts = listOf(UIMessagePart.Text("live")) + pending.parts)
+        val state = buildFloatingChatUiState(chat, overlay.id, true, null, InboxState(), null, preview = overlay)
+        assertEquals("live", state.preview)
+        assertEquals(emptyList<UIMessagePart.Tool>(), state.pendingTools)
+        val successor = buildFloatingChatUiState(chat, Uuid.random(), true, null, InboxState(), null, preview = overlay)
+        assertFalse(successor.hasReply)
+    }
+
+    @Test
     fun `regenerating an earlier reply previews that reply instead of the tail`() {
         val reply = UIMessage.assistant("new answer")
         val state = state(regenerated(reply), reply.id, generating = true)

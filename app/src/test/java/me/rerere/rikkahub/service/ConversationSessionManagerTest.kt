@@ -50,7 +50,7 @@ class ConversationSessionManagerTest {
             first.update { it.copy(title = "first") }
             assertSame(first, rig.manager.getOrCreate(id))
             assertNotSame(first, other)
-            assertEquals("", other.state.value.title)
+            assertEquals("", other.committed.value.title)
             assertEquals(2, rig.manager.snapshot().size)
         } finally {
             rig.close()

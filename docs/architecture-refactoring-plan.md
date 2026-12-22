@@ -58,7 +58,7 @@ ConversationFacade ──→ ConversationSessionManager（会话池与动作调�
 | --- | --- | --- | --- |
 | [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 默认测试门禁、五类请求黄金样本、A1–A8 轨迹、00C 真机基线 | 00C 基线已建 | 已验收 |
 | [01 · 安全、持久化、Web 脱敏与清场](refactoring/phase-01-safety-persistence.md) | 01A/01B（已封板）+ 01C Web 白名单脱敏 + 01D 叶节点死代码/旧表/多语言清场 | **节点 1**（升级 + `E2E-MSG-001` + Web 烟雾） | 已验收 |
-| [02 · 双速会话、TurnEngine 与服务拆解](refactoring/phase-02-turn-engine.md) | `committed/preview` 分离、`TurnEngine`、门面收拢、`ChatService` 拆出协调器压至 ≤900 行 | **节点 2**（协调器自证 + `E2E-RUN-001/002`） | 未开始 |
+| [02 · 双速会话、TurnEngine 与服务拆解](refactoring/phase-02-turn-engine.md) | `committed/preview` 分离、`TurnEngine`、门面收拢、`ChatService` 拆出协调器压至 ≤900 行 | **节点 2**（协调器自证 + `E2E-RUN-001/002`） | 进行中 |
 | [03 · 工具执行权、审批收拢与归档统一](refactoring/phase-03-tool-workspace-runtime.md) | `ToolExecutionOwner` 拦截、既有审批收拢、工作区快照、大输出统一复用 `ToolOutputStore` | 并入节点 3 | 未开始 |
 | [04 · 确定性请求编译与旧 RP 清退](refactoring/phase-04-prompt-compiler.md) | 拔除 4 类旧 RP 改写链并删 RP UI、System 8 变量、确定性全量编译与附件内存去重 | **节点 3**（`E2E-TOOL-001` + `E2E-CTX-003`） | 未开始 |
 | [05 · 双速 Web SSE](refactoring/phase-05-web-sse.md) | 40ms `message_preview` 快通道 + `node_commit` 慢通道（序号不连续即回退 `snapshot`） | 并入节点 4 | 未开始 |

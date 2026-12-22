@@ -103,7 +103,7 @@ class ChatFloatingTracker(
     // 生成结束时本轮的回复还留着，下一轮开始才清掉
     private fun usedPhoneUse(conversationId: Uuid): Boolean {
         val replyId = chatService.getReplyMessageIdFlow(conversationId).value ?: return false
-        return chatService.getConversationFlow(conversationId).value.messageNodes.any { node ->
+        return chatService.observeCommitted(conversationId).value.messageNodes.any { node ->
             node.messages.any { message ->
                 message.id == replyId && message.getTools().any { it.toolName == PHONE_USE_TOOL_NAME }
             }

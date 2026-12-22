@@ -91,8 +91,11 @@ class ConversationSessionManager(
         removed.forEach { it.cleanup() }
     }
 
-    fun getConversationFlow(conversationId: Uuid): StateFlow<Conversation> =
-        getOrCreate(conversationId).state
+    fun observeCommitted(conversationId: Uuid): StateFlow<Conversation> =
+        getOrCreate(conversationId).committed
+
+    internal fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
+        getOrCreate(conversationId).observeDisplay()
 
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> =
         getOrCreate(conversationId).processingStatus

@@ -218,7 +218,7 @@ fun Route.conversationRoutes(
             }
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, chatService.getConversationFlow(uuid).first().toDto(isGenerating))
+            call.respond(HttpStatusCode.OK, chatService.observeCommitted(uuid).first().toDto(isGenerating))
         }
 
         // POST /api/conversations/{id}/config - Update the chat configuration held by the conversation
@@ -249,7 +249,7 @@ fun Route.conversationRoutes(
             }
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, chatService.getConversationFlow(uuid).first().toDto(isGenerating))
+            call.respond(HttpStatusCode.OK, chatService.observeCommitted(uuid).first().toDto(isGenerating))
         }
 
         // POST /api/conversations/{id}/move - Move conversation to another assistant
@@ -430,13 +430,13 @@ fun Route.conversationRoutes(
                 val knownErrorIds = chatService.errors.value.map { it.id }.toMutableSet()
 
                 val conversationEvents = combine(
-                    chatService.getConversationFlow(uuid),
+                    chatService.observeDisplay(uuid),
                     chatService
                         .getGenerationJobStateFlow(uuid)
                         .map { it != null }
                         .distinctUntilChanged()
                 ) { conversation, isGenerating ->
-                    ConversationStreamPayload.Conversation(conversation.toDto(isGenerating))
+                    ConversationStreamPayload.Conversation(conversation.committed.toDto(isGenerating, conversation.nodes))
                 }
 
                 val errorEvents = chatService.errors.map { errors ->

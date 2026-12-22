@@ -96,7 +96,8 @@ class ChatVM(
     private var hasStartedConversation: Boolean = false
     private var draftInitialized: Boolean = false
     private var conversationDeleted: Boolean = false
-    val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    val conversation: StateFlow<Conversation> = chatService.observeCommitted(_conversationId)
+    internal val display = chatService.observeDisplay(_conversationId)
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException

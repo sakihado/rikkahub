@@ -82,6 +82,7 @@ private const val ScrollBottomKey = "ScrollBottomKey"
 fun ChatList(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    displayNodes: List<MessageNode> = conversation.messageNodes,
     state: LazyListState,
     previewListState: LazyListState,
     selectionState: ChatSelectionState,
@@ -154,6 +155,7 @@ fun ChatList(
             ChatListNormal(
                 innerPadding = innerPadding,
                 conversation = conversation,
+                displayNodes = displayNodes,
                 state = state,
                 scrollAnchor = scrollAnchor,
                 loading = loading,
@@ -232,6 +234,7 @@ internal fun Modifier.topFadingEdge(height: Dp): Modifier = this
 private fun ChatListNormal(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    displayNodes: List<MessageNode>,
     state: LazyListState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
@@ -264,7 +267,7 @@ private fun ChatListNormal(
     val scope = rememberCoroutineScope()
     val loadingState by rememberUpdatedState(loading)
     var isRecentScroll by remember { mutableStateOf(false) }
-    val conversationUpdated by rememberUpdatedState(conversation)
+    val displayLastIndex by rememberUpdatedState(displayNodes.lastIndex)
     val density = LocalDensity.current
     val activity = LocalActivity.current as? me.rerere.rikkahub.RouteActivity
     // 监听器只注册一次，设置和内边距要实时读：首次组合时设置可能还是 Settings.dummy()
@@ -311,7 +314,7 @@ private fun ChatListNormal(
     // 发送后用户消息置顶，最后一条消息把下面不够一屏的部分用空白补上
     val lastNodeMinHeight = scrollAnchor.rememberLastNodeMinHeight(
         listState = state,
-        nodes = conversation.messageNodes,
+        nodes = displayNodes,
         bottomKey = ScrollBottomKey,
     )
 
@@ -331,7 +334,7 @@ private fun ChatListNormal(
             .associateBy { it.id }
     }
     val history = LocalContextControls.current?.history ?: remember(conversation) { ContextHistory(conversation) }
-    val lastMessageIndex = conversation.messageNodes.lastIndex
+    val lastMessageIndex = displayNodes.lastIndex
 
     Box(
         modifier = Modifier
@@ -342,7 +345,7 @@ private fun ChatListNormal(
             snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
                 if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null) {
                     if (visibleItemsInfo.isAtBottom()) {
-                        state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
+                        state.requestScrollToItem(displayLastIndex + 10)
                     }
                 }
             }
@@ -376,7 +379,7 @@ private fun ChatListNormal(
                     .hazeSource(state = hazeState),
             ) {
             itemsIndexed(
-                items = conversation.messageNodes,
+                items = displayNodes,
                 key = { index, item -> item.id },
             ) { index, node ->
                 Column(
@@ -396,6 +399,10 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selectionState.selecting,
                     ) {
+                        // Only the message renderer sees the overlay. Search, context, exports and
+                        // mutations use committed nodes, even for regeneration in the middle of a chat.
+                        val stored = conversation.messageNodes.getOrNull(index)
+                        val streaming = node !== stored
                         val display = history.display(node.currentMessage)
                         ChatMessage(
                             node = if (display === node.currentMessage) node else node.copy(
@@ -404,49 +411,45 @@ private fun ChatListNormal(
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
-                            loading = loading && !compressing && index == lastMessageIndex,
-                            onContinue = if (!loading && !compressing && index == lastMessageIndex && node.currentMessage.canContinueFromBreakpoint()) {
+                            loading = streaming || loading && !compressing && index == lastMessageIndex,
+                            onContinue = if (!streaming && !loading && !compressing && index == lastMessageIndex && node.currentMessage.canContinueFromBreakpoint()) {
                                 { onContinue(node.currentMessage.id) }
                             } else null,
                             onRegenerate = {
-                                onRegenerate(node.currentMessage)
+                                if (!streaming) onRegenerate(node.currentMessage)
                             },
                             onEdit = {
-                                onEdit(node.currentMessage)
+                                if (!streaming) onEdit(node.currentMessage)
                             },
                             onFork = {
-                                onForkMessage(node.currentMessage)
+                                if (!streaming) onForkMessage(node.currentMessage)
                             },
                             onDelete = {
-                                onDelete(node.currentMessage)
+                                if (!streaming) onDelete(node.currentMessage)
                             },
                             onShare = {
-                                // 默认选中从第一条到这一条
-                                selectionState.start(
-                                    conversation.messageNodes.map { it.id }
-                                        .subList(0, conversation.messageNodes.indexOf(node) + 1)
-                                )
+                                if (!streaming) selectionState.start(conversation.messageNodes.take(index + 1).map { it.id })
                             },
                             onUpdate = {
-                                onUpdateMessage(it)
+                                if (!streaming) onUpdateMessage(it)
                             },
-                            onRestoreAttachment = onRestoreAttachment?.let { callback ->
+                            onRestoreAttachment = onRestoreAttachment?.takeUnless { streaming }?.let { callback ->
                                 { partIndex -> callback(node.currentMessage.id, partIndex) }
                             },
                             onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored
-                                ?.takeUnless { loading }?.let { callback ->
+                                ?.takeUnless { loading || streaming }?.let { callback ->
                                     { ignored -> callback(node.currentMessage.id, ignored) }
                                 },
                             isFavorite = node.isFavorite,
-                            onToggleFavorite = {
-                                onToggleFavorite?.invoke(node)
+                            onToggleFavorite = stored?.let { original ->
+                                onToggleFavorite?.let { toggle -> { toggle(original) } }
                             },
-                            onTranslate = onTranslate,
-                            onClearTranslation = onClearTranslation,
-                            onToolApproval = onToolApproval,
-                            onToolAnswer = onToolAnswer,
-                            onDebugSendApproval = onDebugSendApproval,
-                            onDebugSendCardShown = onDebugSendCardShown,
+                            onTranslate = onTranslate.takeUnless { streaming },
+                            onClearTranslation = { if (!streaming) onClearTranslation(it) },
+                            onToolApproval = onToolApproval.takeUnless { streaming },
+                            onToolAnswer = onToolAnswer.takeUnless { streaming },
+                            onDebugSendApproval = onDebugSendApproval.takeUnless { streaming },
+                            onDebugSendCardShown = onDebugSendCardShown.takeUnless { streaming },
                             lastMessage = index == lastMessageIndex,
                         )
                     }

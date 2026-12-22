@@ -13,6 +13,7 @@ me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
 me.rerere.rikkahub.data.ai.history.ToolOutputStoreTest
 me.rerere.rikkahub.service.ConversationSessionTest
+me.rerere.rikkahub.service.ConversationPreviewTest
 me.rerere.rikkahub.service.ConversationCheckpointPersistenceTest
 me.rerere.rikkahub.service.ConversationReferenceCleanupTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest
@@ -22,5 +23,6 @@ me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.service.DebugActionsTest
+me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
 me.rerere.rikkahub.web.WebSettingsTest

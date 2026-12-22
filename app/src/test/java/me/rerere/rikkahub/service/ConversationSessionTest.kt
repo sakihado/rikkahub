@@ -8,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
@@ -17,6 +18,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
@@ -59,7 +61,9 @@ class ConversationSessionTest {
             FakeConversationStore(Conversation.ofId(id, assistantId = oldAssistant).copy(folderId = Uuid.random()))
         val session = ConversationSession(id, Conversation.ofId(id), this, store, {})
         session.initialize(load = { store.persisted })
-        val streaming = session.update { it.updateCurrentMessages(listOf(partialReply())) }
+        val turn = session.beginReply("stream", session.committed.value, Uuid.random(), null)
+        val streaming = partialReply()
+        session.showPreview(turn, streaming)
 
         session.updateMetadata(
             transform = { it.copy(isPinned = !it.isPinned) },
@@ -71,18 +75,20 @@ class ConversationSessionTest {
         )
 
         session.initialize(load = { error("Returning to an active conversation must not reload its messages") })
-        assertTrue(session.state.value.isPinned)
-        assertEquals(targetAssistant, session.state.value.assistantId)
-        assertNull(session.state.value.folderId)
-        assertEquals(streaming.messageNodes, session.state.value.messageNodes)
+        assertTrue(session.committed.value.isPinned)
+        assertEquals(targetAssistant, session.committed.value.assistantId)
+        assertNull(session.committed.value.folderId)
+        assertTrue(session.committed.value.messageNodes.isEmpty())
+        assertSame(streaming, session.preview.value!!.message)
         assertTrue(store.persisted!!.messageNodes.isEmpty())
 
-        session.finishGeneration()
+        session.commitReply(turn, streaming)
+        session.finishGeneration(turn)
         val persisted = store.persisted!!
         assertTrue(persisted.isPinned)
         assertEquals(targetAssistant, persisted.assistantId)
         assertNull(persisted.folderId)
-        assertEquals(streaming.currentMessages.single().id, persisted.currentMessages.single().id)
+        assertEquals(streaming.id, persisted.currentMessages.single().id)
     }
 
     @Test
@@ -104,7 +110,7 @@ class ConversationSessionTest {
         assertEquals(secondFolder, store.persisted!!.folderId)
 
         assertFalse(session.updateDraft { it.copy(folderId = firstFolder) })
-        assertEquals(secondFolder, session.state.value.folderId)
+        assertEquals(secondFolder, session.committed.value.folderId)
     }
 
     @Test
@@ -119,8 +125,8 @@ class ConversationSessionTest {
             persist = { persisted = persisted.copy(isPinned = it.isPinned) },
         )
         session.initialize(load = { error("Must keep the initialized session") })
-        assertEquals(persisted, session.state.value)
-        assertEquals("existing history", session.state.value.currentMessages.single().toText())
+        assertEquals(persisted, session.committed.value)
+        assertEquals("existing history", session.committed.value.currentMessages.single().toText())
     }
 
     @Test
@@ -151,16 +157,19 @@ class ConversationSessionTest {
             )
         }
         // 第二次修改要等第一次落库完成，内存和数据库的先后始终一致
-        assertTrue(session.state.value.isPinned)
+        assertTrue(session.committed.value.isPinned)
         assertFalse(second.isCompleted)
-        val streaming = session.update { it.updateCurrentMessages(listOf(partialReply())) }
+        val turn = session.beginReply("stream", session.committed.value, Uuid.random(), null)
+        val streaming = partialReply()
+        session.showPreview(turn, streaming)
         allowFirstSave.complete(Unit)
         first.join()
         second.join()
         assertEquals(listOf(true, false), writtenPins)
         assertFalse(persisted.isPinned)
-        assertFalse(session.state.value.isPinned)
-        assertEquals(streaming.messageNodes, session.state.value.messageNodes)
+        assertFalse(session.committed.value.isPinned)
+        assertTrue(session.committed.value.messageNodes.isEmpty())
+        assertSame(streaming, session.preview.value!!.message)
     }
 
     @Test
@@ -169,7 +178,9 @@ class ConversationSessionTest {
         val persisted = Conversation.ofId(id)
         val session = ConversationSession(id, persisted, this, FakeConversationStore(), {})
         session.initialize(load = { persisted })
-        val streaming = session.update { it.updateCurrentMessages(listOf(partialReply())) }
+        val turn = session.beginReply("stream", session.committed.value, Uuid.random(), null)
+        val streaming = partialReply()
+        session.showPreview(turn, streaming)
 
         val otherId = Uuid.random()
         val other = ConversationSession(otherId, Conversation.ofId(otherId), this, FakeConversationStore(), {})
@@ -177,8 +188,10 @@ class ConversationSessionTest {
 
         // Android 重新创建 ViewModel、Web 重连及再次发送都会调用初始化。
         repeat(3) { session.initialize(load = { error("Must not reload an active session") }) }
-        assertEquals(streaming, session.state.value)
-        assertTrue(other.state.value.currentMessages.isEmpty())
+        assertSame(persisted, session.committed.value)
+        assertSame(streaming, session.observeDisplay().first().nodes.single().currentMessage)
+        assertNull(other.preview.value)
+        assertTrue(other.committed.value.currentMessages.isEmpty())
     }
 
     @Test
@@ -211,7 +224,7 @@ class ConversationSessionTest {
         first.join()
         second.join()
         assertEquals(1, loads)
-        assertEquals(persisted, session.state.value)
+        assertEquals(persisted, session.committed.value)
     }
 
     @Test
@@ -229,9 +242,9 @@ class ConversationSessionTest {
         val persisted = Conversation.ofId(id).updateCurrentMessages(listOf(UIMessage.user("history")))
         loaded.complete(persisted)
         loading.join()
-        assertEquals(persisted, session.state.value)
+        assertEquals(persisted, session.committed.value)
         session.update { it.copy(title = "edited") }
-        assertEquals("edited", session.state.value.title)
+        assertEquals("edited", session.committed.value.title)
     }
 
     @Test
@@ -246,7 +259,7 @@ class ConversationSessionTest {
         loading.join()
         val persisted = initial.updateCurrentMessages(listOf(UIMessage.user("history")))
         session.initialize(load = { persisted })
-        assertEquals(persisted, session.state.value)
+        assertEquals(persisted, session.committed.value)
     }
 
     @Test
@@ -441,11 +454,13 @@ class ConversationSessionTest {
         try {
             session.initialize(load = { store.persisted })
             val generation = scope.launch(start = CoroutineStart.LAZY) {
+                val turn = session.beginReply("delete", stored, Uuid.random(), null)
                 try {
+                    session.showPreview(turn, partialReply())
                     awaitCancellation()
                 } finally {
-                    session.update { it.updateCurrentMessages(it.currentMessages + partialReply()) }
-                    session.finishGeneration()
+                    session.interruptReply(turn, AssistantStopReason.CANCELLED)
+                    session.finishGeneration(turn)
                 }
             }
             session.setJob(generation)
@@ -460,7 +475,7 @@ class ConversationSessionTest {
             assertTrue(generation.isCompleted)
             // 删库拿到的是生成收尾之后的内容，附件可以一起清理
             assertEquals(2, deletedSnapshots.single()?.currentMessages?.size)
-            assertTrue(session.state.value.messageNodes.isEmpty())
+            assertTrue(session.committed.value.messageNodes.isEmpty())
             assertFalse(session.existsInDatabase)
             assertEquals(incarnation + 1, session.incarnation)
 
@@ -507,7 +522,7 @@ class ConversationSessionTest {
         titling.join()
 
         assertFalse(written)
-        assertEquals("", session.state.value.title)
+        assertEquals("", session.committed.value.title)
         session.flush()
         assertTrue(store.writes.isEmpty())
     }
@@ -528,7 +543,7 @@ class ConversationSessionTest {
         loaded.complete(Conversation.ofId(id).updateCurrentMessages(listOf(UIMessage.user("deleted history"))))
         loading.join()
         replacing.join()
-        assertTrue(session.state.value.messageNodes.isEmpty())
+        assertTrue(session.committed.value.messageNodes.isEmpty())
         assertFalse(session.existsInDatabase)
     }
 
@@ -574,26 +589,33 @@ class ConversationSessionTest {
         val session = ConversationSession(id, Conversation.ofId(id), this, store, {})
         session.initialize(load = { store.persisted })
         val failure = IllegalStateException("connection lost")
+        val turn = session.beginReply("failed", session.committed.value, Uuid.random(), null)
+        // A completed tool result belongs to a real checkpoint, not to a streamed fragment.
+        val step = partialReply().copy(committedPartCount = 3)
+        session.showPreview(turn, step)
+        session.checkpoint(turn, step)
         val result = runCatching {
             flow {
-                emit(partialReply())
+                emit(step.copy(parts = step.parts + UIMessagePart.Text("next step")))
                 throw failure
             }.onCompletion {
-                session.finishGeneration()
+                session.interruptReply(turn, AssistantStopReason.ERROR)
+                session.finishGeneration(turn)
             }.collect { message ->
-                session.update { it.updateCurrentMessages(listOf(message)) }
+                session.showPreview(turn, message)
             }
         }
         assertSame(failure, result.exceptionOrNull())
         val reopened = ConversationSession(id, Conversation.ofId(id), this, FakeConversationStore(), {})
         reopened.initialize(load = { store.persisted })
-        val parts = reopened.state.value.currentMessages.single().parts
+        val parts = reopened.committed.value.currentMessages.single().parts
         assertEquals("thinking so far", (parts[0] as UIMessagePart.Reasoning).reasoning)
         assertNotNull((parts[0] as UIMessagePart.Reasoning).finishedAt)
         assertEquals(UIMessagePart.Text("partial reply"), parts[1])
         val tool = parts[2] as UIMessagePart.Tool
         assertEquals("edit_file", tool.toolName)
         assertEquals(listOf(UIMessagePart.Text("file updated")), tool.output)
+        assertEquals(UIMessagePart.Text("next step"), parts[3])
     }
 
     @Test
@@ -609,13 +631,15 @@ class ConversationSessionTest {
             allowSave.await()
         }
         val generation = launch(start = CoroutineStart.UNDISPATCHED) {
+            val turn = session.beginReply("cancel", session.committed.value, Uuid.random(), null)
             flow {
                 emit(partialReply())
                 awaitCancellation()
             }.onCompletion {
-                session.finishGeneration()
+                session.interruptReply(turn, AssistantStopReason.CANCELLED)
+                session.finishGeneration(turn)
             }.collect { message ->
-                session.update { it.updateCurrentMessages(listOf(message)) }
+                session.showPreview(turn, message)
             }
         }
         session.setJob(generation)
@@ -627,7 +651,7 @@ class ConversationSessionTest {
         generation.join()
         assertNull(session.getJob())
         val persisted = store.persisted!!
-        assertEquals(session.state.value, persisted)
+        assertEquals(session.committed.value, persisted)
         assertEquals("partial reply", (persisted.currentMessages.single().parts[1] as UIMessagePart.Text).text)
         session.cleanup()
     }

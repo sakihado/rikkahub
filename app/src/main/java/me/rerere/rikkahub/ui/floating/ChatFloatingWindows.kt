@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.conversationIntent
@@ -135,7 +136,7 @@ class ChatFloatingWindows(
         val error = combine(chatService.errors, chatService.getGenerationStartedAtFlow(id)) { errors, since ->
             since?.let { errors.lastOrNull { it.conversationId == id && it.timestamp >= since } }
         }
-        val conversation = combine(chatService.getConversationFlow(id), chatService.getReplyMessageIdFlow(id), ::Pair)
+        val conversation = combine(chatService.observeDisplay(id), chatService.getReplyMessageIdFlow(id), ::Pair)
         return combine(
             conversation,
             chatService.getGenerationJobStateFlow(id).map { it != null },
@@ -143,7 +144,10 @@ class ChatFloatingWindows(
             chatService.getInboxFlow(id),
             error,
         ) { (conversation, replyMessageId), generating, processingStatus, queue, error ->
-            buildFloatingChatUiState(conversation, replyMessageId, generating, processingStatus, queue, error)
+            buildFloatingChatUiState(
+                conversation.committed, replyMessageId, generating, processingStatus, queue, error,
+                preview = conversation.preview?.message,
+            )
         }.flowOn(Dispatchers.Default)
     }
 
@@ -271,9 +275,10 @@ internal fun buildFloatingChatUiState(
     processingStatus: String?,
     queue: InboxState,
     error: ChatError?,
+    preview: UIMessage? = null,
 ): FloatingChatUiState {
     // 不看末尾也不看节点选中的分支：重新生成较早的消息时，后面的节点还在，用户也可能切回了旧回复
-    val reply = replyMessageId?.let { id ->
+    val reply = preview?.takeIf { it.id == replyMessageId } ?: replyMessageId?.let { id ->
         conversation.messageNodes.firstNotNullOfOrNull { node -> node.messages.firstOrNull { it.id == id } }
     }
     val text = reply?.parts?.filterIsInstance<UIMessagePart.Text>()?.lastOrNull()?.text?.trim().orEmpty()

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.repository
 
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
@@ -19,6 +20,26 @@ internal class ConversationNodeWrites(
     val updates: List<MessageNodeEntity>,
     val removedNodeIds: Set<Uuid>,
 )
+
+/** Execute this delta inside the caller's existing Room transaction, including favorite cleanup. */
+internal suspend fun ConversationNodeWrites.applyTo(
+    messageNodeDAO: MessageNodeDAO,
+    id: String,
+    removeFavorites: suspend (List<Uuid>) -> Unit,
+) {
+    removedNodeIds.chunked(500).forEach { removed ->
+        check(messageNodeDAO.deleteInConversation(id, removed.map { it.toString() }) == removed.size) {
+            "Stored nodes changed before removal"
+        }
+        removeFavorites(removed)
+    }
+    for (row in updates) {
+        check(messageNodeDAO.updateInConversation(id, row.id, row.nodeIndex, row.messages, row.selectIndex) == 1) {
+            "Stored node missing from conversation"
+        }
+    }
+    if (inserts.isNotEmpty()) messageNodeDAO.insertAll(inserts)
+}
 
 internal fun encodeNodeMessages(messages: List<UIMessage>): String =
     JsonInstant.encodeToString(messages).replaceLoneSurrogates()
