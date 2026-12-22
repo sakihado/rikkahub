@@ -22,6 +22,7 @@ me.rerere.rikkahub.service.ConversationInboxTest
 me.rerere.rikkahub.service.AcpFixtureTest
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
+me.rerere.rikkahub.service.CrossSessionCoordinatorTest
 me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.service.DebugActionsTest
 me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest

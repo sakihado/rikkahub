@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -44,20 +43,10 @@ import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.ai.ui.prepareForResume
-import me.rerere.ai.ui.canContinueFromBreakpoint
-import me.rerere.rikkahub.BuildConfig
-import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
@@ -103,6 +92,7 @@ import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.replaceUserRegexes
+import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.toMessageNode
@@ -110,11 +100,12 @@ import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withGoogleThoughtSignaturesIgnored
 import me.rerere.rikkahub.data.model.withNodeFavorite
-import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.web.BadRequestException
@@ -158,6 +149,7 @@ class ChatService(
     private val hostPrivilegeManager: HostPrivilegeManager? = null,
     private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
+    private val workspaceRepository: WorkspaceRepository? = null,
 ) {
     private val turnEngine = TurnEngine()
 
@@ -393,90 +385,113 @@ class ChatService(
         sessionManager.get(conversationId)?.takeIf { it.isInitialized }?.committed?.value
             ?: conversationRepo.getConversationById(conversationId)
 
-    suspend fun authorizeDiagnostics(observerId: Uuid, targetId: Uuid): String? {
-        if (observerId == targetId) return null
-        return sessionManager.withSession(targetId) { target ->
-            ensureInitialized(target)
-            if (!target.existsInDatabase) return@withSession null
-            diagnostics.authorizeWithHistory(observerId, targetId, buildDiagnosticSnapshot(target))
-        }
-    }
+    private val crossSessionCoordinator = CrossSessionCoordinator(
+        scope = appScope,
+        diagnostics = diagnostics,
+        host = object : CrossSessionHost {
+            override val settingsFlow get() = settingsStore.settingsFlow
+            override suspend fun awaitSettings() = settingsStore.awaitLoaded()
+            override fun getOrCreateSession(conversationId: Uuid) = sessionManager.getOrCreate(conversationId)
+            override suspend fun <T> withSession(
+                conversationId: Uuid,
+                block: suspend (ConversationSession) -> T,
+            ): T = sessionManager.withSession(conversationId, block)
 
-    internal suspend fun readDebug(observer: Uuid, args: JsonObject): String = withContext(Dispatchers.Default) {
-        val target = args.stringArg("target")
-        val denied = """{"error":"unknown_target"}"""
-        val id = diagnostics.snapshotFor(observer, target)?.conversationId ?: return@withContext denied
-        withLoadedSession(id, createIfMissing = false) { session ->
-            val chat = session.committed.value
-            if (!session.existsInDatabase || chat.id != id) return@withLoadedSession denied
-            val view = debugReadView(
-                args, chat, session.inbox.state.value, settingsStore.awaitLoaded(), diagnostics.shapeFor(observer, target),
-            ) { ConversationHistoryReader(ToolOutputStore(context), id) { chat.messageNodes.flatMap { it.messages } } }
-            refreshDiagnostics(session)
-            // Archive reads may have suspended while the user revoked access.
-            if (diagnostics.snapshotFor(observer, target)?.conversationId == id) view.toString() else denied
-        }
-    }
+            override suspend fun <T> withLoadedSession(
+                conversationId: Uuid,
+                createIfMissing: Boolean,
+                block: suspend (ConversationSession) -> T,
+            ): T = this@ChatService.withLoadedSession(conversationId, createIfMissing = createIfMissing, block = block)
 
-    internal val debugLeases = diagnostics.leases
+            override suspend fun ensureInitialized(session: ConversationSession) =
+                this@ChatService.ensureInitialized(session)
 
-    init {
-        // No permanent session references: loading a chat for observation must not pin its history.
-        appScope.launch(Dispatchers.Default) {
-            debugLeases.collectLatest { active ->
-                if (active.isEmpty()) return@collectLatest
-                kotlinx.coroutines.coroutineScope {
-                    launch {
-                        val until = active.values.minOf { it.deadline }
-                        kotlinx.coroutines.delay((until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L))
-                        diagnostics.expireLeases()
-                    }
-                    settingsStore.settingsFlow.collect { settings ->
-                        for (id in active.keys.map { it.second }.distinct()) {
-                            val scope = try {
-                                getConversation(id)?.debugScopeKey(settings)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            }
-                            diagnostics.validateScope(id, scope.orEmpty())
-                        }
-                    }
+            override suspend fun getConversation(conversationId: Uuid) =
+                this@ChatService.getConversation(conversationId)
+
+            override fun createHistoryReader(
+                conversationId: Uuid,
+                messages: () -> List<UIMessage>,
+            ): ConversationHistoryReader =
+                ConversationHistoryReader(ToolOutputStore(context), conversationId, messages)
+
+            override suspend fun writeWorkspaceDebugFile(
+                workspaceId: String,
+                fileName: String,
+                content: String,
+            ): String? {
+                val repo = workspaceRepository ?: return null
+                val workspace = repo.getById(workspaceId) ?: return null
+                if (!workspace.capabilities().localFiles) return null
+                val targetFile = repo.resolveFile(workspaceId, WorkspaceStorageArea.FILES, ".debug/$fileName")
+                if (targetFile != null) {
+                    targetFile.parentFile?.mkdirs()
+                    targetFile.writeText(content, Charsets.UTF_8)
+                } else {
+                    repo.writeText(workspaceId, ".debug/$fileName", content, overwrite = true)
                 }
+                return "/workspace/.debug/$fileName"
             }
-        }
-    }
 
-    internal suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? {
-        if (!diagnostics.isAuthorized(observer, target)) return null
-        return withLoadedSession(target, createIfMissing = false) { session ->
-            val settings = settingsStore.awaitLoaded()
-            val chat = session.committed.value
-            refreshDiagnostics(session)
-            val snapshot = diagnosticTargets(observer).firstOrNull { it.conversationId == target }
-                ?: return@withLoadedSession null
-            DebugGrantTarget(snapshot, chat.debugScopeKey(settings))
-        }
-    }
+            override fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job =
+                launchGenerationJob(observerId, block = block)
 
-    internal suspend fun startContinuous(observer: Uuid, confirmed: DebugGrantTarget, options: DebugGrantOptions): Boolean {
-        val latest = prepareDebugGrant(observer, confirmed.snapshot.conversationId) ?: return false
-        if (confirmed.scopeKey != latest.scopeKey || confirmed.snapshot.shortId != latest.snapshot.shortId) return false
-        return diagnostics.startContinuous(observer, confirmed, options)
-    }
+            override suspend fun continueObserverTurn(session: ConversationSession) {
+                runTurn(session)
+            }
 
-    internal fun stopContinuous(observer: Uuid, target: Uuid) = diagnostics.stopContinuous(observer, target)
+            override suspend fun emitObserverTurnDone(observerId: Uuid) {
+                _generationDoneFlow.emit(observerId)
+            }
 
-    fun revokeDiagnostics(observerId: Uuid, targetId: Uuid) {
-        diagnostics.revoke(observerId, targetId)
-    }
+            override fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
+                reportFailure(session, error, R.string.error_title_tool_approval)
+            }
+
+            override fun stopTargetJobs(target: ConversationSession): List<Job> = stopJobs(target)
+
+            override fun submitTargetAction(id: Uuid, action: ConversationAction.Immediate, requestId: String) =
+                submit(id, action, requestId)
+
+            override suspend fun performTargetAction(
+                id: Uuid,
+                action: ConversationAction,
+                requestId: String,
+            ): ActionResult = perform(id, action, requestId)
+        },
+    )
+
+    internal val debugLeases get() = crossSessionCoordinator.debugLeases
+
+    suspend fun authorizeDiagnostics(observerId: Uuid, targetId: Uuid): String? =
+        crossSessionCoordinator.authorizeDiagnostics(observerId, targetId)
+
+    internal suspend fun readDebug(observer: Uuid, args: JsonObject): String =
+        crossSessionCoordinator.readDebug(observer, args)
+
+    internal suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? =
+        crossSessionCoordinator.prepareDebugGrant(observer, target)
+
+    internal suspend fun startContinuous(
+        observer: Uuid,
+        confirmed: DebugGrantTarget,
+        options: DebugGrantOptions,
+    ): Boolean = crossSessionCoordinator.startContinuous(observer, confirmed, options)
+
+    internal fun stopContinuous(observer: Uuid, target: Uuid) =
+        crossSessionCoordinator.stopContinuous(observer, target)
+
+    fun revokeDiagnostics(observerId: Uuid, targetId: Uuid) =
+        crossSessionCoordinator.revokeDiagnostics(observerId, targetId)
 
     fun isDiagnosticsAuthorized(observerId: Uuid, targetId: Uuid): Boolean =
-        diagnostics.isAuthorized(observerId, targetId)
+        crossSessionCoordinator.isDiagnosticsAuthorized(observerId, targetId)
 
     fun diagnosticTargets(observerId: Uuid): List<DebugTargetSnapshot> =
-        diagnostics.snapshotsFor(observerId)
+        crossSessionCoordinator.diagnosticTargets(observerId)
+
+    private fun refreshDiagnostics(session: ConversationSession, phase: String? = null) =
+        crossSessionCoordinator.refreshDiagnostics(session, phase)
 
     fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> =
         sessionManager.getGenerationJobStateFlow(conversationId)
@@ -495,41 +510,6 @@ class ChatService(
     /** 任务槽里的任务在做什么，槽空着时是 null */
     fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
         sessionManager.getActivityFlow(conversationId)
-
-    private fun buildDiagnosticSnapshot(session: ConversationSession, phase: String? = null): DebugTargetSnapshot {
-        val conversation = session.committed.value
-        val settings = settingsStore.settingsFlow.value
-        val model = settings.getChatModelOf(conversation)
-        val effectivePhase = phase ?: when {
-            session.isGenerating -> "running"
-            conversation.isAwaitingToolApproval -> "awaiting_approval"
-            session.inbox.state.value.paused -> "paused"
-            session.inbox.state.value.items.isNotEmpty() -> "queued"
-            else -> "idle"
-        }
-        return DebugTargetSnapshot(
-            conversationId = session.id,
-            shortId = "",
-            title = conversation.title,
-            runtimeVersion = BuildConfig.VERSION_NAME,
-            model = model?.displayName ?: "unknown",
-            workspace = conversation.workspaceCwd,
-            phase = effectivePhase,
-            task = if (session.processingStatus.value != null) "processing" else null,
-            queueSize = session.inbox.state.value.items.size + if (session.submittingMessage != null) 1 else 0,
-            awaitingApproval = conversation.isAwaitingToolApproval,
-            lastPersistedAt = session.lastFlushedAt,
-        )
-    }
-
-    private fun refreshDiagnostics(session: ConversationSession, phase: String? = null) {
-        if (!diagnostics.isTracked(session.id)) return
-        if (debugLeases.value.keys.any { it.second == session.id }) {
-            val scope = runCatching { session.committed.value.debugScopeKey(settingsStore.settingsFlow.value) }.getOrNull()
-            diagnostics.validateScope(session.id, scope.orEmpty())
-        }
-        diagnostics.updateSnapshot(buildDiagnosticSnapshot(session, phase))
-    }
 
     /** 会话是否已开始（已落库、正在生成或已有待发消息），用于区分正式会话草稿与空白新对话草稿 */
     fun isConversationStarted(conversationId: Uuid): Boolean {
@@ -980,260 +960,11 @@ class ChatService(
         }
     }
 
-    private suspend fun registerDebugProposals(
-        observerId: Uuid,
-        message: UIMessage,
-        existingCalls: Set<String>,
-    ): UIMessage {
-        var changed = false
-        val parts = message.parts.map { part ->
-            if (part !is UIMessagePart.Tool || !part.isNewDebugCard(existingCalls)) {
-                part
-            } else {
-                val args = part.inputAsJson() as? JsonObject
-                val target = (args?.get("target") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val proposal = try {
-                    val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
-                    withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
-                        val settings = settingsStore.awaitLoaded()
-                        val current = session.committed.value
-                        val command = parseDebugCommand(requireNotNull(args), current, settings)
-                        val reason = if ("reason" in args) args.stringArg("reason") else ""
-                        val scope = current.debugScopeKey(settings)
-                        val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
-                        val version = command.action.approvalVersion(current, inbox, job, settings, scope, command.preview)
-                        refreshDiagnostics(session)
-                        diagnostics.ensureProposal(
-                            observerId, part.toolCallId, target, command.preview, reason, version, command.action, scope,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                val metadata = buildJsonObject {
-                    put("debug_request_id", proposal?.requestId ?: "")
-                    put("debug_target", target)
-                    put("debug_target_title", proposal?.targetSnapshot?.title ?: "unknown")
-                    put("debug_model", proposal?.targetSnapshot?.model ?: "unknown")
-                    put("debug_workspace", proposal?.targetSnapshot?.workspace ?: "none")
-                    put("debug_reason", proposal?.reason.orEmpty())
-                    put("debug_input", proposal?.preview.orEmpty())
-                    put("debug_continuous", proposal?.leaseId != null)
-                    if (proposal == null) put("debug_proposal_error", "invalid_or_expired")
-                }
-                changed = true
-                if (proposal == null) part.copy(
-                    metadata = metadata,
-                    approvalState = ToolApprovalState.Denied("Invalid action, arguments, or target. Re-read debug_sessions/debug_read."),
-                ) else part.copy(metadata = metadata)
-            }
-        }
-        return if (changed) message.copy(parts = parts) else message
-    }
+    fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) =
+        crossSessionCoordinator.handleCardShown(observerId, toolCallId)
 
-    private fun debugAck(
-        requestId: String?,
-        status: DebugRequestStatus,
-        message: String,
-    ): String = buildJsonObject {
-        put("requestId", requestId ?: "unknown")
-        put("status", status.name.lowercase())
-        put("message", message)
-    }.toString()
-
-    private fun Conversation.withDebugAnswer(toolCallId: String, answer: String): Conversation? {
-        val target = currentMessages.lastOrNull { message ->
-            message.getTools().any { it.toolCallId == toolCallId && it.approvalState is ToolApprovalState.Answered }
-        } ?: return null
-        return updateMessageById(target.id) { message ->
-            message.copy(parts = message.parts.map { part ->
-                if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
-                    part.copy(approvalState = ToolApprovalState.Answered(answer))
-                } else part
-            })
-        }
-    }
-
-    private suspend fun dispatchDebugRequest(
-        proposal: DebugActionProposal,
-        options: DebugGrantOptions?,
-        args: JsonObject,
-    ): DebugDispatchResult {
-        val id = proposal.targetId ?: return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Unknown target")
-        val action = proposal.action
-        val request = proposal.requestId
-        return withLoadedSession(id, createIfMissing = false) { target ->
-            val settings = settingsStore.awaitLoaded()
-            val current = target.committed.value
-            val (inbox, job) = synchronized(target) { target.inbox.state.value to target.jobToken }
-            val scope = current.debugScopeKey(settings)
-            diagnostics.validateScope(id, scope)
-            // Re-resolve attachment references, configuration and the effective preview. No IO under either lock.
-            val version = withContext(Dispatchers.Default) {
-                runCatching {
-                    val latest = parseDebugCommand(args, current, settings)
-                    require(latest.action == action && latest.preview == proposal.preview)
-                    action.approvalVersion(current, inbox, job, settings, scope, latest.preview)
-                }.getOrNull()
-            }
-            var permitted = true
-            var stoppedJobs = emptyList<Job>()
-            val dispatch = synchronized(target) {
-                val live = target.committed.value
-                val streaming = when (action) {
-                    is ConversationAction.Send -> job != null && target.jobToken == job
-                    is ConversationAction.EditQueued, is ConversationAction.RemoveQueued,
-                    ConversationAction.ResumeQueue, ConversationAction.Stop -> true
-                    else -> false
-                }
-                val unchanged = (live === current || streaming && live.debugScopeKey(settings) == scope) &&
-                    (action is ConversationAction.Send || target.inbox.state.value === inbox) &&
-                    (action != ConversationAction.Stop && action !is ConversationAction.Send || target.jobToken == job) &&
-                    settingsStore.settingsFlow.value === settings
-                dispatchApprovedDebugRequest(
-                    proposal, live.id, diagnostics.isAuthorized(proposal.observerId, id), target.existsInDatabase,
-                    modelAvailable = !action.requiresModel || settings.getChatModelOf(live) != null,
-                    busy = action.blocked(live, target.isGenerating),
-                    currentVersion = version.takeIf { unchanged },
-                ) {
-                    permitted = diagnostics.schedule(proposal, scope, options) {
-                        when (action) {
-                            ConversationAction.Stop -> stoppedJobs = stopJobs(target)
-                            is ConversationAction.Immediate -> submit(id, action, request)
-                            else -> Unit
-                        }
-                        diagnostics.updateRequest(request, DebugRequestStatus.ACCEPTED, request)
-                    }
-                }
-            }
-            if (!permitted) return@withLoadedSession DebugDispatchResult.Rejected(
-                DebugRequestStatus.DENIED, "Expired, revoked, changed or over limit; do not retry automatically.",
-            )
-            if (dispatch == DebugDispatchResult.Accepted) {
-                // No suspension between claiming the action and handing it to its normal business operation.
-                // Never hold the diagnostics monitor during database writes, job joins or provider calls.
-                try {
-                    val result = when (action) {
-                        ConversationAction.Stop -> {
-                            stoppedJobs.forEach { it.join() }
-                            ActionResult()
-                        }
-                        is ConversationAction.Immediate -> ActionResult()
-                        else -> perform(id, action, request)
-                    }
-                    when (action) {
-                        is ConversationAction.Send, is ConversationAction.Continue, is ConversationAction.Regenerate,
-                        is ConversationAction.Compress -> Unit // The target job owns this receipt.
-                        else -> diagnostics.progress(request, "completed", DebugExecution.COMPLETED,
-                            result = result.debugResult(), persisted = action !is ConversationAction.Immediate &&
-                                action != ConversationAction.Stop && action !is ConversationAction.Fork &&
-                                (action as? ConversationAction.Context)?.command?.action != ContextAction.PREVIEW)
-                    }
-                } catch (e: CancellationException) {
-                    diagnostics.progress(request, "cancelled", DebugExecution.CANCELLED)
-                    throw e
-                } catch (e: Exception) {
-                    diagnostics.progress(request, "action_failed", DebugExecution.FAILED, error = e)
-                    diagnostics.record(id, "action", "failed", requestId = request, error = e)
-                }
-                refreshDiagnostics(target)
-            }
-            dispatch
-        }
-    }
-
-    fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) {
-        diagnostics.markShown(observerId, toolCallId)
-    }
-
-    /** Only the local card and a service-validated lease may answer this tool. */
-    private suspend fun resolveDebugSend(
-        session: ConversationSession,
-        decision: DebugCardDecision,
-        automatic: Boolean,
-    ): Boolean {
-        val observerId = session.id
-        val (callId, cardId, approved, options) = decision
-        val pending = session.committed.value.currentMessages.flatMap { it.getTools() }
-            .singleOrNull { it.toolCallId == callId && it.isPending } ?: return false
-        if (pending.toolName != DEBUG_ACTION_TOOL_NAME ||
-            pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull != cardId
-        ) return false
-        val proposal = cardId?.takeIf { it.isNotEmpty() }?.let {
-            diagnostics.consumeProposal(observerId, callId, approved, it, automatic)
-        }
-        proposal?.targetId?.let { id ->
-            val kind = when {
-                automatic -> "continuous_approved"
-                approved -> "approved"
-                else -> "denied"
-            }
-            diagnostics.record(id, "approval", kind, requestId = proposal.requestId)
-        }
-        if (!approved || proposal == null) {
-            val reason = if (approved) "expired; create a new request" else "rejected"
-            session.tryUpdate {
-                it.withToolApproval(callId, ToolApprovalState.Denied("Debug request $cardId $reason"))
-            } ?: return false
-            session.flush()
-            return true
-        }
-        val id = proposal.requestId
-        val consumed = debugAck(id, DebugRequestStatus.CONSUMED, "Approval consumed; dispatch result is pending")
-        if (session.tryUpdate { it.withToolApproval(callId, ToolApprovalState.Answered(consumed)) } == null) {
-            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
-            return false
-        }
-        // An interrupted observer must never replay an already dispatched input.
-        try {
-            session.flush()
-        } catch (e: Exception) {
-            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
-            throw e
-        }
-        val dispatch = try {
-            dispatchDebugRequest(proposal, options, pending.inputAsJson().jsonObject)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
-            DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Could not verify dispatch; do not retry automatically")
-        }
-        val (status, message) = when (dispatch) {
-            DebugDispatchResult.Accepted -> DebugRequestStatus.ACCEPTED to
-                "Accepted. Query debug_conversation with requestId and waitSeconds to check execution."
-            is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
-        }
-        if (status != DebugRequestStatus.ACCEPTED) diagnostics.updateRequest(id, status)
-        session.tryUpdate { it.withDebugAnswer(callId, debugAck(id, status, message)) } ?: return false
-        session.flush()
-        return true
-    }
-
-    fun handleDebugSendApproval(observerId: Uuid, decision: DebugCardDecision) {
-        val session = sessionManager.getOrCreate(observerId)
-        synchronized(session) {
-            val previousJob = session.getJob()
-            val job = launchGenerationJob(observerId) {
-                try {
-                    afterPreviousGeneration(previousJob) {
-                        ensureInitialized(session)
-                        if (!resolveDebugSend(session, decision, automatic = false)) return@afterPreviousGeneration
-                        if (!session.committed.value.isAwaitingToolApproval) runTurn(session)
-                        _generationDoneFlow.emit(observerId)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    diagnostics.record(observerId, "error", "debug_approval", requestId = decision.requestId, error = e)
-                    reportFailure(session, e, R.string.error_title_tool_approval)
-                }
-            }
-            session.setJob(job, cancelPrevious = false)
-        }
-    }
+    fun handleDebugSendApproval(observerId: Uuid, decision: DebugCardDecision) =
+        crossSessionCoordinator.handleApproval(observerId, decision)
 
     // ---- 处理工具调用审批 ----
 
@@ -1317,30 +1048,10 @@ class ChatService(
             regenerateNodeId = regenerateNodeId,
             resumeMessageId = resumeMessageId,
             beforeBegin = { settings = settingsStore.awaitLoaded() },
-            approvalHandler = object : TurnApprovalHandler {
-                override fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean =
-                    debugRequestId == null && reason is AgentFinishReason.AwaitingApproval &&
-                        DEBUG_ACTION_TOOL_NAME in availableToolNames
-
-                override suspend fun preparePendingMessage(
-                    message: UIMessage,
-                    existingToolCallIds: Set<String>,
-                ): UIMessage = registerDebugProposals(conversationId, message, existingToolCallIds)
-
-                override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
-                    var resolved = false
-                    for (tool in message.getTools()) {
-                        if (!tool.isPending || tool.toolName != DEBUG_ACTION_TOOL_NAME ||
-                            tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true
-                        ) continue
-                        val proposal = diagnostics.proposal(conversationId, tool.toolCallId) ?: continue
-                        if (proposal.leaseId == null) continue
-                        val decision = DebugCardDecision(tool.toolCallId, proposal.requestId, approved = true)
-                        if (resolveDebugSend(session, decision, automatic = true)) resolved = true
-                    }
-                    return resolved
-                }
-            },
+            approvalHandler = crossSessionCoordinator.turnApprovalHandler(
+                observerId = conversationId,
+                isDelegatedTurn = debugRequestId != null,
+            ),
             callbacks = object : TurnCallbacks {
                 override fun onTurnAccepted(turnId: String, stage: String) {
                     diagnostics.progress(debugRequestId, stage)
@@ -1459,6 +1170,7 @@ class ChatService(
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
                         diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history))
+                        diagnostics.recordProjectedStep(conversationId, turnToken, step.toSanitizedProjectedJson(turnToken))
                     }
                 },
             ) { kind, count ->
@@ -1632,14 +1344,8 @@ class ChatService(
                     session = session,
                     additionalPrompt = additionalPrompt,
                     keepRecentMessages = keepRecentMessages,
+                    debugRequestId = debugRequestId,
                 ) { result ->
-                    val error = result.exceptionOrNull()
-                    val outcome = when (error) {
-                        null -> DebugExecution.COMPLETED
-                        is CancellationException -> DebugExecution.CANCELLED
-                        else -> DebugExecution.FAILED
-                    }
-                    diagnostics.progress(debugRequestId, "compress", outcome, persisted = result.isSuccess, error = error)
                     // 停止生成取消的不算失败，addError 会忽略
                     result.onFailure { e ->
                         addError(e, session.id, title = context.getString(R.string.error_title_compress_conversation))
@@ -1757,17 +1463,34 @@ class ChatService(
         session: ConversationSession,
         additionalPrompt: String,
         keepRecentMessages: Int,
+        debugRequestId: String? = null,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         // 成功回调之后、任务结束之前被取消的话完成回调还会再报一次取消，只认第一次
         val delivered = AtomicBoolean(false)
+        var startedBody = false
         val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
         val job = launchGenerationJob(conversationId = session.id, activity = SessionActivity.Compressing) {
+            startedBody = true
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
                 val turn = requestFactory.createContext(settingsStore.awaitLoaded(), session.committed.value, forCompression = true)
-                SessionContext(session, turn, requestFactory, context.getString(R.string.chat_page_compressing))
-                    .compact(keepRecentMessages, additionalPrompt)
+                runTrackedCompaction(
+                    session = session,
+                    provider = turn.providerSetting,
+                    keep = keepRecentMessages,
+                    instructions = additionalPrompt,
+                    diagnostics = diagnostics,
+                    debugRequestId = debugRequestId,
+                    onRefresh = ::refreshDiagnostics,
+                ) { source, instructions, trace ->
+                    requestFactory.generateCompressionSummary(
+                        turn,
+                        source.render(),
+                        me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt(instructions, Locale.getDefault().displayName),
+                        trace,
+                    )
+                }
                 deliver(Result.success(Unit))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -1777,7 +1500,15 @@ class ChatService(
             }
         }
         // 包括任务还没进入函数体就被取消的情况
-        job.invokeOnCompletion { cause -> if (cause != null) deliver(Result.failure(cause)) }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                if (!startedBody) {
+                    val outcome = if (cause is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED
+                    diagnostics.progress(debugRequestId, "planning", outcome, persisted = false, error = cause)
+                }
+                deliver(Result.failure(cause))
+            }
+        }
         session.setJob(job, activity = SessionActivity.Compressing)
         return job
     }
@@ -2066,7 +1797,7 @@ class ChatService(
      * 还停在这个会话上的页面看到的是空会话，之后再发消息会新建记录，不会写回已删除的那条。
      */
     suspend fun deleteConversation(conversationId: Uuid) {
-        diagnostics.revokeConversation(conversationId)
+        crossSessionCoordinator.revokeConversation(conversationId)
         val discardedDraftUrls = chatDraftManager.discard(DraftKey.Conversation(conversationId))
         val session = sessionManager.getOrCreate(conversationId)
         val discardedQueueUrls = collectAndDiscardQueuedMessages(session)

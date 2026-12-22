@@ -445,6 +445,8 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     val ready = !cardId.isNullOrBlank() && !tool.outcomeUnknown &&
         (!pending || onApproval == null || (deadline != null && !expired))
     val arguments = tool.inputAsJson().jsonObjectOrNull
+    val singleOnly = meta("debug_single_only") == "true" ||
+        (arguments?.get("action") as? JsonPrimitive)?.contentOrNull?.equals("dump_request", ignoreCase = true) == true
     val target = meta("debug_target").orEmpty()
     val title = meta("debug_target_title")?.takeUnless { it.isBlank() || it == "unknown" }
         ?: stringResource(R.string.chat_page_new_chat)
@@ -479,7 +481,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         submitted = true
         onApproval(DebugCardDecision(tool.toolCallId, cardId, approved, options))
     }
-    if (openGrant && interactive && !submitted) {
+    if (openGrant && interactive && !singleOnly && !submitted) {
         DebugGrantDialog(
             target = stringResource(R.string.chat_message_debug_send_target, title, target),
             detail = listOfNotNull(model, workspace).joinToString(" · "),
@@ -530,8 +532,10 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
                 if (interactive) {
                     Text(stringResource(R.string.chat_message_debug_once_hint), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(enabled = !submitted, onClick = { openGrant = true }) {
-                        Text(stringResource(R.string.chat_debug_shortcut))
+                    if (!singleOnly) {
+                        TextButton(enabled = !submitted, onClick = { openGrant = true }) {
+                            Text(stringResource(R.string.chat_debug_shortcut))
+                        }
                     }
                 }
             }

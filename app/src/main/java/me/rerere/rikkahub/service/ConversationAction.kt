@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextCommand
@@ -39,9 +40,18 @@ internal sealed interface ConversationAction {
     data class CompactAttachments(val keep: Int) : ConversationAction
     data class RestoreAttachment(val messageId: Uuid, val index: Int) : ConversationAction
     data class IgnoreSignatures(val messageId: Uuid, val ignored: Boolean) : ConversationAction
+    data object DumpRequest : ConversationAction
 }
 
-internal data class ActionResult(val context: ContextResponse? = null, val fork: Conversation? = null)
+/** True when an action must always be approved manually one shot on device, ignoring active leases. */
+internal val ConversationAction.requiresManualSingleApproval: Boolean
+    get() = this is ConversationAction.DumpRequest
+
+internal data class ActionResult(
+    val context: ContextResponse? = null,
+    val fork: Conversation? = null,
+    val dump: JsonObject? = null,
+)
 
 /** Same scheduler for Android, Web and approved automation. requestId is a receipt, never permission. */
 internal fun ChatService.submit(id: Uuid, action: ConversationAction.Immediate, requestId: String? = null) {
@@ -81,6 +91,7 @@ internal suspend fun ChatService.perform(id: Uuid, action: ConversationAction, r
         is ConversationAction.CompactAttachments -> compactAttachments(id, action.keep).getOrThrow()
         is ConversationAction.RestoreAttachment -> restoreAttachment(id, action.messageId, action.index).getOrThrow()
         is ConversationAction.IgnoreSignatures -> setGoogleThoughtSignaturesIgnored(id, action.messageId, action.ignored).getOrThrow()
+        ConversationAction.DumpRequest -> error("dump_request requires dedicated cross-session approval")
     }
     return ActionResult()
 }

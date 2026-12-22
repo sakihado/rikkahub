@@ -119,8 +119,9 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
         message: messageId and optional tool part index for original text/output. queue: pending items.
         config: current chat configuration and chat model IDs. context: policy, maintenance, branchVersion, checkpoint IDs.
         handoff: checkpointId for summary text. request: latest prepared step, budget, final message shapes and source projection (newest first, last 256 each,
-        first 64 parts per message). Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED/EXCLUDED; ONCE means one-time retention. Excluded messages expose only metadata.
-        Use nextOffset for more (characters for message/handoff, rows otherwise). limit 1-20 rows. All indices are zero-based.
+        first 64 parts per message). dump: paginated readback of an approved dump_request JSON export (optional requestId) when no local workspace is bound.
+        Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED/EXCLUDED; ONCE means one-time retention. Excluded messages expose only metadata.
+        Use nextOffset for more (characters for message/handoff/dump, rows otherwise). limit 1-20 rows. All indices are zero-based.
     """.trimIndent(),
     parameters = {
         InputSchema.Obj(buildJsonObject {
@@ -128,6 +129,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
             put("view", field("string", DebugView.entries.map { it.name }))
             put("messageId", field("string"))
             put("checkpointId", field("string"))
+            put("requestId", field("string"))
             put("includeText", field("boolean"))
             for (key in listOf("index", "offset", "limit")) put(key, field("integer"))
         }, required = listOf("target", "view"))

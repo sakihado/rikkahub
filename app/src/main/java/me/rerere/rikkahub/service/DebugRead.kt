@@ -25,7 +25,7 @@ import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, HANDOFF, REQUEST }
+internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, HANDOFF, REQUEST, DUMP }
 
 private fun UIMessagePart.kind() = when (this) {
     is UIMessagePart.Text -> "text"
@@ -124,6 +124,7 @@ internal suspend fun debugReadView(
     inbox: InboxState,
     settings: Settings,
     request: JsonObject?,
+    dump: ((String?) -> String?)? = null,
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -276,6 +277,11 @@ internal suspend fun debugReadView(
                 }
                 if (more) put("nextOffset", offset + limit)
             }
+        }
+        DebugView.DUMP -> {
+            val requestId = if ("requestId" in args) args.stringArg("requestId") else null
+            val exported = dump?.invoke(requestId) ?: return buildJsonObject { put("available", false) }
+            page(exported)
         }
     }
 }

@@ -208,6 +208,7 @@ val appModule = module {
             hostPrivilegeManager = get(),
             shellApprovalStore = get(),
             diagnostics = get(),
+            workspaceRepository = get(),
         )
     }
 

@@ -35,6 +35,8 @@ private fun Throwable?.diagnosticErrorCode(explicit: String? = null): String? =
 private const val MAX_TRACE_EVENTS = 256
 private const val MAX_TARGETS = 32
 private const val MAX_REQUESTS = 128
+private const val MAX_CAPTURED_REQUESTS = 4
+private const val MAX_APPROVED_DUMPS = 8
 private const val MAX_ACTION_LENGTH = 32 * 1024
 private const val MAX_SHARED_REPLY_LENGTH = 8 * 1024
 private const val DEBUG_PROPOSAL_TTL_MS = 10 * 60 * 1000L
@@ -216,6 +218,8 @@ class ChatDiagnostics internal constructor(
     private val shortIds = mutableMapOf<Uuid, String>()
     private val reverseShortIds = mutableMapOf<String, Uuid>()
     private val requestShapes = mutableMapOf<Uuid, JsonObject>()
+    private val requestCaptures = mutableMapOf<Uuid, ArrayDeque<CapturedDebugRequest>>()
+    private val approvedDumps = LinkedHashMap<String, ApprovedDebugDump>()
     private val snapshots = mutableMapOf<Uuid, DebugTargetSnapshot>()
     private val traces = mutableMapOf<Uuid, ArrayDeque<DebugTraceEvent>>()
     private val traceStarts = mutableMapOf<Uuid, Long>()
@@ -224,6 +228,14 @@ class ChatDiagnostics internal constructor(
     private var shortIdCounter = 0
     private var requestCounter = 0
     private var turnCounter = 0L
+    private var captureCounter = 0L
+
+    private data class ApprovedDebugDump(
+        val requestId: String,
+        val observerId: Uuid,
+        val targetId: Uuid,
+        val json: String,
+    )
 
     suspend fun authorizeWithHistory(observerId: Uuid, targetId: Uuid, snapshot: DebugTargetSnapshot): String? {
         val history = journal.load(targetId)
@@ -260,6 +272,7 @@ class ChatDiagnostics internal constructor(
             }
             proposals.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
             requests.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
+            approvedDumps.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
             removeUntrackedTargetLocked(targetId)
             publishCardsLocked()
             revisions.value++
@@ -279,6 +292,9 @@ class ChatDiagnostics internal constructor(
             }
             requests.entries.removeIf { (_, request) ->
                 request.observerId == conversationId || request.targetId == conversationId
+            }
+            approvedDumps.entries.removeIf { (_, dump) ->
+                dump.observerId == conversationId || dump.targetId == conversationId
             }
             observed.forEach(::removeUntrackedTargetLocked)
             removeUntrackedTargetLocked(conversationId)
@@ -323,11 +339,16 @@ class ChatDiagnostics internal constructor(
             request.execution != DebugExecution.NOT_STARTED || id !in grants[observer].orEmpty() ||
             proposal.scopeKey != scopeKey || proposal.expiresAt <= System.currentTimeMillis()
         ) return@synchronized false
+        if (proposal.action.requiresManualSingleApproval && (proposal.leaseId != null || options != null)) {
+            return@synchronized false
+        }
         val lease = proposal.leaseId
         if (lease != null && !continuous.charge(observer, id, lease, scopeKey)) return@synchronized false
         progress(proposal.requestId, "submitting")
         handoff()
-        if (lease == null && options != null) continuous.start(observer, id, scopeKey, options)
+        if (lease == null && options != null && !proposal.action.requiresManualSingleApproval) {
+            continuous.start(observer, id, scopeKey, options)
+        }
         true
     }
 
@@ -366,6 +387,67 @@ class ChatDiagnostics internal constructor(
 
     internal fun shapeFor(observer: Uuid, shortId: String): JsonObject? = synchronized(lock) {
         authorizedTargetIdLocked(observer, shortId)?.let(requestShapes::get)
+    }
+
+    internal fun recordProjectedStep(targetId: Uuid, turn: String, step: JsonObject) = synchronized(lock) {
+        if (!isTrackedLocked(targetId)) return@synchronized
+        val queue = requestCaptures.getOrPut(targetId) { ArrayDeque() }
+        captureCounter += 1
+        queue.addLast(
+            CapturedDebugRequest(
+                seq = captureCounter,
+                turn = turn,
+                capturedAt = System.currentTimeMillis(),
+                projectedStep = step,
+                outboundHttp = null,
+            )
+        )
+        while (queue.size > MAX_CAPTURED_REQUESTS) queue.removeFirst()
+    }
+
+    internal fun recordOutboundHttp(targetId: Uuid, http: JsonObject) = synchronized(lock) {
+        if (!isTrackedLocked(targetId)) return@synchronized
+        val queue = requestCaptures.getOrPut(targetId) { ArrayDeque() }
+        val last = queue.peekLast()
+        if (last != null && last.outboundHttp == null) {
+            queue.removeLast()
+            queue.addLast(last.copy(outboundHttp = http))
+        } else {
+            captureCounter += 1
+            queue.addLast(
+                CapturedDebugRequest(
+                    seq = captureCounter,
+                    turn = last?.turn,
+                    capturedAt = System.currentTimeMillis(),
+                    projectedStep = last?.projectedStep,
+                    outboundHttp = http,
+                )
+            )
+            while (queue.size > MAX_CAPTURED_REQUESTS) queue.removeFirst()
+        }
+    }
+
+    internal fun latestCapture(observer: Uuid, shortId: String): CapturedDebugRequest? = synchronized(lock) {
+        val targetId = authorizedTargetIdLocked(observer, shortId) ?: return@synchronized null
+        requestCaptures[targetId]?.peekLast()
+    }
+
+    internal fun recordApprovedDump(observer: Uuid, targetId: Uuid, requestId: String, json: String) = synchronized(lock) {
+        if (targetId !in grants[observer].orEmpty()) return@synchronized
+        approvedDumps[requestId] = ApprovedDebugDump(requestId, observer, targetId, json)
+        while (approvedDumps.size > MAX_APPROVED_DUMPS) {
+            val oldest = approvedDumps.keys.firstOrNull() ?: break
+            approvedDumps.remove(oldest)
+        }
+    }
+
+    internal fun approvedDumpFor(observer: Uuid, shortId: String, requestId: String? = null): String? = synchronized(lock) {
+        val targetId = authorizedTargetIdLocked(observer, shortId) ?: return@synchronized null
+        if (requestId != null) {
+            approvedDumps[requestId]?.takeIf { it.observerId == observer && it.targetId == targetId }?.json
+        } else {
+            approvedDumps.values.lastOrNull { it.observerId == observer && it.targetId == targetId }?.json
+        }
     }
 
     fun isTracked(id: Uuid): Boolean = synchronized(lock) { id in shortIds }
@@ -446,7 +528,11 @@ class ChatDiagnostics internal constructor(
                 targetVersion = targetVersion,
                 action = action,
                 scopeKey = scopeKey,
-                leaseId = scopeKey?.let { continuous.candidate(observerId, snapshot.conversationId, it) },
+                leaseId = if (action.requiresManualSingleApproval) {
+                    null
+                } else {
+                    scopeKey?.let { continuous.candidate(observerId, snapshot.conversationId, it) }
+                },
             )
             proposals[key] = proposal
             requests[proposal.requestId] = DebugRequestRecord(
@@ -775,6 +861,8 @@ class ChatDiagnostics internal constructor(
         reverseShortIds.remove(shortId)
         snapshots.remove(targetId)
         requestShapes.remove(targetId)
+        requestCaptures.remove(targetId)
+        approvedDumps.entries.removeIf { (_, dump) -> dump.targetId == targetId }
         traces.remove(targetId)
         traceStarts.remove(targetId)
         proposals.entries.removeIf { (_, proposal) -> proposal.targetId == targetId }

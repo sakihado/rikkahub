@@ -31,7 +31,9 @@ internal class SessionContext(
 ) {
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
+    private var stageObserver: (String) -> Unit = {}
     private val manager = ContextManager(turn.providerSetting, trace) { source, instructions ->
+        stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
             factory.generateCompressionSummary(
@@ -90,10 +92,63 @@ internal class SessionContext(
         pending = emptySet()
     }
 
-    suspend fun compact(keep: Int, instructions: String) {
+    suspend fun compact(keep: Int, instructions: String, onStage: (String) -> Unit = {}) {
+        stageObserver = onStage
+        try {
+            onStage("planning")
+            val history = ContextHistory(session.committed.value)
+            val result = manager.compact(history, keep, instructions)
+            onStage("persisting")
+            session.commitContext(history, result.state, clearSuggestions = true)
+        } finally {
+            stageObserver = {}
+        }
+    }
+}
+
+internal suspend fun runTrackedCompaction(
+    session: ConversationSession,
+    provider: me.rerere.ai.provider.ProviderSetting?,
+    keep: Int,
+    instructions: String,
+    diagnostics: ChatDiagnostics,
+    debugRequestId: String? = null,
+    onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
+    summarize: suspend (ContextProjection, String, ContextTrace) -> String,
+) {
+    var currentStage = "planning"
+    fun reportStage(stage: String) {
+        currentStage = stage
+        diagnostics.progress(debugRequestId, stage)
+        diagnostics.record(session.id, "compress", stage, requestId = debugRequestId)
+        onRefresh(session, "compressing")
+    }
+    val trace: ContextTrace = { kind, count ->
+        diagnostics.record(session.id, "compress", kind, requestId = debugRequestId, count = count)
+    }
+    try {
+        reportStage("planning")
         val history = ContextHistory(session.committed.value)
-        val result = manager.compact(history, keep, instructions)
-        session.commitContext(history, result.state, clearSuggestions = true)
+        val manager = ContextManager(provider, trace) { projection, prompt ->
+            reportStage("summarizing")
+            summarize(projection, prompt, trace)
+        }
+        val compacted = manager.compact(history, keep, instructions)
+        reportStage("persisting")
+        session.commitContext(history, compacted.state, clearSuggestions = true)
+        diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
+        diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
+        onRefresh(session, null)
+    } catch (e: CancellationException) {
+        diagnostics.record(session.id, "compress", "cancelled", requestId = debugRequestId)
+        diagnostics.progress(debugRequestId, currentStage, DebugExecution.CANCELLED, persisted = false)
+        onRefresh(session, null)
+        throw e
+    } catch (e: Exception) {
+        diagnostics.record(session.id, "compress", "failed", requestId = debugRequestId, error = e)
+        diagnostics.progress(debugRequestId, currentStage, DebugExecution.FAILED, persisted = false, error = e)
+        onRefresh(session, null)
+        throw e
     }
 }
 

@@ -40,6 +40,7 @@ internal enum class DebugOperation(val arguments: String) {
     REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
     TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
     RESTORE_ATTACHMENT("messageId, index"), IGNORE_SIGNATURES("messageId, enabled"),
+    DUMP_REQUEST("no extra fields; manual single-shot approval only, exports sanitized StepRequest + outbound HTTP JSON"),
 }
 
 internal fun JsonObject.stringArg(key: String): String =
@@ -157,6 +158,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
             require(chat.messageById(it.messageId).parts[it.index].isDebugAttachment())
         }
         DebugOperation.IGNORE_SIGNATURES -> ConversationAction.IgnoreSignatures(message().id, bool("enabled"))
+        DebugOperation.DUMP_REQUEST -> ConversationAction.DumpRequest
     }
     require(used.containsAll(args.keys)) { "Unexpected arguments" }
     val preview = buildString {
@@ -188,13 +190,15 @@ internal fun ConversationAction.approvalVersion(
         is ConversationAction.Send -> if (jobToken != null) "queue:$jobToken" else
             chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
         is ConversationAction.SetTitle -> chat.title
+        ConversationAction.DumpRequest -> "dump:$scope"
         else -> chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
     }
 }
 
 internal fun ConversationAction.blocked(chat: Conversation, running: Boolean) = when (this) {
     is ConversationAction.Send, ConversationAction.Stop, ConversationAction.ResumeQueue,
-    is ConversationAction.EditQueued, is ConversationAction.RemoveQueued -> false
+    is ConversationAction.EditQueued, is ConversationAction.RemoveQueued,
+    ConversationAction.DumpRequest -> false
     is ConversationAction.Continue -> running || chat.currentMessages.lastOrNull()?.let {
         it.id == messageId && it.canContinueFromBreakpoint()
     } != true
@@ -220,6 +224,7 @@ internal fun ActionResult.debugResult(): JsonObject? = when {
         put("title", fork.title)
         put("authorized", false)
     }
+    dump != null -> dump
     else -> null
 }
 

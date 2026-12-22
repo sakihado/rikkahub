@@ -1,0 +1,609 @@
+package me.rerere.rikkahub.service
+
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.updateMessageById
+import me.rerere.rikkahub.data.model.withToolApproval
+import kotlin.uuid.Uuid
+
+private val prettyDumpJson = Json {
+    prettyPrint = true
+    encodeDefaults = true
+}
+
+internal interface CrossSessionHost {
+    val settingsFlow: StateFlow<Settings>
+    suspend fun awaitSettings(): Settings
+
+    fun getOrCreateSession(conversationId: Uuid): ConversationSession
+    suspend fun <T> withSession(conversationId: Uuid, block: suspend (ConversationSession) -> T): T
+    suspend fun <T> withLoadedSession(
+        conversationId: Uuid,
+        createIfMissing: Boolean = true,
+        block: suspend (ConversationSession) -> T,
+    ): T
+    suspend fun ensureInitialized(session: ConversationSession)
+    suspend fun getConversation(conversationId: Uuid): Conversation?
+
+    fun createHistoryReader(conversationId: Uuid, messages: () -> List<UIMessage>): ConversationHistoryReader
+    suspend fun writeWorkspaceDebugFile(workspaceId: String, fileName: String, content: String): String?
+
+    fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job
+    suspend fun continueObserverTurn(session: ConversationSession)
+    suspend fun emitObserverTurnDone(observerId: Uuid)
+    fun reportObserverApprovalFailure(session: ConversationSession, error: Exception)
+
+    fun stopTargetJobs(target: ConversationSession): List<Job>
+    fun submitTargetAction(id: Uuid, action: ConversationAction.Immediate, requestId: String)
+    suspend fun performTargetAction(id: Uuid, action: ConversationAction, requestId: String): ActionResult
+}
+
+/**
+ * Owns cross-conversation diagnostic authorization, proposals, continuous in-memory leases
+ * (15/30/60 min, 30 actions, 6/min), target action dispatch, and manual single-shot `dump_request`
+ * exports.
+ *
+ * Preserves the synchronous `Answered(CONSUMED)` write-ahead persistence barrier before target
+ * dispatch and rejects non-local approvals without adding any crash-recovery log files.
+ */
+internal class CrossSessionCoordinator(
+    scope: CoroutineScope,
+    private val diagnostics: ChatDiagnostics,
+    private val host: CrossSessionHost,
+    private val monotonicClock: () -> Long = { SystemClock.elapsedRealtime() },
+    watchLeases: Boolean = true,
+) {
+    val debugLeases: StateFlow<Map<Pair<Uuid, Uuid>, DebugLease>> = diagnostics.leases
+
+    init {
+        if (watchLeases) {
+            // No permanent session references: loading a chat for observation must not pin its history.
+            scope.launch(Dispatchers.Default) {
+                debugLeases.collectLatest { active ->
+                    if (active.isEmpty()) return@collectLatest
+                    coroutineScope {
+                        launch {
+                            val until = active.values.minOf { it.deadline }
+                            delay((until - monotonicClock()).coerceAtLeast(1L))
+                            diagnostics.expireLeases()
+                        }
+                        host.settingsFlow.collect { settings ->
+                            for (id in active.keys.map { it.second }.distinct()) {
+                                val scopeKey = try {
+                                    host.getConversation(id)?.debugScopeKey(settings)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                diagnostics.validateScope(id, scopeKey.orEmpty())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun authorizeDiagnostics(observerId: Uuid, targetId: Uuid): String? {
+        if (observerId == targetId) return null
+        return host.withSession(targetId) { target ->
+            host.ensureInitialized(target)
+            if (!target.existsInDatabase) return@withSession null
+            diagnostics.authorizeWithHistory(observerId, targetId, buildDiagnosticSnapshot(target))
+        }
+    }
+
+    fun revokeDiagnostics(observerId: Uuid, targetId: Uuid) {
+        diagnostics.revoke(observerId, targetId)
+    }
+
+    fun revokeConversation(conversationId: Uuid) {
+        diagnostics.revokeConversation(conversationId)
+    }
+
+    fun isDiagnosticsAuthorized(observerId: Uuid, targetId: Uuid): Boolean =
+        diagnostics.isAuthorized(observerId, targetId)
+
+    fun diagnosticTargets(observerId: Uuid): List<DebugTargetSnapshot> =
+        diagnostics.snapshotsFor(observerId)
+
+    suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? {
+        if (!diagnostics.isAuthorized(observer, target)) return null
+        return host.withLoadedSession(target, createIfMissing = false) { session ->
+            val settings = host.awaitSettings()
+            val chat = session.committed.value
+            refreshDiagnostics(session)
+            val snapshot = diagnosticTargets(observer).firstOrNull { it.conversationId == target }
+                ?: return@withLoadedSession null
+            DebugGrantTarget(snapshot, chat.debugScopeKey(settings))
+        }
+    }
+
+    suspend fun startContinuous(
+        observer: Uuid,
+        confirmed: DebugGrantTarget,
+        options: DebugGrantOptions,
+    ): Boolean {
+        val latest = prepareDebugGrant(observer, confirmed.snapshot.conversationId) ?: return false
+        if (confirmed.scopeKey != latest.scopeKey || confirmed.snapshot.shortId != latest.snapshot.shortId) return false
+        return diagnostics.startContinuous(observer, confirmed, options)
+    }
+
+    fun stopContinuous(observer: Uuid, target: Uuid) = diagnostics.stopContinuous(observer, target)
+
+    suspend fun readDebug(observer: Uuid, args: JsonObject): String = withContext(Dispatchers.Default) {
+        val target = args.stringArg("target")
+        val denied = """{"error":"unknown_target"}"""
+        val id = diagnostics.snapshotFor(observer, target)?.conversationId ?: return@withContext denied
+        host.withLoadedSession(id, createIfMissing = false) { session ->
+            val chat = session.committed.value
+            if (!session.existsInDatabase || chat.id != id) return@withLoadedSession denied
+            val view = debugReadView(
+                args = args,
+                chat = chat,
+                inbox = session.inbox.state.value,
+                settings = host.awaitSettings(),
+                request = diagnostics.shapeFor(observer, target),
+                dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
+            ) {
+                host.createHistoryReader(id) { chat.messageNodes.flatMap { it.messages } }
+            }
+            refreshDiagnostics(session)
+            // Archive reads may have suspended while the user revoked access.
+            if (diagnostics.snapshotFor(observer, target)?.conversationId == id) view.toString() else denied
+        }
+    }
+
+    fun buildDiagnosticSnapshot(session: ConversationSession, phase: String? = null): DebugTargetSnapshot {
+        val conversation = session.committed.value
+        val settings = host.settingsFlow.value
+        val model = settings.getChatModelOf(conversation)
+        val effectivePhase = phase ?: when {
+            session.isGenerating -> "running"
+            conversation.isAwaitingToolApproval -> "awaiting_approval"
+            session.inbox.state.value.paused -> "paused"
+            session.inbox.state.value.items.isNotEmpty() -> "queued"
+            else -> "idle"
+        }
+        return DebugTargetSnapshot(
+            conversationId = session.id,
+            shortId = "",
+            title = conversation.title,
+            runtimeVersion = BuildConfig.VERSION_NAME,
+            model = model?.displayName ?: "unknown",
+            workspace = conversation.workspaceCwd,
+            phase = effectivePhase,
+            task = if (session.processingStatus.value != null) "processing" else null,
+            queueSize = session.inbox.state.value.items.size + if (session.submittingMessage != null) 1 else 0,
+            awaitingApproval = conversation.isAwaitingToolApproval,
+            lastPersistedAt = session.lastFlushedAt,
+        )
+    }
+
+    fun refreshDiagnostics(session: ConversationSession, phase: String? = null) {
+        if (!diagnostics.isTracked(session.id)) return
+        if (debugLeases.value.keys.any { it.second == session.id }) {
+            val scope = runCatching { session.committed.value.debugScopeKey(host.settingsFlow.value) }.getOrNull()
+            diagnostics.validateScope(session.id, scope.orEmpty())
+        }
+        diagnostics.updateSnapshot(buildDiagnosticSnapshot(session, phase))
+    }
+
+    fun handleCardShown(observerId: Uuid, toolCallId: String) {
+        diagnostics.markShown(observerId, toolCallId)
+    }
+
+    fun turnApprovalHandler(observerId: Uuid, isDelegatedTurn: Boolean): TurnApprovalHandler =
+        object : TurnApprovalHandler {
+            override fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean =
+                !isDelegatedTurn && reason is AgentFinishReason.AwaitingApproval &&
+                    DEBUG_ACTION_TOOL_NAME in availableToolNames
+
+            override suspend fun preparePendingMessage(
+                message: UIMessage,
+                existingToolCallIds: Set<String>,
+            ): UIMessage = registerDebugProposals(observerId, message, existingToolCallIds)
+
+            override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
+                var resolved = false
+                for (tool in message.getTools()) {
+                    if (!tool.isPending || tool.toolName != DEBUG_ACTION_TOOL_NAME ||
+                        tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true ||
+                        tool.metadata?.get("debug_single_only")?.jsonPrimitive?.booleanOrNull == true
+                    ) continue
+                    val proposal = diagnostics.proposal(observerId, tool.toolCallId) ?: continue
+                    if (proposal.leaseId == null || proposal.action.requiresManualSingleApproval) continue
+                    val decision = DebugCardDecision(tool.toolCallId, proposal.requestId, approved = true)
+                    if (resolveDebugSend(session, decision, automatic = true)) resolved = true
+                }
+                return resolved
+            }
+        }
+
+    suspend fun registerDebugProposals(
+        observerId: Uuid,
+        message: UIMessage,
+        existingCalls: Set<String>,
+    ): UIMessage {
+        var changed = false
+        val parts = message.parts.map { part ->
+            if (part !is UIMessagePart.Tool || !part.isNewDebugCard(existingCalls)) {
+                part
+            } else {
+                val args = part.inputAsJson() as? JsonObject
+                val target = (args?.get("target") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val proposal = try {
+                    val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
+                    host.withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
+                        val settings = host.awaitSettings()
+                        val current = session.committed.value
+                        val command = parseDebugCommand(requireNotNull(args), current, settings)
+                        val reason = if ("reason" in args) args.stringArg("reason") else ""
+                        val scope = current.debugScopeKey(settings)
+                        val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
+                        val version = command.action.approvalVersion(current, inbox, job, settings, scope, command.preview)
+                        refreshDiagnostics(session)
+                        diagnostics.ensureProposal(
+                            observerId, part.toolCallId, target, command.preview, reason, version, command.action, scope,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val singleOnly = proposal?.action?.requiresManualSingleApproval == true
+                val metadata = buildJsonObject {
+                    put("debug_request_id", proposal?.requestId ?: "")
+                    put("debug_target", target)
+                    put("debug_target_title", proposal?.targetSnapshot?.title ?: "unknown")
+                    put("debug_model", proposal?.targetSnapshot?.model ?: "unknown")
+                    put("debug_workspace", proposal?.targetSnapshot?.workspace ?: "none")
+                    put("debug_reason", proposal?.reason.orEmpty())
+                    put("debug_input", proposal?.preview.orEmpty())
+                    put("debug_continuous", !singleOnly && proposal?.leaseId != null)
+                    if (singleOnly) put("debug_single_only", true)
+                    if (proposal == null) put("debug_proposal_error", "invalid_or_expired")
+                }
+                changed = true
+                if (proposal == null) {
+                    part.copy(
+                        metadata = metadata,
+                        approvalState = ToolApprovalState.Denied("Invalid action, arguments, or target. Re-read debug_sessions/debug_read."),
+                    )
+                } else {
+                    part.copy(metadata = metadata)
+                }
+            }
+        }
+        return if (changed) message.copy(parts = parts) else message
+    }
+
+    /** Only the local card and a service-validated lease (when allowed by the action) may answer this tool. */
+    suspend fun resolveDebugSend(
+        session: ConversationSession,
+        decision: DebugCardDecision,
+        automatic: Boolean,
+    ): Boolean {
+        val observerId = session.id
+        val (callId, cardId, approved, options) = decision
+        val pending = session.committed.value.currentMessages.flatMap { it.getTools() }
+            .singleOrNull { it.toolCallId == callId && it.isPending } ?: return false
+        if (pending.toolName != DEBUG_ACTION_TOOL_NAME ||
+            pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull != cardId
+        ) return false
+        val existingProposal = diagnostics.proposal(observerId, callId)
+        if (existingProposal?.action?.requiresManualSingleApproval == true && (automatic || options != null)) {
+            return false
+        }
+        val proposal = cardId?.takeIf { it.isNotEmpty() }?.let {
+            diagnostics.consumeProposal(observerId, callId, approved, it, automatic)
+        }
+        proposal?.targetId?.let { id ->
+            val kind = when {
+                automatic -> "continuous_approved"
+                approved -> "approved"
+                else -> "denied"
+            }
+            diagnostics.record(id, "approval", kind, requestId = proposal.requestId)
+        }
+        if (!approved || proposal == null) {
+            val reason = if (approved) "expired; create a new request" else "rejected"
+            session.tryUpdate {
+                it.withToolApproval(callId, ToolApprovalState.Denied("Debug request $cardId $reason"))
+            } ?: return false
+            session.flush()
+            return true
+        }
+        val id = proposal.requestId
+        val consumed = debugAck(id, DebugRequestStatus.CONSUMED, "Approval consumed; dispatch result is pending")
+        if (session.tryUpdate { it.withToolApproval(callId, ToolApprovalState.Answered(consumed)) } == null) {
+            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
+            return false
+        }
+        // Synchronous write-ahead barrier: an interrupted observer must never replay an already dispatched input.
+        try {
+            session.flush()
+        } catch (e: Exception) {
+            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
+            throw e
+        }
+        val effectiveOptions = options.takeUnless { proposal.action.requiresManualSingleApproval }
+        val dispatch = try {
+            dispatchDebugRequest(proposal, effectiveOptions, pending.inputAsJson().jsonObject)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
+            DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Could not verify dispatch; do not retry automatically")
+        }
+        val (status, message) = when (dispatch) {
+            DebugDispatchResult.Accepted -> DebugRequestStatus.ACCEPTED to
+                "Accepted. Query debug_conversation with requestId and waitSeconds to check execution."
+
+            is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
+        }
+        if (status != DebugRequestStatus.ACCEPTED) diagnostics.updateRequest(id, status)
+        session.tryUpdate { it.withDebugAnswer(callId, debugAck(id, status, message)) } ?: return false
+        session.flush()
+        return true
+    }
+
+    fun handleApproval(observerId: Uuid, decision: DebugCardDecision) {
+        val session = host.getOrCreateSession(observerId)
+        synchronized(session) {
+            val previousJob = session.getJob()
+            val job = host.launchObserverJob(observerId) {
+                try {
+                    afterPreviousGeneration(previousJob) {
+                        host.ensureInitialized(session)
+                        if (!resolveDebugSend(session, decision, automatic = false)) return@afterPreviousGeneration
+                        if (!session.committed.value.isAwaitingToolApproval) host.continueObserverTurn(session)
+                        host.emitObserverTurnDone(observerId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    diagnostics.record(observerId, "error", "debug_approval", requestId = decision.requestId, error = e)
+                    host.reportObserverApprovalFailure(session, e)
+                }
+            }
+            session.setJob(job, cancelPrevious = false)
+        }
+    }
+
+    private suspend fun dispatchDebugRequest(
+        proposal: DebugActionProposal,
+        options: DebugGrantOptions?,
+        args: JsonObject,
+    ): DebugDispatchResult {
+        val id = proposal.targetId ?: return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Unknown target")
+        val action = proposal.action
+        val request = proposal.requestId
+        return host.withLoadedSession(id, createIfMissing = false) { target ->
+            val settings = host.awaitSettings()
+            val current = target.committed.value
+            val (inbox, job) = synchronized(target) { target.inbox.state.value to target.jobToken }
+            val scope = current.debugScopeKey(settings)
+            diagnostics.validateScope(id, scope)
+            // Re-resolve attachment references, configuration and the effective preview. No IO under either lock.
+            val version = withContext(Dispatchers.Default) {
+                runCatching {
+                    val latest = parseDebugCommand(args, current, settings)
+                    require(latest.action == action && latest.preview == proposal.preview)
+                    action.approvalVersion(current, inbox, job, settings, scope, latest.preview)
+                }.getOrNull()
+            }
+            var permitted = true
+            var stoppedJobs = emptyList<Job>()
+            val dispatch = synchronized(target) {
+                val live = target.committed.value
+                val streaming = when (action) {
+                    is ConversationAction.Send -> job != null && target.jobToken == job
+                    is ConversationAction.EditQueued, is ConversationAction.RemoveQueued,
+                    ConversationAction.ResumeQueue, ConversationAction.Stop,
+                    ConversationAction.DumpRequest -> true
+
+                    else -> false
+                }
+                val unchanged = (live === current || streaming && live.debugScopeKey(settings) == scope) &&
+                    (action is ConversationAction.Send || action == ConversationAction.DumpRequest || target.inbox.state.value === inbox) &&
+                    (action != ConversationAction.Stop && action !is ConversationAction.Send || target.jobToken == job) &&
+                    host.settingsFlow.value === settings
+                dispatchApprovedDebugRequest(
+                    proposal = proposal,
+                    actualTargetId = live.id,
+                    authorized = diagnostics.isAuthorized(proposal.observerId, id),
+                    persisted = target.existsInDatabase,
+                    modelAvailable = !action.requiresModel || settings.getChatModelOf(live) != null,
+                    busy = action.blocked(live, target.isGenerating),
+                    currentVersion = version.takeIf { unchanged },
+                ) {
+                    permitted = diagnostics.schedule(proposal, scope, options) {
+                        when (action) {
+                            ConversationAction.Stop -> stoppedJobs = host.stopTargetJobs(target)
+                            is ConversationAction.Immediate -> host.submitTargetAction(id, action, request)
+                            else -> Unit
+                        }
+                        diagnostics.updateRequest(request, DebugRequestStatus.ACCEPTED, request)
+                    }
+                }
+            }
+            if (!permitted) {
+                return@withLoadedSession DebugDispatchResult.Rejected(
+                    DebugRequestStatus.DENIED,
+                    "Expired, revoked, changed or over limit; do not retry automatically.",
+                )
+            }
+            if (dispatch == DebugDispatchResult.Accepted) {
+                // No suspension between claiming the action and handing it to its normal business operation.
+                // Never hold the diagnostics monitor during database writes, job joins or provider calls.
+                try {
+                    val result = when (action) {
+                        ConversationAction.Stop -> {
+                            stoppedJobs.forEach { it.join() }
+                            ActionResult()
+                        }
+
+                        ConversationAction.DumpRequest -> ActionResult(
+                            dump = exportCapturedRequest(
+                                observerId = proposal.observerId,
+                                targetId = id,
+                                targetShortId = proposal.target,
+                                requestId = request,
+                            )
+                        )
+
+                        is ConversationAction.Immediate -> ActionResult()
+                        else -> host.performTargetAction(id, action, request)
+                    }
+                    when (action) {
+                        is ConversationAction.Send, is ConversationAction.Continue,
+                        is ConversationAction.Regenerate, is ConversationAction.Compress -> Unit // Target job owns receipt.
+
+                        ConversationAction.DumpRequest -> {
+                            val writtenToWorkspace =
+                                result.dump?.get("delivered")?.jsonPrimitive?.contentOrNull == "workspace"
+                            diagnostics.progress(
+                                request,
+                                "completed",
+                                DebugExecution.COMPLETED,
+                                result = result.debugResult(),
+                                persisted = writtenToWorkspace,
+                            )
+                            diagnostics.record(id, "dump_request", "completed", requestId = request)
+                        }
+
+                        else -> diagnostics.progress(
+                            request,
+                            "completed",
+                            DebugExecution.COMPLETED,
+                            result = result.debugResult(),
+                            persisted = action !is ConversationAction.Immediate &&
+                                action != ConversationAction.Stop && action !is ConversationAction.Fork &&
+                                (action as? ConversationAction.Context)?.command?.action != ContextAction.PREVIEW,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    diagnostics.progress(request, "cancelled", DebugExecution.CANCELLED)
+                    throw e
+                } catch (e: Exception) {
+                    diagnostics.progress(request, "action_failed", DebugExecution.FAILED, error = e)
+                    diagnostics.record(id, "action", "failed", requestId = request, error = e)
+                }
+                refreshDiagnostics(target)
+            }
+            dispatch
+        }
+    }
+
+    private suspend fun exportCapturedRequest(
+        observerId: Uuid,
+        targetId: Uuid,
+        targetShortId: String,
+        requestId: String,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val capture = diagnostics.latestCapture(observerId, targetShortId)
+            ?: throw ContextStateException("NO_CAPTURED_REQUEST", "No captured request available for target")
+        val payload = buildJsonObject {
+            put("requestId", requestId)
+            put("target", targetShortId)
+            put("exportedAt", System.currentTimeMillis())
+            put("captureSeq", capture.seq)
+            put("capturedAt", capture.capturedAt)
+            if (capture.turn == null) put("turn", JsonNull) else put("turn", capture.turn)
+            put("projectedStep", capture.projectedStep ?: JsonNull)
+            put("outboundHttp", capture.outboundHttp ?: JsonNull)
+        }
+        val formatted = prettyDumpJson.encodeToString(JsonObject.serializer(), payload)
+        diagnostics.recordApprovedDump(observerId, targetId, requestId, formatted)
+
+        val settings = host.awaitSettings()
+        val observerChat = host.getConversation(observerId)
+        val workspaceId = observerChat?.let { settings.getAssistantOf(it).workspaceId?.toString() }
+        val workspacePath = if (!workspaceId.isNullOrBlank()) {
+            runCatching { host.writeWorkspaceDebugFile(workspaceId, "$requestId.json", formatted) }.getOrNull()
+        } else {
+            null
+        }
+
+        if (workspacePath != null) {
+            buildJsonObject {
+                put("delivered", "workspace")
+                put("path", workspacePath)
+                put("dumpId", requestId)
+                put("totalChars", formatted.length)
+            }
+        } else {
+            val preview = formatted.take(4000)
+            buildJsonObject {
+                put("delivered", "paginated")
+                put("dumpId", requestId)
+                put("totalChars", formatted.length)
+                put("text", preview)
+                put("truncated", formatted.length > preview.length)
+                if (formatted.length > preview.length) put("nextOffset", preview.length)
+            }
+        }
+    }
+}
+
+private fun debugAck(
+    requestId: String?,
+    status: DebugRequestStatus,
+    message: String,
+): String = buildJsonObject {
+    put("requestId", requestId ?: "unknown")
+    put("status", status.name.lowercase())
+    put("message", message)
+}.toString()
+
+private fun Conversation.withDebugAnswer(toolCallId: String, answer: String): Conversation? {
+    val target = currentMessages.lastOrNull { message ->
+        message.getTools().any { it.toolCallId == toolCallId && it.approvalState is ToolApprovalState.Answered }
+    } ?: return null
+    return updateMessageById(target.id) { message ->
+        message.copy(
+            parts = message.parts.map { part ->
+                if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
+                    part.copy(approvalState = ToolApprovalState.Answered(answer))
+                } else {
+                    part
+                }
+            }
+        )
+    }
+}
