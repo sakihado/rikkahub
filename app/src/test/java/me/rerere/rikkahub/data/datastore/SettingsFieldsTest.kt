@@ -30,6 +30,60 @@ import kotlin.uuid.Uuid
 
 class SettingsFieldsTest {
     @Test
+    fun `a damaged MCP server cannot pass grants to a duplicate UUID`() {
+        val id = Uuid.random()
+        val prefs = mutablePreferencesOf(
+            SettingsStore.MCP_SERVERS to """[{"id":"$id","type":"future"},{"id":"$id","type":"sse"}]""",
+            SettingsStore.ASSISTANTS to """[{"mcpServers":["$id"]}]""",
+        )
+        assertThrows(UnsafeServiceList::class.java) { prefs.validatedSettings() }
+    }
+
+    @Test
+    fun `mixed search and MCP keep the selected service and only healthy grants`() {
+        val first = Uuid.random()
+        val selected = Uuid.random()
+        val server = Uuid.random()
+        val broken = Uuid.random()
+        val prefs = mutablePreferencesOf(
+            SettingsStore.SEARCH_SERVICES to """[null,{"type":"bing_local","id":"$first"},
+                {"type":"future"},{"type":"zhipu","id":"$selected","future":true},{"type":"bing_local"}]""",
+            SettingsStore.SEARCH_SELECTED to 3,
+            SettingsStore.MCP_SERVERS to """[{"type":"sse","id":"invalid"},{"type":"future","id":"$broken"},
+                {"type":"streamable_http","id":"$server"}]""",
+            SettingsStore.ASSISTANTS to """[{"mcpServers":["$server","$broken"]}]""",
+        )
+        val loaded = prefs.validatedSettings()
+        assertEquals(3, loaded.searchServices.size)
+        assertEquals(first, loaded.searchServices.first().id)
+        assertEquals(1, loaded.searchServiceSelected)
+        assertEquals(selected, loaded.searchServices[loaded.searchServiceSelected].id)
+        assertEquals(server, loaded.mcpServers.single().id)
+        assertEquals(setOf(server), loaded.assistants.single().mcpServers)
+        prefs.putSettings(loaded)
+        assertEquals(loaded, prefs.validatedSettings())
+    }
+
+    @Test
+    fun `bad selection all bad and malformed lists never become defaults`() {
+        val mixed = """[{"type":"bing_local"},{"type":"future"}]"""
+        for (index in listOf(1, 2, -1)) {
+            val prefs = mutablePreferencesOf(SettingsStore.SEARCH_SERVICES to mixed, SettingsStore.SEARCH_SELECTED to index)
+            assertThrows(IllegalArgumentException::class.java) { prefs.validatedSettings() }
+        }
+        for (key in listOf(SettingsStore.SEARCH_SERVICES, SettingsStore.MCP_SERVERS)) {
+            for (value in listOf("null", "{}", "[", "[null,1]", """[{"type":"future"}]""")) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    mutablePreferencesOf(key to value).validatedSettings()
+                }
+            }
+        }
+        val empty = mutablePreferencesOf(SettingsStore.SEARCH_SERVICES to "[]", SettingsStore.MCP_SERVERS to "[]")
+        assertEquals(emptyList<SearchServiceOptions>(), empty.validatedSettings().searchServices)
+        assertEquals(emptyList<McpServerConfig>(), empty.validatedSettings().mcpServers)
+    }
+
+    @Test
     fun `unknown local tools do not discard assistant or authorize new tools`() {
         val id = Uuid.random()
         val raw = """[{"id":"$id","future":1,"localTools":[

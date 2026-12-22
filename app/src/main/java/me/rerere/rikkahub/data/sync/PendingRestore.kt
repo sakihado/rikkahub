@@ -1,10 +1,13 @@
 package me.rerere.rikkahub.data.sync
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.datastore.IsolatedServices
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.UUID
@@ -31,7 +34,10 @@ internal class PendingRestore(
         move(staging, pending)
     }
 
-    suspend fun apply(restoreSettings: suspend (String) -> Unit): Boolean {
+    suspend fun apply(
+        onIsolation: (String) -> Unit = {},
+        restoreSettings: suspend (String) -> Unit,
+    ): Boolean {
         // Completed restores must never be replayed, even if cleanup was interrupted.
         root.listFiles()?.filter {
             it.name.startsWith("completed-") || it.name.startsWith("preparing-")
@@ -45,13 +51,24 @@ internal class PendingRestore(
         } else {
             try {
                 buildEntries().also { writeDurably(journal, Json.encodeToString(it)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // No live files have been changed yet, so this restore can be safely rejected.
                 move(pending, File(root, "failed-${UUID.randomUUID()}"))
                 throw RestoreFailedException(e)
             }
         }
+        var notice: String? = null
         try {
+            // Save only the rejected entries outside pending before installing any settings.
+            // Kept in noBackupFilesDir, replaced by the next partial import, never exported.
+            val isolated = File(pending, ISOLATED_SERVICES)
+            if (!Files.notExists(isolated.toPath(), NOFOLLOW_LINKS)) {
+                val raw = isolated.readText()
+                notice = Json.decodeFromString<IsolatedServices>(raw).notice()
+                writeDurably(File(root, ISOLATED_SERVICES), raw)
+            }
             entries.forEach { entry ->
                 val target = targetFile(entry.path)
                 val original = File(pending, "originals/${entry.path}")
@@ -66,6 +83,9 @@ internal class PendingRestore(
             }
             val settings = File(pending, "settings.json")
             if (settings.isFile) restoreSettings(settings.readText())
+        } catch (e: CancellationException) {
+            // Like process interruption: retain the journal and retry the same staged IDs.
+            throw e
         } catch (e: Exception) {
             try {
                 rollback(entries)
@@ -83,6 +103,7 @@ internal class PendingRestore(
         val completed = File(root, "completed-${UUID.randomUUID()}")
         move(pending, completed)
         completed.deleteRecursively()
+        notice?.let(onIsolation)
         return true
     }
 
@@ -135,6 +156,8 @@ internal class PendingRestore(
     private data class RestoreEntry(val path: String, val install: Boolean, val hadOriginal: Boolean)
 
     companion object {
+        const val ISOLATED_SERVICES = "isolated-services.json"
+
         fun resolveInside(root: File, relativePath: String): File {
             require(relativePath.isNotBlank() && !relativePath.startsWith('/') &&
                 '\\' !in relativePath && relativePath.split('/').none { it == ".." || it == "." }) {

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.datastore
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,9 +10,14 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.sync.BackupManager
+import me.rerere.rikkahub.data.sync.PendingRestore
+import me.rerere.rikkahub.data.sync.RestoreFailedException
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -23,6 +29,126 @@ class SettingsRecoveryTest {
     private val live get() = File(temp.root, "settings.preferences_pb")
     private val root get() = File(temp.root, "settings-snapshots")
     private val recovery get() = SettingsRecovery(live, root)
+
+    @Test fun `healthy archive keeps services and defaults an absent count without quarantine`() {
+        val staging = temp.newFolder("healthy")
+        val file = File(staging, "settings.json")
+        val settings = Settings(titlePrompt = "before", mcpServers = emptyList())
+        file.writeText(JsonInstant.encodeToString(settings))
+        BackupManager.stageSettings(staging, JsonInstant)
+        val staged = file.readText()
+        val loaded = JsonInstant.decodeFromString<Settings>(staged)
+        assertEquals(settings.searchServices, loaded.searchServices)
+        assertEquals(settings.titlePrompt, loaded.titlePrompt)
+        assertEquals(settings.assistantId, loaded.assistantId)
+        assertTrue(staged.contains("\"launchCount\":0"))
+        assertEquals(1, staging.listFiles()!!.size)
+    }
+
+    @Test fun `backup staging fixes IDs and selection while isolating the rejected raw data`() = runBlocking {
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        val file = File(staging, "settings.json")
+        val legacy = "me.rerere.rikkahub.data.mcp.McpServerConfig.SseTransportServer"
+        val original = """{"launchCount":37,"searchServiceSelected":1,"unknown":true,
+            "searchServices":[{"type":"future","apiKey":"synthetic-secret"},{"type":"zhipu"},{"type":"bing_local"}],
+            "mcpServers":[null,{"type":"$legacy"},{"type":"$legacy","id":"invalid"}]}"""
+        file.writeText(original)
+        BackupManager.stageSettings(staging, JsonInstant)
+        val staged = file.readText()
+        val first = JsonInstant.decodeFromString<Settings>(staged)
+        val retry = JsonInstant.decodeFromString<Settings>(staged)
+        assertEquals(first.searchServices, retry.searchServices)
+        assertEquals(first.mcpServers.single().id, retry.mcpServers.single().id)
+        assertEquals(0, first.searchServiceSelected)
+        assertEquals(2, first.searchServices.size)
+        assertTrue(staged.contains("\"launchCount\":37"))
+        assertFalse(staged.contains("synthetic-secret"))
+        restore.publish(staging)
+        var notice: String? = null
+        assertTrue(restore.apply(onIsolation = { notice = it }) { assertEquals(staged, it) })
+        assertEquals("已隔离损坏配置：搜索 1 项、MCP 2 项", notice)
+        assertFalse(restore.apply { error("must not replay") })
+        val isolated = File(root, "isolated-services.json").readText()
+        assertTrue(isolated.contains("synthetic-secret"))
+        assertFalse(isolated.contains("zhipu"))
+        assertTrue(isolated.contains(legacy))
+    }
+
+    @Test fun `backup staging rejects invalid structures and ambiguous selection before publishing`() {
+        val staging = temp.newFolder("staging")
+        val file = File(staging, "settings.json")
+        for (input in listOf(
+            "[]", "null", "{", "{}", """{"unknown":true,"launchCount":7}""",
+            """{"searchServices":[],"launchCount":"synthetic-secret"}""",
+            """{"mcpServers":null}""",
+            """{"mcpServers":[{"type":"unknown"}]}""",
+            """{"searchServices":{}}""",
+            """{"searchServices":[{"type":"future","apiKey":"synthetic-secret"},{"type":"bing_local"}]}""",
+        )) {
+            file.writeText(input)
+            val failure = assertThrows(IllegalArgumentException::class.java) {
+                BackupManager.stageSettings(staging, JsonInstant)
+            }
+            assertFalse(failure.message.orEmpty().contains("synthetic-secret"))
+            assertEquals(input, file.readText())
+            assertEquals(1, staging.listFiles()!!.size)
+        }
+    }
+
+    @Test fun `failed quarantine blocks installation and keeps source in failed restore`() = runBlocking {
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        File(staging, "settings.json").writeText("""{"mcpServers":[{"type":"sse"},{"type":"future"}]}""")
+        BackupManager.stageSettings(staging, JsonInstant)
+        restore.publish(staging)
+        assertTrue(File(root, "isolated-services.json.tmp").mkdir())
+        var writes = 0
+        val error = runCatching { restore.apply { writes++ } }.exceptionOrNull()
+        assertTrue(error is RestoreFailedException)
+        assertEquals(0, writes)
+        val failed = root.listFiles()!!.single { it.name.startsWith("failed-") }
+        assertTrue(File(failed, "isolated-services.json").readText().contains("future"))
+    }
+
+    @Test fun `cancellation while applying a staged restore is not a failed import`() = runBlocking {
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        File(staging, "settings.json").writeText("{}")
+        restore.publish(staging)
+        val failure = runCatching { restore.apply { throw CancellationException() } }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertTrue(restore.apply { assertEquals("{}", it) })
+    }
+
+    @Test fun `legacy malformed MCP siblings do not block migration or change search selection`() = runBlocking {
+        val seedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val legacy = "me.rerere.rikkahub.data.mcp.McpServerConfig.SseTransportServer"
+        try {
+            PreferenceDataStoreFactory.create(scope = seedScope) { live }.edit {
+                it[SettingsStore.MCP_SERVERS] = """[null,{"type":[]},{"type":"$legacy"}]"""
+                it[SettingsStore.SEARCH_SERVICES] = """[{"type":"future","apiKey":"synthetic-secret"},
+                    {"type":"zhipu"},{"type":"bing_local"}]"""
+                it[SettingsStore.SEARCH_SELECTED] = 1
+            }
+        } finally {
+            seedScope.coroutineContext.job.cancelAndJoin()
+        }
+        val original = live.readBytes()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = recovery.open(restore = {}) { SettingsStore(createSettingsDataStore(live, scope), scope) }
+            val loaded = store.awaitLoaded()
+            assertEquals("已隔离损坏配置：搜索 1 项、MCP 2 项", store.isolationNotice)
+            assertEquals(1, loaded.mcpServers.size)
+            assertEquals(0, loaded.searchServiceSelected)
+            store.update { it.copy(titlePrompt = "after salvage") }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+        assertEquals("after salvage", restart())
+        assertTrue(recovery.snapshots().any { original.contentEquals(it.readBytes()) })
+    }
 
     @Test fun `legacy tools survive migration and rewrite with original snapshot available`() = runBlocking {
         seed(assistants = """[{"localTools":[{"type":"future_tool"},{"type":"calendar"}]}]""")

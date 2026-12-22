@@ -9,14 +9,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsServiceLists
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -143,17 +145,7 @@ class BackupManager(
                         DatabaseBackup.removeSidecars(stagedDatabase)
                     }
 
-                    val settingsFile = File(staging, "settings.json")
-                    if (settingsFile.exists()) {
-                        val migrated = SettingsJsonMigrator.migrate(settingsFile.readText())
-                        val settings = json.decodeFromString<Settings>(migrated)
-                        require(!settings.init) { "Backup contains uninitialized settings" }
-                        // Persist the migrated value once, including generated IDs, for restart/retry consistency.
-                        PendingRestore.writeDurably(
-                            settingsFile,
-                            json.encodeSettings(settings, json.launchCountOf(migrated))
-                        )
-                    }
+                    stageSettings(staging, json)
                     currentCoroutineContext().ensureActive()
                     restore.publish(staging)
                 } finally {
@@ -216,8 +208,37 @@ class BackupManager(
         }
 
         // 更早的备份没有这个字段，按 0 恢复，和它还在 Settings 里时的默认值一致
-        private fun Json.launchCountOf(settingsJson: String): Int =
-            parseToJsonElement(settingsJson).jsonObject[LAUNCH_COUNT_KEY]?.jsonPrimitive?.intOrNull ?: 0
+        private fun JsonObject.launchCount(): Int = get(LAUNCH_COUNT_KEY)?.let {
+            (it as? JsonPrimitive)?.intOrNull ?: throw IllegalArgumentException("备份启动次数无效")
+        } ?: 0
+
+        internal fun stageSettings(staging: File, json: Json) {
+            val settingsFile = File(staging, "settings.json")
+            if (!settingsFile.exists()) return
+            val source = settingsFile.readText()
+            val root = json.parseToJsonElement(SettingsJsonMigrator.migrate(source)).jsonObject
+            // An empty/unrelated object would otherwise decode as a complete factory reset.
+            require(Settings.serializer().descriptor.elementNames.any { it in root }) { "未找到可识别的备份配置" }
+            val launchCount = root.launchCount()
+            val lists = SettingsServiceLists(json)
+            val base = try {
+                json.decodeFromJsonElement<Settings>(JsonObject(root - "searchServices" - "mcpServers"))
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("无法读取备份配置")
+            }
+            val decoded = base.copy(
+                searchServices = root["searchServices"]?.let(lists::search) ?: base.searchServices,
+                mcpServers = root["mcpServers"]?.let(lists::mcp) ?: base.mcpServers,
+            )
+            val settings = lists.finish(decoded) { isolated ->
+                // V1 changes MCP type names but not positions. Keep the pre-migration entries.
+                val original = isolated.originalEntries(json.parseToJsonElement(source).jsonObject)
+                PendingRestore.writeDurably(File(staging, PendingRestore.ISOLATED_SERVICES), json.encodeToString(original))
+            }
+            require(!settings.init) { "Backup contains uninitialized settings" }
+            // Persist the migrated value once, including generated IDs, for restart/retry consistency.
+            PendingRestore.writeDurably(settingsFile, json.encodeSettings(settings, launchCount))
+        }
 
         private fun pendingRestore(context: Context) = PendingRestore(
             root = File(context.noBackupFilesDir, "backup-restore"),
@@ -226,12 +247,16 @@ class BackupManager(
         )
 
         /** Must finish before Koin, Room, SettingsStore or any background consumers are initialized. */
-        suspend fun applyPendingRestore(context: Context, json: Json): Boolean = withContext(Dispatchers.IO) {
-            pendingRestore(context).apply { settingsJson ->
+        suspend fun applyPendingRestore(
+            context: Context,
+            json: Json,
+            onIsolation: (String) -> Unit = {},
+        ): Boolean = withContext(Dispatchers.IO) {
+            pendingRestore(context).apply(onIsolation) { settingsJson ->
                 SettingsStore.restoreBeforeInitialization(
                     context = context,
                     settings = json.decodeFromString<Settings>(settingsJson),
-                    launchCount = json.launchCountOf(settingsJson),
+                    launchCount = json.parseToJsonElement(settingsJson).jsonObject.launchCount(),
                 )
             }
         }

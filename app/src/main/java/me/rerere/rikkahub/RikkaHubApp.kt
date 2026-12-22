@@ -29,6 +29,7 @@ import me.rerere.common.android.appTempFolder
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.datastore.SettingsRecovery
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.UnsafeServiceList
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.remote.ModelsDevUpdater
@@ -75,13 +76,14 @@ class RikkaHubApp : Application() {
         // No eager singleton, worker, or conversation binding may see placeholder settings.
         var restored = false
         var rolledBack = false
+        var importNotice: String? = null
         var step = "保护配置原件"
         val store = try {
             runBlocking(Dispatchers.IO) {
                 SettingsRecovery(this@RikkaHubApp).open(restore = {
                     step = "应用待恢复备份"
                     try {
-                        restored = BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant)
+                        restored = BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant) { importNotice = it }
                     } catch (_: RestoreFailedException) {
                         rolledBack = true
                     }
@@ -94,13 +96,20 @@ class RikkaHubApp : Application() {
             throw e
         } catch (e: Exception) {
             // Parser messages may contain credentials. Never render or log the exception body.
-            startupFailure = "$step 失败 (${e.javaClass.simpleName})"
+            val reason = (e as? UnsafeServiceList)?.reason ?: e.javaClass.simpleName
+            startupFailure = "$step 失败 ($reason)"
             return
         }
         if (restored) {
             Toast.makeText(this, R.string.backup_page_restore_success, Toast.LENGTH_LONG).show()
         } else if (rolledBack) {
             Toast.makeText(this, "备份恢复失败，已保留原数据。请重新导入备份。", Toast.LENGTH_LONG).show()
+        }
+        importNotice?.let {
+            Toast.makeText(this, "$it。请保留原备份。", Toast.LENGTH_LONG).show()
+        }
+        store.isolationNotice?.let {
+            Toast.makeText(this, "$it。原件保留在应用私有轮换快照中。", Toast.LENGTH_LONG).show()
         }
         startKoin {
             androidLogger()

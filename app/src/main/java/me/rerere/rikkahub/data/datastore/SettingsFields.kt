@@ -17,14 +17,14 @@ internal class SettingsField<T, P : Any>(
     val property: KProperty1<Settings, T>,
     private val set: Settings.(T) -> Settings,
     private val encode: (T) -> P?,
-    private val decode: (P) -> T,
+    private val decode: SettingsServiceLists.(P) -> T,
 ) {
     fun changed(old: Settings, new: Settings): Boolean = property.get(old) != property.get(new)
 
     /** key 不存在时保留 [settings] 里原有的值。 */
-    fun read(preferences: Preferences, settings: Settings): Settings {
+    fun read(preferences: Preferences, settings: Settings, lists: SettingsServiceLists): Settings {
         val stored = preferences[key] ?: return settings
-        return settings.set(decode(stored))
+        return settings.set(lists.decode(stored))
     }
 
     /** 把这个字段恢复成 key 不存在时的取值。 */
@@ -48,13 +48,14 @@ private fun <T : Any> plain(
 private inline fun <reified T> json(
     key: Preferences.Key<String>,
     property: KProperty1<Settings, T>,
+    noinline decode: SettingsServiceLists.(String) -> T = { JsonInstant.decodeFromString<T>(it) },
     noinline set: Settings.(T) -> Settings,
 ) = SettingsField(
     key,
     property,
     set,
     encode = { JsonInstant.encodeToString(it) },
-    decode = { JsonInstant.decodeFromString<T>(it) },
+    decode = decode,
 )
 
 private fun uuid(
@@ -126,12 +127,16 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         json(ASSISTANT_TAGS, Settings::assistantTags) { copy(assistantTags = it) },
 
         // 搜索
-        json(SEARCH_SERVICES, Settings::searchServices) { copy(searchServices = it) },
+        json(SEARCH_SERVICES, Settings::searchServices, decode = { search(JsonInstant.parseToJsonElement(it)) }) {
+            copy(searchServices = it)
+        },
         json(SEARCH_COMMON, Settings::searchCommonOptions) { copy(searchCommonOptions = it) },
         plain(SEARCH_SELECTED, Settings::searchServiceSelected) { copy(searchServiceSelected = it) },
 
         // MCP
-        json(MCP_SERVERS, Settings::mcpServers) { copy(mcpServers = it) },
+        json(MCP_SERVERS, Settings::mcpServers, decode = { mcp(JsonInstant.parseToJsonElement(it)) }) {
+            copy(mcpServers = it)
+        },
 
         // WebDAV
         json(WEBDAV_CONFIG, Settings::webDavConfig) { copy(webDavConfig = it) },
@@ -191,8 +196,11 @@ private val MISSING_KEY_DEFAULTS = Settings(
 )
 
 /** 解码出的是盘上的原始值，还没有经过 [normalized]。 */
-internal fun Preferences.toSettings(): Settings =
-    SETTINGS_FIELDS.fold(MISSING_KEY_DEFAULTS) { settings, field -> field.read(this, settings) }
+internal fun Preferences.toSettings(onIsolation: (String) -> Unit = {}): Settings {
+    val lists = SettingsServiceLists(JsonInstant)
+    val decoded = SETTINGS_FIELDS.fold(MISSING_KEY_DEFAULTS) { settings, field -> field.read(this, settings, lists) }
+    return lists.finish(decoded) { onIsolation(it.notice()) }
+}
 
 /**
  * 把 [settings] 写进 Preferences。

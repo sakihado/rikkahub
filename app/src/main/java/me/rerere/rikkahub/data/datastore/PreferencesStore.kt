@@ -77,10 +77,10 @@ internal fun createSettingsDataStore(
     )
 }
 
-internal fun Preferences.validatedSettings(): Settings {
+internal fun Preferences.validatedSettings(onIsolation: (String) -> Unit = {}): Settings {
     val count = asMap()[SettingsStore.LAUNCH_COUNT]
     require(count == null || count is Int) { "Invalid launch count" }
-    return toSettings().normalized()
+    return toSettings(onIsolation).normalized()
 }
 
 /**
@@ -216,6 +216,9 @@ class SettingsStore internal constructor(
         return state.value
     }
 
+    internal var isolationNotice: String? = null
+        private set
+
     private val loaded = CompletableDeferred<Unit>()
 
     private val stateLock = Any()
@@ -229,7 +232,7 @@ class SettingsStore internal constructor(
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
             try {
-                state.value = preferencesFlow.first().validatedSettings()
+                state.value = preferencesFlow.first().validatedSettings { isolationNotice = it }
                 loaded.complete(Unit)
             } catch (e: Exception) {
                 loaded.completeExceptionally(e)

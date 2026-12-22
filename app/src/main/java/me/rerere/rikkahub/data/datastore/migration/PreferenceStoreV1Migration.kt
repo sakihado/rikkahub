@@ -5,8 +5,6 @@ import androidx.datastore.preferences.core.Preferences
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -33,8 +31,9 @@ class PreferenceStoreV1Migration : DataMigration<Preferences> {
 
 internal fun migrateMcpServersJson(json: String): String {
     val element = JsonInstant.parseToJsonElement(json).jsonArray.map { element ->
-        val jsonObj = element.jsonObject.toMutableMap()
-        val type = jsonObj["type"]?.jsonPrimitive?.content ?: ""
+        // Preserve malformed entries and their positions for the shared list reader.
+        val jsonObj = (element as? JsonObject)?.toMutableMap() ?: return@map element
+        val type = (jsonObj["type"] as? JsonPrimitive)?.content
         when (type) {
             "me.rerere.rikkahub.data.mcp.McpServerConfig.SseTransportServer" -> {
                 jsonObj["type"] = JsonPrimitive("sse")

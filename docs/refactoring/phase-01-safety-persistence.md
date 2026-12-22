@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01A.2b · 四类实体隔离（待施工）。** 01A.2a 已纳入独立主线，见[最新交接](#最新交接)。01A.1 正常升级与限定回读已通过，L4 隔离损坏恢复专项按维护者决定暂缓。
+**当前批次：01A.2b · 四类实体隔离。** b-1 搜索与 MCP 本地通过，b-2 助手和服务商待施工，见[最新交接](#最新交接)。01A.1 正常升级与限定回读已通过，L4 隔离损坏恢复专项按维护者决定暂缓。
 
 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
@@ -109,7 +109,7 @@
 - 遗留与重启条件：若出现配置损坏或恢复异常、改动快照或恢复切换逻辑，或维护者要求补验，再用隔离环境与伪配置检查原件字节、只读 UI、后台服务隔离、恢复/重置与再次重启。大设置启动等待未测量。
 - 阶段收口时复核暂缓项，不据此将 01A.1 或 Phase 01 标为全部验收通过。
 
-### 最新交接
+### 01A.2a 交接
 
 - 01A.2a / 基线 `4ea38fd6`，提交 `b509d14b`。01A.2b 另批处理：四类列表涉及选中助手、搜索下标、模型和 MCP 引用以及内置项补齐，不在工具解码器中处理。
 - 改前 `./tools/fast-check.sh app --tests '*SettingsFieldsTest'` 10 项中 2 项失败，均为 `future_tool` 无法多态解码，分别位于 Preferences 助手列表与迁移后的备份 Settings。两套 Json 均保留 `ignoreUnknownKeys`，它不能解决未知类型。
@@ -119,4 +119,13 @@
 - 补充非法容器意外解码时的失败诊断后，无筛选 `./tools/fast-check.sh pre-push` 通过：App 实跑 261，AI `UP-TO-DATE` 339，JUnit 共 600，失败、错误、跳过均 0。ARM64 默认不含 workspace。未改资源、Web 或其他模块。
 - 主线接续：旧分支 `b509d14b` 未取得独立 CI 结果。`main` 的 `41034453` 包含该提交，配置代码与测试未变，移除了上游应用更新检查；Run `50967813912` 测试及 ARM64 打包成功。维护者确认正在使用移除更新检查的版本，未独立核对安装包 SHA，未重跑 E2E-DATA-001。
 - `6003f645` 精简交付流程，未改 App；Run `50969898380` 为 `verify`，测试成功、打包按设计跳过。无需追补旧分支构建，也不把此次验证当成新装机。
-- 下一步 01A.2b：先从 `SettingsFields.kt`、`SettingsNormalization.kt`、迁移与 `BackupManager.stageRestore` 建立混合坏项、全坏、选中项丢失与保存后可抢救的失败用例；要求健康项关联不变、损坏范围可见、无静默权限替换。Phase 01 仍施工中。
+
+### 最新交接
+
+- 01A.2b-1 / `main` 基线 `f68d7c21`，提交线索 `fix(settings): isolate damaged search and MCP entries without redirecting requests`。按风险拆分：搜索可按原位置映射，MCP 按 UUID 收窄；助手或模型丢失时 `ConversationConfig.kt` 会回退甚至重绑旧会话，不能沿用跳过坏项的策略，留给 b-2。
+- 启动、V5 提交前校验、恢复候选和备份暂存共用 `SettingsServiceLists`。V1 保留畸形元素及位置；健康项顺序与 ID 不变，归一化清除无效 MCP 关联。非空列表全坏、结构不可信、搜索选中项丢失或坏 MCP 与健康项同 ID 时拒绝载入/导入，不切默认服务。启动提示只报类别和数量。
+- 本机保留 01A.1 私有轮换快照。备份暂存固定生成 ID；安装前将坏项按原下标保留在 `noBackupFilesDir/backup-restore/isolated-services.json`（最近一次部分导入尝试的 JSON 元素，不是原 ZIP 字节，仍需保留源备份），不进入运行态或常规导出。隔离写失败中止安装；恢复取消传递并保留事务日志供重启续装。空对象、仅未知字段或启动次数无效的备份拒绝暂存，旧备份缺计数仍按 0。
+- ARM64 PRoot 红测：`./tools/fast-check.sh app --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest'` 最初 22 项失败 2（普通搜索首项 null、V1 MCP 非对象）。修复本机路径后单独复现备份整表解码失败；扩展至 26 项失败 3（混排、异常日志、取消包装）。首轮扩展回归 64/64；补充未知顶层和迁移前原项断言，Recovery 14 项再现 2 项失败。
+- 修复后定向 `./tools/fast-check.sh app --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest' --tests '*SettingsStoreTest' --tests '*PreferenceStore*MigrationTest' --tests '*PendingRestoreTest' --tests '*ProviderAccountManagerTest'` 实跑 65/65。无筛选 `./tools/fast-check.sh pre-push` 通过，App 实跑 270（Fields 13、Recovery 15 新增共 9 项逐名核实），AI `UP-TO-DATE` 339，JUnit 共 609，零失败、错误或跳过；ARM64 默认不含 workspace。CI 走 `verify`，以本次推送匹配的 Run 为准。临时真实 DataStore、暂存文件和恢复事务不等于 Android ZIP 导入、启动提示或真机验收，本批未运行这些专项。
+- 回滚：保留只读门禁、快照及隔离文件；已发布暂存先按本版安装或明确处置，不让旧版清理尚未转存的坏项。撤回逐项读取将使混合坏项再次阻断载入，不可退回自动清空。
+- 下一步 01A.2b-2：从 `SettingsNormalization.kt`、`ConversationConfig.kt` 的 `getStoredAssistantOf` / `getChatModelOf` / `bindConfig` 和 `BackupManager.stageSettings` 起，先测选中及旧会话引用、内置补齐、全坏与健康关联，再处理 Assistant / Provider。01A 关键切换时用包含 2a 和 2b 的已确认候选做 E2E-DATA-001 和独立检查；01A.1 暂缓项不计通过，Phase 01 仍施工中。
