@@ -445,7 +445,8 @@ export function ToolPart({
   isFirst,
   isLast,
 }: ToolPartProps) {
-  if (tool.toolName === TOOL_NAMES.ASK_USER) {
+  const local = tool.owner === undefined || tool.owner === "RIKKAHUB_LOCAL";
+  if (local && tool.toolName === TOOL_NAMES.ASK_USER) {
     return (
       <AskUserToolStep
         tool={tool}
@@ -481,7 +482,9 @@ export function ToolPart({
   );
 
   const title = getToolTitle(tool.toolName, args, t);
-  const isPending = tool.output.length === 0 && tool.approvalState.type === "pending";
+  // Diagnostic requests can only be answered by the app's dedicated card or an in-memory lease.
+  const localProposal = tool.toolName === "debug_action" || tool.toolName === "debug_send_request";
+  const isPending = local && !localProposal && tool.output.length === 0 && tool.approvalState.type === "pending";
   const isDenied = tool.approvalState.type === "denied";
   const deniedReason =
     tool.approvalState.type === "denied" ? (tool.approvalState.reason ?? "") : "";

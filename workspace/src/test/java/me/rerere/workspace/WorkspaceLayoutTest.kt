@@ -2,6 +2,7 @@ package me.rerere.workspace
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -62,12 +63,16 @@ class WorkspaceLayoutTest {
         assertFalse(normalLayout.isReadOnly("/storage/emulated/0/Notes/a.txt"))
         assertTrue(normalLayout.isWritable("/storage/emulated/0/Notes/a.txt"))
         assertTrue(normalLayout.isWritable("/storage/1234-5678/Work/a.txt"))
+        assertNull(normalLayout.normalizeToolPath("/sdcard/notes.txt"))
+        assertNull(normalLayout.normalizeToolPath("/storage/emulated/0/notes.txt"))
+        assertEquals("/storage/emulated/0/Notes/a.txt", normalLayout.normalizeToolPath("/storage/emulated/0/Notes/a.txt"))
 
         // 开启 hostAccess 时，整个 /sdcard 与 /storage/emulated/0 强制只读（与 libsdcard_ro.so 保持一致）
         val hostLayout = manager.layout(hostAccess = true, extraMounts = extra)
         assertTrue(hostLayout.isReadOnly("/storage/emulated/0/Notes/a.txt"))
         assertFalse(hostLayout.isWritable("/storage/emulated/0/Notes/a.txt"))
         assertTrue(hostLayout.isReadOnly("/sdcard/Notes/a.txt"))
+        assertEquals("/sdcard/notes.txt", hostLayout.normalizeToolPath("/sdcard/notes.txt"))
         assertFalse(hostLayout.isWritable("/sdcard/Notes/a.txt"))
         // 非 /storage/emulated/0 下的外置存储不受 libsdcard_ro.so 锁定影响
         assertFalse(hostLayout.isReadOnly("/storage/1234-5678/Work/a.txt"))
@@ -86,6 +91,10 @@ class WorkspaceLayoutTest {
         assertFalse(layout.isWritable("/workspace/../etc/passwd"))
         assertFalse(layout.isWritable("/storage/emulated/0/x/../Documents/a.txt"))
         assertFalse(layout.isWritable("/../workspace/a.txt"))
+        assertNull(layout.normalizeToolPath("/workspace/../etc/passwd"))
+        assertNull(layout.normalizeToolPath("/../workspace/a.txt"))
+        assertEquals("/etc/notes", layout.normalizeToolPath("/etc/notes"))
+        assertEquals("/workspace/b.txt", layout.normalizeToolPath("/workspace/./a/../b.txt"))
     }
 
     @Test

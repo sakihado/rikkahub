@@ -26,8 +26,10 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -173,6 +175,74 @@ class AgentLoopTest {
         assertEquals(listOf("search"), second.params.tools.map { it.name })
         // 第二步新生成的 part 从工具调用之后开始
         assertEquals(listOf(0, 1), hooks.newPartsFrom)
+    }
+
+    @Test
+    fun `only a missing owner maps to legacy local ownership`() = runTest {
+        val legacy = json.decodeFromString<UIMessagePart.Tool>(
+            """{"toolCallId":"legacy","toolName":"write","input":"{}","approvalState":{"type":"approved"}}""",
+        )
+        assertEquals(ToolExecutionOwner.RIKKAHUB_LOCAL, legacy.owner)
+        assertTrue(legacy.canResumeExecution)
+        var executions = 0
+        val local = tool("write", needsApproval = true) { executions++; ok() }
+        provider.stream { text("done"); finish() }
+        val reply = runToEnd(request(messages = listOf(assistant(legacy)), tools = listOf(local))).finished().message
+        assertEquals(1, executions)
+        assertTrue(reply.tool("legacy").isExecuted)
+
+        for (value in listOf("\"FUTURE_AGENT\"", "null", "false", "{}")) {
+            val unknown = json.decodeFromString<UIMessagePart.Tool>(
+                """{"toolCallId":"unknown","toolName":"write","input":"{}","owner":$value}""",
+            )
+            assertEquals(ToolExecutionOwner.UNKNOWN, unknown.owner)
+            assertFalse(unknown.canResumeExecution)
+            assertEquals(unknown, json.decodeFromString<UIMessagePart.Tool>(json.encodeToString(unknown)))
+        }
+    }
+
+    @Test
+    fun `same-name nonlocal tools never touch the local policy or executor after dispatch resume or retry`() = runTest {
+        var lookups = 0
+        var executions = 0
+        val local = tool("write") { executions++; ok() }.copy(needsApproval = { lookups++; true })
+        val mirrored = listOf("ACP_REMOTE_AGENT", "FUTURE_AGENT", "ACP_CLIENT_BRIDGE", "SUBAGENT").map { owner ->
+            json.decodeFromString<UIMessagePart.Tool>(
+                """{"toolCallId":"$owner","toolName":"write","input":"{}","owner":"$owner"}""",
+            )
+        }
+        provider.result(assistant(*mirrored.toTypedArray()))
+        val fresh = runToEnd(request(tools = listOf(local), stream = false)).finished()
+        assertEquals(AgentFinishReason.Completed, fresh.reason)
+        assertEquals(mirrored.map { it.owner }, fresh.message.getTools().map { it.owner })
+        assertTrue(fresh.message.getTools().none { it.isPending || it.isExecuted })
+        assertEquals(0, executions)
+
+        val interrupted = fresh.message.copy(
+            parts = listOf(notice("checkpoint")) + fresh.message.getTools().mapIndexed { index, call ->
+                call.copy(
+                    approvalState = if (index % 2 == 0) ToolApprovalState.Pending else ToolApprovalState.Approved,
+                    outcomeUnknown = index % 2 == 0,
+                )
+            },
+            committedPartCount = mirrored.size + 1,
+            stopReason = AssistantStopReason.ERROR,
+        )
+        val resume = checkNotNull(interrupted.prepareForResume())
+        assertEquals(interrupted.getTools(), resume.getTools())
+        assertEquals(AssistantStopReason.RUNNING, resume.stopReason)
+        provider.stream { text("draft"); throw IOException("retry") }
+        provider.stream { text("done"); finish() }
+        val retried = runToEnd(request(
+            messages = listOf(UIMessage.user("hi"), resume),
+            tools = listOf(local),
+            retry = RetryPolicy(maxRetries = 1),
+        ))
+        assertEquals(1, retried.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(resume.getTools(), retried.finished().message.getTools())
+        assertTrue(provider.requests.takeLast(2).all { req -> req.messages.none { it.getTools().isNotEmpty() } })
+        assertEquals(0, lookups)
+        assertEquals(0, executions)
     }
 
     @Test

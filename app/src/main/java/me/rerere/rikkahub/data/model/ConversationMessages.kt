@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
@@ -7,6 +8,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
 import me.rerere.ai.ui.hasGoogleThoughtSignatures
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.service.debugExecutionTools
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -27,12 +30,17 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
     return copy(messageNodes = updatedNodes)
 }
 
+internal class ToolPartEditException : IllegalArgumentException("Tool call parts can only be preserved unchanged")
+
 /**
  * 用 [parts] 替换消息的内容，作为原节点的新分支。消息不存在时原样返回。
  */
 internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart>): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
+    val originalCalls = original.getTools().toMutableList()
+    // The editor can keep existing parts, but cannot mint a local tool call or replace its authority.
+    if (parts.filterIsInstance<UIMessagePart.Tool>().any { !originalCalls.remove(it) }) throw ToolPartEditException()
     val edited = UIMessage(
         role = node.role,
         parts = parts,
@@ -61,19 +69,34 @@ internal fun Conversation.withNodeFavorite(nodeId: Uuid, favorite: Boolean): Con
     }
 )
 
-/**
- * 记录用户对工具调用的审批结果。
- * 当前分支里没有这个还在等待审批的工具调用时返回 null，用来忽略重复点击和对已完成或非当前分支工具的过期审批。
- */
-internal fun Conversation.withToolApproval(toolCallId: String, approvalState: ToolApprovalState): Conversation? {
-    val target = currentMessages.lastOrNull { message ->
-        message.getTools().any { it.toolCallId == toolCallId && it.isPending }
-    } ?: return null
-    return updateMessageById(target.id) { message ->
+/** Resolve the active branch's unanswered call. Never guess if two live calls reuse an id. */
+internal fun Conversation.approvalTarget(
+    toolCallId: String,
+    decision: ToolApprovalState,
+    source: ApprovalGate.Source = ApprovalGate.Source.GENERIC,
+): Pair<Uuid, UIMessagePart.Tool>? {
+    val target = currentMessages.asSequence().filter { it.role == MessageRole.ASSISTANT }.flatMap { message ->
+        message.getTools().asSequence().filter { it.toolCallId == toolCallId && !it.isExecuted }.map { message.id to it }
+    }.singleOrNull() ?: return null
+    val tool = target.second
+    val interaction = when (tool.toolName) {
+        in debugExecutionTools -> ApprovalGate.Interaction.LOCAL_PROPOSAL
+        ASK_USER_TOOL_NAME -> ApprovalGate.Interaction.ANSWER
+        else -> ApprovalGate.Interaction.CONFIRM
+    }
+    return target.takeIf { ApprovalGate.acceptsDecision(tool, interaction, source, decision) }
+}
+
+/** Recheck on the latest in-memory conversation before persisting a decision. */
+internal fun Conversation.withToolApproval(
+    toolCallId: String,
+    approvalState: ToolApprovalState,
+    source: ApprovalGate.Source = ApprovalGate.Source.GENERIC,
+): Conversation? {
+    val (messageId, tool) = approvalTarget(toolCallId, approvalState, source) ?: return null
+    return updateMessageById(messageId) { message ->
         message.copy(parts = message.parts.map { part ->
-            if (part is UIMessagePart.Tool && part.toolCallId == toolCallId && part.isPending) {
-                part.copy(approvalState = approvalState, outcomeUnknown = false)
-            } else part
+            if (part === tool) tool.copy(approvalState = approvalState, outcomeUnknown = false) else part
         })
     }
 }

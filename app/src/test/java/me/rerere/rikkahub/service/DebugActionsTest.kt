@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
@@ -57,7 +58,7 @@ class DebugActionsTest {
         val execute = buildDebugActionTool()
         assertTrue(readTool.isReadOnly)
         assertFalse(execute.isReadOnly)
-        assertTrue(execute.needsApproval(input))
+        assertEquals(Requirement.Answer, execute.approvalPolicy?.invoke(input))
         assertTrue(runCatching { execute.execute(input) }.isFailure)
         val observer = Uuid.random()
         val d = ChatDiagnostics(this) { File("unused") }

@@ -1,0 +1,64 @@
+package me.rerere.ai.core
+
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessagePart
+
+/** The local decision boundary. A hard rejection is a result, not a confirmation prompt. */
+object ApprovalGate {
+    sealed interface Requirement {
+        data object Allow : Requirement
+        data object Confirm : Requirement
+        data object Answer : Requirement
+        data class Reject(val reason: String, val output: List<UIMessagePart>? = null) : Requirement
+    }
+
+    enum class Interaction { CONFIRM, ANSWER, LOCAL_PROPOSAL }
+    enum class Source { GENERIC, DIAGNOSTIC_CARD, DIAGNOSTIC_LEASE }
+
+    /** GENERIC serves both chat and Web. Dedicated callers must still validate their card or lease. */
+    fun acceptsDecision(
+        call: UIMessagePart.Tool,
+        interaction: Interaction,
+        source: Source,
+        decision: ToolApprovalState,
+    ): Boolean {
+        if (!call.isPending) return false
+        return when (interaction) {
+            Interaction.CONFIRM -> source == Source.GENERIC &&
+                (decision == ToolApprovalState.Approved || decision is ToolApprovalState.Denied)
+            Interaction.ANSWER -> source == Source.GENERIC &&
+                (decision is ToolApprovalState.Answered || decision is ToolApprovalState.Denied)
+            Interaction.LOCAL_PROPOSAL -> source != Source.GENERIC && !call.outcomeUnknown && !call.isInterrupted &&
+                (decision is ToolApprovalState.Answered || decision is ToolApprovalState.Denied)
+        }
+    }
+
+    internal data class LocalCall(
+        val call: UIMessagePart.Tool,
+        val definition: Tool? = null,
+        val rejection: Requirement.Reject? = null,
+    )
+
+    internal fun planLocal(call: UIMessagePart.Tool, lookup: (String) -> Tool?): LocalCall? {
+        // Ownership is checked BEFORE name lookup, approval callbacks, or outcomeUnknown handling.
+        if (!call.isLocallyOwned || call.isExecuted) return null
+        val state = call.approvalState
+        if (!call.outcomeUnknown && (state is ToolApprovalState.Denied || state is ToolApprovalState.Answered)) {
+            return LocalCall(call)
+        }
+        val definition = lookup(call.toolName)
+        val args = call.inputAsJson()
+        val policy = definition?.approvalPolicy?.invoke(args)
+            ?: if (state == ToolApprovalState.Auto && definition?.needsApproval?.invoke(args) == true) {
+                Requirement.Confirm
+            } else Requirement.Allow
+        val requirement = if (policy == Requirement.Answer && state == ToolApprovalState.Approved && !call.outcomeUnknown) {
+            Requirement.Reject("This tool requires an answer, not a generic approval.")
+        } else policy
+        if (requirement is Requirement.Reject) {
+            return LocalCall(call.copy(approvalState = ToolApprovalState.Denied(requirement.reason)), rejection = requirement)
+        }
+        val pending = call.outcomeUnknown || state == ToolApprovalState.Auto && requirement != Requirement.Allow
+        return LocalCall(if (pending) call.copy(approvalState = ToolApprovalState.Pending) else call, definition)
+    }
+}

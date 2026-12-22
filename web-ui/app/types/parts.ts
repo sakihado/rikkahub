@@ -47,6 +47,13 @@ export interface ReasoningPart extends BaseMessagePart {
   finishedAt?: string | null;
 }
 
+export type ToolExecutionOwner =
+  | "RIKKAHUB_LOCAL"
+  | "ACP_REMOTE_AGENT"
+  | "ACP_CLIENT_BRIDGE"
+  | "SUBAGENT"
+  | "UNKNOWN";
+
 export interface ToolPart extends BaseMessagePart {
   type: "tool";
   toolCallId: string;
@@ -54,6 +61,7 @@ export interface ToolPart extends BaseMessagePart {
   input: string;
   output: UIMessagePart[];
   approvalState: ToolApprovalState;
+  owner?: ToolExecutionOwner;
 }
 
 export interface NoticePart extends BaseMessagePart {

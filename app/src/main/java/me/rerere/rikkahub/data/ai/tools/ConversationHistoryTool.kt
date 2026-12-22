@@ -75,6 +75,7 @@ fun createConversationHistoryTool(reader: ConversationHistoryReader): Tool = Too
                                 put("message_id", hit.messageId.toString())
                                 put("role", hit.role)
                                 hit.toolName?.let { put("tool", it) }
+                                hit.owner?.let { put("owner", it.name) }
                                 put("offset", hit.offset)
                                 put("snippet", hit.snippet)
                             })
@@ -94,6 +95,7 @@ fun createConversationHistoryTool(reader: ConversationHistoryReader): Tool = Too
                 buildJsonObject {
                     put("action", "read")
                     put("ref", result.ref)
+                    result.owner?.let { put("owner", it.name) }
                     put("total_chars", result.totalChars)
                     put("offset", result.offset)
                     put("has_more", result.hasMore)

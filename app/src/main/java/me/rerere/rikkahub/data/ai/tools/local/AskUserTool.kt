@@ -4,6 +4,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 
@@ -71,7 +72,7 @@ internal fun buildAskUserTool(): Tool = Tool(
             required = listOf("questions")
         )
     },
-    needsApproval = { true },
+    approvalPolicy = { Requirement.Answer },
     execute = {
         error("ask_user tool should be handled by HITL flow")
     }

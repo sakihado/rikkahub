@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -31,6 +32,7 @@ import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
@@ -320,8 +322,9 @@ internal class CrossSessionCoordinator(
     ): Boolean {
         val observerId = session.id
         val (callId, cardId, approved, options) = decision
-        val pending = session.committed.value.currentMessages.flatMap { it.getTools() }
-            .singleOrNull { it.toolCallId == callId && it.isPending } ?: return false
+        val source = if (automatic) ApprovalGate.Source.DIAGNOSTIC_LEASE else ApprovalGate.Source.DIAGNOSTIC_CARD
+        val kind = if (approved) ToolApprovalState.Answered("") else ToolApprovalState.Denied()
+        val (_, pending) = session.committed.value.approvalTarget(callId, kind, source) ?: return false
         if (pending.toolName != DEBUG_ACTION_TOOL_NAME ||
             pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull != cardId
         ) return false
@@ -343,14 +346,14 @@ internal class CrossSessionCoordinator(
         if (!approved || proposal == null) {
             val reason = if (approved) "expired; create a new request" else "rejected"
             session.tryUpdate {
-                it.withToolApproval(callId, ToolApprovalState.Denied("Debug request $cardId $reason"))
+                it.withToolApproval(callId, ToolApprovalState.Denied("Debug request $cardId $reason"), source)
             } ?: return false
             session.flush()
             return true
         }
         val id = proposal.requestId
         val consumed = debugAck(id, DebugRequestStatus.CONSUMED, "Approval consumed; dispatch result is pending")
-        if (session.tryUpdate { it.withToolApproval(callId, ToolApprovalState.Answered(consumed)) } == null) {
+        if (session.tryUpdate { it.withToolApproval(callId, ToolApprovalState.Answered(consumed), source) } == null) {
             diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
             return false
         }
@@ -377,7 +380,7 @@ internal class CrossSessionCoordinator(
             is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
         }
         if (status != DebugRequestStatus.ACCEPTED) diagnostics.updateRequest(id, status)
-        session.tryUpdate { it.withDebugAnswer(callId, debugAck(id, status, message)) } ?: return false
+        session.tryUpdate { it.withDebugAnswer(callId, id, debugAck(id, status, message)) } ?: return false
         session.flush()
         return true
     }
@@ -591,19 +594,15 @@ private fun debugAck(
     put("message", message)
 }.toString()
 
-private fun Conversation.withDebugAnswer(toolCallId: String, answer: String): Conversation? {
-    val target = currentMessages.lastOrNull { message ->
-        message.getTools().any { it.toolCallId == toolCallId && it.approvalState is ToolApprovalState.Answered }
-    } ?: return null
+private fun Conversation.withDebugAnswer(toolCallId: String, requestId: String, answer: String): Conversation? {
+    fun matches(tool: UIMessagePart.Tool): Boolean = tool.isLocallyOwned && tool.toolName == DEBUG_ACTION_TOOL_NAME &&
+        tool.toolCallId == toolCallId && tool.approvalState is ToolApprovalState.Answered &&
+        tool.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull == requestId
+
+    val target = currentMessages.lastOrNull { message -> message.getTools().any(::matches) } ?: return null
     return updateMessageById(target.id) { message ->
-        message.copy(
-            parts = message.parts.map { part ->
-                if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
-                    part.copy(approvalState = ToolApprovalState.Answered(answer))
-                } else {
-                    part
-                }
-            }
-        )
+        message.copy(parts = message.parts.map { part ->
+            if (part is UIMessagePart.Tool && matches(part)) part.copy(approvalState = ToolApprovalState.Answered(answer)) else part
+        })
     }
 }

@@ -197,15 +197,17 @@ sealed class UIMessagePart {
         val isInterrupted: Boolean = false,
         // Set durably BEFORE a side effect; cleared only by a result or an explicit retry decision.
         val outcomeUnknown: Boolean = false,
+        val owner: ToolExecutionOwner = ToolExecutionOwner.RIKKAHUB_LOCAL,
     ) : UIMessagePart() {
+        val isLocallyOwned: Boolean get() = owner == ToolExecutionOwner.RIKKAHUB_LOCAL
         /** Whether the tool has been executed (has output) */
         val isExecuted: Boolean get() = output.isNotEmpty()
 
-        /** Whether the tool is pending user approval */
-        val isPending: Boolean get() = !isExecuted && approvalState is ToolApprovalState.Pending
+        /** Whether the tool is pending a decision from the local runtime. */
+        val isPending: Boolean get() = isLocallyOwned && !isExecuted && approvalState is ToolApprovalState.Pending
 
         /** Whether generation can resume and handle this tool immediately */
-        val canResumeExecution: Boolean get() = !isExecuted && approvalState.canResumeToolExecution()
+        val canResumeExecution: Boolean get() = isLocallyOwned && !isExecuted && approvalState.canResumeToolExecution()
 
         /** Parse input string as JsonElement */
         fun inputAsJson(): JsonElement = runCatching {
@@ -213,15 +215,12 @@ sealed class UIMessagePart {
         }.getOrElse { JsonObject(emptyMap()) }
 
         fun merge(other: Tool): Tool {
-            return Tool(
-                toolCallId = toolCallId,
+            return copy(
                 toolName = toolName + other.toolName,
                 input = input + other.input,
                 output = output + other.output,
-                approvalState = approvalState,
-                metadata = if (other.metadata != null) other.metadata else metadata,
-                startedAt = startedAt,
-                finishedAt = finishedAt,
+                metadata = other.metadata ?: metadata,
+                owner = if (owner == other.owner) owner else ToolExecutionOwner.UNKNOWN,
             )
         }
     }

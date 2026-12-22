@@ -77,19 +77,36 @@ data class WorkspaceLayout(
     val approvalRoots: List<String> = emptyList(),
     /** 环境中严格只读的挂载点列表, 优先级最高; 命中时 AI 写入/编辑工具在执行前直接硬拒绝 (不弹审批框) */
     val readOnlyRoots: List<String> = emptyList(),
+    /** Paths not exposed to file tools, e.g. an inactive per-conversation host mount. */
+    val unavailableRoots: List<String> = emptyList(),
 ) {
     /**
      * 先做纯词法路径归一化（折叠 `.` 与 `..`），消除 `/skills/../upload/x` 等目录穿越导致的权限误判；
      * 越过根目录（如 `/../workspace/a.txt`）时返回 null。
      */
-    fun normalizeAbsolutePath(path: String): String? {
+    fun normalizeAbsolutePath(path: String): String? = normalizeAbsolutePath(path, emptySet())
+
+    /** A tool path may name the Rootfs directly, but may not traverse out of a mounted scope. */
+    fun normalizeToolPath(path: String): String? {
+        val exposed = writableRoots + approvalRoots + readOnlyRoots + workspaceDir
+        val boundaries = (exposed + unavailableRoots).mapTo(HashSet()) { it.trimEnd('/') }
+        val normalized = normalizeAbsolutePath(path, boundaries) ?: return null
+        val unavailable = unavailableRoots.deepestMatchLength(normalized) ?: return normalized
+        // An explicit per-workspace submount is independent of an inactive broader host grant.
+        return normalized.takeIf { (exposed.deepestMatchLength(it) ?: 0) > unavailable }
+    }
+
+    private fun normalizeAbsolutePath(path: String, boundaries: Set<String>): String? {
         val trimmed = path.trim()
-        if (!trimmed.startsWith("/")) return null
+        if (!trimmed.startsWith("/") || '\u0000' in trimmed) return null
         val segments = ArrayDeque<String>()
         trimmed.split('/').forEach { segment ->
             when (segment) {
                 "", "." -> Unit
-                ".." -> segments.removeLastOrNull() ?: return null
+                ".." -> {
+                    if (boundaries.isNotEmpty() && segments.joinToString("/", prefix = "/") in boundaries) return null
+                    segments.removeLastOrNull() ?: return null
+                }
                 else -> segments.addLast(segment)
             }
         }

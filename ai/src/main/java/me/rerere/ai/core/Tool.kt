@@ -16,6 +16,8 @@ data class Tool(
     val systemPrompt: (model: Model, messages: List<UIMessage>) -> String = { _, _ -> "" },
     val needsApproval: (JsonElement) -> Boolean = { false },
     val isReadOnly: Boolean = false,
+    // Optional richer policy; hard rejections are rechecked even for an already approved call.
+    val approvalPolicy: ((JsonElement) -> ApprovalGate.Requirement)? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

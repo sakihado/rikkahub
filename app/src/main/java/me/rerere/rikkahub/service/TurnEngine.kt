@@ -295,15 +295,8 @@ internal class TurnEngine {
         session: ConversationSession,
         toolCallId: String,
         decision: ToolApprovalState,
-        disallowedToolNames: Set<String> = debugExecutionTools,
         continueTurn: suspend (Conversation) -> Unit,
     ): Boolean {
-        if (session.committed.value.currentMessages.any { message ->
-                message.getTools().any { it.toolCallId == toolCallId && it.toolName in disallowedToolNames }
-            }
-        ) {
-            return false
-        }
         val updated = session.tryUpdate { it.withToolApproval(toolCallId, decision) } ?: return false
         session.flush()
         if (!updated.isAwaitingToolApproval) {

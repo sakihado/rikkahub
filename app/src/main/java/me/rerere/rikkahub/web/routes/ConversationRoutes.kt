@@ -11,12 +11,14 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.sse.heartbeat
 import io.ktor.server.sse.sse
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -33,6 +35,7 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
 import me.rerere.rikkahub.web.dto.ErrorEvent
+import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
 import me.rerere.rikkahub.web.dto.ForkConversationResponse
 import me.rerere.rikkahub.web.dto.MoveConversationRequest
@@ -290,6 +293,7 @@ fun Route.conversationRoutes(
         post("/{id}/messages") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val request = call.receive<SendMessageRequest>()
+            if (request.parts.any { it is UIMessagePart.Tool }) throw BadRequestException("Tool calls are not user input")
             val folderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
 
             chatService.initializeConversation(uuid)
@@ -406,8 +410,14 @@ fun Route.conversationRoutes(
         post("/{id}/tool-approval") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val request = call.receive<ToolApprovalRequest>()
-            chatService.handleToolApproval(uuid, request.toolCallId, request.approved, request.reason, request.answer)
-            call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+            val status = webToolApprovalStatus(request) { toolCallId, approved, reason, answer ->
+                chatService.handleToolApproval(uuid, toolCallId, approved, reason, answer)
+            }
+            if (status == HttpStatusCode.Accepted) {
+                call.respond(status, mapOf("status" to "accepted"))
+            } else {
+                call.respond(status, ErrorResponse("Tool decision is not allowed or is no longer pending", status.value))
+            }
         }
 
         // SSE /api/conversations/{id}/stream - Stream conversation updates
@@ -534,3 +544,11 @@ private fun validateConversationInjectionIds(
 private suspend fun ConversationRepository.requireConversation(id: Uuid) {
     if (!existsConversationById(id)) throw NotFoundException("Conversation not found")
 }
+
+/** Only generic approvals are exposed to Web; the host must durably accept the decision. */
+internal suspend fun webToolApprovalStatus(
+    request: ToolApprovalRequest,
+    submitDecision: (toolCallId: String, approved: Boolean, reason: String, answer: String?) -> Deferred<Boolean>,
+): HttpStatusCode = if (submitDecision(request.toolCallId, request.approved, request.reason, request.answer).await()) {
+    HttpStatusCode.Accepted
+} else HttpStatusCode.Forbidden

@@ -4,11 +4,13 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -55,6 +57,23 @@ class ConversationMessagesTest {
         assertEquals("new", node.currentMessage.toText())
         assertEquals(MessageRole.ASSISTANT, node.currentMessage.role)
         assertEquals(modelId, node.currentMessage.modelId)
+    }
+
+    @Test
+    fun `editing text cannot replace the owner or approval of a mirrored call`() {
+        val tool = UIMessagePart.Tool("mirror", "write", "{}", owner = ToolExecutionOwner.ACP_REMOTE_AGENT)
+        val reply = UIMessage.assistant("old").copy(parts = listOf(tool, UIMessagePart.Text("old")))
+        val conversation = conversationOf(reply.toMessageNode())
+        val newText = UIMessagePart.Text("new")
+        assertThrows(ToolPartEditException::class.java) {
+            conversation.editMessage(reply.id, listOf(tool.copy(owner = ToolExecutionOwner.RIKKAHUB_LOCAL), newText))
+        }
+        assertThrows(ToolPartEditException::class.java) {
+            conversation.editMessage(reply.id, listOf(tool.copy(approvalState = ToolApprovalState.Approved), newText))
+        }
+        val edited = conversation.editMessage(reply.id, listOf(tool, newText))
+        assertEquals(listOf(tool), edited.currentMessages.single().getTools())
+        assertEquals("new", edited.currentMessages.single().toText())
     }
 
     @Test

@@ -139,6 +139,7 @@ class ChatRequestFactory(
         settings: Settings,
         conversation: Conversation,
         forCompression: Boolean = false,
+        workspaceBindingIsCurrent: () -> Boolean = { true },
         currentMessages: () -> List<UIMessage> = { conversation.currentMessages },
     ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
@@ -164,6 +165,7 @@ class ChatRequestFactory(
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
                 workspaceHostAccess = conversation.workspaceHostAccess,
+                workspaceBindingIsCurrent = workspaceBindingIsCurrent,
                 providerSetting = provider,
             ),
         )

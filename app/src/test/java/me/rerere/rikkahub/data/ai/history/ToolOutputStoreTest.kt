@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.history
 
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
@@ -63,6 +64,7 @@ class ToolOutputStoreTest {
         val tool = UIMessagePart.Tool(
             toolCallId = "call_1", toolName = "workspace_shell", input = "{}",
             output = listOf(UIMessagePart.Text("preview", metadata = archive.metadata)),
+            owner = ToolExecutionOwner.ACP_REMOTE_AGENT,
         )
         val original = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
         val history = ContextHistory(listOf(original), ConversationContext()).compacted(1, "handoff")
@@ -72,11 +74,15 @@ class ToolOutputStoreTest {
         assertTrue(createConversationHistoryTool(reader).isReadOnly)
         val hit = reader.search("uniqueneedle").single()
         assertEquals("history://archive/${archive.archiveId}", hit.ref)
-        assertTrue(reader.read(hit.ref, hit.offset).content.contains("UniqueNeedle"))
+        assertEquals(tool.owner, hit.owner)
+        val archivePage = reader.read(hit.ref, hit.offset)
+        assertEquals(tool.owner, archivePage.owner)
+        assertTrue(archivePage.content.contains("UniqueNeedle"))
         val ref = historyRef(original.id, tool.toolCallId, 0)
         val pages = StringBuilder()
         do {
             val page = reader.read(ref, pages.length, 12_000)
+            assertEquals(tool.owner, page.owner)
             pages.append(page.content)
             assertTrue(page.content.isNotEmpty())
         } while (page.hasMore)

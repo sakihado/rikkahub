@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.service
 
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -12,12 +14,16 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
@@ -36,6 +42,9 @@ import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
+import me.rerere.rikkahub.data.ai.tools.local.androidShellApproval
+import me.rerere.rikkahub.data.ai.tools.workspaceFileApproval
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import me.rerere.rikkahub.data.model.Conversation
@@ -43,6 +52,12 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.hostshell.ShellApprovalStore
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.web.dto.ToolApprovalRequest
+import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.routes.webToolApprovalStatus
+import me.rerere.workspace.WorkspaceLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -321,6 +336,151 @@ class TurnEngineTest {
         assertEquals(awaitingMessageId, finalReply.id)
         assertEquals(AssistantStopReason.COMPLETED, finalReply.stopReason)
         assertEquals("batch finished", finalReply.toText())
+    }
+
+    @Test
+    fun `Web approvals reject every diagnostic and nonlocal call without writes or continuations`() = runTest {
+        val pending = ToolApprovalState.Pending
+        val local = UIMessagePart.Tool("same", "write", "{}", approvalState = pending)
+        val mirrored = listOf("ACP_REMOTE_AGENT", "FUTURE_AGENT", "ACP_CLIENT_BRIDGE", "SUBAGENT").map { wireOwner ->
+            JsonInstant.decodeFromString<UIMessagePart.Tool>(
+                """{"toolCallId":"same","toolName":"write","input":"{}","approvalState":{"type":"pending"},"owner":"$wireOwner"}""",
+            )
+        }
+        val blocked = mirrored.map { listOf(it) } + listOf(
+            listOf(local.copy(toolName = DEBUG_ACTION_TOOL_NAME)),
+            listOf(local.copy(toolName = "debug_send_request")),
+            listOf(local, mirrored.first()), // a mirrored call id must not select a different local call
+        )
+        for (calls in blocked) {
+            val reply = UIMessage(role = MessageRole.ASSISTANT, parts = calls, committedPartCount = calls.size)
+            val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(reply)))
+            val store = FakeConversationStore(initial)
+            val session = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {})
+            session.initialize(load = { initial })
+            val writesBefore = store.writes.size
+            var continuations = 0
+            val attempts = listOf(
+                ToolApprovalRequest("same", true),
+                ToolApprovalRequest("same", false, "denied"),
+                ToolApprovalRequest("same", true, answer = "answer"),
+            )
+            val statuses = attempts.map { request ->
+                webToolApprovalStatus(request) { callId, approved, reason, answer ->
+                    async {
+                        val decision = when {
+                            !approved -> ToolApprovalState.Denied(reason)
+                            answer != null -> ToolApprovalState.Answered(answer)
+                            else -> ToolApprovalState.Approved
+                        }
+                        engine.resolveToolApproval(session, callId, decision) { continuations++ }
+                    }
+                }
+            }
+            assertEquals(List(attempts.size) { HttpStatusCode.Forbidden }, statuses)
+            assertEquals(0, continuations)
+            assertEquals(writesBefore, store.writes.size)
+            assertEquals(initial, session.committed.value)
+        }
+        val dto = UIMessage(role = MessageRole.ASSISTANT, parts = mirrored + local).toDto()
+        val webJson = JsonInstant.parseToJsonElement(JsonInstant.encodeToString(dto)).jsonObject
+        assertEquals(
+            listOf("ACP_REMOTE_AGENT", "UNKNOWN", "ACP_CLIENT_BRIDGE", "SUBAGENT", "RIKKAHUB_LOCAL"),
+            webJson.getValue("parts").jsonArray.map { it.jsonObject.getValue("owner").jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun `workspace and shell hard rejections never dispatch while ask_user keeps whole-batch Answered semantics`() = runTest {
+        val session = newLoadedSession()
+        val layout = WorkspaceLayout(
+            workspaceDir = "/workspace", writableRoots = listOf("/workspace"),
+            readOnlyRoots = listOf("/upload"), unavailableRoots = listOf("/host"),
+        )
+        var writes = 0
+        var shellCalls = 0
+        var askCalls = 0
+        var allowedWrites = 0
+        val tools = listOf(
+            buildTool("workspace_write_file", isReadOnly = false) {
+                writes++
+                listOf(UIMessagePart.Text("must not write"))
+            }.copy(approvalPolicy = { workspaceFileApproval(layout, it, writing = true, requiresConfirmation = true) }),
+            buildTool("android_shell", isReadOnly = false) {
+                shellCalls++
+                listOf(UIMessagePart.Text("must not execute"))
+            }.copy(approvalPolicy = { androidShellApproval(it, ShellApprovalStore(), session.id.toString()) }),
+            buildAskUserTool().copy(execute = { askCalls++; error("must use Answered") }),
+            buildTool("allowed_write", isReadOnly = false) {
+                allowedWrites++
+                listOf(UIMessagePart.Text("written"))
+            },
+        )
+        val provider = ScriptedProvider().apply {
+            enqueueStream {
+                emitToolCall("host", "workspace_write_file", """{"path":"/host/file"}""")
+                emitToolCall("cross", "workspace_write_file", """{"path":"/workspace/../other/file"}""")
+                emitToolCall("readonly", "workspace_write_file", """{"path":"/upload/file"}""")
+                emitToolCall("shell", "android_shell", """{"command":""}""")
+                emitToolCall("ask", "ask_user", "{}")
+                emitToolCall("safe", "allowed_write", "{}")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            enqueueStream { emitText("done", "ok"); emit(StreamChunk.Finish("stop")) }
+        }
+        suspend fun turn(id: String) = engine.runTurn(session, id) {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
+            })
+        }
+        assertEquals(TurnOutcome.AwaitingApproval(setOf("ask")), turn("first"))
+        assertEquals(0, allowedWrites)
+        assertEquals(0, writes + shellCalls + askCalls)
+        val before = session.committed.value.currentMessages.last().getTools()
+        assertEquals(setOf("host", "cross", "readonly", "shell"), before.filter {
+            it.approvalState is ToolApprovalState.Denied
+        }.map { it.toolCallId }.toSet())
+        assertFalse(engine.resolveToolApproval(session, "ask", ToolApprovalState.Approved) { error("must not run") })
+        val answer = """{"choice":"yes"}"""
+        assertTrue(engine.resolveToolApproval(session, "ask", ToolApprovalState.Answered(answer)) {
+            assertEquals(TurnOutcome.Completed, turn("after-answer"))
+        })
+        val after = session.committed.value.currentMessages.last().getTools().associateBy { it.toolCallId }
+        assertEquals(0, writes + shellCalls + askCalls)
+        assertEquals(1, allowedWrites)
+        assertEquals(answer, (after.getValue("ask").output.single() as UIMessagePart.Text).text)
+        val shellResult = (after.getValue("shell").output.single() as UIMessagePart.Text).text
+        assertEquals("true", JsonInstant.parseToJsonElement(shellResult).jsonObject.getValue("blocked").jsonPrimitive.content)
+        assertTrue(listOf("host", "cross", "readonly", "shell", "ask").all { id ->
+            after.getValue(id).let { it.isExecuted && it.startedAt == null && !it.outcomeUnknown }
+        })
+    }
+
+    @Test
+    fun `previously approved workspace path is denied after host scope is no longer available`() = runTest {
+        val session = newLoadedSession()
+        val call = UIMessagePart.Tool("old", "workspace_read_file", """{"path":"/host/old.txt"}""",
+            approvalState = ToolApprovalState.Approved)
+        val reply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(call), committedPartCount = 1)
+        session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(reply)) }
+        var executions = 0
+        val layout = WorkspaceLayout("/workspace", listOf("/workspace"), unavailableRoots = listOf("/host"))
+        val read = buildTool(call.toolName, isReadOnly = true) {
+            executions++
+            listOf(UIMessagePart.Text("must not read"))
+        }.copy(approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = false) })
+        val provider = ScriptedProvider().apply { enqueueStream { emitText("done", "ok"); emit(StreamChunk.Finish("stop")) } }
+        assertEquals(TurnOutcome.Completed, engine.runTurn(session, "revoked") {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, providerSetting, history, listOf(read)) to SimpleHooks(model)
+            })
+        })
+        val blocked = session.committed.value.currentMessages.last().getTools().single()
+        assertEquals(0, executions)
+        assertTrue(blocked.approvalState is ToolApprovalState.Denied)
+        assertTrue(blocked.isExecuted)
+        assertFalse(blocked.isPending)
+        assertNull(blocked.startedAt)
     }
 
     @Test

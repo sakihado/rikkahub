@@ -2,7 +2,7 @@
 
 **独立主线**：`sakihado/rikkahub` · `main`　**编制基线**：`799193b7`　**首读文件**：本文
 
-> **当前入口 → [Phase 03 · 工具执行权、审批收拢与归档统一](refactoring/phase-03-tool-workspace-runtime.md)**，下一批 03A 待开工。节点 2 已通过，见 [Phase 02 最新交接](refactoring/phase-02-turn-engine.md#最新交接)。重构前行为基线见 [Phase 00](refactoring/phase-00-baseline.md#最新交接)。
+> **当前入口 → [Phase 03 · 工具执行权、审批收拢与归档统一](refactoring/phase-03-tool-workspace-runtime.md)**，03A 已通过批次门禁，下一批 03B。节点 2 已通过，见 [Phase 02 最新交接](refactoring/phase-02-turn-engine.md#最新交接)。重构前行为基线见 [Phase 00](refactoring/phase-00-baseline.md#最新交接)。
 
 本文、六份有效施工单（01–06，另留已封板的 00 基线）与 [运行时验收手册](refactoring/acceptance.md) 构成唯一有效方案。**单次会话开工只读本文、当前施工单与相关真实源码**，到达里程碑验收节点时再读验收手册指定卡片。
 
@@ -59,7 +59,7 @@ ConversationFacade ──→ ConversationSessionManager（会话池与动作调�
 | [00 · 基线与门禁](refactoring/phase-00-baseline.md) | 默认测试门禁、五类请求黄金样本、A1–A8 轨迹、00C 真机基线 | 00C 基线已建 | 已验收 |
 | [01 · 安全、持久化、Web 脱敏与清场](refactoring/phase-01-safety-persistence.md) | 01A/01B（已封板）+ 01C Web 白名单脱敏 + 01D 叶节点死代码/旧表/多语言清场 | **节点 1**（升级 + `E2E-MSG-001` + Web 烟雾） | 已验收 |
 | [02 · 双速会话、TurnEngine 与服务拆解](refactoring/phase-02-turn-engine.md) | `committed/preview` 分离、`TurnEngine`、门面收拢、`ChatService` 拆出协调器压至 ≤900 行 | **节点 2**（协调器自证 + `E2E-RUN-001/002`） | 已验收 |
-| [03 · 工具执行权、审批收拢与工作区工具](refactoring/phase-03-tool-workspace-runtime.md) | `ToolExecutionOwner` 拦截、审批收拢、工作区快照、`ToolOutputStore` 复用与读写编辑工具打磨 | 并入节点 3 | 未开始 |
+| [03 · 工具执行权、审批收拢与工作区工具](refactoring/phase-03-tool-workspace-runtime.md) | `ToolExecutionOwner` 拦截、审批收拢、工作区快照、`ToolOutputStore` 复用与读写编辑工具打磨 | 并入节点 3 | 进行中（03A 已完成） |
 | [04 · 确定性请求编译与旧 RP 清退](refactoring/phase-04-prompt-compiler.md) | 拔除 4 类旧 RP 改写链并删 RP UI、System 8 变量、确定性全量编译与附件内存去重 | **节点 3**（`E2E-TOOL-001` + `E2E-CTX-003`） | 未开始 |
 | [05 · 双速 Web SSE](refactoring/phase-05-web-sse.md) | 40ms `message_preview` 快通道 + `node_commit` 慢通道（序号不连续即回退 `snapshot`） | 并入节点 4 | 未开始 |
 | [06 · ACP 外部 Agent 垂直接入](refactoring/phase-06-acp-backend.md) | 双向 stdio 传输、工具镜像与权限响应、`session/load` 朴素恢复（不一致即失效重建） | **节点 4**（`E2E-WEB-001` + `E2E-ACP-001`） | 未开始 |

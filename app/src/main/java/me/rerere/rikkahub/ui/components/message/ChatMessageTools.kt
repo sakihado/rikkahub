@@ -176,7 +176,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
-    if (tool.toolName in debugExecutionTools) {
+    if (tool.isLocallyOwned && tool.toolName in debugExecutionTools) {
         DebugSendRequestToolStep(
             tool = tool,
             loading = loading,
@@ -186,7 +186,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         return
     }
     // ask_user 是交互式问答流程, 不走注册式渲染框架
-    if (tool.toolName == ASK_USER_TOOL_NAME) {
+    if (tool.isLocallyOwned && tool.toolName == ASK_USER_TOOL_NAME) {
         AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
         return
     }

@@ -199,7 +199,7 @@ internal fun Conversation.withoutUnresumableToolCalls(untilNode: Int = messageNo
         if (index >= untilNode || (index == messageNodes.lastIndex && node.currentMessage.id == resumeMessageId)) {
             return@mapIndexedNotNull node
         }
-        val unexecuted = node.currentMessage.getTools().filter { !it.isExecuted }
+        val unexecuted = node.currentMessage.getTools().filter { it.isLocallyOwned && !it.isExecuted }
         if (unexecuted.isEmpty() || unexecuted.any { it.canResumeExecution }) return@mapIndexedNotNull node
         val messages = node.messages.filter { it.id != node.currentMessage.id }
         if (messages.isEmpty()) return@mapIndexedNotNull null

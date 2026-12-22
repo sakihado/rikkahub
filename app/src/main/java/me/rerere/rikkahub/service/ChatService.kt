@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ToolPartEditException
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
@@ -678,7 +679,11 @@ class ChatService(
         if (parts.isEmptyInputMessage()) return
         val settings = settingsStore.awaitLoaded()
         mutate(conversationId) { conversation ->
-            conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)))
+            try {
+                conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)))
+            } catch (e: ToolPartEditException) {
+                throw BadRequestException(checkNotNull(e.message))
+            }
         }
     }
 

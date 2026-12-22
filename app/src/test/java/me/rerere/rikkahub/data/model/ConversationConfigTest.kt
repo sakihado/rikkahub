@@ -198,15 +198,19 @@ class ConversationConfigTest {
     }
 
     @Test
-    fun `switching workspace resets the working directory`() {
-        val bound = conversation().bindConfig(settings()).copy(workspaceCwd = "/workspace/project")
+    fun `switching workspace resets both working directory and host grant`() {
+        val bound = conversation().copy(workspaceCwd = "/workspace/project", workspaceHostAccess = true).bindConfig(settings())
         val assistantView = settings().getAssistantOf(bound)
 
         val sameWorkspace = bound.withAssistantUpdate(assistantView.copy(reasoningLevel = ReasoningLevel.LOW), settings())
         val otherWorkspace = bound.withAssistantUpdate(assistantView.copy(workspaceId = Uuid.random()), settings())
 
         assertEquals("/workspace/project", sameWorkspace.workspaceCwd)
+        assertEquals(true, sameWorkspace.workspaceHostAccess)
+        assertEquals(true, sameWorkspace.config?.workspaceHostAccess)
         assertNull(otherWorkspace.workspaceCwd)
+        assertEquals(false, otherWorkspace.workspaceHostAccess)
+        assertEquals(false, otherWorkspace.config?.workspaceHostAccess)
     }
 
     @Test

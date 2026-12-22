@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.history
 
 import java.io.IOException
+import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -49,8 +50,9 @@ class ConversationHistoryReader(
                 // Previous recall responses duplicate original content and crowd out real hits.
                 if (name == "conversation_history") continue
                 var ref = partRef(message.id, i)
-                val archiveId = (part as? UIMessagePart.Tool)?.archive()?.archiveId
-                val content = if (archiveId != null) toolPrefix(part as UIMessagePart.Tool) else formatToolPart(part)
+                val tool = part as? UIMessagePart.Tool
+                val archiveId = tool?.archive()?.archiveId
+                val content = if (archiveId != null) toolPrefix(tool) else formatToolPart(part)
                 val position = content.indexOf(needle, ignoreCase = true)
                 val hit = if (position >= 0) {
                     ToolOutputSearchHit((position - SEARCH_SNIPPET_RADIUS).coerceAtLeast(0), snippet(content, position, needle.length))
@@ -63,7 +65,9 @@ class ConversationHistoryReader(
                     }
                 } else null
                 if (hit != null) {
-                    results += ConversationHistoryHit(ref, message.id, message.role.name, name, hit.snippet, hit.offset)
+                    results += ConversationHistoryHit(
+                        ref, message.id, message.role.name, name, hit.snippet, hit.offset, tool?.owner,
+                    )
                     if (results.size >= cap) return results
                 }
             }
@@ -79,14 +83,16 @@ class ConversationHistoryReader(
         val messages = currentMessages()
         val archiveId = parseArchiveRef(ref)
         if (archiveId != null) {
-            val archive = messages
+            val (owner, archive) = messages
                 .asSequence()
                 .flatMap { it.parts.asSequence() }
                 .filterIsInstance<UIMessagePart.Tool>()
-                .flatMap { it.output.asSequence() }
-                .filterIsInstance<UIMessagePart.Text>()
-                .mapNotNull { it.metadataAs<ToolOutputArchiveMetadata>() }
-                .firstOrNull { it.archiveId == archiveId }
+                .flatMap { tool ->
+                    tool.output.asSequence().filterIsInstance<UIMessagePart.Text>()
+                        .mapNotNull { it.metadataAs<ToolOutputArchiveMetadata>() }
+                        .map { tool.owner to it }
+                }
+                .firstOrNull { (_, metadata) -> metadata.archiveId == archiveId }
                 ?: error("Tool output archive is not on the current conversation branch")
             val totalChars = archive.totalChars ?: error("Tool output archive metadata is incomplete")
             val pageLimit = limit.coerceIn(1, MAX_READ_CHARS)
@@ -98,6 +104,7 @@ class ConversationHistoryReader(
                 offset = start,
                 content = content,
                 hasMore = start + content.length < totalChars,
+                owner = owner,
             )
         }
         require(ref.startsWith(REF_PREFIX)) { "Invalid history ref" }
@@ -116,7 +123,7 @@ class ConversationHistoryReader(
         if (part is UIMessagePart.Tool) {
             part.archive()?.let { return readArchivedToolPage(ref, part, it, offset, limit) }
         }
-        return page(ref, formatToolPart(part), offset, limit)
+        return page(ref, formatToolPart(part), offset, limit).copy(owner = (part as? UIMessagePart.Tool)?.owner)
     }
 
     private fun toolPrefix(tool: UIMessagePart.Tool) = "tool: ${tool.toolName}\ninput: ${tool.input}\noutput:\n"
@@ -160,6 +167,7 @@ class ConversationHistoryReader(
             offset = start,
             content = content,
             hasMore = start + content.length < totalChars,
+            owner = tool.owner,
         )
     }
 
@@ -208,6 +216,7 @@ data class ConversationHistoryHit(
     val toolName: String?,
     val snippet: String,
     val offset: Int,
+    val owner: ToolExecutionOwner? = null,
 )
 
 data class ConversationHistoryRead(
@@ -216,4 +225,5 @@ data class ConversationHistoryRead(
     val offset: Int,
     val content: String,
     val hasMore: Boolean,
+    val owner: ToolExecutionOwner? = null,
 )

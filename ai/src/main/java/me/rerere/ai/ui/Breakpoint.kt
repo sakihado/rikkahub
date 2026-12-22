@@ -13,7 +13,7 @@ fun UIMessage.canContinueFromBreakpoint(): Boolean {
         )) return false
     val count = committedPartCount ?: return false
     if (count !in 1..parts.size) return false
-    return parts.take(count).any { it is UIMessagePart.Tool || it is UIMessagePart.Notice }
+    return parts.take(count).any { it is UIMessagePart.Tool && it.isLocallyOwned || it is UIMessagePart.Notice }
 }
 
 /** Keep the committed prefix verbatim, except for interrupted local execution. Never infer a
@@ -21,7 +21,7 @@ fun UIMessage.canContinueFromBreakpoint(): Boolean {
 fun UIMessage.prepareForResume(): UIMessage? {
     if (!canContinueFromBreakpoint()) return null
     val prefix = parts.take(checkNotNull(committedPartCount)).map { part ->
-        if (part is UIMessagePart.Tool && (part.isInterrupted || !part.isExecuted)) part.copy(
+        if (part is UIMessagePart.Tool && part.isLocallyOwned && (part.isInterrupted || !part.isExecuted)) part.copy(
             output = emptyList(),
             isInterrupted = false,
             approvalState = if (part.outcomeUnknown) ToolApprovalState.Pending else part.approvalState,

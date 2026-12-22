@@ -9,6 +9,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
@@ -63,8 +64,8 @@ internal fun buildAndroidShellTool(
                 required = listOf("command"),
             )
         },
-        needsApproval = { input ->
-            shouldRequireApproval(input, approvalStore, scopeKey)
+        approvalPolicy = { input ->
+            androidShellApproval(input, approvalStore, scopeKey)
         },
         execute = { input ->
             val params = input.jsonObject
@@ -74,16 +75,7 @@ internal fun buildAndroidShellTool(
 
             val policy = ShellPolicyEngine.evaluate(command, asRoot)
             if (policy.decision == PolicyDecision.DENY) {
-                return@Tool listOf(
-                    UIMessagePart.Text(
-                        buildJsonObject {
-                            put("exitCode", 126)
-                            put("blocked", true)
-                            put("stderr", policy.reason)
-                            put("stdout", "")
-                        }.toString()
-                    )
-                )
+                return@Tool blockedShellOutput(policy.reason)
             }
 
             val result = executor.execute(
@@ -135,30 +127,35 @@ internal fun buildAndroidShellTool(
     )
 }
 
-private fun shouldRequireApproval(
+internal fun androidShellApproval(
     input: JsonElement,
     approvalStore: ShellApprovalStore,
     conversationScope: String,
-): Boolean {
-    val params = runCatching { input.jsonObject }.getOrNull() ?: return true
-    val command = params.optString("command")?.trim().orEmpty()
-    if (command.isEmpty()) return false
-    val asRoot = params.optBoolean("root") ?: false
-
+): Requirement {
+    val params = input as? JsonObject ?: return Requirement.Reject("Expected a JSON object")
+    val (command, asRoot) = try {
+        params.optString("command")?.trim().orEmpty() to (params.optBoolean("root") ?: false)
+    } catch (_: IllegalArgumentException) {
+        return Requirement.Reject("Invalid Android shell arguments")
+    }
     val policy = ShellPolicyEngine.evaluate(command, asRoot)
     return when (policy.decision) {
-        PolicyDecision.ALLOW -> false
-        // DENY 命令无需弹审批框让用户误点，直接放进 execute 里立即返回硬拦截报错
-        PolicyDecision.DENY -> false
-        PolicyDecision.ASK -> {
-            if (policy.canRememberInSession && approvalStore.hasApproval(command, asRoot, conversationScope)) {
-                false
-            } else {
-                true
-            }
-        }
+        PolicyDecision.ALLOW -> Requirement.Allow
+        PolicyDecision.DENY -> Requirement.Reject(policy.reason, blockedShellOutput(policy.reason))
+        PolicyDecision.ASK -> if (policy.canRememberInSession && approvalStore.hasApproval(command, asRoot, conversationScope)) {
+            Requirement.Allow
+        } else Requirement.Confirm
     }
 }
+
+private fun blockedShellOutput(reason: String): List<UIMessagePart> = listOf(
+    UIMessagePart.Text(buildJsonObject {
+        put("exitCode", 126)
+        put("blocked", true)
+        put("stderr", reason)
+        put("stdout", "")
+    }.toString())
+)
 
 private fun JsonObject.optString(key: String): String? =
     this[key]?.jsonPrimitive?.contentOrNull

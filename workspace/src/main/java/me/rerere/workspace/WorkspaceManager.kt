@@ -50,6 +50,11 @@ class WorkspaceManager(
                 active.filter { it.access == MountAccess.WRITABLE_AUTO }.map { it.target.trimEnd('/') },
             approvalRoots = active.filter { it.access == MountAccess.WRITABLE_ASK }.map { it.target.trimEnd('/') },
             readOnlyRoots = active.filter { it.access == MountAccess.READ_ONLY }.map { it.target.trimEnd('/') },
+            unavailableRoots = KERNEL_FS_MOUNTS + if (hostAccess) emptyList() else {
+                bindMounts.filter { mount ->
+                    mount.sessionHostMount && active.none { it.target.trimEnd('/') == mount.target.trimEnd('/') }
+                }.map { it.target }
+            },
         )
     }
 

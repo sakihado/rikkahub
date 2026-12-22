@@ -105,6 +105,7 @@ private fun List<UIMessagePart>.partList() = kotlinx.serialization.json.buildJso
                 is UIMessagePart.Tool -> {
                     put("name", part.toolName)
                     put("callId", part.toolCallId)
+                    put("owner", part.owner.name)
                     put("pending", part.isPending)
                     put("interrupted", part.isInterrupted)
                     put("executed", part.isExecuted)

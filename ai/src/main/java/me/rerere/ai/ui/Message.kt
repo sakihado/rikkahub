@@ -245,7 +245,7 @@ fun UIMessage.finishPendingTools(
     transform: (UIMessagePart.Tool) -> UIMessagePart.Tool
 ): UIMessage {
     val updatedParts = parts.map { part ->
-        if (part is UIMessagePart.Tool && !part.isExecuted) {
+        if (part is UIMessagePart.Tool && part.isLocallyOwned && !part.isExecuted) {
             transform(part)
         } else {
             part

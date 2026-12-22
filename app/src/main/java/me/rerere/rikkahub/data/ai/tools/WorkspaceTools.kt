@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -16,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.DiffMetadata
@@ -62,6 +65,7 @@ suspend fun createWorkspaceTools(
     backgroundShellManager: BackgroundShellManager? = null,
     hostAccess: Boolean = false,
     appContext: Context? = null,
+    bindingIsCurrent: () -> Boolean = { true },
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val layout = workspaceRepository.layout(workspaceId, hostAccess) ?: return emptyList()
@@ -69,7 +73,6 @@ suspend fun createWorkspaceTools(
     val approvalOverrides = workspace.toolApprovalOverrides()
     fun needsApproval(name: String) = resolveWorkspaceToolApproval(name, approvalOverrides)
 
-    val shellCwd = cwd?.let(layout::relativeToWorkspace)
     // 后台命令按会话归属, 没有会话时不提供
     val background = backgroundShellManager
         ?.takeIf { workspace.capabilities().backgroundShell }
@@ -81,7 +84,7 @@ suspend fun createWorkspaceTools(
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
             add(createEditFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
         }
-        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, shellCwd, background, hostAccess))
+        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, cwd, background, hostAccess))
         if (background != null) {
             add(createShellOutputTool(background))
             add(createShellKillTool(background))
@@ -89,6 +92,21 @@ suspend fun createWorkspaceTools(
         if (appContext != null) {
             add(createExportFileTool(appContext, workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
         }
+    }.map { tool ->
+        // The layout belongs to the turn that built the tool table. Never use its host mounts
+        // after the live session has moved to another workspace or revoked that host grant.
+        val revoked = "The workspace binding or host access changed; request the tool again in the current workspace."
+        tool.copy(
+            approvalPolicy = { args ->
+                if (!bindingIsCurrent()) Requirement.Reject(revoked) else {
+                    tool.approvalPolicy?.invoke(args) ?: confirmation(tool.needsApproval(args))
+                }
+            },
+            execute = { args ->
+                check(bindingIsCurrent()) { revoked }
+                tool.execute(args)
+            },
+        )
     }
 }
 
@@ -121,9 +139,9 @@ private fun createReadFileTool(
             required = listOf("path"),
         )
     },
-    needsApproval = { needsApproval("workspace_read_file") },
+    approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = needsApproval("workspace_read_file")) },
     execute = {
-        val path = it.jsonObject.absolutePath("path")
+        val path = workspaceFilePath(layout, it.jsonObject, "path")
         if (path.isImagePath()) {
             workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
         } else {
@@ -168,18 +186,10 @@ private fun createWriteFileTool(
             required = listOf("path", "text"),
         )
     },
-    needsApproval = { input ->
-        // 只读挂载目录无需白弹一次确认框，直接进 execute 立即报错引导改用 workspace_export_file
-        if (input.isReadOnlyTarget(layout, "path")) {
-            false
-        } else {
-            needsApproval("workspace_write_file") || input.pathOutsideWritableRoots(layout, "path")
-        }
-    },
+    approvalPolicy = { workspaceFileApproval(layout, it, writing = true, requiresConfirmation = needsApproval("workspace_write_file")) },
     execute = {
         val params = it.jsonObject
-        val path = params.absolutePath("path")
-        rejectIfReadOnlyMount(layout, path)
+        val path = workspaceFilePath(layout, params, "path", writing = true)
         val text = params.string("text") ?: error("text is required")
         val overwrite = params["overwrite"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
         val entry = workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite, hostAccess)
@@ -221,17 +231,10 @@ private fun createEditFileTool(
             required = listOf("path", "old_text", "new_text"),
         )
     },
-    needsApproval = { input ->
-        if (input.isReadOnlyTarget(layout, "path")) {
-            false
-        } else {
-            needsApproval("workspace_edit_file") || input.pathOutsideWritableRoots(layout, "path")
-        }
-    },
+    approvalPolicy = { workspaceFileApproval(layout, it, writing = true, requiresConfirmation = needsApproval("workspace_edit_file")) },
     execute = {
         val params = it.jsonObject
-        val path = params.absolutePath("path")
-        rejectIfReadOnlyMount(layout, path)
+        val path = workspaceFilePath(layout, params, "path", writing = true)
         val oldText = params.string("old_text") ?: error("old_text is required")
         val newText = params.string("new_text") ?: error("new_text is required")
         val replaceAll = params["replace_all"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
@@ -299,10 +302,12 @@ private fun createExportFileTool(
             required = listOf("source_path"),
         )
     },
-    needsApproval = { needsApproval(WORKSPACE_EXPORT_FILE_TOOL_NAME) },
+    approvalPolicy = {
+        workspaceFileApproval(layout, it, key = "source_path", requiresConfirmation = needsApproval(WORKSPACE_EXPORT_FILE_TOOL_NAME))
+    },
     execute = { input ->
         val params = input.jsonObject
-        val sourcePath = params.absolutePath("source_path")
+        val sourcePath = workspaceFilePath(layout, params, "source_path")
         val rawName = params.string("file_name")?.trim()?.takeIf { it.isNotEmpty() }
             ?: sourcePath.substringAfterLast('/')
         val cleanName = sanitizeExportFileName(rawName)
@@ -523,11 +528,14 @@ private fun createShellTool(
             required = listOf("command"),
         )
     },
-    needsApproval = { needsApproval("workspace_shell") },
+    approvalPolicy = {
+        workspacePathApproval { shellWorkingDirectory(layout, it.jsonObject.string("cwd") ?: defaultCwd.orEmpty()) }
+            ?: confirmation(needsApproval("workspace_shell"))
+    },
     execute = {
         val params = it.jsonObject
         val command = params.string("command") ?: error("command is required")
-        val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
+        val cwd = shellWorkingDirectory(layout, params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
             background.manager.start(background.conversationId, workspaceId, command, cwd, hostAccess).toJson()
@@ -669,35 +677,50 @@ private suspend fun WorkspaceRepository.readImageInRootfs(
     )
 }
 
-private fun kotlinx.serialization.json.JsonObject.absolutePath(name: String): String {
-    val path = string(name)?.replace('\\', '/')?.trim() ?: error("$name is required")
-    require(path.isNotBlank()) { "$name is required" }
-    require(path.startsWith("/")) { "$name must be an absolute path inside Rootfs" }
-    require(!path.contains('\u0000')) { "$name contains invalid character" }
-    return path
-}
-
-private fun rejectIfReadOnlyMount(layout: WorkspaceLayout, path: String) {
-    require(!layout.isReadOnly(path)) {
-        "Path is mounted strictly read-only: $path. Write files inside ${layout.workspaceDir} instead, and call $WORKSPACE_EXPORT_FILE_TOOL_NAME if you want to export a file to the user's Download/RikkaHub folder."
+private fun workspaceFilePath(layout: WorkspaceLayout, args: JsonObject, key: String, writing: Boolean = false): String {
+    val path = args.string(key)?.replace('\\', '/')?.trim()?.takeIf { it.isNotEmpty() }
+        ?: throw IllegalArgumentException("$key is required")
+    val normalized = requireNotNull(layout.normalizeToolPath(path)) {
+        "Path is outside the accessible workspace mounts: $path"
     }
+    require(!writing || !layout.isReadOnly(normalized)) {
+        "Path is mounted strictly read-only: $path. Write files inside ${layout.workspaceDir} instead, or use $WORKSPACE_EXPORT_FILE_TOOL_NAME."
+    }
+    return normalized
 }
 
-private fun kotlinx.serialization.json.JsonElement.isReadOnlyTarget(
+internal fun workspaceFileApproval(
     layout: WorkspaceLayout,
-    name: String,
-): Boolean = runCatching {
-    layout.isReadOnly(jsonObject.absolutePath(name))
-}.getOrDefault(false)
+    input: JsonElement,
+    key: String = "path",
+    writing: Boolean = false,
+    requiresConfirmation: Boolean,
+): Requirement = try {
+    val path = workspaceFilePath(layout, input.jsonObject, key, writing)
+    confirmation(requiresConfirmation || writing && !layout.isWritable(path))
+} catch (e: IllegalArgumentException) {
+    Requirement.Reject(e.message ?: "Invalid workspace path")
+}
 
-// 免强制审批的可写安全区由工作区后端给出, 本地为工作区文件目录、临时目录和技能目录
-private fun kotlinx.serialization.json.JsonElement.pathOutsideWritableRoots(
-    layout: WorkspaceLayout,
-    name: String,
-): Boolean =
-    runCatching {
-        !layout.isWritable(jsonObject.absolutePath(name))
-    }.getOrDefault(true)
+private inline fun workspacePathApproval(validate: () -> Unit): Requirement.Reject? = try {
+    validate()
+    null
+} catch (e: IllegalArgumentException) {
+    Requirement.Reject(e.message ?: "Invalid workspace path")
+}
+
+private fun shellWorkingDirectory(layout: WorkspaceLayout, input: String): String {
+    val root = layout.workspaceDir.trimEnd('/')
+    val cwd = input.replace('\\', '/').trim()
+    val fullPath = if (cwd.startsWith('/')) cwd else "$root/$cwd"
+    val normalized = layout.normalizeToolPath(fullPath)
+    require(normalized != null && (normalized == root || normalized.startsWith("$root/"))) {
+        "Working directory is outside the workspace: $input"
+    }
+    return normalized.removePrefix(root).trimStart('/')
+}
+
+private fun confirmation(required: Boolean): Requirement = if (required) Requirement.Confirm else Requirement.Allow
 
 private fun JsonObjectBuilder.putPathProperty(layout: WorkspaceLayout, required: Boolean) {
     put("path", buildJsonObject {

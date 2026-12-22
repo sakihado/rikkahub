@@ -15,6 +15,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
@@ -180,7 +181,7 @@ internal fun buildDebugActionTool(): Tool = Tool(
             }
         }, required = listOf("target", "action"))
     },
-    needsApproval = { true },
+    approvalPolicy = { Requirement.Answer },
     isReadOnly = false,
     execute = { error("debug_action requires the dedicated local approval route") },
 )

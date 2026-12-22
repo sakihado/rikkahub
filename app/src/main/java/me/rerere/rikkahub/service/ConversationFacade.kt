@@ -68,13 +68,14 @@ interface ConversationFacade {
     fun beginEditQueuedMessage(conversationId: Uuid, messageId: Uuid): QueuedMessage?
     fun finishEditQueuedMessage(conversationId: Uuid, messageId: Uuid, parts: List<UIMessagePart>? = null)
 
+    /** Completes with true once a generic tool decision is saved, not when generation finishes. */
     fun handleToolApproval(
         conversationId: Uuid,
         toolCallId: String,
         approved: Boolean,
         reason: String = "",
         answer: String? = null,
-    )
+    ): Deferred<Boolean>
 
     suspend fun stopGeneration(conversationId: Uuid)
 

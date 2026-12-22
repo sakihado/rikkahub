@@ -9,6 +9,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.completeWith
 import me.rerere.ai.agent.AgentFinishReason
@@ -34,7 +36,9 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
+import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.replaceUserRegexes
@@ -313,54 +317,46 @@ internal class ConversationTurnCoordinator(
         approved: Boolean,
         reason: String,
         answer: String?,
-    ) {
+    ): Deferred<Boolean> {
         val session = sessionManager.getOrCreate(conversationId)
-        if (session.isInitialized && session.committed.value.currentMessages
-                .flatMap { it.getTools() }
-                .any { it.toolCallId == toolCallId && it.toolName in debugExecutionTools }
-        ) {
-            // Neither generic nor remote tool approval may authorize cross-conversation actions.
-            return
+        val decision = when {
+            !approved -> ToolApprovalState.Denied(reason)
+            answer != null -> ToolApprovalState.Answered(answer)
+            else -> ToolApprovalState.Approved
         }
+        val receipt = CompletableDeferred<Boolean>()
         synchronized(session) {
+            if (session.isInitialized && session.committed.value.approvalTarget(toolCallId, decision) == null) {
+                receipt.complete(false)
+                return receipt
+            }
             val previousJob = session.getJob()
-
             val hasOtherPendingTools = session.committed.value.currentMessages.any { message ->
                 message.getTools().any { it.isPending && it.toolCallId != toolCallId }
             }
 
-            val job = launchGenerationJob(
-                conversationId,
-                !hasOtherPendingTools,
-            ) {
+            val job = launchGenerationJob(conversationId, !hasOtherPendingTools) {
                 try {
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
-                        val newApprovalState = when {
-                            answer != null -> ToolApprovalState.Answered(answer)
-                            approved -> ToolApprovalState.Approved
-                            else -> ToolApprovalState.Denied(reason)
-                        }
-                        val handled = turnEngine.resolveToolApproval(
-                            session = session,
-                            toolCallId = toolCallId,
-                            decision = newApprovalState,
-                        ) { updated ->
+                        val handled = turnEngine.resolveToolApproval(session, toolCallId, decision) { updated ->
+                            receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
                             val replyId = updated.messageNodes.lastOrNull()?.currentMessage?.id
                             val requestId = diagnostics.continuation(conversationId, replyId)
                             diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
                             runTurn(session, debugRequestId = requestId)
                         }
-                        if (!handled) return@afterPreviousGeneration
-                        emitGenerationDone(conversationId)
+                        receipt.complete(handled)
+                        if (handled) emitGenerationDone(conversationId)
                     }
                 } catch (e: Exception) {
                     reportFailure(session, e, R.string.error_title_tool_approval)
                 }
             }
-
+            job.invokeOnCompletion { receipt.complete(false) }
             session.setJob(job, cancelPrevious = false)
         }
+        return receipt
     }
 
     /**
@@ -495,7 +491,12 @@ internal class ConversationTurnCoordinator(
             },
         ) { conversation ->
             val loadedSettings = checkNotNull(settings)
-            val turn = requestFactory.createContext(loadedSettings, conversation) {
+            val boundWorkspace = loadedSettings.getAssistantOf(conversation).workspaceId
+            val turn = requestFactory.createContext(loadedSettings, conversation, workspaceBindingIsCurrent = {
+                val current = session.committed.value
+                settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
+                    (!conversation.workspaceHostAccess || current.workspaceHostAccess)
+            }) {
                 ContextHistory.recall(session.committed.value, regenerateNodeId, session.replyMessageId.value)
             }
             val maintenance = SessionContext(

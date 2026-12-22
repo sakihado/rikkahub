@@ -104,11 +104,13 @@ class ChatToolFactory(
         conversationId: Uuid,
         workspaceCwd: String? = null,
         workspaceHostAccess: Boolean = false,
+        workspaceBindingIsCurrent: () -> Boolean = { true },
         currentMessages: () -> List<UIMessage>,
         providerSetting: ProviderSetting? = null,
     ): List<Tool> {
-        val workspaceTools =
-            createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess)
+        val workspaceTools = createWorkspaceToolsIfReady(
+            assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess, workspaceBindingIsCurrent,
+        )
         val useExternalSearch = shouldUseExternalWebSearch(assistant, model)
         val tools = buildList {
             // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
@@ -181,6 +183,7 @@ class ChatToolFactory(
         cwd: String?,
         conversationId: Uuid,
         hostAccess: Boolean,
+        bindingIsCurrent: () -> Boolean,
     ): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()
         val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
@@ -203,6 +206,7 @@ class ChatToolFactory(
             backgroundShellManager = backgroundShellManager,
             hostAccess = effectiveHostAccess,
             appContext = if (workspace.isSsh()) null else context,
+            bindingIsCurrent = bindingIsCurrent,
         )
     }
 }
