@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 双速会话与服务拆解](phase-02-turn-engine.md) · 下游：[04 确定性请求编译与去 RP](phase-04-prompt-compiler.md)
 
-**当前批次：03A · 等待 Phase 02 验收。** 本阶段聚焦三件事：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落的动态审批检查收拢为单一轻量门控、把私写临时文件的大输出统一复用到既有 `ToolOutputStore`**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
+**下一批：03A · Phase 02 已验收，本阶段待开工。** 本阶段聚焦三件事：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落的动态审批检查收拢为单一轻量门控、把私写临时文件的大输出统一复用到既有 `ToolOutputStore`**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
 
 ## 1. 范围与源码入口
 
@@ -41,6 +41,6 @@
 
 ### 最新交接
 
-- **当前状态**：未开始，等待 Phase 02 验收。
+- **当前状态**：Phase 02 节点 2 已验收；03A 待开工。
 - **范围裁定**：原 `03C`（`@ToolParam` DSL 与 `ToolView` 迁移）已按总纲 Out of Scope 彻底移除；本阶段仅交付 `ToolExecutionOwner`、审批门控收拢、工作区快照与 `ToolOutputStore` 归档复用。
 - **下一步**：从 Phase 02 定型的执行入口梳理本地工具全部派发点，先写非本地 owner 同名工具零执行单测推进 `03A`。
