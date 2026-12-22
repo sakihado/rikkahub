@@ -63,24 +63,7 @@ fun Application.configureWebApi(
 ) {
     val jwtEnabled = settingsStore.settingsFlow.value.webServerJwtEnabled
 
-    install(ContentNegotiation) {
-        json(JsonInstant)
-    }
-
-    install(StatusPages) {
-        status(HttpStatusCode.NotFound) { call, status ->
-            call.respond(status, ErrorResponse("Not Found", status.value))
-        }
-        exception<ApiException> { call, cause ->
-            call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
-        }
-        exception<Throwable> { call, cause ->
-            call.respond(
-                HttpStatusCode.InternalServerError,
-                ErrorResponse(cause.message ?: "Internal server error", 500)
-            )
-        }
-    }
+    installWebResponses()
 
     if (jwtEnabled) {
         install(Authentication) {
@@ -211,4 +194,25 @@ private fun extractAccessToken(authorizationHeader: String?, queryToken: String?
 
 private fun secureEquals(left: String, right: String): Boolean {
     return MessageDigest.isEqual(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8))
+}
+
+internal fun Application.installWebResponses() {
+    install(ContentNegotiation) {
+        json(JsonInstant)
+    }
+
+    install(StatusPages) {
+        status(HttpStatusCode.NotFound) { call, status ->
+            call.respond(status, ErrorResponse("Not Found", status.value))
+        }
+        exception<ApiException> { call, cause ->
+            call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
+        }
+        exception<Throwable> { call, _ ->
+            call.respond(
+                HttpStatusCode.InternalServerError,
+                ErrorResponse("Internal server error", 500)
+            )
+        }
+    }
 }

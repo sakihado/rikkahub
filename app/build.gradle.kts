@@ -373,8 +373,10 @@ configurations.matching { it.name.endsWith("RuntimeClasspath") }.configureEach {
     exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
 }
 
-// Local JVM tests need the desktop native library instead of the Android AAR.
 configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    // Ktor initializes SLF4J on startup. The Android binding calls Log.isLoggable, a stub on the JVM.
+    exclude(group = "uk.uuid.slf4j", module = "slf4j-android")
+    // Local JVM tests need the desktop native library instead of the Android AAR.
     resolutionStrategy.dependencySubstitution {
         substitute(module("io.github.dokar3:quickjs-kt-android"))
             .using(module("io.github.dokar3:quickjs-kt-jvm:${libs.versions.quickjs.get()}"))

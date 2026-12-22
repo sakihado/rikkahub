@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 双速会话与服务拆解](phase-02-turn-engine.md)
 
-**当前批次：推进 01C（Web 设置出口白名单脱敏） → 01D（零耦合叶节点清场） → 节点 1 真机调试验收。** 01A 与 01B 代码已完工封板，保留现状不返工。
+**当前批次：推进 01D（零耦合叶节点清场） → 节点 1 真机调试验收。** 01A 与 01B 已封板，01C 已通过本地门禁。
 
 ## 1. 已封板基线（01A & 01B · 只读契约，禁止扩写）
 
@@ -37,7 +37,7 @@
   - [ ] `rg "ChatboxImporter|CherryStudioProviderImporter|DeepSeekImporter|ImgGenVM|GenMediaEntity|SponsorAPI|Leaderboard|JavascriptTool|ScreenTimeTool|CalendarTool" app/src/main/` 命中数为 `0`。
   - [ ] `fd -t d "values-(ar|de|ja|ko|ru|th|zh-rTW)" app ui search oauth` 命中数为 `0`，且 `app/schemas/.../38.json` 已纳入版本控制。
 - **定量单测与本地集成门禁**：
-  - [ ] **01C 伪密钥哨兵测试**：构造填满全类伪密钥的 `Settings` 样本，断言 `/api/events` 首帧/更新及设置相关 REST 响应体中伪密钥子串出现次数 `== 0`。
+  - [x] **01C 伪密钥哨兵测试**：构造填满全类伪密钥的 `Settings` 样本，断言 `/api/events` 首帧/更新及设置相关 REST 响应体中伪密钥子串出现次数 `== 0`。
   - [ ] **01D 兼容与迁移测试**：含 `"javascript_engine"` / `"screen_time"` / `"calendar"` 的旧 `Assistant` JSON 反序列化不报错且正常保留其余工具；真实 SQLite `36 → 37 → 38` 迁移测试通过。
   - [ ] 执行 `./tools/fast-check.sh resources`、`./tools/fast-check.sh :common:test :search:test`（核验 QuickJS 未受影响）与 `./tools/fast-check.sh pre-push --with-web` 全部通过。
 - **节点 1 真机调试验收**（按 [验收手册](acceptance.md) 执行）：
@@ -52,5 +52,7 @@
 - **回执**：`send(answer=false) → edit → select(0)` 各一次，均 `execution=completed`、`persisted=true`、`toolCalls=0`，无重发、无代批。
 - **回读**：`debug_read(messages)` 节点 4→5，仅新增一个用户节点；同节点 A/B 编辑后选 B、切回后仅 A 选中，原记录保留，未新增助手回复或生成轮次。
 - **收尾**：保留新增双分支节点；`phase=idle`、`awaitingApproval=false`，队列为空且 `paused=false`。
-- **节点 1 BLOCKED**：01C/01D 未完成，当前 Room v37；待候选包就绪，先完整备份再覆盖升级，验证 v38 迁移、历史搜索、Web 选模型与脱敏，并重跑本卡。
-- **下一步**：从 `EventsRoutes.kt`、`SettingsRoutes.kt` 与 `WebDto.kt` 开始实施 `01C` Web 设置出口最小白名单脱敏，补齐伪密钥哨兵测试并通过 `./tools/fast-check.sh pre-push --with-web`。
+- **节点 1 BLOCKED**：01D 未完成，当前 Room v37；待候选包就绪，先完整备份再覆盖升级，验证 v38 迁移、历史搜索、Web 选模型与脱敏，并重跑本卡。
+- **01C 实施范围**：`WebSettingsDto` 统一 `/api/events` 首帧和更新白名单；设置写入仍按请求字段局部修改，不回写浏览器投影。`WebSettingsTest` 纳入默认门禁。
+- **01C 本地 PASS**：31 种伪标记在 SSE 两帧与 9 个设置 POST 响应中均零命中，写后标记保留；`pre-push --with-web` 通过（App 325、AI 339 增量复用，零跳过）。
+- **下一步**：01D.1 移除三方导入器与推广模块，核对备份、快速开始和依赖注入入口；保留原生备份恢复与 `AssistantImporter`。

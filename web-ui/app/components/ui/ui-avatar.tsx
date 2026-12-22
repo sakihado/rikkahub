@@ -41,7 +41,7 @@ export function UIAvatar({ name, avatar, size = "default", className }: UIAvatar
   const fallback = getAvatarFallback(name, avatar);
 
   // Radix Avatar keeps image loading state on the root; force remount when source changes.
-  const avatarIdentity = `${avatar?.type ?? "dummy"}:${avatar?.url ?? ""}:${avatar?.content ?? ""}:${name}`;
+  const avatarIdentity = `${avatar?.url ?? ""}:${avatar?.content ?? ""}:${name}`;
 
   return (
     <Avatar key={avatarIdentity} size={size} className={className}>

@@ -23,3 +23,4 @@ me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.service.DebugActionsTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
+me.rerere.rikkahub.web.WebSettingsTest
