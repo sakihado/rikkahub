@@ -28,7 +28,7 @@ internal class ReplyTurn(val conversationId: Uuid, val incarnation: Int, val tur
 }
 
 /** Only presentation consumers get this pair. Never store a second tree in the session. */
-internal data class ConversationDisplay(val committed: Conversation, val preview: TurnPreview?) {
+data class ConversationDisplay(val committed: Conversation, val preview: TurnPreview?) {
     val nodes: List<MessageNode>
         get() = preview?.let { committed.upsertMessage(it.nodeId, it.message).messageNodes } ?: committed.messageNodes
 }

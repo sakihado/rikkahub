@@ -16,7 +16,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.web.startWebServer
 import java.net.ServerSocket
 
@@ -38,7 +38,7 @@ data class WebServerState(
 class WebServerManager(
     private val context: Context,
     private val appScope: AppScope,
-    private val chatService: ChatService,
+    private val chatService: ConversationFacade,
     private val conversationRepo: ConversationRepository,
     private val folderRepo: FolderRepository,
     private val settingsStore: SettingsStore,

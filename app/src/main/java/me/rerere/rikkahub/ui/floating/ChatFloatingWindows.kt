@@ -57,7 +57,8 @@ import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatFloatingTracker
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import kotlin.uuid.Uuid
@@ -76,7 +77,7 @@ class ChatFloatingWindows(
     private val appScope: AppScope,
     private val tracker: ChatFloatingTracker,
     private val phoneUseManager: PhoneUseManager,
-    lazyChatService: Lazy<ChatService>,
+    lazyChatService: Lazy<ConversationFacade>,
 ) {
     private val chatService by lazyChatService
     private val windowManager = context.getSystemService(WindowManager::class.java)
@@ -195,9 +196,11 @@ class ChatFloatingWindows(
                     onToolApproval = { toolCallId, approved ->
                         chatService.handleToolApproval(conversationId, toolCallId, approved)
                     },
-                    onStop = { appScope.launch { chatService.stopGeneration(conversationId) } },
-                    onSend = { text -> chatService.sendMessage(conversationId, listOf(UIMessagePart.Text(text))) },
-                    onResumeQueue = { chatService.resumeInbox(conversationId) },
+                    onStop = { appScope.launch { chatService.perform(conversationId, ConversationAction.Stop) } },
+                    onSend = { text ->
+                        chatService.submit(conversationId, ConversationAction.Send(listOf(UIMessagePart.Text(text))))
+                    },
+                    onResumeQueue = { chatService.submit(conversationId, ConversationAction.ResumeQueue) },
                 )
             }
         }

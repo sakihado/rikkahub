@@ -75,7 +75,7 @@ class ChatGenerationForegroundService : Service() {
     private val activeGenerations = linkedMapOf<String, ActiveGeneration>()
     private var isForeground = false
     private val appScope: AppScope by inject()
-    private val chatService: ChatService by inject()
+    private val chatService: ConversationFacade by inject()
 
     override fun onBind(intent: Intent?): IBinder? = null
 

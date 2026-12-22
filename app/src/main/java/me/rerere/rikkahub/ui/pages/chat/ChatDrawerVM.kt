@@ -28,7 +28,7 @@ import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.memoryId
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationFacade
 import kotlin.uuid.Uuid
 
 class ChatDrawerVM(
@@ -36,7 +36,7 @@ class ChatDrawerVM(
     private val settingsStore: SettingsStore,
     conversationRepo: ConversationRepository,
     private val folderRepo: FolderRepository,
-    private val chatService: ChatService,
+    private val chatService: ConversationFacade,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {

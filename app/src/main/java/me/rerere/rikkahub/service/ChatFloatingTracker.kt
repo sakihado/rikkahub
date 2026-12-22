@@ -37,7 +37,7 @@ data class FloatingChatWindow(val conversationId: Uuid, val expanded: Boolean)
  */
 class ChatFloatingTracker(
     appScope: AppScope,
-    lazyChatService: Lazy<ChatService>,
+    lazyChatService: Lazy<ConversationFacade>,
     settingsStore: SettingsStore,
 ) {
     // 只在后台用到，进程启动时不急着创建 ChatService

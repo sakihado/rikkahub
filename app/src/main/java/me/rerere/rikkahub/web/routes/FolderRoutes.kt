@@ -11,7 +11,7 @@ import io.ktor.server.routing.route
 import kotlinx.coroutines.flow.first
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.FolderRepository
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.ConflictException
 import me.rerere.rikkahub.web.NotFoundException
@@ -20,7 +20,7 @@ import me.rerere.rikkahub.web.dto.RenameFolderRequest
 import me.rerere.rikkahub.web.dto.toDto
 
 fun Route.folderRoutes(
-    chatService: ChatService,
+    chatService: ConversationFacade,
     folderRepo: FolderRepository,
     settingsStore: SettingsStore,
 ) {

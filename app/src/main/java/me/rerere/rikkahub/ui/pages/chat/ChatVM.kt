@@ -1,8 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.rikkahub.service.ConversationAction
-import me.rerere.rikkahub.service.perform
-import me.rerere.rikkahub.service.submit
 import android.app.Application
 import android.net.Uri
 import android.util.Log

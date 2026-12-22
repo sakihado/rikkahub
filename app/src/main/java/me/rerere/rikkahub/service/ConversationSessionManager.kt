@@ -94,7 +94,10 @@ class ConversationSessionManager(
     fun observeCommitted(conversationId: Uuid): StateFlow<Conversation> =
         getOrCreate(conversationId).committed
 
-    internal fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
+    fun observePreview(conversationId: Uuid): StateFlow<TurnPreview?> =
+        getOrCreate(conversationId).preview
+
+    fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         getOrCreate(conversationId).observeDisplay()
 
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> =

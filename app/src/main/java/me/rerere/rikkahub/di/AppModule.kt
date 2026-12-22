@@ -22,6 +22,7 @@ import me.rerere.rikkahub.service.ChatDraftManager
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ChatNotificationManager
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.service.HostBridgeDaemon
 import me.rerere.rikkahub.service.MediaCreationService
 import java.io.File
@@ -211,6 +212,7 @@ val appModule = module {
             workspaceRepository = get(),
         )
     }
+    single<ConversationFacade> { get<ChatService>() }
 
     single {
         MediaCreationService(

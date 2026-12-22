@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.ui.pages.chat.ConversationListItem
 import me.rerere.rikkahub.ui.pages.chat.conversationDateLabel
 import me.rerere.rikkahub.ui.pages.chat.withConversationHeaders
@@ -26,7 +26,7 @@ class HomeVM(
     private val context: Application,
     settingsStore: SettingsStore,
     conversationRepo: ConversationRepository,
-    private val chatService: ChatService,
+    private val chatService: ConversationFacade,
 ) : ViewModel() {
     // 全部会话，不按助手、不按文件夹拆分；按置顶和日期分组
     val conversations: Flow<PagingData<ConversationListItem>> = settingsStore.settingsFlow

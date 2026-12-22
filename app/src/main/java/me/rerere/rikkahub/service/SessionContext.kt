@@ -1,24 +1,50 @@
 package me.rerere.rikkahub.service
 
+import android.app.Application
 import kotlinx.coroutines.CancellationException
-import me.rerere.rikkahub.data.ai.context.ContextTrace
-import me.rerere.rikkahub.data.ai.context.elapsed
-import me.rerere.rikkahub.data.model.RetainOnce
-import me.rerere.rikkahub.data.model.withRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.ContextResponse
+import me.rerere.rikkahub.data.ai.context.ContextTrace
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.context.elapsed
+import me.rerere.rikkahub.data.ai.context.estimateText
+import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.ai.context.summarySource
+import me.rerere.rikkahub.data.ai.context.target
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.RetainOnce
+import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.hasRestorableAttachments
+import me.rerere.rikkahub.data.model.omitAttachments
+import me.rerere.rikkahub.data.model.restoreAttachment
+import me.rerere.rikkahub.data.model.updateMessageById
+import me.rerere.rikkahub.data.model.withRecord
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.uuid.Uuid
 
 /** Adapter between a single writer session and the transactional, session-independent planner. */
 internal class SessionContext(
@@ -175,5 +201,190 @@ internal suspend fun ConversationSession.commitContext(
             if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)
         }
         throw error
+    }
+}
+
+/**
+ * Conversation-scoped context maintenance operations (manual/debug compaction, attachment omission
+ * and restoration, tool history trimming, checkpoint revision, and policy updates).
+ */
+internal class ConversationContextController(
+    private val context: Application,
+    private val settingsStore: SettingsStore,
+    private val requestFactory: ChatRequestFactory,
+    private val diagnostics: ChatDiagnostics,
+    private val launchCompressingJob: (Uuid, suspend () -> Unit) -> Job,
+    private val onRefreshDiagnostics: (ConversationSession, String?) -> Unit,
+    private val onCompressionError: (Uuid, Throwable) -> Unit,
+) {
+    suspend fun compressConversation(
+        session: ConversationSession,
+        additionalPrompt: String,
+        keepRecentMessages: Int = 0,
+        debugRequestId: String? = null,
+    ) {
+        synchronized(session) {
+            check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
+            launchCompressionJob(
+                session = session,
+                additionalPrompt = additionalPrompt,
+                keepRecentMessages = keepRecentMessages,
+                debugRequestId = debugRequestId,
+            ) { result ->
+                result.onFailure { error ->
+                    onCompressionError(session.id, error)
+                }
+            }
+        }
+    }
+
+    suspend fun compactAttachments(session: ConversationSession, keepRecentMessages: Int = 6) {
+        check(!session.isGenerating) {
+            context.getString(R.string.chat_compact_attachments_blocked_generating)
+        }
+        val settings = settingsStore.awaitLoaded()
+        val conversation = session.committed.value
+        val nodes = conversation.messageNodes
+        val active = ContextHistory(conversation).active.mapTo(mutableSetOf()) { it.id }
+        val window = nodes.filter { it.currentMessage.id in active }
+        val keep = keepRecentMessages.coerceAtLeast(0)
+        val targets = window.dropLast(keep).filter { it.currentMessage.hasRestorableAttachments() }
+        if (targets.isEmpty()) {
+            throw IllegalStateException(context.getString(R.string.chat_compact_attachments_nothing))
+        }
+        val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
+        val replacements = mutableMapOf<Uuid, UIMessage>()
+        for (node in targets) {
+            val message = node.currentMessage
+            val updated = message.omitAttachments(provider)
+            if (updated != message) replacements[message.id] = updated
+        }
+        session.update { latest ->
+            latest.copy(
+                messageNodes = latest.messageNodes.map { node ->
+                    val replaced = node.messages.map { message -> replacements[message.id] ?: message }
+                    if (replaced == node.messages) node else node.copy(messages = replaced)
+                }
+            )
+        }
+        session.flush()
+    }
+
+    suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int) {
+        session.update { latest ->
+            latest.updateMessageById(messageId) { message ->
+                message.copy(
+                    parts = message.parts.mapIndexed { index, part ->
+                        if (index == partIndex) part.restoreAttachment() else part
+                    }
+                )
+            }
+        }
+        session.flush()
+    }
+
+    suspend fun trimHistory(session: ConversationSession, keepRecentMessages: Int = 4) {
+        check(!session.isGenerating) {
+            context.getString(R.string.chat_trim_history_blocked_generating)
+        }
+        val settings = settingsStore.awaitLoaded()
+        val conversation = session.committed.value
+        val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
+        val history = ContextHistory(conversation)
+        val result = history.manualTrim(provider, keepRecentMessages)
+        check(result !== history) { context.getString(R.string.chat_trim_history_nothing) }
+        session.commitContext(history, result.state, requireIdle = true)
+    }
+
+    suspend fun manageContext(session: ConversationSession, command: ContextCommand): ContextResponse =
+        withContext(Dispatchers.Default) {
+            val conversation = session.committed.value
+            val history = ContextHistory(conversation)
+            val message = history.target(command)
+            if (command.action == ContextAction.READ) {
+                require(command.index >= 0)
+                val reader = ConversationHistoryReader(ToolOutputStore(context), session.id) { history.branch }
+                val page = reader.read(partRef(message.id, command.index), command.offset)
+                return@withContext ContextResponse(
+                    page.content,
+                    nextOffset = if (page.hasMore) page.offset + page.content.length else null,
+                )
+            }
+            check(session.getJob() == null) { "生成中，请稍后再操作" }
+            val settings = settingsStore.awaitLoaded()
+            if (command.action == ContextAction.PREVIEW) {
+                val (messages, prompt) = history.summarySource(command)
+                val turn = requestFactory.createContext(settings, conversation, forCompression = true)
+                val text = requestFactory.generateCompressionSummary(turn, messages, prompt)
+                check(history.matches(session.committed.value)) { "预览期间会话已变化" }
+                return@withContext ContextResponse(text, estimateText(text).toInt())
+            }
+            val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
+            val next = history.applyCommand(command, provider)
+            session.commitContext(history, next.state, requireIdle = true)
+            ContextResponse()
+        }
+
+    suspend fun updateContextPolicy(session: ConversationSession, policy: ConversationContextPolicy) {
+        session.update { it.copy(contextState = it.contextState.copy(policy = policy)) }
+        session.flush()
+    }
+
+    suspend fun reviseCheckpoint(session: ConversationSession, id: Uuid, text: String?, version: String) {
+        val history = ContextHistory(session.committed.value)
+        require(history.branchVersion == version && history.checkpoints.any { it.id == id }) { "交接版本已失效" }
+        session.commitContext(history, history.state.revise(id, text), requireIdle = true)
+    }
+
+    private fun launchCompressionJob(
+        session: ConversationSession,
+        additionalPrompt: String,
+        keepRecentMessages: Int,
+        debugRequestId: String? = null,
+        onResult: (Result<Unit>) -> Unit,
+    ): Job {
+        val delivered = AtomicBoolean(false)
+        var startedBody = false
+        val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
+        val job = launchCompressingJob(session.id) {
+            startedBody = true
+            session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+            try {
+                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), session.committed.value, forCompression = true)
+                runTrackedCompaction(
+                    session = session,
+                    provider = turn.providerSetting,
+                    keep = keepRecentMessages,
+                    instructions = additionalPrompt,
+                    diagnostics = diagnostics,
+                    debugRequestId = debugRequestId,
+                    onRefresh = onRefreshDiagnostics,
+                ) { source, instructions, trace ->
+                    requestFactory.generateCompressionSummary(
+                        turn,
+                        source.render(),
+                        buildCompressPrompt(instructions, Locale.getDefault().displayName),
+                        trace,
+                    )
+                }
+                deliver(Result.success(Unit))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                deliver(Result.failure(e))
+            } finally {
+                session.processingStatus.value = null
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                if (!startedBody) {
+                    val outcome = if (cause is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED
+                    diagnostics.progress(debugRequestId, "planning", outcome, persisted = false, error = cause)
+                }
+                deliver(Result.failure(cause))
+            }
+        }
+        session.setJob(job, activity = SessionActivity.Compressing)
+        return job
     }
 }
