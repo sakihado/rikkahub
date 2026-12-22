@@ -21,7 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.ArrowDataTransferVertical
+import me.rerere.hugeicons.stroke.Key01
 import me.rerere.hugeicons.stroke.Rocket01
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.PagerTab
@@ -34,7 +34,7 @@ private enum class QuickStartTab(
     @param:StringRes private val labelRes: Int,
 ) : PagerTab {
     GENERAL(HugeIcons.Rocket01, R.string.quick_start_page_tab_general),
-    DEEPSEEK(HugeIcons.ArrowDataTransferVertical, R.string.quick_start_page_tab_deepseek);
+    DEEPSEEK(HugeIcons.Key01, R.string.quick_start_page_tab_deepseek);
 
     override val label: String
         @Composable get() = stringResource(labelRes)

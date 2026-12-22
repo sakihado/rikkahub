@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 双速会话与服务拆解](phase-02-turn-engine.md)
 
-**当前批次：推进 01D（零耦合叶节点清场） → 节点 1 真机调试验收。** 01A 与 01B 已封板，01C 已通过本地门禁。
+**当前批次：推进 01D（零耦合叶节点清场） → 节点 1 真机调试验收。** 01A 与 01B 已封板，01C 已通过本地及远端门禁。
 
 ## 1. 已封板基线（01A & 01B · 只读契约，禁止扩写）
 
@@ -53,6 +53,7 @@
 - **回读**：`debug_read(messages)` 节点 4→5，仅新增一个用户节点；同节点 A/B 编辑后选 B、切回后仅 A 选中，原记录保留，未新增助手回复或生成轮次。
 - **收尾**：保留新增双分支节点；`phase=idle`、`awaitingApproval=false`，队列为空且 `paused=false`。
 - **节点 1 BLOCKED**：01D 未完成，当前 Room v37；待候选包就绪，先完整备份再覆盖升级，验证 v38 迁移、历史搜索、Web 选模型与脱敏，并重跑本卡。
-- **01C 实施范围**：`WebSettingsDto` 统一 `/api/events` 首帧和更新白名单；设置写入仍按请求字段局部修改，不回写浏览器投影。`WebSettingsTest` 纳入默认门禁。
-- **01C 本地 PASS**：31 种伪标记在 SSE 两帧与 9 个设置 POST 响应中均零命中，写后标记保留；`pre-push --with-web` 通过（App 325、AI 339 增量复用，零跳过）。
-- **下一步**：01D.1 移除三方导入器与推广模块，核对备份、快速开始和依赖注入入口；保留原生备份恢复与 `AssistantImporter`。
+- **01C PASS**：`8765c4b2` 本地 `pre-push --with-web` 与远端 `verify`（Run `51060673407`）通过；SSE 两帧与 9 个设置 POST 响应均未命中 31 种伪标记，写后标记保留。
+- **01D.1**：移除三方导入、推广模块及相关入口和注册；保留原生本地/WebDAV/S3 备份恢复、`AssistantImporter`、DeepSeek API 配置及旧设置字段兼容映射。
+- **01D.1 本地 PASS**：目标导入器和推广入口零引用；`resources`、无筛选 `pre-push` 通过（App 325、AI 339，零跳过、零失败）。
+- **下一步**：01D.2 移除废弃 `imggen`，保留 `media_creation` 和 1～37 历史 Schema；提交 Room v38 自动迁移、38.json 及真实 SQLite 36→37→38 测试。

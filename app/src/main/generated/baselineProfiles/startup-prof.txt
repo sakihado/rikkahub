@@ -48500,7 +48500,6 @@ Lme/rerere/rikkahub/Screen$Prompts;
 Lme/rerere/rikkahub/Screen$QuickMessages;
 Lme/rerere/rikkahub/Screen$Setting;
 Lme/rerere/rikkahub/Screen$SettingAbout;
-Lme/rerere/rikkahub/Screen$SettingDonate;
 Lme/rerere/rikkahub/Screen$SettingFiles;
 Lme/rerere/rikkahub/Screen$SettingMcp;
 Lme/rerere/rikkahub/Screen$SettingMcpDetail;
@@ -51388,7 +51387,6 @@ SPLme/rerere/rikkahub/data/remote/SettingsProxySelector;->select(Ljava/net/URI;)
 Lme/rerere/rikkahub/data/remote/SettingsSocks5Authenticator;
 SPLme/rerere/rikkahub/data/remote/SettingsSocks5Authenticator;-><clinit>()V
 SPLme/rerere/rikkahub/data/remote/SettingsSocks5Authenticator;-><init>(Lme/rerere/rikkahub/data/datastore/SettingsStore;)V
-Lme/rerere/rikkahub/data/remote/SponsorAPI;
 Lme/rerere/rikkahub/data/repository/ConversationRepository;
 SPLme/rerere/rikkahub/data/repository/ConversationRepository;-><clinit>()V
 SPLme/rerere/rikkahub/data/repository/ConversationRepository;-><init>(Lme/rerere/rikkahub/data/db/dao/ConversationDAO;Lme/rerere/rikkahub/data/db/dao/MessageNodeDAO;Lme/rerere/rikkahub/data/db/dao/FavoriteDAO;Lme/rerere/rikkahub/data/db/AppDatabase;Lme/rerere/rikkahub/data/files/FilesManager;Lme/rerere/rikkahub/data/db/fts/MessageFtsManager;)V

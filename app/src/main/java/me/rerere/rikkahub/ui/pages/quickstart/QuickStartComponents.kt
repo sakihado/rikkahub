@@ -170,13 +170,12 @@ internal fun CardGroupScope.stepItem(
     @StringRes title: Int,
     @StringRes description: Int,
     state: StepState,
-    descriptionArgs: List<Any> = emptyList(),
     content: @Composable ColumnScope.() -> Unit,
 ) = formItem(
     headlineContent = {
         Text(text = stringResource(title), style = MaterialTheme.typography.titleMediumEmphasized)
     },
-    supportingContent = { Text(stringResource(description, *descriptionArgs.toTypedArray())) },
+    supportingContent = { Text(stringResource(description)) },
     leadingContent = { StepBadge(index = index, state = state) },
     trailingContent = { StepStatusLabel(state) },
     content = content,
