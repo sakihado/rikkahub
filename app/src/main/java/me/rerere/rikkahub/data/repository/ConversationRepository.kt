@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.repository
 
-import android.database.sqlite.SQLiteBlobTooBigException
 import android.util.Log
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -13,15 +12,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.SerializationException
-import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
-import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
@@ -35,7 +31,6 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
-import me.rerere.rikkahub.utils.splitSqliteMergedSurrogates
 import java.time.Instant
 import kotlin.uuid.Uuid
 
@@ -341,8 +336,8 @@ class ConversationRepository(
             }
         }
 
+    // Passive reads (including Web and tools) must not drain a running turn's checkpoint.
     suspend fun getConversationById(uuid: Uuid): Conversation? {
-        reconcilePendingIndex(uuid.toString())
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
             val nodes = loadMessageNodes(entity.id)
@@ -421,13 +416,13 @@ class ConversationRepository(
     internal suspend fun hasPendingIndex(conversationId: String): Boolean =
         withContext(Dispatchers.IO) { messageFtsManager.hasPendingIndex(conversationId) }
 
-    /** Never acknowledge from a stale session snapshot or a partial decode. */
+    /** Index the readable rows of one committed snapshot, never a stale session or an incomplete page scan. */
     internal suspend fun reconcilePendingIndex(id: String): Boolean = try {
         if (hasPendingIndex(id)) {
             database.withTransaction {
                 // Another search, a subsequent commit or deletion may have won the writer lock.
                 if (messageFtsManager.hasPendingIndex(id)) {
-                    val nodes = loadMessageNodesInTransaction(id, requireComplete = true)
+                    val nodes = loadMessageNodesInTransaction(id, forIndex = true)
                     messageFtsManager.indexConversationInTransaction(id, nodes)
                     messageFtsManager.acknowledgeIndex(id)
                 }
@@ -622,70 +617,16 @@ class ConversationRepository(
 
     private suspend fun loadMessageNodesInTransaction(
         conversationId: String,
-        requireComplete: Boolean = false,
+        forIndex: Boolean = false,
     ): List<MessageNode> {
-        val favoriteNodeIds = if (requireComplete) emptySet() else favoriteDAO
+        val favoriteNodeIds = if (forIndex) emptySet() else favoriteDAO
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             .toSet()
-        val nodes = mutableListOf<MessageNode>()
-        var offset = 0
-        val pageSize = 64
-        while (true) {
-            val page = try {
-                messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
-            } catch (e: SQLiteBlobTooBigException) {
-                if (requireComplete) throw e
-                e.printStackTrace()
-                offset += pageSize
-                continue
-            } catch (e: CancellationException) {
-                // CancellationException 是 IllegalStateException 的子类，必须先重新抛出，否则取消后会在事务内无限循环
-                throw e
-            } catch (e: IllegalStateException) {
-                if (requireComplete) throw e
-                e.printStackTrace()
-                offset += pageSize
-                continue
-            }
-            if (page.isEmpty()) break
-            page.forEach { entity ->
-                val messages = decodeNodeMessages(entity)
-                if (messages == null) {
-                    check(!requireComplete) { "Incomplete conversation cannot be indexed" }
-                    return@forEach
-                }
-                val nodeId = Uuid.parse(entity.id)
-                nodes.add(
-                    MessageNode(
-                        id = nodeId,
-                        messages = messages,
-                        selectIndex = entity.selectIndex,
-                        isFavorite = favoriteNodeIds.contains(nodeId)
-                    )
-                )
-            }
-            offset += page.size
-        }
-        return nodes
-    }
-
-    private fun decodeNodeMessages(entity: MessageNodeEntity): List<UIMessage>? {
-        try {
-            return JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
-        } catch (e: SerializationException) {
-            // 旧版本写入的落单代理字符可能吞掉了 JSON 里的引号或反斜杠，先尝试还原
-            val repaired = entity.messages.splitSqliteMergedSurrogates()
-            if (repaired != entity.messages) {
-                try {
-                    return JsonInstant.decodeFromString<List<UIMessage>>(repaired).also {
-                        Log.w(TAG, "decodeNodeMessages: repaired node ${entity.id}", e)
-                    }
-                } catch (_: SerializationException) {
-                }
-            }
-            Log.e(TAG, "decodeNodeMessages: skip broken node ${entity.id}", e)
-            return null
+        return readConversationNodes(forIndex, favoriteNodeIds, onSkipped = {
+            Log.w(TAG, "Skipping malformed message node; stored row retained")
+        }) { limit, offset ->
+            messageNodeDAO.getNodesOfConversationPaged(conversationId, limit, offset)
         }
     }
 }

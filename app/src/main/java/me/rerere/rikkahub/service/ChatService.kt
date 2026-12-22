@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import android.app.Application
 import android.util.Log
 import androidx.annotation.StringRes
+import androidx.core.net.toFile
 import androidx.core.net.toUri
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -86,6 +87,7 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -205,11 +207,9 @@ class ChatService(
             previous: Conversation?, current: Conversation, reason: ConversationWriteReason,
         ): Boolean {
             check(reason != ConversationWriteReason.CHECKPOINT)
-            if (!conversationRepo.reconcilePendingIndex(current.id.toString())) return false
-            if (previous != null && previous.messageNodes !== current.messageNodes) {
-                withContext(Dispatchers.IO) { deleteUnreferencedFiles(previous, current) }
+            return withContext(Dispatchers.IO) {
+                maintainCommittedConversation(previous, current, conversationRepo::reconcilePendingIndex, ::pruneAttachments)
             }
-            return true
         }
     }
 
@@ -546,21 +546,6 @@ class ChatService(
             session.flush().also { dispatchInbox(conversationId) }
         }
 
-    // 只删上次落库时引用、这次落库不再引用的文件；只在内存里出现过的文件宁可漏删也不误删
-    private fun deleteUnreferencedFiles(previous: Conversation, current: Conversation) {
-        val session = sessionManager.get(current.id)
-        val queuedFiles = (session?.inbox?.state?.value?.messages.orEmpty() +
-            listOfNotNull(session?.submittingMessage))
-            .flatMap { it.parts }.localFileUrls().map { it.toUri() }
-        val draftFiles = chatDraftManager.allReferencedLocalFileUrls().map { it.toUri() }
-        val retainedFiles = (current.files + queuedFiles + draftFiles).toSet()
-        val deletedFiles = previous.files.filter { it !in retainedFiles }
-        if (deletedFiles.isNotEmpty()) {
-            filesManager.deleteChatFiles(deletedFiles)
-            Log.w(TAG, "deleteUnreferencedFiles: $deletedFiles")
-        }
-    }
-
     // ---- 发送消息 ----
 
     fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState> =
@@ -595,29 +580,34 @@ class ChatService(
 
     private fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
         if (candidates.isEmpty()) return
-        appScope.launch(Dispatchers.IO) {
-            try {
-                // 未打开的会话及未选中的分支也可能引用同一附件。
-                val persistedReferences =
-                    candidates.filter { conversationRepo.hasFileReference(it) }.toSet()
-                // 数据库查询挂起期间队列或草稿可能已变化，删除前重新读取内存引用。
-                val currentSessions = sessionManager.snapshot()
-                val sessionReferences = currentSessions.flatMap { session ->
-                    session.state.value.messageNodes.flatMap { node ->
-                        node.messages.flatMap { it.parts }
-                    } + session.inbox.state.value.messages.flatMap { it.parts } +
-                        listOfNotNull(session.submittingMessage).flatMap { it.parts }
-                }.localFileUrls()
-                val draftReferences = chatDraftManager.allReferencedLocalFileUrls()
-                val unusedFiles = candidates - persistedReferences - sessionReferences - draftReferences
-                if (unusedFiles.isNotEmpty()) {
-                    filesManager.deleteChatFiles(unusedFiles.map { it.toUri() })
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                // 无法确认引用时保留文件，避免误删。
-                Log.w(TAG, "Failed to clean unreferenced attachments", e)
+        appScope.launch(Dispatchers.IO) { pruneAttachments(candidates) }
+    }
+
+    /** Recheck live references after the last suspending disk lookup. Never trust an arbitrary file URL. */
+    private suspend fun pruneAttachments(candidates: Set<String>): Boolean {
+        try {
+            val uploads = context.filesDir.resolve(FileFolders.UPLOAD)
+            val eligible = candidates.filter { url ->
+                val file = url.toUri().toFile()
+                file.parentFile == uploads && file.toUri().toString() == url && file.isFile &&
+                    file.canonicalFile == context.filesDir.canonicalFile.resolve(FileFolders.UPLOAD).resolve(file.name) &&
+                    !conversationRepo.hasFileReference(url)
             }
+            if (eligible.isEmpty()) return true
+            // 未打开的会话由上面的数据库检查保护；再复查所有内存分支、排队、提交中消息与草稿。
+            val sessionReferences = sessionManager.snapshot().flatMap { session ->
+                session.state.value.messageNodes.flatMap { node -> node.messages.flatMap { it.parts } } +
+                    session.inbox.state.value.messages.flatMap { it.parts } +
+                    listOfNotNull(session.submittingMessage).flatMap { it.parts }
+            }.localFileUrls()
+            val unused = eligible - sessionReferences - chatDraftManager.allReferencedLocalFileUrls()
+            if (unused.isNotEmpty()) filesManager.deleteChatFiles(unused.map { it.toUri() })
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Attachment check deferred: ${e.javaClass.simpleName}")
+            return false
         }
     }
 

@@ -20,6 +20,7 @@ import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.localFileUrls
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
@@ -28,6 +29,25 @@ private const val TAG = "ConversationSession"
 private const val IDLE_TIMEOUT_MS = 5_000L
 
 enum class ConversationWriteReason { USER_EDIT, CHECKPOINT, TERMINAL, RECOVERY }
+
+/** Index repair and reference checks are independent. Cancellation still stops both. */
+internal suspend fun maintainCommittedConversation(
+    previous: Conversation?,
+    current: Conversation,
+    reconcileIndex: suspend (String) -> Boolean,
+    cleanup: suspend (Set<String>) -> Boolean,
+): Boolean {
+    val indexed = reconcileIndex(current.id.toString())
+    if (previous == null || previous.messageNodes === current.messageNodes) return indexed
+    val candidates = previous.attachmentUrls()
+    if (candidates.isEmpty()) return indexed
+    val removed = candidates - current.attachmentUrls()
+    val cleaned = removed.isEmpty() || cleanup(removed)
+    return indexed && cleaned
+}
+
+private fun Conversation.attachmentUrls(): Set<String> =
+    messageNodes.flatMap { node -> node.messages.flatMap { it.parts } }.localFileUrls()
 
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {

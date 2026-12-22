@@ -81,6 +81,13 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
 
         reopenDatabase()
         assertTrue(repository.hasPendingIndex(changed.id.toString()))
+        // A passive read during a turn must not consume the checkpoint's pending work.
+        assertEquals(changed.messageNodes, repository.getConversationById(changed.id)!!.messageNodes)
+        assertTrue(repository.hasPendingIndex(changed.id.toString()))
+        database.openHelper.readableDatabase.query("SELECT text FROM message_fts").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("oldbranchtoken", it.getString(0))
+        }
         val hits = repository.searchMessages("newbranchtoken")
         assertEquals(listOf(changedMessage.id.toString()), hits.map { it.messageId })
         assertTrue(repository.searchMessages("oldbranchtoken").isEmpty())
@@ -101,13 +108,16 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         assertTrue(repository.searchMessages("obsoleteword").isEmpty())
         assertTrue(repository.searchMessagesForModel("obsoleteword", setOf(original.assistantId)).isEmpty())
         assertTrue(repository.hasPendingIndex(id))
+        assertTrue(!repository.rebuildAllIndexes())
+        assertTrue(repository.hasPendingIndex(id))
         val latest = next.upsertMessage(a.id, next.currentMessages.first().copy(parts = UIMessage.user("latestword").parts))
         repository.commitConversation(next, latest)
         db.execSQL("DROP TRIGGER fail_index")
         reopenDatabase()
         assertEquals(latest.messageNodes, repository.getConversationById(original.id)!!.messageNodes)
-        assertTrue(!repository.hasPendingIndex(id))
+        assertTrue(repository.hasPendingIndex(id))
         assertEquals(id, repository.searchMessages("latestword").single().conversationId)
+        assertTrue(!repository.hasPendingIndex(id))
         assertTrue(repository.searchMessages("interimword").isEmpty())
     }
 
@@ -151,17 +161,30 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
 
     @Test
     fun aSkippedBrokenRowIsNeverTreatedAsADeletion() = runBlocking {
-        repository.insertConversation(original)
-        val broken = MessageNodeEntity(Uuid.random().toString(), id, 2, "not json", 0)
-        database.messageNodeDao().insertAll(listOf(broken))
+        val obsolete = MessageNode.of(UIMessage.user("brokenstaletoken"))
+        val first = UIMessage.user("healthytoken")
+        val alternative = UIMessage.user("alternativetoken")
+        val shared = a.copy(messages = listOf(first, alternative))
+        val before = original.copy(messageNodes = listOf(shared, obsolete, b))
+        repository.insertConversation(before)
+        assertEquals(1, repository.searchMessages("brokenstaletoken").size)
+        val broken = MessageNodeEntity(obsolete.id.toString(), id, 1, "not json", 0)
+        database.messageNodeDao().update(broken)
         val loaded = checkNotNull(repository.getConversationById(original.id))
-        assertEquals(2, loaded.messageNodes.size)
-        val changed = loaded.upsertMessage(b.id, b.currentMessage.copy(stepCount = 2))
-        repository.commitConversation(loaded, changed)
-        repository.getConversationById(original.id)
+        assertEquals(listOf(shared, b), loaded.messageNodes)
+        val updated = b.currentMessage.copy(parts = UIMessage.assistant("freshword").parts)
+        repository.commitConversation(loaded, loaded.upsertMessage(b.id, updated))
         assertTrue(repository.hasPendingIndex(id))
-        assertTrue(!repository.rebuildAllIndexes())
-        assertTrue(repository.hasPendingIndex(id))
+        reopenDatabase()
+        assertEquals(updated.id.toString(), repository.searchMessages("freshword").single().messageId)
+        assertTrue(!repository.hasPendingIndex(id))
+        assertTrue(repository.searchMessages("brokenstaletoken").isEmpty())
+        assertEquals(first.id.toString(), repository.searchMessages("healthytoken").single().messageId)
+        val hits = repository.searchMessagesForModel("alternativetoken", setOf(original.assistantId))
+        assertEquals(alternative.id.toString(), hits.single().messageId)
+        assertTrue(repository.rebuildAllIndexes())
+        assertTrue(!repository.hasPendingIndex(id))
+        assertEquals(updated.id.toString(), repository.searchMessages("freshword").single().messageId)
         assertEquals(broken, database.messageNodeDao().getNodesOfConversation(id).single { it.id == broken.id })
     }
 }
