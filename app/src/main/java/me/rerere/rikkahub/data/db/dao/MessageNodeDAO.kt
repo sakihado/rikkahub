@@ -26,7 +26,7 @@ interface MessageNodeDAO {
         offset: Int
     ): List<MessageNodeEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertAll(nodes: List<MessageNodeEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -34,6 +34,24 @@ interface MessageNodeDAO {
 
     @Update
     suspend fun update(node: MessageNodeEntity)
+
+    @Query(
+        "UPDATE message_node SET node_index = :position, messages = :messages, select_index = :selection " +
+            "WHERE conversation_id = :conversationId AND id = :id"
+    )
+    suspend fun updateInConversation(
+        conversationId: String,
+        id: String,
+        position: Int,
+        messages: String,
+        selection: Int,
+    ): Int
+
+    @Query("DELETE FROM message_node WHERE conversation_id = :conversationId AND id IN (:ids)")
+    suspend fun deleteInConversation(conversationId: String, ids: List<String>): Int
+
+    @Query("SELECT MAX(node_index) FROM message_node WHERE conversation_id = :conversationId")
+    suspend fun lastPosition(conversationId: String): Int?
 
     @Query("DELETE FROM message_node WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)

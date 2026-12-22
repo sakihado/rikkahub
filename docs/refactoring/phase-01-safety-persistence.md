@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01A · 统一候选正常升级与限定回读通过。** `24df09bd` 已确认覆盖安装。E2E-DATA-001 的对照范围及独立检查见[最新交接](#最新交接)。01A.1 的 L4 隔离损坏恢复专项按维护者决定暂缓；Phase 01 仍施工中，01B 未开始。
+**当前批次：01B.1 · 脏节点与主事务。** 01A 统一候选正常升级与限定回读通过，01A.1 损坏专项按维护者决定暂缓。见[最新交接](#最新交接)。Phase 01 仍施工中；未切换工具步的索引与清理时机。
 
 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
@@ -129,7 +129,7 @@
 - 修复后定向 `./tools/fast-check.sh app --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest' --tests '*SettingsStoreTest' --tests '*PreferenceStore*MigrationTest' --tests '*PendingRestoreTest' --tests '*ProviderAccountManagerTest'` 实跑 65/65。无筛选 `./tools/fast-check.sh pre-push` 通过，App 实跑 270（Fields 13、Recovery 15 新增共 9 项逐名核实），AI `UP-TO-DATE` 339，JUnit 共 609，零失败、错误或跳过；ARM64 默认不含 workspace。主线 `verify` Run `50974810021` 测试成功，按设计跳过打包。临时真实 DataStore、暂存文件和恢复事务不等于 Android ZIP 导入、启动提示或真机验收，本批未运行这些专项。
 - 回滚：保留只读门禁、快照及隔离文件；已发布暂存先按本版安装或明确处置，不让旧版清理尚未转存的坏项。撤回逐项读取将使混合坏项再次阻断载入，不可退回自动清空。
 
-### 最新交接
+### 01A.2b-2 交接
 
 - 01A.2b-2 / `main` 基线 `706e4f33`，提交线索 `fix(settings): guard conversation bindings during partial assistant and provider recovery [apk]`。与 01A.2a、b-1 合并为一个运行时验收候选，Phase 01 仍施工中。
 - 复用 `SettingsServiceLists` 在归一化前逐项读取，保留健康项 UUID、顺序、工具和有效关联。全坏、选中助手丢失、损坏服务商身份或模型列表不可信、与健康项或内置项冲突、受损模型仍被全局槽位或任一助手选用时停止自动隔离。未设置的模型槽本身可能是随机 UUID，不能把每个缺失的全局 ID 当成损坏。V3 不将损坏助手的旧快捷消息提升为全局消息。原件仍靠启动前私有轮换快照，部分导入另保留源位置对应的迁移前元素，仍需保留源备份。
@@ -151,4 +151,18 @@
 - 卡片合计 PASS 1 / FAIL 0 / BLOCKED 0 / INCONCLUSIVE 0。历史末序号 T01 为 21、T03 为 18，本次无新增事件、调试动作、请求或轮次。目标生成及工具调用预算与实耗均为 0，调试模型费用未知。前后均空闲，队列空且未暂停，无待审。未改样本或授权，无需清理。
 - **L4 正常升级路径 PASS**：维护者独立确认启动、助手/服务商、模型选择、搜索/MCP 配置、历史聊天及分支均正常。仅限本机正常升级；不证明隔离故障路径、实际请求路由或数据库物理落盘。
 - 未验：无升级前 T04 合成归档对照；新增 `BackupManagerTest` 仅编译，隔离 Android ZIP/数据库引用、隔离提示和大配置启动耗时仍待实测。候选新增引用校验并复用快照摘要，未改原子切换。01A.1 损坏恢复专项按原决定暂缓，不计通过，阶段收口复核；勿损坏真实配置。
-- 下一步：保留合成对照，回滚边界同上。待维护者确认后再启动 01B，先用操作计数建立整会话写入基线。此次不关闭 Phase 01。
+- 保留合成对照，回滚边界同上。维护者随后确认启动 01B。
+
+### 最新交接
+
+- 01B.1 / `main` 基线 `840aa20b`，提交线索 `perf(storage): persist dirty conversation nodes and acknowledge the main transaction`。仅切主写入；01B.2 派生工作、重启补偿与真机验收未完成。未改 Room Schema、消息格式、Agent 循环或 Web。
+- 写入口：`ConversationSession.flush` 在 `writeMutex` 内取最新值，沿用 `prepareWrite` → 绑定配置及补模型快照 → `ChatService.conversationStore`。`commitContext`、同步 `onCheckpoint`、终态和普通变更仍使用该路径。按列编辑、空草稿、`replace` 和 `incarnation` 的边界保留。分叉（先复制归档）、Chatbox/DeepSeek 导入和调试新建走整批插入；中断恢复对加载到的已知节点全写。
+- 基线与红测：ARM64 PRoot，固定 512 节点、5 次只改同一末节点、一次无新增内容的 `finishGeneration()`。`./tools/fast-check.sh app --tests '*ConversationNodeWritesTest'` 使用原全量编码算法，6 项中 5 项失败。将会话每次写入的前后快照交给节点编码器，旧计划删除/插入/更新/编码为 3072/3072/0/3072，新计划 0/0/5/5。追加用例后与 `*ConversationSessionTest` 首轮 36/36。`*ConversationSessionTest` 单跑再现主提交后报错仍沿用旧基线、首次提交未确认：30 项中新增的 2 项失败。
+- `planNodeWrites` 依据 ID、位置、选择与所有分支的消息值判断；忽略收藏和仅请求期的 `isSynthetic`，不把终态等值复制当脏节点。仍按 `JsonInstant` 编码并处理落单代理字符；头保留 `nodes = "[]"`、`preview`、`context_state`。头和节点更新核对影响行数，新增冲突中止；移除仅限基线已知 ID，限定会话，每 500 个连同收藏在同一主事务处理。35→36 可能留下位置缺口，旧最大位置与基线不符时全写已知节点，绝不整会话清表。此检查不是全库完整性校验。
+- 主事务开始前检查取消；在写锁内保护提交及确认，成功才推进 `lastWritten` 和 `existsInDatabase`。索引和文件清理仍同步执行，出错继续上抛；同进程干净 `flush` 能重试维护而不重写正文，`replace` 清除旧待办。此处只解决基线问题，内存待办不能跨进程，也不能完整追踪多次失败之间的全部临时引用。
+- 独立 SQLite：用 Schema 36 原建表/索引及 KSP 生成 SQL 在 Python 临时内存库开外键、行触发器，回放上述负载（非 Android Room 运行）。旧路径实删/插各 3072 行，新路径仅更新 5 行，两者均更新头 6 次，各步内容与顺序符合预期。另验 1201 行分批移除与收藏、异会话 ID 冲突、第三批收藏删除失败回滚、父行删除级联及外键检查。FTS 仍每次主写后调用，非整库重建；未测真实分词和耗时。
+- 补验：临时 SQLite WAL 文件库逐步关闭重开 5 次，检查缺口后追加、切分支、删除首个分支与中插、中删、保留未识别原行，头字段、顺序、内容及 `integrity_check` 一致。只验证 SQL 和合成数据，不等同于 Android 驱动、Room 对象重建或真实进程中断。
+- `./tools/fast-check.sh app --tests '*Conversation*'` 首轮 128 项中 1 项旧回归失败：协程边界复制了写入异常，原 `assertSame` 未改；改为在不可取消区带回 `Result` 并立即 `getOrThrow()`。复跑 128/128 实跑通过，覆盖取消期间确认提交、替换丢弃旧待办和 `outcomeUnknown`。`./tools/fast-check.sh :app:compileGithubDebugAndroidTestKotlin` 成功；5 条新 Room 事务用例及原代理字符夹具仅编译，未装机执行。
+- `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。无筛选 `./tools/fast-check.sh pre-push` 成功，App 294 实跑、AI `UP-TO-DATE` 339，共 633，失败/错误/跳过均 0。`tools/app-core-tests.txt` 新增 `ConversationNodeWritesTest`，10 项及 `ConversationSessionTest` 新增 4 项在定向和默认报告逐名核实。本机 ARM64 默认不含 workspace。主线推送按 `verify` 核对，不打包。
+- 回退：同结构下可对可信基线启用 `rewriteKnown = true` 全写已知节点，保留限定删除、收藏事务、冲突中止及同步屏障；不能恢复跳过坏行后清空该会话全部节点的旧写法。先核对未完成索引及引用，不确定的文件保留，不重放工具。
+- 下一步 01B.2：先做工具步、终态与崩溃重启的失败对照。上述 6 次保存仍进入 6 次维护钩子（JVM 计数，不是 Android FTS 实测）；引入写入原因、提交结果和可重启补偿，核对 checkpoint 分支身份；再分离 FTS 与附件/归档清理，复查旧分支、队列、提交中附件、草稿及其他会话。未实现前不提前关闭同步维护。01B 统一候选再验 E2E-MSG-001 → E2E-DATA-001、E2E-ARC-001 与独立 Room/文件证据，不复用 01A 的装机结论。

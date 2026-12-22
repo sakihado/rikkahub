@@ -1,58 +1,21 @@
 package me.rerere.rikkahub.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.AppScope
-import me.rerere.rikkahub.data.ai.history.ToolOutputStore
-import me.rerere.rikkahub.data.db.AppDatabase
-import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
-import me.rerere.rikkahub.data.db.fts.MessageFtsManager
-import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.JsonInstant
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
-import java.nio.file.Files
 import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
-class ConversationRepositoryLoneSurrogateTest {
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private lateinit var directory: File
-    private lateinit var database: AppDatabase
-    private lateinit var repository: ConversationRepository
-
-    @Before
-    fun setUp() {
-        directory = Files.createTempDirectory(context.cacheDir.toPath(), "lone-surrogate-test-").toFile()
-        database = AppDatabaseFactory.create(context, File(directory, "db").path)
-        repository = ConversationRepository(
-            conversationDAO = database.conversationDao(),
-            messageNodeDAO = database.messageNodeDao(),
-            favoriteDAO = database.favoriteDao(),
-            database = database,
-            filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
-            messageFtsManager = MessageFtsManager(database),
-            toolOutputStore = ToolOutputStore.inDirectory(File(directory, "tool-archives")),
-        )
-    }
-
-    @After
-    fun tearDown() {
-        database.close()
-        directory.deleteRecursively()
-    }
-
+class ConversationRepositoryLoneSurrogateTest : ConversationRepositoryFixture() {
     private fun text(message: UIMessage) = (message.parts.single() as UIMessagePart.Text).text
 
     @Test
@@ -123,7 +86,8 @@ class ConversationRepositoryLoneSurrogateTest {
         )
         repository.insertConversation(conversation)
         val before = indexedRowids()
-        repository.updateConversation(conversation)
+        repository.commitConversation(conversation, conversation)
+        repository.indexConversation(conversation)
 
         assertEquals(before, indexedRowids())
     }

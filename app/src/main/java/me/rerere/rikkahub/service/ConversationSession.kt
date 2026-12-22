@@ -5,7 +5,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,8 +35,11 @@ interface ConversationStore {
      */
     suspend fun prepareWrite(): (Conversation) -> Conversation
 
-    /** [previous] 是上次落库或加载时的状态，从未落库的新会话为 null */
+    /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. */
     suspend fun write(previous: Conversation?, current: Conversation)
+
+    /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
+    suspend fun afterWrite(previous: Conversation?, current: Conversation)
 }
 
 /**
@@ -61,6 +66,10 @@ class ConversationSession(
 
     // 上次落库、加载或新建时的状态，内存还是这个实例就说明没有要落库的修改；只在 writeMutex 内修改
     private var lastWritten: Conversation = initial
+
+    // Only under writeMutex. A failed follow-up must also be retried by an otherwise clean flush.
+    private class PendingMaintenance(val previous: Conversation?)
+    private var pendingMaintenance: PendingMaintenance? = null
 
     @Volatile
     var existsInDatabase = false
@@ -124,18 +133,36 @@ class ConversationSession(
         if (!isInitialized) return state.value
         return writeMutex.withLock {
             val latest = state.value
-            if (latest === lastWritten) return@withLock latest
+            if (latest === lastWritten) {
+                finishMaintenance()
+                return@withLock latest
+            }
             // 还没内容的新会话不落库，也不能提前固定配置：会话开始前聊天页的修改要写回助手
             if (!existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
                 return@withLock latest
             }
             val current = update(store.prepareWrite())
-            store.write(previous = lastWritten.takeIf { existsInDatabase }, current = current)
+            val previous = lastWritten.takeIf { existsInDatabase }
+            currentCoroutineContext().ensureActive()
+            // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
+            // Carry failures across the context boundary without copying the original exception.
+            withContext(NonCancellable) {
+                runCatching { store.write(previous, current) }
+            }.getOrThrow()
             lastWritten = current
             existsInDatabase = true
             lastFlushedAt = System.currentTimeMillis()
+            if (pendingMaintenance == null) pendingMaintenance = PendingMaintenance(previous)
+            finishMaintenance()
             current
         }
+    }
+
+    private suspend fun finishMaintenance() {
+        val pending = pendingMaintenance ?: return
+        currentCoroutineContext().ensureActive()
+        store.afterWrite(pending.previous, lastWritten)
+        pendingMaintenance = null
     }
 
     /**
@@ -200,6 +227,7 @@ class ConversationSession(
                     incarnation++
                 }
                 lastWritten = conversation
+                pendingMaintenance = null
                 this.existsInDatabase = existsInDatabase
                 lastFlushedAt = if (existsInDatabase) System.currentTimeMillis() else null
             }

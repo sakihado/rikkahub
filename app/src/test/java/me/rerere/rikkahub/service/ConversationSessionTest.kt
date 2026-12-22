@@ -298,6 +298,84 @@ class ConversationSessionTest {
     }
 
     @Test
+    fun `failed indexing does not rewind the baseline when the user reverts an edit`() = runTest {
+        val original = Conversation.ofId(Uuid.random()).updateCurrentMessages(listOf(UIMessage.user("a")))
+        val store = FakeConversationStore(original)
+        val session = ConversationSession(original.id, Conversation.ofId(original.id), this, store, {})
+        session.initialize(load = { original })
+        val changed = session.update { it.copy(messageNodes = emptyList(), title = "changed") }
+        val failure = java.io.IOException("index failed after commit")
+        store.afterCommit = { throw failure }
+        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertSame(changed, store.persisted)
+        assertNotNull(session.lastFlushedAt)
+        store.afterCommit = {}
+        session.update { original }
+        session.flush()
+        assertSame(changed, store.writes.last().first)
+        assertSame(original, store.persisted)
+    }
+
+    @Test
+    fun `after commit retry runs maintenance without inserting a new chat twice`() = runTest {
+        val initial = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore()
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { null }, create = { initial })
+        session.update { it.copy(title = "new chat") }
+        var attempts = 0
+        val failure = java.io.IOException("index failed after insert")
+        store.afterCommit = { if (++attempts == 1) throw failure }
+        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertTrue(session.existsInDatabase)
+        session.flush()
+        session.flush()
+        assertEquals(2, attempts)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test
+    fun `cancellation while committing acknowledges the transaction before retrying maintenance`() = runTest {
+        val initial = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { initial })
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var maintained = 0
+        store.beforeWrite = { started.complete(Unit); release.await() }
+        store.afterCommit = { maintained++ }
+        val committed = session.update { it.copy(title = "first") }
+        val writer = launch { session.flush() }
+        started.await()
+        writer.cancel()
+        release.complete(Unit)
+        writer.join()
+        assertTrue(writer.isCancelled)
+        assertSame(committed, store.persisted)
+        assertEquals(0, maintained)
+        session.flush()
+        assertEquals(1, maintained)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test
+    fun `replace drops a failed maintenance request for the previous incarnation`() = runTest {
+        val initial = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { initial })
+        session.update { it.copy(title = "old chat") }
+        val failure = java.io.IOException("maintenance failed")
+        store.afterCommit = { throw failure }
+        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        session.replace(Conversation.ofId(initial.id), false) { store.persisted = null }
+        session.flush()
+        assertNull(store.persisted)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test
     fun `a flush waiting for an earlier write still persists the newest state`() = runBlocking {
         val id = Uuid.random()
         val store = FakeConversationStore(Conversation.ofId(id).updateCurrentMessages(listOf(UIMessage.user("a"))))

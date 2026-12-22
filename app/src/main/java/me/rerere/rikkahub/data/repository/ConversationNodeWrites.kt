@@ -1,0 +1,66 @@
+package me.rerere.rikkahub.data.repository
+
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import kotlin.uuid.Uuid
+
+internal class ConversationNodeWrites(
+    val inserts: List<MessageNodeEntity>,
+    val updates: List<MessageNodeEntity>,
+    val removedNodeIds: Set<Uuid>,
+)
+
+internal fun encodeNodeMessages(messages: List<UIMessage>): String =
+    JsonInstant.encodeToString(messages).replaceLoneSurrogates()
+
+internal fun planNodeWrites(
+    previous: Conversation?,
+    current: Conversation,
+    rewriteKnown: Boolean = false,
+    encode: (List<UIMessage>) -> String = ::encodeNodeMessages,
+): ConversationNodeWrites {
+    require(previous == null || previous.id == current.id) { "Unrelated conversation baseline" }
+    val oldNodes = previous?.messageNodes.orEmpty()
+    val positions = HashMap<Uuid, Int>(oldNodes.size)
+    oldNodes.forEachIndexed { index, node ->
+        require(positions.put(node.id, index) == null) { "Duplicate stored node" }
+    }
+    val conversationId = current.id.toString()
+    val inserts = mutableListOf<MessageNodeEntity>()
+    val updates = mutableListOf<MessageNodeEntity>()
+    val seen = HashSet<Uuid>(current.messageNodes.size)
+    current.messageNodes.forEachIndexed { index, node ->
+        require(seen.add(node.id)) { "Duplicate current node" }
+        val oldIndex = positions.remove(node.id)
+        if (!rewriteKnown && oldIndex == index) {
+            val old = oldNodes[index]
+            // Favorites live in a separate table. finishGeneration copies even unchanged messages.
+            if (old === node || old.selectIndex == node.selectIndex && old.messages.sameStoredMessages(node.messages)) {
+                return@forEachIndexed
+            }
+        }
+        val row = MessageNodeEntity(
+            id = node.id.toString(),
+            conversationId = conversationId,
+            nodeIndex = index,
+            messages = encode(node.messages),
+            selectIndex = node.selectIndex,
+        )
+        if (oldIndex == null) inserts.add(row) else updates.add(row)
+    }
+    return ConversationNodeWrites(inserts, updates, positions.keys.toSet())
+}
+
+private fun List<UIMessage>.sameStoredMessages(other: List<UIMessage>): Boolean {
+    if (this === other) return true
+    if (size != other.size) return false
+    return indices.all { index ->
+        val before = this[index]
+        val after = other[index]
+        // isSynthetic belongs to request preparation, not the serialized UIMessage.
+        before == after || before.isSynthetic != after.isSynthetic && before.copy(isSynthetic = after.isSynthetic) == after
+    }
+}

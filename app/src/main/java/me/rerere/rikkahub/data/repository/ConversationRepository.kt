@@ -372,24 +372,44 @@ class ConversationRepository(
     }
 
     suspend fun insertConversation(conversation: Conversation) {
-        database.withTransaction {
-            conversationDAO.insert(
-                conversationToConversationEntity(conversation)
-            )
-            saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
-        }
-        messageFtsManager.indexConversation(conversation)
+        commitConversation(null, conversation)
+        indexConversation(conversation)
     }
 
-    suspend fun updateConversation(conversation: Conversation) {
-        database.withTransaction {
-            conversationDAO.update(
-                conversationToConversationEntity(conversation)
-            )
-            // 删除旧的节点，插入新的节点
-            messageNodeDAO.deleteByConversation(conversation.id.toString())
-            saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
+    /** Only the session's committed snapshot (or its load-time recovery source) can authorize removal. */
+    internal suspend fun commitConversation(
+        previous: Conversation?,
+        current: Conversation,
+        rewriteKnown: Boolean = false,
+    ) = database.withTransaction {
+        val id = current.id.toString()
+        val header = conversationToConversationEntity(current)
+        if (previous == null) {
+            // Never promote an unexpected existing row to a trusted baseline or replace its children.
+            conversationDAO.insert(header)
+        } else {
+            check(conversationDAO.update(header) == 1) { "Conversation disappeared before commit" }
         }
+        // v35 -> v36 could leave gaps. Unreadable rows were also omitted by loadMessageNodes.
+        // Repair known positions, but never infer deletions from a disk row missing in memory.
+        val full = rewriteKnown || previous != null &&
+            (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
+        val writes = planNodeWrites(previous, current, rewriteKnown = full)
+        writes.removedNodeIds.chunked(500).forEach { removed ->
+            check(messageNodeDAO.deleteInConversation(id, removed.map { it.toString() }) == removed.size) {
+                "Stored nodes changed before removal"
+            }
+            favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
+        }
+        for (row in writes.updates) {
+            check(messageNodeDAO.updateInConversation(id, row.id, row.nodeIndex, row.messages, row.selectIndex) == 1) {
+                "Stored node missing from conversation"
+            }
+        }
+        if (writes.inserts.isNotEmpty()) messageNodeDAO.insertAll(writes.inserts)
+    }
+
+    internal suspend fun indexConversation(conversation: Conversation) {
         messageFtsManager.indexConversation(conversation)
     }
 
@@ -412,14 +432,6 @@ class ConversationRepository(
         }
         filesManager.deleteChatFiles(fullConversation.files)
         toolOutputStore.deleteConversation(conversation.id)
-    }
-
-    /** 删除这些节点的收藏，节点从会话里移除后调用 */
-    suspend fun deleteNodeFavorites(conversationId: Uuid, nodeIds: Collection<Uuid>) {
-        nodeIds
-            .map { NodeFavoriteAdapter.buildRefKey(conversationId.toString(), it.toString()) }
-            .chunked(500)
-            .forEach { favoriteDAO.deleteByRefKeys(it) }
     }
 
     suspend fun searchMessages(
@@ -631,19 +643,6 @@ class ConversationRepository(
             Log.e(TAG, "decodeNodeMessages: skip broken node ${entity.id}", e)
             return null
         }
-    }
-
-    private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>) {
-        val entities = nodes.mapIndexed { index, node ->
-            MessageNodeEntity(
-                id = node.id.toString(),
-                conversationId = conversationId,
-                nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages).replaceLoneSurrogates(),
-                selectIndex = node.selectIndex
-            )
-        }
-        messageNodeDAO.insertAll(entities)
     }
 }
 

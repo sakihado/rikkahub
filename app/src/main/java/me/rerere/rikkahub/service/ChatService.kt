@@ -198,16 +198,13 @@ class ChatService(
         }
 
         override suspend fun write(previous: Conversation?, current: Conversation) {
-            if (previous == null && !conversationRepo.existsConversationById(current.id)) {
-                conversationRepo.insertConversation(current)
-            } else {
-                conversationRepo.updateConversation(current)
-            }
+            conversationRepo.commitConversation(previous, current)
+        }
+
+        override suspend fun afterWrite(previous: Conversation?, current: Conversation) {
+            conversationRepo.indexConversation(current)
             if (previous != null && previous.messageNodes !== current.messageNodes) {
                 withContext(Dispatchers.IO) { deleteUnreferencedFiles(previous, current) }
-                val currentNodeIds = current.messageNodes.mapTo(HashSet()) { it.id }
-                val removedNodeIds = previous.messageNodes.map { it.id }.filterNot { it in currentNodeIds }
-                if (removedNodeIds.isNotEmpty()) conversationRepo.deleteNodeFavorites(current.id, removedNodeIds)
             }
         }
     }
@@ -528,7 +525,10 @@ class ChatService(
         val bound = conversation.bindConfig(settingsStore.awaitLoaded())
         if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
         val recovered = bound.recoverInterruptedTurn()
-        if (recovered !== bound) conversationRepo.updateConversation(recovered)
+        if (recovered !== bound) {
+            conversationRepo.commitConversation(bound, recovered, rewriteKnown = true)
+            conversationRepo.indexConversation(recovered)
+        }
         return recovered
     }
 
