@@ -99,5 +99,7 @@
 - 定向：首轮 35/35，扩展 `./tools/fast-check.sh app --tests '*SettingsStoreTest' --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest' --tests '*PendingRestoreTest' --tests '*PreferenceStore*MigrationTest' --tests '*ProviderAccountManagerTest'` 51/51，含临时真实 DataStore、候选损坏、慢写、取消与续期。包装器 `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'` 27/27。`tools/app-core-tests.txt` 与分支 CI 共用，新增 Store 和 Recovery 整类。
 - 本地收口：抽出生产启动屏障并补充顺序回归，沿用上述扩展命令 52/52。无筛选 `./tools/fast-check.sh pre-push` 成功，App 实跑 257（含 Fields 7、Store 15、Recovery 8），AI `UP-TO-DATE` 339；JUnit 合计 596，失败、错误、跳过均 0。ARM64 默认不含 workspace，本批仅改 App、筛选及文档。`git diff --cached --check` 通过。CI 及候选交付以本提交 SHA 对应 Actions 为准，不替代装机证据。
 - 回退：先停写，保留私有 `settings-snapshots/` 与原件，只能回到保留快照、只读门禁、禁自动清空的修订；不能把坏文件交给旧覆盖处理器。无需 Room/设置格式降级。
-- 运行时：未确认安装候选，E2E-DATA-001 及独立启动、文件、服务核对 BLOCKED。只在隔离测试环境使用伪配置注入损坏，勿破坏用户数据。01A.2 逐项容错、01B、01C 未做。
-- 下一步：核对候选 SHA 与装机身份，按 `acceptance.md` 在重启后重新授权回读合成对照；独立检查坏文件字节、故障界面、后台服务未启动、恢复/重置和再次重启。`Application.onCreate` 现等待快照和加载，须在大设置样本上观察冷启动阻塞，未做耗时承诺。确认本批运行时结果后再推进 01A.2。
+- 运行时：`f1cc3f66` → Actions `50889123107` 成功，arm64 Release 导出后维护者确认安装并重新授权。按 `f1cc3f66` 树内 `acceptance.md` 被动回读，Android `3.4.0`、standard、deepseek-flash，均无工作区。构建归属依维护者确认，非仅凭版本名。
+- E2E-DATA-001 · PASS（限安装后 T01 对照 00C 已有分支与问答）：4 个节点共 5 条消息，同节点 A/0 选中、B/1 未选且 ID 不同，后续一问一答仍在，回复 COMPLETED。T03 补充：P 原文与旧回答识别码一致，ORIGINAL、未保护、未排除。两目标均无交接或维护项；历史轨迹末序号分别 21、18，不作本次重启证明。前后 idle、无排队或待审批，无调试动作、目标生成或清理，未改授权。
+- 未覆盖：无 T04 归档对照，不外推归档或物理落盘。L4 独立故障专项 BLOCKED，需隔离环境与伪配置；不得损坏真实用户文件。01A.2、01B、01C 未施工。
+- 下一步：维护者核对升级后启动、旧设置和冷启动表现；隔离样本独立检查损坏字节、故障 UI、后台服务未启动、恢复/重置与再次重启。大设置启动等待未测量。本批运行时收口前不移交为已验收。
