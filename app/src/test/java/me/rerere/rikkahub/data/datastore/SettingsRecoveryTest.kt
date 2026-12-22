@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,12 +24,34 @@ class SettingsRecoveryTest {
     private val root get() = File(temp.root, "settings-snapshots")
     private val recovery get() = SettingsRecovery(live, root)
 
-    private suspend fun seed(bad: Boolean = false) {
+    @Test fun `legacy tools survive migration and rewrite with original snapshot available`() = runBlocking {
+        seed(assistants = """[{"localTools":[{"type":"future_tool"},{"type":"calendar"}]}]""")
+        val original = live.readBytes()
+        repeat(2) { pass ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store = recovery.open(restore = {}) { SettingsStore(createSettingsDataStore(live, scope), scope) }
+                val settings = store.awaitLoaded()
+                assertEquals(listOf(LocalToolOption.Calendar), settings.assistants.single().localTools)
+                if (pass == 0) {
+                    store.update { it.copy(titlePrompt = "edited") }
+                } else {
+                    assertEquals("edited", settings.titlePrompt)
+                }
+                assertTrue(recovery.snapshots().any { original.contentEquals(it.readBytes()) })
+            } finally {
+                scope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    private suspend fun seed(bad: Boolean = false, assistants: String? = null) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             PreferenceDataStoreFactory.create(scope = scope) { live }.edit {
                 it[SettingsStore.TITLE_PROMPT] = "synthetic-secret"
                 it[SettingsStore.VERSION] = 2
+                if (assistants != null) it[SettingsStore.ASSISTANTS] = assistants
                 if (bad) it[SettingsStore.QUICK_MESSAGES] = "["
             }
         } finally {

@@ -1,7 +1,15 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 sealed class LocalToolOption {
@@ -48,4 +56,24 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("session_diagnostics")
     data object SessionDiagnostics : LocalToolOption()
+}
+
+/** Only a recognized entry grants a tool. Keep the original list format on write. */
+internal object LenientLocalToolOptionListSerializer :
+    KSerializer<List<LocalToolOption>> by ListSerializer(LocalToolOption.serializer()) {
+    override fun deserialize(decoder: Decoder): List<LocalToolOption> {
+        if (decoder !is JsonDecoder) return ListSerializer(LocalToolOption.serializer()).deserialize(decoder)
+        val entries = decoder.decodeJsonElement() as? JsonArray
+            ?: throw SerializationException("Expected localTools array")
+        return entries.mapNotNull { entry ->
+            val type = (entry as? JsonObject)?.get("type") as? JsonPrimitive
+            if (type?.isString != true) return@mapNotNull null
+            try {
+                decoder.json.decodeFromJsonElement(LocalToolOption.serializer(), entry)
+            } catch (_: SerializationException) {
+                // Unknown polymorphic type. Never substitute the missing-field default.
+                null
+            }
+        }
+    }
 }

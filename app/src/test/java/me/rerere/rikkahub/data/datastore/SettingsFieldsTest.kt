@@ -9,6 +9,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
@@ -16,15 +18,58 @@ import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.ui.theme.CustomTheme
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.search.SearchCommonOptions
 import me.rerere.search.SearchServiceOptions
 import me.rerere.tts.provider.TTSProviderSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class SettingsFieldsTest {
+    @Test
+    fun `unknown local tools do not discard assistant or authorize new tools`() {
+        val id = Uuid.random()
+        val raw = """[{"id":"$id","future":1,"localTools":[
+            {"type":"javascript_engine","future":true},{"type":"future_tool"},
+            {"type":"screen_time"},null,{},42,{"type":[]},{"type":"calendar"}
+        ]}]"""
+        val expected = listOf(LocalToolOption.JavascriptEngine, LocalToolOption.ScreenTime, LocalToolOption.Calendar)
+        val prefs = mutablePreferencesOf(SettingsStore.ASSISTANTS to raw, SettingsStore.SELECT_ASSISTANT to id.toString())
+        val loaded = prefs.validatedSettings()
+        assertEquals(id, loaded.assistantId)
+        assertEquals(id, loaded.assistants.single().id)
+        assertEquals(expected, loaded.assistants.single().localTools)
+        prefs.putSettings(loaded)
+        assertEquals(expected, prefs.validatedSettings().assistants.single().localTools)
+    }
+
+    @Test
+    fun `backup migration and staging never turn unsupported tools into defaults`() {
+        val migrated = SettingsJsonMigrator.migrate(
+            """{"assistants":[{"localTools":[{"type":"future_tool"}]},{"localTools":[]},{},
+                {"localTools":[{"type":"calendar"},{"type":"future_tool"}]}]}"""
+        )
+        val staged = JsonInstant.encodeToString(JsonInstant.decodeFromString<Settings>(migrated))
+        val restored = JsonInstant.decodeFromString<Settings>(staged)
+        assertEquals(
+            listOf(emptyList(), emptyList(), listOf(LocalToolOption.TimeInfo), listOf(LocalToolOption.Calendar)),
+            restored.assistants.map { it.localTools },
+        )
+    }
+
+    @Test
+    fun `invalid local tool container is not an empty or default list`() {
+        for (value in listOf("null", "{}", "true")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                val decoded = JsonInstant.decodeFromString<Assistant>("""{"localTools":$value}""")
+                throw AssertionError("Accepted $value as ${decoded.localTools}")
+            }
+        }
+    }
+
     @OptIn(ExperimentalSerializationApi::class)
     @Test
     fun `every settings property has exactly one field`() {

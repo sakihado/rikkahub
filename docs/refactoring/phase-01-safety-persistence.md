@@ -2,7 +2,7 @@
 
 [返回总纲与阶段状态](../architecture-refactoring-plan.md) · 前置：[00 基线](phase-00-baseline.md) · 下游：[02 执行内核](phase-02-turn-engine.md)
 
-**当前批次：01A.2 · 字段与实体容错（未开始）。01A.1 正常升级与限定回读已通过，L4 隔离损坏恢复专项按维护者决定暂缓。** 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
+**当前批次：01A.2 · 字段与实体容错（a 本地工具兼容本地通过，b 四类实体隔离待施工）。01A.1 正常升级与限定回读已通过，L4 隔离损坏恢复专项按维护者决定暂缓。** 本阶段三个问题独立提交、独立验收。配置安全必须先于任何设置格式变化；01C 不等待凭据物理迁移。若维护者要求紧急处理暴露面，可独立提前交付 01C 并留下证据。
 
 ## 1. 范围与源码入口
 
@@ -90,7 +90,7 @@
 
 补跑实际新增的损坏、DAO、索引与 Web 测试，按总纲检查它们进入默认门禁；01A/01B 独立收口未碰 Web 时用 `pre-push`。记录真实文件、Room 和浏览器验证结果。缺必验环境不得以类型检查顶替。
 
-### 最新交接
+### 01A.1 交接
 
 - 01A.1 / 基线 `e4d5df68`，提交标题 `fix(settings): protect original preferences and gate startup on validated recovery`。不变更设置格式、工具、Room、Web，不关闭 01。
 - 写入口复核：`RikkaHubApp` → `BackupManager.applyPendingRestore` → `PendingRestore.apply` → `restoreBeforeInitialization`（设置和计数同一 edit）；恢复和普通首次读都可能先触发 V1–V5。Koin 后 `update` → `persistMutex` → `putSettings`（含 `ProviderAccountManager` 续期、安全模式字段重置），另有启动 `incrementLaunchCount` 和调试 `setLaunchCount`。其余 SharedPreferences 不是本文件。V3 原先把坏快捷消息列表清空，改为终止迁移。
@@ -106,3 +106,13 @@
 - **维护者决定：本次跳过 01A.1 的 L4 隔离损坏恢复专项（已暂缓，未执行，不计 PASS）。** 维护者此前用最初版本成功恢复过配置。本次参考该历史经验、当前 JVM 文件回归及正常升级观察，不要求另装测试包或操作真实配置。历史版本与恢复路径未独立核对，不能据此证明 `f1cc3f66` 新增的损坏恢复流程已在真机通过。
 - 遗留与重启条件：若出现配置损坏或恢复异常、改动快照或恢复切换逻辑，或维护者要求补验，再用隔离环境与伪配置检查原件字节、只读 UI、后台服务隔离、恢复/重置与再次重启。大设置启动等待未测量。
 - 下一步：可继续 01A.2 字段与实体容错，先核对 `SettingsFields.kt`、旧版迁移和备份导入并建立失败测试。阶段收口时复核暂缓项，不据此将 01A.1 或 Phase 01 标为全部验收通过。
+
+### 最新交接
+
+- 01A.2a / 基线 `4ea38fd6`，提交线索 `fix(settings): decode assistant local tools independently`。01A.2b 另批处理：四类列表涉及选中助手、搜索下标、模型和 MCP 引用以及内置项补齐，不在工具解码器中处理。
+- 改前 `./tools/fast-check.sh app --tests '*SettingsFieldsTest'` 10 项中 2 项失败，均为 `future_tool` 无法多态解码，分别位于 Preferences 助手列表与迁移后的备份 Settings。两套 Json 均保留 `ignoreUnknownKeys`，它不能解决未知类型。
+- `Assistant.localTools` 复用原列表编码，读取数组时逐项按原 sealed serializer 解码，只捕获单项 `SerializationException`，不吞取消。未知或畸形元素不进入 `LocalTools.getTools`；空数组和全未知不授予工具，缺字段仍为 TimeInfo；非数组拒绝解码。未变更执行、授权检查、工具 ID、QuickJS、读写锁或恢复时序。
+- 原文边界：普通写回、备份重新编码仅含识别出的工具。已有文件靠 01A.1 启动前的私有轮换快照抢救，非永久保存；导入需保留原备份。备份单测覆盖迁移和 Settings 编解码，不等于真机 ZIP 恢复。回滚保留快照、只读门禁及源备份，撤销字段挂接与序列化器后未知类型将再次阻断加载。01A.1 隔离专项仍暂缓。
+- ARM64 PRoot 定向 `./tools/fast-check.sh app --tests '*SettingsFieldsTest' --tests '*SettingsRecoveryTest' --tests '*SettingsStoreTest' --tests '*PreferenceStore*MigrationTest' --tests '*PendingRestoreTest' --tests '*ProviderAccountManagerTest'` 实跑 56/56，零失败、错误、跳过。含 Fields 10、Recovery 9，新增 4 项均在 JUnit；临时真实 DataStore 从 V2 迁移、普通修改、重开后仍有原始字节快照。两类均已在 CI 共用默认筛选内。
+- 补充非法容器意外解码时的失败诊断后，无筛选 `./tools/fast-check.sh pre-push` 通过：App 实跑 261，AI `UP-TO-DATE` 339，JUnit 共 600，失败、错误、跳过均 0。ARM64 默认不含 workspace。未改资源、Web 或其他模块。CI 以本提交对应 Actions 为准，尚无本批装机或 E2E-DATA-001 证据。
+- 下一步 01A.2b：先从 `SettingsFields.kt`、`SettingsNormalization.kt`、迁移与 `BackupManager.stageRestore` 建立混合坏项、全坏、选中项丢失与保存后可抢救的失败用例；要求健康项关联不变、损坏范围可见、无静默权限替换。Phase 01 仍施工中。
