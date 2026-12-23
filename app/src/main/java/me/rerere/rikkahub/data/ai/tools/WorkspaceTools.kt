@@ -40,6 +40,7 @@ import me.rerere.workspace.WorkspaceCapabilities
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
+import me.rerere.workspace.WorkspaceType
 import org.koin.java.KoinJavaComponent.getKoin
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -91,6 +92,11 @@ suspend fun createWorkspaceTools(
         add(createReadFileTool(layout, ::needsApproval, ::readText) { path ->
             workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
         })
+        if (workspace.type == WorkspaceType.LOCAL.name) {
+            addAll(workspaceDiscoveryTools(needsApproval("workspace_read_file")) { request ->
+                workspaceRepository.discover(workspace, request, bindingIsCurrent)
+            })
+        }
         if (workspace.capabilities().fileWriteTools) {
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
             add(createEditFileTool(layout, ::needsApproval, ::readText) { path, text ->

@@ -262,6 +262,17 @@ class WorkspaceManager(
     fun moveFile(root: String, source: String, target: String, overwrite: Boolean = false): WorkspaceFileEntry =
         fileSystem.move(filesDir(root), source, target, overwrite)
 
+    /** Discovery intentionally sees only the real files area, never a host bind or its shadow. */
+    fun discover(
+        root: String,
+        request: WorkspaceDiscovery,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+        checkActive: () -> Unit = {},
+    ): DiscoveryPage {
+        val targets = (bindMounts + extraMounts).map { it.target.trimEnd('/') }
+        return WorkspaceScanner(filesDir(root).toPath().toAbsolutePath(), request, targets, config, checkActive).scan()
+    }
+
     fun glob(root: String, pattern: String, path: String = ""): List<WorkspaceFileEntry> =
         fileSystem.glob(filesDir(root), pattern, path)
 
