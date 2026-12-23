@@ -23,6 +23,7 @@ import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.rikkahub.data.ai.subagent.SubagentActivities
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.changedAcpScope
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
@@ -116,6 +117,7 @@ class ConversationSession(
     // Only confirmed edits, checkpoints and terminal messages enter the write path.
     private val _committed = MutableStateFlow(initial)
     val committed: StateFlow<Conversation> = _committed.asStateFlow()
+    internal val subagents = SubagentActivities()
     private val _preview = MutableStateFlow<TurnPreview?>(null)
     val preview: StateFlow<TurnPreview?> = _preview.asStateFlow()
 
@@ -554,6 +556,7 @@ class ConversationSession(
                     remotePermission.value = null
                     baseVersion++
                     incarnation++
+                    subagents.clear()
                     _committed.value = conversation
                     _preview.value = null
                     acknowledge(committed.value)
@@ -723,6 +726,7 @@ class ConversationSession(
         _preview.value = null
         _generationJob.value = null
         cancelJobs()
+        subagents.clear()
         idleCheckJob?.cancel()
         idleCheckJob = null
     }

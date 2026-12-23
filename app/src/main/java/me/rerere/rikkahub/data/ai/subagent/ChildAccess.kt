@@ -149,7 +149,19 @@ private fun validPath(path: String) = try {
 private fun within(path: String, root: String) = validPath(path) && (path == root || path.startsWith("$root/"))
 
 @Serializable
-internal data class Evidence(val location: String, val line: Int? = null)
+internal data class Evidence(val location: String, val line: Int? = null) {
+    // Validate imported history too. A location is an inert reference, never a file read grant.
+    fun isValidFor(profile: String): Boolean = location.length in 1..512 && when (profile) {
+        "research" -> line == null && validSourceUrl(location)
+        "review", "explore" -> (line == null || line >= 1) && validPath(location)
+        else -> false
+    }
+}
+
+private fun validSourceUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return (uri.scheme == "https" || uri.scheme == "http") && uri.host != null && uri.userInfo == null
+}
 
 private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.line(key: String) = (get(key) as? JsonPrimitive)?.intOrNull
@@ -162,8 +174,7 @@ private fun searchExcerpt(output: List<UIMessagePart>): String {
     val items = output.payload()?.get("items") as? JsonArray ?: error("Invalid search result")
     val sources = items.asSequence().filterIsInstance<JsonObject>().mapNotNull { item ->
         val url = item.string("url")?.takeIf { it.length <= 512 } ?: return@mapNotNull null
-        val uri = runCatching { URI(url) }.getOrNull() ?: return@mapNotNull null
-        if (uri.scheme !in listOf("https", "http") || uri.host == null || uri.userInfo != null) return@mapNotNull null
+        if (!validSourceUrl(url)) return@mapNotNull null
         buildJsonObject {
             put("url", url)
             put("title", item.string("title")?.bounded(200))

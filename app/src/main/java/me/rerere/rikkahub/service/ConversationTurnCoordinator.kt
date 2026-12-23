@@ -11,6 +11,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.completeWith
 import me.rerere.ai.agent.AgentFinishReason
@@ -543,7 +544,7 @@ internal class ConversationTurnCoordinator(
             }
             warnIfToolsUnavailable(turn, conversationId)
             val excludedTools = if (debugRequestId == null) emptySet() else allDebugTools
-            val backend = LocalModelBackendAdapter { history ->
+            val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
                     messages = history,

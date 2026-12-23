@@ -57,7 +57,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
-private class Script(
+internal class Script(
     val stream: (() -> Flow<StreamChunk>)? = null,
     val generate: suspend (List<UIMessage>, TextGenerationParams) -> TextGenerationResult,
 ) : Provider<ProviderSetting> {
@@ -68,7 +68,7 @@ private class Script(
         generate(messages, params)
 }
 
-private fun reply(vararg parts: UIMessagePart, finish: String = "stop") = TextGenerationResult(
+internal fun reply(vararg parts: UIMessagePart, finish: String = "stop") = TextGenerationResult(
     "id", "model", UIMessage(role = MessageRole.ASSISTANT, parts = parts.toList()), finish,
     TokenUsage(promptTokens = 7, completionTokens = 3, totalTokens = 10),
 )
@@ -236,7 +236,8 @@ class SubagentRuntimeTest {
     fun `parent cancellation propagates to child and streaming usage merges once`() = runBlocking {
         val start = CompletableDeferred<Unit>()
         var stopped = false
-        val job = launch {
+        val activities = SubagentActivities()
+        val job = launch(activities) {
             runTask(script = Script { _, _ ->
                 start.complete(Unit)
                 try { awaitCancellation() } finally { stopped = true }
@@ -245,6 +246,9 @@ class SubagentRuntimeTest {
         start.await()
         job.cancelAndJoin()
         assertTrue(stopped)
+        val interrupted = activities.state.value.values.single()
+        assertEquals(RunPhase.INTERRUPTED, interrupted.phase)
+        assertFalse(activities.stop(interrupted.parentId, interrupted.runId))
         val script = Script(stream = { flow {
             emit(StreamChunk.Usage(TokenUsage(promptTokens = 10)))
             emit(StreamChunk.TextStart("t")); emit(StreamChunk.TextDelta("t", "ok")); emit(StreamChunk.TextEnd("t"))

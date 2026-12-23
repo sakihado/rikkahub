@@ -250,6 +250,12 @@ class ChatService(
     override fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         sessionManager.observeDisplay(conversationId)
 
+    internal fun observeSubagentTask(conversationId: Uuid, parentId: Uuid, partIndex: Int) =
+        sessionManager.observeSubagentTask(conversationId, parentId, partIndex)
+
+    internal fun stopSubagent(conversationId: Uuid, parentId: Uuid, runId: Uuid) =
+        sessionManager.stopSubagent(conversationId, parentId, runId)
+
     override fun observeStream(conversationId: Uuid, selectAssistant: Boolean) =
         sessionManager.observeStream(conversationId, errors) { session ->
             ensureInitialized(session)

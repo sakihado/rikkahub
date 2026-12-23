@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -104,12 +105,16 @@ internal class SubagentRuntime(
         },
     ) { task ->
         val run = checkNotNull(currentCoroutineContext()[DelegatedRun]) { "Delegation requires a durable start" }
-        val result = Child(run, task).execute()
+        val result = Child(run, task, currentCoroutineContext()[SubagentActivities]).execute()
         listOf(UIMessagePart.Text(Json.encodeToString(result)))
     }.copy(delegation = DelegationPolicy(scope, limits.starts))
 
     /** No mutable counters, streams, messages or tool outputs are shared between siblings. */
-    private inner class Child(val run: DelegatedRun, val task: DelegateTask) : AgentHooks {
+    private inner class Child(
+        val run: DelegatedRun,
+        val task: DelegateTask,
+        private val activities: SubagentActivities?,
+    ) : AgentHooks {
         private val started = TimeSource.Monotonic.markNow()
         private val model = target.model.copy(
             tools = emptySet(), customBodies = emptyList(), providerOverwrite = null,
@@ -120,6 +125,7 @@ internal class SubagentRuntime(
         private var remaining = limits.estimatedTokens
         private var usage: TokenUsage? = null
         private val evidence = linkedSetOf<Evidence>()
+        private val dispatched = mutableSetOf<Int>()
         private val collected = mutableSetOf<Int>()
         private var finalText = ""
         private val tools by lazy { access.tools(task) }
@@ -131,15 +137,32 @@ internal class SubagentRuntime(
             )
         }
 
-        suspend fun execute(): SubagentResult = try {
+        suspend fun execute(): SubagentResult {
+            var returned = false
+            try {
+                val response = executeWithinBudget()
+                currentCoroutineContext().ensureActive()
+                returned = true
+                return response
+            } finally {
+                activities?.finish(run.runId, returned, usage)
+            }
+        }
+
+        private suspend fun executeWithinBudget(): SubagentResult = try {
             withTimeoutOrNull(limits.timeoutMs) {
+                // This timeout scope, not the batch worker or the parent, is the single-task stop target.
+                activities?.start(RunActivity(run.parentId, run.runId, model.modelId.bounded(128), started), coroutineContext.job)
+                coroutineContext.ensureActive()
                 access.reject(task)?.let { stop("blocked", it) }
                 val request = AgentRequest(
                     provider = childProvider, providerSetting = target.setting,
                     messages = listOf(UIMessage.user(task.task)), tools = tools,
                     stream = false, maxSteps = limits.steps,
                 )
-                val event = runAgent(request, this@Child).filterIsInstance<AgentEvent.Finished>().single()
+                val event = runAgent(request, this@Child).onEach { update ->
+                    if (activities != null && update is AgentEvent.MessageUpdated) observeStarts(update.message)
+                }.filterIsInstance<AgentEvent.Finished>().single()
                 ensureAllowed()
                 when (event.reason) {
                     AgentFinishReason.Completed -> when {
@@ -161,6 +184,22 @@ internal class SubagentRuntime(
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             result("failed", "Child request failed") // provider exceptions can include request bodies
+        }
+
+        private fun record(kind: ActivityKind, index: Int? = null, name: String? = null) {
+            activities?.progress(run.runId, ActivityEntry(kind, steps, started.elapsedNow().inWholeMilliseconds, index, name), usage)
+        }
+
+        // Read-only starts emit MessageUpdated without a durable checkpoint. Ignore generated previews,
+        // and use the ordinal in the immutable child reply, even if a provider reuses a call id.
+        private fun observeStarts(message: UIMessage) {
+            val count = message.committedPartCount ?: return
+            if (count != message.parts.size) return
+            for ((index, call) in message.getTools().withIndex()) {
+                if (call.startedAt != null && !call.isExecuted && call.isLocallyOwned && dispatched.add(index)) {
+                    record(ActivityKind.TOOL_STARTED, index, call.toolName)
+                }
+            }
         }
 
         private fun ensureAllowed() {
@@ -196,7 +235,10 @@ internal class SubagentRuntime(
             ensureAllowed()
             for ((index, call) in message.getTools().withIndex()) {
                 if (call.approvalState is ToolApprovalState.Denied) stop("blocked", "Tool access denied")
-                if (call.isExecuted && collected.add(index)) collectEvidence(call, evidence)
+                if (call.isExecuted && collected.add(index)) {
+                    record(ActivityKind.TOOL_RETURNED, index, call.toolName)
+                    collectEvidence(call, evidence)
+                }
             }
         }
 
@@ -208,6 +250,7 @@ internal class SubagentRuntime(
             ): TextGenerationResult {
                 ensureAllowed()
                 steps++
+                record(ActivityKind.MODEL_STARTED)
                 var partial: TokenUsage? = null
                 try {
                     val response = if (target.stream) {
@@ -216,6 +259,9 @@ internal class SubagentRuntime(
                         }.collectTextGeneration(model)
                     } else provider.generateText(providerSetting, messages, params)
                     partial = response.usage ?: partial
+                    usage = usage.sum(partial)
+                    partial = null // already charged; finally covers partial streams on cancellation
+                    record(ActivityKind.MODEL_RETURNED)
                     if (isIncompleteHandoff(response.finishReason)) stop("truncated", "Incomplete model response")
                     return response
                 } finally {
