@@ -35,9 +35,12 @@
 
 ### 最新交接
 
-- **状态**：Phase 01 已完成并验证通过（免独立打包，并入 Phase 02 节点 A 真机量化合验）。
+- **状态**：Phase 01 及独立审查 P1/P2/P3 修复已全部落地并验证通过（免独立打包，并入 Phase 02 节点 A 真机合验）。
 - **核心设计取舍**：
-  - `DataTable` 改为单次组合 `Layout(contents = ...)` + `MultiContentMeasurePolicy`（无 `SubcomposeLayout` / `CellBox` 套壳），`maxIntrinsicWidth` 估算列宽后单次受限 `measure`，底色/斑马纹/内部网格线统一 `drawBehind` 绘制（`Snapshot.withoutReadObservation` 隔离写回，兼容 Lookahead 与 LTR/RTL）；`TABLE_NATURAL`/`TABLE_FIXED` 诊断口径保持连续。
-  - 新增 `CompactIconButton`（MD3 Expressive `extraSmallContainerSize` + `shapes()`），清退 `ui/.../Switch.kt` 并完成 `TableCard`、`HighlightCodeBlock`、`SettingMcpDetailPage`、`Form`/`Input` 触达清扫。
-- **验证**：静态三门禁 0 违规；`DataTableLayoutTest`（`:ui:testDebugUnitTest`）8/8 通过；无过滤 `./tools/fast-check.sh pre-push`（含 `GlobalDiagnosticsTest` 2/2）一次通过。
-- **下一步**：新会话按 `docs/ui-refactoring-plan.md` 入口直接启动 Phase 02（展示投影、文档缓存与扁平时间线）。
+  - `DataTable` 改为单次组合 `Layout(contents = ...)` + `MultiContentMeasurePolicy` + `drawBehind` 绘制底色/斑马纹/内部网格线（`Snapshot.withoutReadObservation` 隔离写回，兼容 Lookahead 与 LTR/RTL）；常规单元格由 `maxIntrinsicWidth` 估宽后单次受限 `measure`。
+  - **P1 兼容**：`MathBlock` 改用 BetterText 公开 `rememberLatexLayout(displayMode=true) + Latex + horizontalScroll` + 无 `SubcomposeLayout` 的 `Layout`，保留公式居中/`\tag` 右对齐/横向滚动且支持 intrinsic；`DataTable` 对任意第三方 `SubcomposeLayout` 单元格仅识别 Compose `NoIntrinsicsMeasurePolicy` 的特定 `IllegalStateException`，执行单次有限宽预测量并复用 `Placeable`（无关异常原样上抛，绝不二次 `measure`）。
+  - **P2 触控与无障碍**：`CompactIconButton` 保留 32dp 视觉容器与按压形变，默认遵循 `LocalMinimumInteractiveComponentSize`（48dp 触控热区）并强制非空 `contentDescription`；`McpToolCard` 消除嵌套可点击无标签按钮。
+  - **P3 边界闭环**：`DataTableLayout` 将单列宽度收敛至 Compose 18-bit `Constraints` 上限 `262_142`，`tableWidth`/`tableHeight` 采用饱和 `Long` 求和并收敛至 `16_777_215`。
+- **节点 A 诊断口径（重要）**：旧版 `TABLE_NATURAL`/`TABLE_FIXED` 含 2× 单元格子组合耗时，新版单次组合已迁回 Compose 组合期，这两个 span 仅反映布局阶段耗时，不可直接与旧版 span 做 1:1 绝对值对账；**节点 A 端到端可比主指标应以 `RenderFrame` 整帧指标（`ms` / `p95Ms` / `p99Ms` / `slowFrames` 及 `animationMs + layoutMs`）为准**，span 仅作布局子阶段拆解与离屏重入零重解析观测。
+- **验证**：静态门禁全过；`DataTableLayoutTest`（10/10）、`DataTableMeasurePolicyTest`（6/6）、`MarkdownTableMathRegressionTest`（2/2，真实 BetterText 解析器）、`GlobalDiagnosticsTest`（2/2）与无过滤 `./tools/fast-check.sh pre-push` 全部通过。
+- **下一步**：新会话按 `docs/ui-refactoring-plan.md` 入口启动 Phase 02。
