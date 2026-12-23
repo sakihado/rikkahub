@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.context
 
 import kotlinx.coroutines.CancellationException
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.TrimmableStepSize
@@ -25,30 +26,29 @@ internal fun elapsed(start: Long) = (System.nanoTime() - start) / 1_000_000L
 internal class ContextManager(
     private val provider: ProviderSetting?,
     private val trace: ContextTrace = { _, _ -> },
+    private val manualModel: Model = Model(),
     private val handoff: suspend (ContextProjection, String) -> String,
 ) {
-    private suspend fun summarize(history: ContextHistory, plan: HandoffPlan, automatic: Boolean, instructions: String): ContextHistory {
+    private suspend fun summarize(history: ContextHistory, plan: HandoffPlan, automatic: Boolean): ContextHistory {
         val start = System.nanoTime()
         trace("handoff_messages", plan.slices.size)
         trace("handoff_tools", plan.slices.sumOf { slice -> slice.parts.count { history.units(slice.messageId)[it].batch != null } })
         val result = try {
-            handoff(plan.projection, instructions)
+            handoff(plan.projection, plan.instructions)
         } finally {
             trace("handoff_ms", elapsed(start).toInt())
         }
-        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.estimatedTokens, elapsed(start))
+        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start))
     }
 
     suspend fun compact(history: ContextHistory, keep: Int, instructions: String): ContextHistory {
         val start = System.nanoTime()
-        val plan = history.handoffPlan(null, keep)
+        val plan = history.handoffPlan(null, keep, budget = HandoffBudget(manualModel, provider), instructions = instructions)
             ?: throw ContextStateException("NO_COMPACTABLE_HISTORY", "没有可安全交接的完整历史，检查保护项与保留范围")
-        val before = (history.active.sumOf { estimateParts(it.parts) } +
-            estimateText(history.checkpoint?.handoff.orEmpty())).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val before = ContextProjection(history).historyTokens()
         val protected = history.units.count { it.pinned || it.temporary }
-        val compacted = summarize(history, plan, false, instructions)
-        val after = (compacted.active.sumOf { estimateParts(it.parts) } +
-            estimateText(compacted.checkpoint?.handoff.orEmpty())).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val compacted = summarize(history, plan, false)
+        val after = ContextProjection(compacted).historyTokens()
         return ContextHistory(
             compacted.original,
             compacted.state.withRecord(
@@ -139,44 +139,45 @@ internal class ContextManager(
         trace("after_trim", afterTrim)
         var result = if (trimmed > 0) "trimmed" else "no_safe_range"
         if (ContextPlanner.needsMaintenance(policy, request.budget)) {
-            fun choosePlan() = candidate.handoffPlan(window, need = (request.budget.inputTokens - window.target).coerceAtLeast(1), relax = relaxed)
-            var plan = choosePlan()
-            if (!request.budget.fits && (plan == null || plan.estimatedTokens < request.budget.inputTokens - request.budget.inputLimit)) {
-                relaxed = true
-                trace("relax_soft_only", 1)
-                trim(true)
-                plan = if (!request.budget.fits) choosePlan() else null
-                if (trimmed > 0) result = "trimmed"
-            }
-            if (plan != null) {
-                attempted = fingerprint(plan.projection.messages.joinToString { "${it.id}:${it.version()}" } +
-                    candidate.checkpoint?.handoff + window.high)
-                val previous = history.state.lastUnproductiveSource
-                if (request.budget.fits && previous == attempted) {
-                    result = "same_source"
-                    plan = null
+            // Local preflight may also fail (e.g. missing archived media). Apply the same fallback as generation.
+            try {
+                fun budget() = HandoffBudget(request.step.params.model, provider, candidate.checkpoint, request.budget, window.target)
+                val normal = budget()
+                var plan = candidate.handoffPlan(window, budget = normal)
+                if (!request.budget.fits && (plan == null || !normal.canRelieveLimits(plan, request.budget))) {
+                    relaxed = true
+                    trace("relax_soft_only", 1)
+                    trim(true)
+                    plan = if (!request.budget.fits) candidate.handoffPlan(window, relax = true, budget = budget()) else null
+                    if (trimmed > 0) result = "trimmed"
                 }
-            }
-            if (plan != null) {
-                try {
-                    val instructions = if (plan.batch == null) "" else "Summarize completed tool batches only. The current task continues."
-                    val compressed = summarize(candidate, plan, true, instructions)
+                if (plan != null) {
+                    attempted = fingerprint(plan.projection.messages.joinToString { "${it.id}:${it.version()}" } +
+                        candidate.checkpoint?.handoff + window.high)
+                    val previous = history.state.lastUnproductiveSource
+                    if (request.budget.fits && previous == attempted) {
+                        result = "same_source"
+                        plan = null
+                    }
+                }
+                if (plan != null) {
+                    val compressed = summarize(candidate, plan, true)
                     val next = measure(compressed)
                     if (next.budget.fits && next.budget.improves(request.budget)) {
                         request = next
                         candidate = compressed
                         result = "handoff"
                     } else result = "insufficient_gain"
-                } catch (cancelled: CancellationException) {
-                    trace("cancelled", 1)
-                    throw cancelled
-                } catch (error: Exception) {
-                    trace("handoff_failed", 1)
-                    if (!request.budget.fits) throw error
-                    result = "handoff_failed"
-                    onFailure(error)
-                }
-            } else if (protected > 0 && trimmed == 0 && attempted == null) result = "protected"
+                } else if (protected > 0 && trimmed == 0 && attempted == null) result = "protected"
+            } catch (cancelled: CancellationException) {
+                trace("cancelled", 1)
+                throw cancelled
+            } catch (error: Exception) {
+                trace("handoff_failed", 1)
+                if (!request.budget.fits) throw error
+                result = "handoff_failed"
+                onFailure(error)
+            }
         }
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.inputTokens - request.budget.inputTokens)

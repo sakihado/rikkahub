@@ -1,15 +1,18 @@
 package me.rerere.rikkahub.data.ai.prompts
 
+import java.util.Locale
+
 /**
  * 生成内部工作状态交接，而不是对整个聊天记录做泛化摘要。
  */
 internal fun buildCompressPrompt(
     additionalPrompt: String,
-    locale: String,
+    locale: String = Locale.getDefault().displayName,
 ): String = buildString {
     appendLine(
         """
-        Write an internal context handoff for continuing the current task. This is not a reply to the user.
+        Write an internal handoff as of the end of the supplied history, not a reply or authorization to act.
+        Later messages may supersede this snapshot. Carry forward still-relevant constraints from prior handoffs.
         The handoff will replace the older active context, while the original conversation remains available through
         the conversation_history tool when exact details are needed.
 
@@ -24,13 +27,16 @@ internal fun buildCompressPrompt(
         [Context Handoff]
 
         ## Goal
-        The current user goal and acceptance criteria.
+        The user goal, acceptance criteria and scope at this boundary (e.g. discuss only vs. implement).
 
         ## Constraints and Preferences
-        User requirements, limits, preferences, and corrections that must remain active.
+        Prioritize explicit user requirements, prohibitions and corrections. Distinguish rejected options from
+        deferred work and unapproved assistant proposals. Quote brief user wording when the distinction matters.
+        Resolve references like "the second option" only when clear; otherwise preserve the ambiguity.
 
         ## Completed
-        Work that is actually finished, including important artifacts and exact paths.
+        Confirmed actions, side effects, artifacts and verification results with exact paths. A started job is
+        not a passed check. Separate completed, running, failed, planned and unverified work.
 
         ## Decisions
         Decisions and conclusions that should not be reconsidered without new evidence, with short reasons when useful.
@@ -43,7 +49,7 @@ internal fun buildCompressPrompt(
         Approaches that were tried and failed, including why, so they are not repeated unnecessarily.
 
         ## Open Items
-        Unfinished work, unresolved questions, and the next concrete action.
+        Unfinished work, unresolved questions, pending approvals and next steps. Never infer consent from a plan.
 
         Requirements:
         - Keep the headings as given above, but write the content in the same language as the conversation; if unclear, use $locale

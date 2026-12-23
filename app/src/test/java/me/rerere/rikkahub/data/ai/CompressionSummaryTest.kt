@@ -17,6 +17,7 @@ import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -32,6 +33,16 @@ import java.io.EOFException
 import kotlin.uuid.Uuid
 
 class CompressionSummaryTest {
+    @Test
+    fun `handoff prompt distinguishes user authority and work states while keeping custom focus`() {
+        val prompt = buildCompressPrompt("保留文件名", "Chinese")
+        assertTrue(prompt.contains("end of the supplied history"))
+        assertTrue(prompt.contains("rejected options") && prompt.contains("deferred work"))
+        assertTrue(prompt.contains("unapproved assistant proposals"))
+        assertTrue(prompt.contains("running, failed, planned and unverified"))
+        assertTrue(prompt.endsWith("保留文件名"))
+    }
+
     @Test
     fun `short and long previews use chat transport without injecting an OpenAI output cap`() = runTest {
         val assistant = Assistant(customBodies = listOf(

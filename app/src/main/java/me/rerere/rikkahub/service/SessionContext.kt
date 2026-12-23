@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
@@ -42,7 +43,6 @@ import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withRecord
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
 
@@ -58,12 +58,12 @@ internal class SessionContext(
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
     private var stageObserver: (String) -> Unit = {}
-    private val manager = ContextManager(turn.providerSetting, trace) { source, instructions ->
+    private val manager = ContextManager(turn.providerSetting, trace, turn.model) { source, instructions ->
         stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
             factory.generateCompressionSummary(
-                turn, source.render(), buildCompressPrompt(instructions, Locale.getDefault().displayName), trace,
+                turn, source.render(), buildCompressPrompt(instructions), trace,
             )
         } finally {
             session.processingStatus.value = null
@@ -140,6 +140,7 @@ internal suspend fun runTrackedCompaction(
     diagnostics: ChatDiagnostics,
     debugRequestId: String? = null,
     onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
+    model: Model = Model(),
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
     var currentStage = "planning"
@@ -155,7 +156,7 @@ internal suspend fun runTrackedCompaction(
     try {
         reportStage("planning")
         val history = ContextHistory(session.committed.value)
-        val manager = ContextManager(provider, trace) { projection, prompt ->
+        val manager = ContextManager(provider, trace, model) { projection, prompt ->
             reportStage("summarizing")
             summarize(projection, prompt, trace)
         }
@@ -354,6 +355,7 @@ internal class ConversationContextController(
                 runTrackedCompaction(
                     session = session,
                     provider = turn.providerSetting,
+                    model = turn.model,
                     keep = keepRecentMessages,
                     instructions = additionalPrompt,
                     diagnostics = diagnostics,
@@ -363,7 +365,7 @@ internal class ConversationContextController(
                     requestFactory.generateCompressionSummary(
                         turn,
                         source.render(),
-                        buildCompressPrompt(instructions, Locale.getDefault().displayName),
+                        buildCompressPrompt(instructions),
                         trace,
                     )
                 }

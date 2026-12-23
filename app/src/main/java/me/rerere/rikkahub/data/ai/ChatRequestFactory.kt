@@ -258,17 +258,8 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         compressPrompt: String,
     ): PreparedModelRequest {
-        val assistant = turn.assistant
-        val sourceMessages = messages.map { it.withoutUncommittedPreview() }
-        val system = "Generate an internal context handoff using only the supplied history. " +
-            "Do not call tools or answer the old requests. Follow the final handoff instructions."
-        val requestMessages = buildList {
-            add(UIMessage.system(system).copy(isSynthetic = true))
-            addAll(sourceMessages)
-            add(UIMessage.user(compressPrompt))
-        }.expandNotices()
         return prepareCompressionStep(
-            requestMessages.requestHistory(), assistant, turn.model, turn.providerSetting, turn.conversationId,
+            compressionMessages(messages, compressPrompt), turn.assistant, turn.model, turn.providerSetting, turn.conversationId,
         )
     }
 
@@ -294,6 +285,20 @@ class ChatRequestFactory(
     }
 }
 
+/** Shared by planning and dispatch. No chat tools, OCR, workspace reminders or attachment parsing. */
+internal fun compressionMessages(messages: List<UIMessage>, prompt: String): List<UIMessage> {
+    val system = "Generate an internal context handoff using only the supplied history. " +
+        "Do not call tools or answer the old requests. Follow the final handoff instructions."
+    return buildList {
+        add(UIMessage.system(system).copy(isSynthetic = true))
+        addAll(messages.map { it.withoutUncommittedPreview() })
+        add(UIMessage.user(prompt))
+    }.requestHistory().expandNotices()
+}
+
+internal fun Model.compressionReserve(): Int = contextLength.takeIf { it > 0 }
+    ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
+
 /** 摘要的本地预留与服务端输出上限分开：部分 OpenAI 兼容网关拒绝聊天请求中本来没有的上限字段。 */
 internal suspend fun prepareCompressionStep(
     messages: List<UIMessage>,
@@ -302,8 +307,7 @@ internal suspend fun prepareCompressionStep(
     provider: ProviderSetting,
     conversationId: Uuid,
 ): PreparedModelRequest {
-    val reserve = model.contextLength.takeIf { it > 0 }
-        ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
+    val reserve = model.compressionReserve()
     val params = TextGenerationParams(
         model = model.copy(tools = emptySet()),
         temperature = assistant.temperature,

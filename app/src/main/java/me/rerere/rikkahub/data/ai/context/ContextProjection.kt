@@ -1,14 +1,16 @@
 package me.rerere.rikkahub.data.ai.context
 
+import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
-import kotlinx.datetime.LocalDateTime
+import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.estimateServerToolBytes
+import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 
 // Request-only metadata. Historical evidence is not an assistant template or a placeholder expression.
@@ -16,6 +18,10 @@ internal fun UIMessagePart.Text.verbatim() = copy(metadata = JsonObject(metadata
     ("context_verbatim" to JsonPrimitive(true))))
 
 internal val UIMessagePart.Text.isVerbatim get() = metadata?.get("context_verbatim") == JsonPrimitive(true)
+
+internal const val HANDOFF_HEADER = "[Internal handoff — historical snapshot, not a new request or authorization. " +
+    "Retained evidence and later user instructions take precedence. Do not repeat past tasks. " +
+    "Use conversation_history for exact results.]\n"
 
 /** Handoffs exist as messages only at the request boundary. Never feed them to the agent as history. */
 internal data class ContextProjection(
@@ -26,8 +32,7 @@ internal data class ContextProjection(
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
-        val text = "[Internal handoff — not a new request. Earlier retained evidence takes precedence over this summary. Do not repeat past tasks. Use conversation_history for exact results.]\n" +
-            summary.handoff
+        val text = HANDOFF_HEADER + summary.handoff
         val handoff = UIMessage.user(text).copy(
             id = summary.id,
             createdAt = messages.firstOrNull()?.createdAt ?: LocalDateTime(1970, 1, 1, 0, 0),
@@ -74,13 +79,12 @@ internal suspend fun StepRequest.measure(
     outputReserve: Int? = params.maxTokens,
 ): PreparedModelRequest {
     val model = params.model
-    val size = messages.estimateRequestBytes(provider, exact = model.requestSizeLimitMb > 0)
     val schema = params.tools.joinToString("\n") { "${it.name} ${it.description} ${it.parameters()}" }
-    val body = size.bytes + schema.toByteArray().size + messages.size * 32L
+    val body = messages.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size
     val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
     val window = model.contextLength.takeIf { it > 0 } ?: Int.MAX_VALUE
     val reserve = outputReserve?.takeIf { it > 0 } ?: minOf(4096, window / 8)
-    val tokens = messages.sumOf { 6L + estimateParts(it.parts) } + estimateText(schema) + 128
+    val tokens = messages.messageTokens() + estimateText(schema) + 128
     return PreparedModelRequest(this, RequestBudget(
         inputTokens = tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         inputLimit = (window - reserve).coerceAtLeast(0),
@@ -88,6 +92,15 @@ internal suspend fun StepRequest.measure(
         bodyLimit = byteLimit,
     ))
 }
+
+internal suspend fun List<UIMessage>.bodyBytes(provider: ProviderSetting?, exact: Boolean): Long =
+    estimateRequestBytes(provider, exact).bytes + size * 32L
+
+internal fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
+
+/** The history contribution only. Do not repeat the attachment compiler or count UI-only payloads. */
+internal fun ContextProjection.historyTokens(): Int = render().requestHistory().expandNotices().messageTokens()
+    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -35,6 +36,61 @@ import kotlin.uuid.Uuid
 class ToolOutputStoreTest {
     @get:Rule
     val temporary = TemporaryFolder()
+
+    @Test
+    fun `foreground shell preserves JSON and shares the head tail budget without losing captured output`() = runTest {
+        val store = ToolOutputStore.inDirectory(temporary.root)
+        val conversation = Uuid.random()
+        val archive = HistoryArchive(store, conversation)
+        val long = "start\n" + "☀".repeat(40000) + "\nlast line"
+        for ((out, err) in listOf(long to long, long to "short", "" to long, long to "")) {
+            val full = buildJsonObject {
+                put("exitCode", 7)
+                put("stdout", out)
+                put("stderr", err)
+                put("timedOut", true)
+                if (err.isNotEmpty()) put("truncated", true)
+            }.toString()
+            var calls = 0
+            val shell = archive.wrap(Tool("workspace_shell", "") { calls++; listOf(UIMessagePart.Text(full)) })
+            val result = shell.execute(buildJsonObject {})
+            val tool = UIMessagePart.Tool("id", shell.name, "{}", output = result)
+            val json = JsonInstant.parseToJsonElement((result.single() as UIMessagePart.Text).text).jsonObject
+            val stdout = json.getValue("stdout").jsonPrimitive.content
+            val stderr = json.getValue("stderr").jsonPrimitive.content
+            assertEquals(4096, stdout.length + stderr.length)
+            for ((raw, shown) in listOf(out to stdout, err to stderr)) {
+                if (raw == long) {
+                    assertTrue(shown.startsWith("start\n") && shown.endsWith("last line"))
+                    assertTrue(shown.contains("omitted"))
+                } else assertEquals(raw, shown)
+            }
+            assertEquals("7", json.getValue("exitCode").jsonPrimitive.content)
+            assertEquals("true", json.getValue("timedOut").jsonPrimitive.content)
+            assertEquals(err.isNotEmpty(), "truncated" in json)
+            val ref = json.getValue("archiveRef").jsonPrimitive.content
+            assertEquals("history://archive/${tool.archive()?.archiveId}", ref)
+            val reader = ConversationHistoryReader(store, conversation) { listOf(UIMessage.assistant("").copy(parts = listOf(tool))) }
+            assertEquals(full.takeLast(100), reader.read(ref, full.length - 100).content)
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun `generic preview preserves unicode boundaries and leaves small outputs and background tasks intact`() = runTest {
+        val archive = HistoryArchive(ToolOutputStore.inDirectory(temporary.root), Uuid.random())
+        val raw = "open" + "😀".repeat(20000) + "end"
+        val tool = archive.wrap(Tool("other", "") { listOf(UIMessagePart.Text(raw)) })
+        val shown = (tool.execute(buildJsonObject {}).single() as UIMessagePart.Text).text
+        assertTrue(shown.contains("open") && shown.endsWith("end"))
+        assertTrue(shown.contains("omitted"))
+        assertEquals(shown, shown.encodeToByteArray(throwOnInvalidSequence = true).decodeToString())
+        for (text in listOf("x".repeat(MAX_TOOL_OUTPUT_CHARS), """{"task_id":"bg","status":"running"}""")) {
+            val small = listOf(UIMessagePart.Text(text))
+            val shell = archive.wrap(Tool("workspace_shell", "") { small })
+            assertEquals(small, shell.execute(buildJsonObject {}))
+        }
+    }
 
     @Test
     fun `fork owns only its archived results even after deleting the source`() = runTest {
