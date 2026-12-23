@@ -290,42 +290,47 @@ data class ErrorResponse(
 // ========== SSE Event DTOs ==========
 
 @Serializable
-data class ConversationUpdateEvent(
-    val type: String = "update",
-    val conversation: ConversationDto
-)
-
-@Serializable
-data class ConversationSnapshotEvent(
-    val type: String = "snapshot",
-    val seq: Long,
+internal data class ConversationSnapshotEvent(
+    val incarnation: Int,
+    val commitSeq: Long,
     val conversation: ConversationDto,
-    val serverTime: Long = System.currentTimeMillis()
+    val preview: MessagePreviewEvent?,
+    val failed: Boolean,
+    val serverTime: Long = System.currentTimeMillis(),
+    val type: String = "snapshot",
 )
 
 @Serializable
-data class ConversationNodeUpdateEvent(
-    val type: String = "node_update",
-    val seq: Long,
-    val conversationId: String,
+internal data class MessagePreviewEvent(
+    val incarnation: Int,
+    val commitSeq: Long,
+    val turnId: String,
     val nodeId: String,
-    val nodeIndex: Int,
-    val node: MessageNodeDto,
-    val updateAt: Long,
-    val isGenerating: Boolean,
-    val serverTime: Long = System.currentTimeMillis()
+    val messageId: String,
+    // New replies have no durable node yet. Never infer an append from a missing target.
+    val target: PreviewTarget,
+    val message: MessageDto,
+    val type: String = "message_preview",
 )
 
 @Serializable
-data class GenerationDoneEvent(
-    val type: String = "done",
-    val conversationId: String
-)
+internal enum class PreviewTarget { APPEND, BRANCH, REPLACE }
 
 @Serializable
-data class ErrorEvent(
-    val type: String = "error",
-    val message: String
+internal data class NodeCommitEvent(
+    val incarnation: Int,
+    val prevCommitSeq: Long,
+    val commitSeq: Long,
+    // All header fields (including nullable ones); messages contains replacements only.
+    val delta: ConversationDto,
+    val appended: List<MessageNodeDto>,
+    val removedNodeIds: List<String>,
+    // Changing the selected message IDs invalidates even untouched rows' command versions.
+    val retainedContext: List<MessageContextStatus>,
+    val keepPreview: Boolean,
+    val failed: Boolean,
+    val serverTime: Long = System.currentTimeMillis(),
+    val type: String = "node_commit",
 )
 
 @Serializable
@@ -362,18 +367,23 @@ fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
     createAt = createAt.toEpochMilli(),
 )
 
-fun Conversation.toDto(
-    isGenerating: Boolean = false,
-    displayNodes: List<MessageNode> = messageNodes,
-): ConversationDto {
+fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
     val history = ContextHistory(this)
+    return webView(isGenerating, history, messageNodes.map { it.toDto(history) })
+}
+
+internal fun Conversation.webView(
+    isGenerating: Boolean,
+    history: ContextHistory,
+    nodes: List<MessageNodeDto>,
+): ConversationDto {
     val sources = mutableSetOf<kotlin.uuid.Uuid>()
     var units = 0
     return ConversationDto(
         id = id.toString(),
         assistantId = assistantId.toString(),
         title = title,
-        messages = displayNodes.map { node -> node.toDto().copy(contextStatus = history.statuses[node.currentMessage.id]) },
+        messages = nodes,
         contextPolicy = contextState.policy,
         maintenance = contextState.records,
         handoffs = history.checkpoints.map { entry ->
@@ -396,7 +406,8 @@ fun Conversation.toDto(
     )
 }
 
-fun MessageNode.toDto() = MessageNodeDto(
+internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
+    contextStatus = history.statusFor(currentMessage.id),
     id = id.toString(),
     messages = messages.map { it.toDto() },
     selectIndex = selectIndex

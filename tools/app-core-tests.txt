@@ -39,3 +39,4 @@ me.rerere.rikkahub.service.DebugActionsTest
 me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
 me.rerere.rikkahub.web.WebSettingsTest
+me.rerere.rikkahub.web.ConversationStreamTest

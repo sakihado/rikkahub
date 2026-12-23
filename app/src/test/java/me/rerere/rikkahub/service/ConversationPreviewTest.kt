@@ -18,7 +18,9 @@ import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.repository.applyTo
 import me.rerere.rikkahub.data.repository.planNodeWrites
+import me.rerere.rikkahub.web.dto.PreviewTarget
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.routes.toEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -89,9 +91,10 @@ class ConversationPreviewTest {
         assertEquals(0, writes.size)
         val display = session.observeDisplay().first()
         assertEquals("chunk 19", display.nodes.last().currentMessage.toText())
-        val web = display.committed.toDto(true, display.nodes)
-        assertNull(web.messages.last().contextStatus)
-        assertEquals(reply.id.toString(), web.messages.last().messages.single().id)
+        val web = checkNotNull(display.preview).toEvent(session.revisions.value)
+        assertEquals(PreviewTarget.APPEND, web.target)
+        assertEquals(reply.id.toString(), web.message.id)
+        assertEquals(1L, web.commitSeq)
         assertEquals(1, display.committed.toDto().messages.size)
         val exact = reply.copy(committedPartCount = 1, stepCount = 1)
         session.showPreview(turn, exact)

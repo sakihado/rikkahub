@@ -1,0 +1,294 @@
+package me.rerere.rikkahub.web
+
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.server.sse.SSE
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.ConversationSessionManager
+import me.rerere.rikkahub.service.FakeConversationStore
+import me.rerere.rikkahub.service.observeStream
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
+import me.rerere.rikkahub.web.dto.MessagePreviewEvent
+import me.rerere.rikkahub.web.dto.NodeCommitEvent
+import me.rerere.rikkahub.web.dto.PreviewTarget
+import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.routes.EventPayload
+import me.rerere.rikkahub.web.routes.conversationEvents
+import me.rerere.rikkahub.web.routes.conversationStreamRoute
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import kotlin.uuid.Uuid
+
+class ConversationStreamTest {
+    private val user = MessageNode.of(UIMessage.user("old history must not stream"))
+    private val source = Conversation.ofId(Uuid.random(), messages = listOf(user))
+    private val reply = UIMessage.assistant("final")
+    private val nodeId = Uuid.random()
+    private val store = FakeConversationStore(source)
+    private val errors = MutableStateFlow(emptyList<ChatError>())
+
+    private fun manager(scope: CoroutineScope) = ConversationSessionManager(
+        scope, store, { Conversation.ofId(it) }, { _, _ -> },
+    )
+
+    private fun ConversationSessionManager.stream() = observeStream(source.id, errors) { session ->
+        session.initialize(load = { store.persisted })
+    }
+
+    private inline fun <reified T> EventPayload.decode(): T = JsonInstant.decodeFromString(json)
+
+    @Test
+    fun `30 chunks cost zero full conversions and neither checkpoint nor terminal waits for a tick`() = runTest {
+        val manager = manager(backgroundScope)
+        var conversions = 0
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch {
+            manager.stream().conversationEvents { conversation, generating ->
+                conversions++
+                conversation.toDto(generating)
+            }.toList(frames)
+        }
+        runCurrent()
+        val session = checkNotNull(manager.get(source.id))
+        assertEquals(source.toDto(), frames.single().decode<ConversationSnapshotEvent>().conversation)
+        assertEquals(1, conversions)
+        conversions = 0
+        frames.clear()
+        val turn = session.beginReply("turn", source, nodeId, null)
+        repeat(30) { i ->
+            session.showPreview(turn, reply.copy(parts = listOf(UIMessagePart.Text("chunk $i"))))
+            advanceTimeBy(5)
+            runCurrent() // Run a due 40 ms sample before writing the next chunk at that instant.
+        }
+        assertEquals(0, conversions)
+        assertEquals(List(3) { "message_preview" }, frames.map { it.event })
+        assertEquals(listOf(7, 15, 23), frames.map { frame ->
+            assertFalse(frame.json.contains("old history"))
+            val preview = frame.decode<MessagePreviewEvent>()
+            assertEquals(PreviewTarget.APPEND, preview.target)
+            assertEquals(0L, preview.commitSeq)
+            assertEquals(reply.id.toString(), preview.messageId)
+            (preview.message.parts.single() as UIMessagePart.Text).text.removePrefix("chunk ").toInt()
+        })
+        val step = checkNotNull(session.preview.value).message
+        session.checkpoint(turn, step)
+        runCurrent()
+        assertEquals("node_commit", frames.last().event)
+        val first = frames.last().decode<NodeCommitEvent>()
+        assertEquals(0L, first.prevCommitSeq)
+        assertEquals(1L, first.commitSeq)
+        assertFalse(first.keepPreview)
+        assertEquals(step.toDto(), first.appended.single().messages.single())
+        assertEquals(session.committed.value.toDto().messages.first().contextStatus, first.retainedContext.single())
+        assertFalse(frames.last().json.contains("old history"))
+        advanceTimeBy(50)
+        assertEquals(4, frames.size)
+        session.showPreview(turn, step.copy(generationTimeMs = 12))
+        advanceTimeBy(41)
+        assertEquals(PreviewTarget.REPLACE, frames.last().decode<MessagePreviewEvent>().target)
+        session.showPreview(turn, step.copy(generationTimeMs = 13))
+        runCurrent()
+        session.commitReply(turn, reply)
+        session.finishGeneration(turn)
+        runCurrent()
+        assertEquals("node_commit", frames.last().event)
+        val end = frames.last().decode<NodeCommitEvent>()
+        assertEquals(1L, end.prevCommitSeq)
+        assertEquals(2L, end.commitSeq)
+        assertEquals(reply.toDto(), end.delta.messages.single().messages.single())
+        assertFalse(end.keepPreview)
+        advanceTimeBy(200)
+        assertEquals(6, frames.size)
+        assertEquals(0, conversions)
+        reader.cancelAndJoin()
+    }
+
+    @Test
+    fun `only acknowledged data is visible and a reconnect shares the revision and live preview`() = runTest {
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch { manager.stream().conversationEvents().toList(frames) }
+        runCurrent()
+        val session = checkNotNull(manager.get(source.id))
+        val turn = session.beginReply("turn", source, nodeId, null)
+        session.showPreview(turn, reply)
+        advanceTimeBy(41)
+        session.update { it.copy(chatSuggestions = listOf("not saved")) }
+        store.beforeWrite = { throw IOException("simulated") }
+        assertTrue(runCatching { session.flush() }.exceptionOrNull() is IOException)
+        session.updateMetadata({ it.copy(title = "saved") }, { store.persisted = source.copy(title = it.title) })
+        runCurrent()
+        val metadata = frames.last().decode<NodeCommitEvent>()
+        assertTrue(metadata.keepPreview)
+        assertEquals(1L, metadata.commitSeq)
+        assertTrue(metadata.delta.chatSuggestions.isEmpty())
+        val current = manager.stream().conversationEvents().first().decode<ConversationSnapshotEvent>()
+        assertEquals(store.persisted!!.toDto(), current.conversation)
+        assertEquals(1L, current.commitSeq)
+        assertEquals(1L, current.preview!!.commitSeq)
+        assertEquals(reply.toDto(), current.preview.message)
+        assertTrue(session.isInUse)
+        store.beforeWrite = {}
+        session.flush()
+        session.flush()
+        runCurrent()
+        assertEquals(2L, frames.last().decode<NodeCommitEvent>().commitSeq)
+        assertEquals(listOf("not saved"), frames.last().decode<NodeCommitEvent>().delta.chatSuggestions)
+        session.replace(source, true) {}
+        runCurrent()
+        val replaced = frames.last().decode<ConversationSnapshotEvent>()
+        assertEquals(1, replaced.incarnation)
+        assertNull(replaced.preview)
+        assertEquals(source.toDto(), replaced.conversation)
+        reader.cancelAndJoin()
+        assertFalse(session.isInUse)
+    }
+
+    @Test
+    fun `a blocked reader gets a snapshot on a gap and cancelling it releases the sampler and lease`() = runTest {
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val unblock = CompletableDeferred<Unit>()
+        val reader = launch {
+            manager.stream().conversationEvents().collect {
+                frames += it
+                if (frames.size == 2) unblock.await()
+            }
+        }
+        runCurrent()
+        val session = checkNotNull(manager.get(source.id))
+        repeat(3) { i ->
+            session.update { it.copy(title = "title $i") }
+            session.flush()
+            runCurrent()
+        }
+        assertEquals(1L, frames.last().decode<NodeCommitEvent>().commitSeq)
+        unblock.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("snapshot", "node_commit", "snapshot"), frames.map { it.event })
+        val recovered = frames.last().decode<ConversationSnapshotEvent>()
+        assertEquals(3L, recovered.commitSeq)
+        assertEquals(store.persisted!!.toDto(), recovered.conversation)
+        val turn = session.beginReply("late", session.committed.value, nodeId, null)
+        session.showPreview(turn, reply)
+        runCurrent()
+        assertSame(session, manager.acquire(source.id))
+        assertEquals(1, session.release())
+        reader.cancelAndJoin()
+        assertTrue(reader.children.none())
+        assertEquals(1, session.acquire())
+        assertEquals(0, session.release())
+        advanceTimeBy(5001)
+        assertEquals(3, frames.size)
+        assertNull(manager.get(source.id))
+    }
+
+    @Test
+    fun `job transitions and scoped failures do not invent commits or expose exceptions`() = runTest {
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch { manager.stream().conversationEvents().toList(frames) }
+        runCurrent()
+        val session = checkNotNull(manager.get(source.id))
+        val job = Job()
+        session.setJob(job)
+        runCurrent()
+        assertTrue(frames.last().decode<ConversationSnapshotEvent>().conversation.isGenerating)
+        errors.value += ChatError(error = IOException("FAKE_OTHER"), conversationId = Uuid.random())
+        runCurrent()
+        assertEquals(2, frames.size)
+        errors.value += ChatError(error = IOException("FAKE_PRIVATE"), conversationId = source.id)
+        runCurrent()
+        assertTrue(frames.last().decode<ConversationSnapshotEvent>().failed)
+        job.complete()
+        runCurrent()
+        assertEquals(4, frames.size)
+        assertFalse(frames.last().decode<ConversationSnapshotEvent>().conversation.isGenerating)
+        assertFalse(frames.last().decode<ConversationSnapshotEvent>().failed)
+        for (frame in frames) {
+            assertEquals("snapshot", frame.event)
+            assertFalse(frame.json.contains("FAKE_"))
+            assertEquals(0L, frame.decode<ConversationSnapshotEvent>().commitSeq)
+        }
+        reader.cancelAndJoin()
+    }
+
+    @Test(timeout = 30000)
+    fun `Ktor disconnect closes the route collection and releases its last reference`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = manager(scope)
+        val disconnected = CompletableDeferred<Unit>()
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            install(SSE)
+            routing {
+                route("/api/conversations") {
+                    conversationStreamRoute { id, selectAssistant ->
+                        check(!selectAssistant)
+                        check(id == source.id)
+                        manager.stream().onCompletion { disconnected.complete(Unit) }
+                    }
+                }
+            }
+        }
+        try {
+            server.start(wait = false)
+            val port = server.engine.resolvedConnectors().single().port
+            val url = "http://127.0.0.1:$port/api/conversations/${source.id}/stream?reconnect=true"
+            val http = URI(url).toURL().openConnection() as HttpURLConnection
+            http.readTimeout = 5000
+            http.connectTimeout = 5000
+            val session = try {
+                http.inputStream.bufferedReader().use { reader ->
+                    val lines = reader.lineSequence().iterator()
+                    fun nextData() = lines.asSequence().first { it.startsWith("data:") }.substringAfter(':').trim()
+                    assertEquals(source.toDto(), JsonInstant.decodeFromString<ConversationSnapshotEvent>(nextData()).conversation)
+                    val active = checkNotNull(manager.get(source.id))
+                    assertTrue(active.isInUse)
+                    active.showPreview(active.beginReply("wire", source, nodeId, null), reply)
+                    assertEquals(reply.toDto(), JsonInstant.decodeFromString<MessagePreviewEvent>(nextData()).message)
+                    active
+                }
+            } finally {
+                http.disconnect()
+            }
+            withTimeout(10000) { disconnected.await() }
+            assertEquals(1, session.acquire())
+            assertEquals(0, session.release())
+        } finally {
+            server.stop(0, 1000)
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+}

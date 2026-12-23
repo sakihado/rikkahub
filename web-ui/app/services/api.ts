@@ -66,7 +66,9 @@ function getValidWebAuthToken(): string | null {
 
 function dispatchWebAuthRequired(detail: WebAuthRequiredEventDetail) {
   if (!isBrowser()) return;
-  window.dispatchEvent(new CustomEvent<WebAuthRequiredEventDetail>(WEB_AUTH_REQUIRED_EVENT, { detail }));
+  window.dispatchEvent(
+    new CustomEvent<WebAuthRequiredEventDetail>(WEB_AUTH_REQUIRED_EVENT, { detail }),
+  );
 }
 
 const kyInstance = ky.create({
@@ -261,12 +263,15 @@ async function sse<T>(
           currentId = trimmedLine.slice(3).trim();
         } else if (trimmedLine === "") {
           if (currentData) {
+            let data: T;
             try {
-              const data = JSON.parse(currentData) as T;
-              callbacks.onMessage({ event: currentEvent, data, id: currentId });
+              data = JSON.parse(currentData) as T;
             } catch {
-              // Ignore JSON parse error
+              // Silently dropping the last commit would leave a stale preview indefinitely.
+              throw new ApiError("Invalid SSE data", 0);
             }
+            callbacks.onMessage({ event: currentEvent, data, id: currentId });
+            if (options?.signal?.aborted) return;
           }
           currentEvent = "message";
           currentData = "";
@@ -287,6 +292,8 @@ async function sse<T>(
       }
     }
   } finally {
+    // Releasing a reader alone leaves its response body streaming after a parse failure.
+    void reader?.cancel().catch(() => {});
     reader?.releaseLock();
     callbacks.onClose?.();
   }

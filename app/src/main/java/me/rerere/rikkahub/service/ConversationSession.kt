@@ -136,8 +136,24 @@ class ConversationSession(
     var isInitialized = false
         private set
 
-    // 上次落库、加载或新建时的状态，内存还是这个实例就说明没有要落库的修改；只在 writeMutex 内修改
-    private var lastWritten: Conversation = initial
+    // Replace the existing baseline atomically, never sample an in-flight edit for a given seq.
+    // Only writeMutex advances it. Slow readers can skip revisions; there is no replay buffer.
+    private val written = MutableStateFlow(ConversationRevision(0, 0L, initial))
+    internal val revisions = written.asStateFlow()
+    private val lastWritten get() = written.value.conversation
+
+    private fun acknowledge(current: Conversation) {
+        written.value = ConversationRevision(incarnation, written.value.commitSeq + 1, current)
+    }
+
+    @Synchronized
+    internal fun streamState(previewTick: Boolean, failed: Boolean) = ConversationStreamState(
+        revision = written.value,
+        preview = preview.value?.takeIf { it.incarnation == incarnation && it.baseVersion == baseVersion },
+        isGenerating = generationJob.value != null,
+        previewTick = previewTick,
+        failed = failed,
+    )
 
     // Guarded by synchronized(this): captures intermediate references added & dropped in memory between flushes.
     private var inMemoryRemoved = RemovedConversationReferences()
@@ -190,7 +206,7 @@ class ConversationSession(
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
                     _committed.value = conversation
-                    lastWritten = committed.value
+                    written.value = ConversationRevision(incarnation, 0L, committed.value)
                     isInitialized = true
                 }
             }
@@ -422,9 +438,9 @@ class ConversationSession(
             commitResult.onFailure {
                 synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
             }.getOrThrow()
-            lastWritten = current
             existsInDatabase = true
             lastFlushedAt = System.currentTimeMillis()
+            acknowledge(current)
             pendingMaintenance = PendingMaintenance(
                 firstBaseline = if (existing != null) existing.firstBaseline else previous,
                 removed = combinedRemoved,
@@ -482,7 +498,11 @@ class ConversationSession(
             if (existsInDatabase) lastFlushedAt = System.currentTimeMillis()
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
             // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
-            if (existsInDatabase && lastWritten === before) lastWritten = updated
+            if (existsInDatabase && before !== updated) {
+                // A column write must not acknowledge dirty nodes, context or other pending edits.
+                val saved = if (lastWritten === before) updated else lastWritten.withSavedColumns(before, updated)
+                acknowledge(saved)
+            }
             true
         }
     }
@@ -511,7 +531,7 @@ class ConversationSession(
                     incarnation++
                     _committed.value = conversation
                     _preview.value = null
-                    lastWritten = committed.value
+                    acknowledge(committed.value)
                     isInitialized = true
                 }
                 pendingMaintenance = null

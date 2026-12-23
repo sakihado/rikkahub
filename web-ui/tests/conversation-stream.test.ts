@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { sse, type SSECallbacks } from "../app/services/api";
+import {
+  displayNodes,
+  reduceConversation,
+  subscribeConversation,
+  type ConversationState,
+} from "../app/services/conversation-stream";
+import type {
+  ConversationDto,
+  ConversationSnapshotEventDto,
+  ConversationStreamEvent,
+  MessageContextStatus,
+  MessageNodeDto,
+  MessagePreviewEventDto,
+  NodeCommitEventDto,
+} from "../app/types/dto";
+
+function status(messageId: string, version: string): MessageContextStatus {
+  return {
+    messageId,
+    version,
+    body: "ORIGINAL",
+    bodyPinned: false,
+    temporary: false,
+    hasBody: true,
+    editable: true,
+    canSummarize: true,
+    tools: [],
+    handoffId: null,
+    firstId: null,
+    coveredCount: 0,
+    total: 1,
+    bodyTokens: 1,
+    summaryTokens: null,
+    summary: null,
+    excluded: false,
+    exclusionHandoffs: 0,
+  };
+}
+
+function node(id: string, text: string, version: string): MessageNodeDto {
+  const messageId = `m-${id}`;
+  return {
+    id,
+    selectIndex: 0,
+    contextStatus: status(messageId, version),
+    messages: [
+      {
+        id: messageId,
+        role: id === "q" ? "USER" : "ASSISTANT",
+        createdAt: "2026-01-01",
+        parts: [{ type: "text", text }],
+      },
+    ],
+  };
+}
+const question = node("q", "question", "v1");
+const answer = node("a", "complete", "v4");
+const initial: ConversationDto = {
+  id: "chat",
+  assistantId: "assistant",
+  title: "first",
+  messages: [question],
+  isPinned: false,
+  folderId: "folder",
+  chatSuggestions: [],
+  createAt: 1,
+  updateAt: 2,
+  isGenerating: true,
+  handoffs: [],
+  maintenance: [],
+  contextPolicy: { enabled: true, triggerTokens: 2000, keepRecentAgentSteps: 4 },
+};
+const snapshot: ConversationSnapshotEventDto = {
+  type: "snapshot",
+  incarnation: 0,
+  commitSeq: 1,
+  conversation: initial,
+  preview: null,
+  failed: false,
+  serverTime: 123,
+};
+const preview: MessagePreviewEventDto = {
+  type: "message_preview",
+  incarnation: 0,
+  commitSeq: 1,
+  turnId: "turn",
+  nodeId: "a",
+  messageId: "m-a",
+  target: "APPEND",
+  message: node("a", "streaming", "unused").messages[0],
+};
+const rename: NodeCommitEventDto = {
+  type: "node_commit",
+  incarnation: 0,
+  prevCommitSeq: 1,
+  commitSeq: 2,
+  serverTime: 124,
+  delta: { ...initial, title: "renamed", folderId: null, messages: [] },
+  appended: [],
+  removedNodeIds: [],
+  retainedContext: [],
+  keepPreview: true,
+  failed: false,
+};
+
+function apply(base: ConversationState | null, event: ConversationStreamEvent) {
+  const result = reduceConversation(base, event);
+  assert.ok(result);
+  return result;
+}
+
+test("continuous header, checkpoint, terminal and removal commits equal full snapshots", () => {
+  const base = apply(null, snapshot);
+  const streaming = apply(base, preview);
+  assert.equal(streaming.conversation, initial);
+  assert.equal(streaming.commitSeq, 1);
+  assert.equal(displayNodes(streaming).at(-1)?.messages[0], preview.message);
+  const named = apply(streaming, rename);
+  assert.equal(named.preview?.commitSeq, 2);
+  assert.equal(displayNodes(named).length, 2);
+  const step = node("a", "checkpoint", "v3");
+  const retained = node("q", "question", "v3");
+  const checkpoint = apply(named, {
+    ...rename,
+    prevCommitSeq: 2,
+    commitSeq: 3,
+    appended: [step],
+    retainedContext: [status("m-q", "v3")],
+    keepPreview: false,
+  });
+  const expected = { ...initial, title: "renamed", folderId: null, messages: [retained, step] };
+  assert.deepEqual(checkpoint, apply(null, { ...snapshot, commitSeq: 3, conversation: expected }));
+  assert.equal(checkpoint.conversation.messages[0].messages, question.messages);
+  const next = apply(checkpoint, { ...preview, commitSeq: 3, target: "REPLACE" });
+  assert.equal(displayNodes(next).length, 2);
+  assert.equal(displayNodes(next)[1].messages[0], preview.message);
+  assert.deepEqual(next.conversation, expected);
+  const final = apply(next, {
+    ...rename,
+    prevCommitSeq: 3,
+    commitSeq: 4,
+    keepPreview: false,
+    delta: { ...rename.delta, isGenerating: false, updateAt: 4, messages: [answer] },
+  });
+  const complete = { ...expected, isGenerating: false, updateAt: 4, messages: [retained, answer] };
+  assert.deepEqual(final, apply(null, { ...snapshot, commitSeq: 4, conversation: complete }));
+  assert.equal(reduceConversation(final, next.preview!), null);
+  const removed = apply(final, {
+    ...rename,
+    prevCommitSeq: 4,
+    commitSeq: 5,
+    keepPreview: false,
+    delta: { ...complete, messages: [] },
+    removedNodeIds: ["q"],
+    retainedContext: [status("m-a", "v5")],
+  });
+  assert.deepEqual(removed.conversation, { ...complete, messages: [node("a", "complete", "v5")] });
+});
+
+test("a snapshot restores one active branch overlay without overwriting selected history", () => {
+  const branch: MessagePreviewEventDto = {
+    ...preview,
+    target: "BRANCH",
+    messageId: "alt",
+    message: { ...preview.message, id: "alt" },
+  };
+  const conversation = { ...initial, messages: [question, answer] };
+  const restored = apply(null, { ...snapshot, conversation, preview: branch });
+  const visible = displayNodes(restored);
+  assert.equal(visible[1].selectIndex, 1);
+  assert.equal(visible[1].messages.length, 2);
+  assert.equal(visible[1].contextStatus, null);
+  assert.equal(conversation.messages[1].messages.length, 1);
+  assert.deepEqual(apply(restored, { ...snapshot, incarnation: 1, conversation }).preview, null);
+});
+
+function subscribe() {
+  const attempts: Array<{ signal: AbortSignal; callbacks: SSECallbacks<ConversationStreamEvent> }> =
+    [];
+  const seen: (ConversationState | null)[] = [];
+  const stop = subscribeConversation(
+    "chat",
+    (state) => seen.push(state),
+    () => seen.push(null),
+    async (url, callbacks, { signal }) => {
+      assert.equal(url, `conversations/chat/stream${attempts.length ? "?reconnect=true" : ""}`);
+      attempts.push({ signal, callbacks });
+    },
+  );
+  function send(index: number, data: ConversationStreamEvent) {
+    attempts[index].callbacks.onMessage({ event: data.type, data });
+  }
+  return { attempts, seen, stop, send };
+}
+
+test("every gap, incarnation change and missing target drops the overlay and requests a new snapshot", async () => {
+  const invalid: ConversationStreamEvent[] = [
+    { ...rename, prevCommitSeq: 2, commitSeq: 3 },
+    { ...rename, commitSeq: 3 },
+    { ...rename, incarnation: 1 },
+    { ...rename, removedNodeIds: ["absent"] },
+    { ...rename, delta: { ...rename.delta, messages: [answer] } },
+    { ...preview, target: "REPLACE" },
+    { ...preview, target: "BRANCH" },
+    { ...preview, incarnation: 1 },
+    { ...preview, commitSeq: 0 },
+    { ...preview, turnId: "other" },
+  ];
+  for (const bad of invalid) {
+    const { attempts, seen, stop, send } = subscribe();
+    try {
+      send(0, snapshot);
+      send(0, preview);
+      assert.ok(seen.at(-1)?.preview);
+      send(0, bad);
+      assert.equal(seen.at(-1), null);
+      assert.equal(attempts[0].signal.aborted, true);
+      attempts[0].callbacks.onClose?.();
+      await wait(5);
+      assert.equal(attempts.length, 2);
+      send(1, { ...snapshot, incarnation: 2, commitSeq: 10 });
+      send(0, preview);
+      send(0, snapshot);
+      assert.equal(seen.length, 4);
+      assert.equal(seen.at(-1)?.commitSeq, 10);
+      assert.equal(seen.at(-1)?.preview, null);
+    } finally {
+      stop();
+    }
+    assert.equal(attempts[1].signal.aborted, true);
+  }
+});
+
+test("disconnect clears preview, reconnect starts from a snapshot and switching cancels pending retries", async () => {
+  const { attempts, seen, stop, send } = subscribe();
+  send(0, snapshot);
+  send(0, preview);
+  attempts[0].callbacks.onClose?.();
+  assert.equal(seen.at(-1), null);
+  await wait(1050);
+  assert.equal(attempts.length, 2);
+  send(1, { ...snapshot, preview });
+  assert.equal(displayNodes(seen.at(-1)!).length, 2);
+  send(1, { ...rename, commitSeq: 3 });
+  stop();
+  await wait(10);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].signal.aborted, true);
+});
+
+test("reader cancels the response on a broken frame or an abort inside one batch", async () => {
+  const valid = `event: snapshot\r\ndata: ${JSON.stringify(snapshot)}\r\n\r\n`;
+  for (const broken of [true, false]) {
+    const abort = new AbortController();
+    let cancelled = 0;
+    let received = 0;
+    let errors = 0;
+    let closed = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const first = broken ? "event: node_commit\ndata: {bad\n\n" : valid;
+        controller.enqueue(new TextEncoder().encode(first + valid));
+      },
+      cancel() {
+        cancelled++;
+      },
+    });
+    await sse<ConversationStreamEvent>(
+      "conversations/chat/stream",
+      {
+        onMessage: () => {
+          received++;
+          abort.abort();
+        },
+        onError: () => {
+          errors++;
+        },
+        onClose: () => {
+          closed++;
+        },
+      },
+      {
+        prefixUrl: "https://example.invalid/api/",
+        signal: abort.signal,
+        fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      },
+    );
+    assert.equal(cancelled, 1);
+    assert.equal(received, broken ? 0 : 1);
+    assert.equal(errors, broken ? 1 : 0);
+    assert.equal(closed, 1);
+    assert.equal(body.locked, false);
+  }
+});

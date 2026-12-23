@@ -1,0 +1,67 @@
+package me.rerere.rikkahub.web.routes
+
+import io.ktor.server.routing.Route
+import io.ktor.server.sse.heartbeat
+import io.ktor.server.sse.sse
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.service.ConversationRevision
+import me.rerere.rikkahub.service.ConversationStreamState
+import me.rerere.rikkahub.service.TurnPreview
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.web.dto.ConversationDto
+import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
+import me.rerere.rikkahub.web.dto.toDto
+import kotlin.time.Duration.Companion.seconds
+import kotlin.uuid.Uuid
+
+internal fun Route.conversationStreamRoute(observe: (Uuid, Boolean) -> Flow<ConversationStreamState>) {
+    sse("/{id}/stream") {
+        val id = call.parameters["id"]?.let { Uuid.parseOrNull(it) } ?: return@sse
+        heartbeat { period = 1.seconds }
+        // Only opening a conversation selects its assistant; reconnects are passive.
+        val selectAssistant = call.request.queryParameters["reconnect"] != "true"
+        observe(id, selectAssistant).conversationEvents().collect { send(data = it.json, event = it.event) }
+    }
+}
+
+/** One writer per connection. Missed revisions are never diffed against a stale baseline. */
+internal fun Flow<ConversationStreamState>.conversationEvents(
+    snapshot: (Conversation, Boolean) -> ConversationDto = { conversation, generating -> conversation.toDto(generating) },
+): Flow<EventPayload> = flow {
+    var previous: ConversationRevision? = null
+    var generating = false
+    var shown: TurnPreview? = null
+    collect { state ->
+        val base = previous
+        val current = state.revision
+        val preview = state.preview
+        val last = shown
+        val keep = last != null && preview != null && last.baseVersion == preview.baseVersion &&
+            last.turnId == preview.turnId && last.nodeId == preview.nodeId && last.messageId == preview.messageId
+        val commit = if (base != null && current !== base) state.commitSince(base, keep) else null
+        when {
+            commit != null -> {
+                emit(EventPayload(commit.type, JsonInstant.encodeToString(commit)))
+                if (!keep) shown = null
+            }
+            current !== base || generating != state.isGenerating || state.failed -> {
+                // A job-only transition does not invent a commit. Never serialize raw exceptions.
+                val event = ConversationSnapshotEvent(
+                    current.incarnation, current.commitSeq, snapshot(current.conversation, state.isGenerating),
+                    preview?.toEvent(current), state.failed,
+                )
+                emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
+                shown = preview
+            }
+        }
+        previous = current
+        generating = state.isGenerating
+        if (state.previewTick && preview != null && preview !== shown) {
+            val event = preview.toEvent(current)
+            emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
+            shown = preview
+        }
+    }
+}

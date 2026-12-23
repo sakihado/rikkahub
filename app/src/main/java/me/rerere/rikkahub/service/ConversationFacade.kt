@@ -55,6 +55,8 @@ interface ConversationFacade {
     fun observeCommitted(conversationId: Uuid): StateFlow<Conversation>
     fun observePreview(conversationId: Uuid): StateFlow<TurnPreview?>
     fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay>
+    /** Cold, reference-scoped observation of acknowledged revisions and disposable previews. */
+    fun observeStream(conversationId: Uuid, selectAssistant: Boolean): Flow<ConversationStreamState>
     suspend fun getConversation(conversationId: Uuid): Conversation?
 
     fun isConversationStarted(conversationId: Uuid): Boolean

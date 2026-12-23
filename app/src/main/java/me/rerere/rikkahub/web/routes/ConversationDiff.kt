@@ -1,54 +1,69 @@
 package me.rerere.rikkahub.web.routes
 
-import me.rerere.rikkahub.web.dto.ConversationDto
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.MessageContextStatus
+import me.rerere.rikkahub.service.ConversationRevision
+import me.rerere.rikkahub.service.ConversationStreamState
+import me.rerere.rikkahub.service.TurnPreview
 import me.rerere.rikkahub.web.dto.MessageNodeDto
+import me.rerere.rikkahub.web.dto.MessagePreviewEvent
+import me.rerere.rikkahub.web.dto.NodeCommitEvent
+import me.rerere.rikkahub.web.dto.PreviewTarget
+import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.webView
 
-internal data class NodeDiff(
-    val nodeIndex: Int,
-    val node: MessageNodeDto
-)
+internal fun TurnPreview.toEvent(base: ConversationRevision): MessagePreviewEvent {
+    val node = base.conversation.messageNodes.lastOrNull { it.id == nodeId }
+    val target = when {
+        node == null -> PreviewTarget.APPEND
+        node.currentMessage.id == messageId -> PreviewTarget.REPLACE
+        else -> PreviewTarget.BRANCH
+    }
+    return MessagePreviewEvent(
+        incarnation, base.commitSeq, turnId, nodeId.toString(), messageId.toString(), target, message.toDto(),
+    )
+}
 
-internal fun ConversationDto.singleNodeDiffOrNull(current: ConversationDto): NodeDiff? {
-    if (id != current.id || assistantId != current.assistantId || createAt != current.createAt) {
+/** One adjacent revision only. Structural edits or a different context tree need a snapshot. */
+internal fun ConversationStreamState.commitSince(
+    previous: ConversationRevision,
+    keepPreview: Boolean,
+): NodeCommitEvent? {
+    if (revision.incarnation != previous.incarnation || revision.commitSeq != previous.commitSeq + 1) return null
+    val before = previous.conversation
+    val current = revision.conversation
+    if (before.id != current.id || before.contextState != current.contextState) return null
+
+    val old = before.messageNodes.mapTo(mutableSetOf()) { it.id }
+    val ids = current.messageNodes.mapTo(mutableSetOf()) { it.id }
+    if (old.size != before.messageNodes.size || ids.size != current.messageNodes.size) return null
+    val retained = before.messageNodes.filter { it.id in ids }
+    val history = ContextHistory(current)
+    if (current.contextState.checkpoints.isNotEmpty() && history.checkpoints != ContextHistory(before).checkpoints) {
         return null
     }
-
-    if (
-        title != current.title ||
-        contextPolicy != current.contextPolicy ||
-        maintenance != current.maintenance ||
-        handoffs != current.handoffs ||
-        chatSuggestions != current.chatSuggestions ||
-        isPinned != current.isPinned ||
-        customSystemPrompt != current.customSystemPrompt ||
-        config != current.config ||
-        workspaceCwd != current.workspaceCwd ||
-        folderId != current.folderId
-    ) {
-        return null
-    }
-
-    if (messages.size > current.messages.size) {
-        return null
-    }
-
-    var changedIndex = -1
-    val maxSize = maxOf(messages.size, current.messages.size)
-    for (index in 0 until maxSize) {
-        val previousNode = messages.getOrNull(index)
-        val currentNode = current.messages.getOrNull(index)
-        if (previousNode == currentNode) continue
-
-        if (changedIndex != -1) {
-            return null
+    val changed = mutableListOf<MessageNodeDto>()
+    val appended = mutableListOf<MessageNodeDto>()
+    val statuses = mutableListOf<MessageContextStatus>()
+    val refreshVersions = retained.size != old.size || retained.size != ids.size
+    current.messageNodes.forEachIndexed { index, node ->
+        val prior = retained.getOrNull(index)
+        when {
+            prior == null -> appended += node.toDto(history)
+            prior.id != node.id || prior.currentMessage.id != node.currentMessage.id -> return null
+            prior != node -> changed += node.toDto(history)
+            refreshVersions -> statuses += checkNotNull(history.statusFor(node.currentMessage.id))
         }
-        changedIndex = index
     }
-
-    if (changedIndex == -1) {
-        return null
-    }
-
-    val changedNode = current.messages.getOrNull(changedIndex) ?: return null
-    return NodeDiff(nodeIndex = changedIndex, node = changedNode)
+    return NodeCommitEvent(
+        incarnation = revision.incarnation,
+        prevCommitSeq = previous.commitSeq,
+        commitSeq = revision.commitSeq,
+        delta = current.webView(isGenerating, history, changed),
+        appended = appended,
+        removedNodeIds = (old - ids).map { it.toString() },
+        retainedContext = statuses,
+        keepPreview = keepPreview,
+        failed = failed,
+    )
 }

@@ -2,12 +2,12 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[01C Web 脱敏](phase-01-safety-persistence.md)、[02 双速会话与门面](phase-02-turn-engine.md) · 下游：[06 ACP 接入](phase-06-acp-backend.md)
 
-**当前批次：05A · 等待前置完成。** 本阶段将 Phase 02 已分离的 `preview / committed` 双速状态接通至单会话 Web SSE（`/api/conversations/{id}/stream`）与 `web-ui`，消除每个流式 token 全量转换整棵会话 DTO 的开销，并采用**“序号不连续即回退全量 `snapshot`”**的极简一致性协议。
+**当前批次：05A · 代码门禁通过，待节点 4 合验。** 本阶段将 Phase 02 已分离的 `preview / committed` 双速状态接通至单会话 Web SSE（`/api/conversations/{id}/stream`）与 `web-ui`，消除每个流式 token 全量转换整棵会话 DTO 的开销，并采用**“序号不连续即回退全量 `snapshot`”**的极简一致性协议。
 
 ## 1. 范围与源码入口
 
-- `:app` Web 层：`app/src/main/java/me/rerere/rikkahub/web/` 下 `WebApiModule.kt`、`routes/{ConversationRoutes,EventsRoutes,ConversationDiff}.kt`、`dto/WebDto.kt` 及 Phase 02 的 `ConversationFacade` / `ConversationSession`。
-- `web-ui` 前端（先读 `web-ui/AGENTS.md`）：`web-ui/app/services/{api,events}.ts`、`routes/conversations.tsx`、`stores/`、`types/{dto,parts,conversation,settings}.ts`。
+- `:app` Web 层：`app/src/main/java/me/rerere/rikkahub/web/` 下 `WebApiModule.kt`、`routes/{ConversationRoutes,ConversationStreamRoute,EventsRoutes,ConversationDiff}.kt`、`dto/WebDto.kt` 及 Phase 02 的 `ConversationFacade` / `ConversationSession`。
+- `web-ui` 前端（先读 `web-ui/AGENTS.md`）：`web-ui/app/services/{api,conversation-stream,events}.ts`、`routes/conversations.tsx`、`stores/`、`types/{dto,parts,conversation,settings}.ts`。
 - **边界约束**：全局 `/api/events` 继续严格遵守 01C 的最小白名单脱敏合同；不重写 Web UI 组件库，不造服务端历史补丁缓存队列，不做 Kotlin→TS 代码生成器。Ktor 嵌入静态产物与 `web-ui` 同仓同步更新切换。
 
 ## 2. 核心正向契约（MUST）
@@ -26,15 +26,17 @@
 ## 3. 刚性验收门禁
 
 - **结构与静态门禁**：
-  - [ ] 服务端与 `web-ui` 均无多步历史 diff 缓存队列或复杂 `ContextPatch` 重算状态机；全局 `/api/events` 的 01C 伪密钥哨兵测试继续通过。
+  - [x] 服务端与 `web-ui` 均无多步历史 diff 缓存队列或复杂 `ContextPatch` 重算状态机；全局 `/api/events` 的 01C 伪密钥哨兵测试继续通过。
 - **定量单测断言与本地集成门禁**：
-  - [ ] **流式零整树转换断言**：单轮连续产生 30 个流式 chunk 期间，服务端全量 `ConversationDto` 转换次数 `== 0`（仅发射节流后的单消息 `message_preview`），且终态 `node_commit` 发出后迟到的节流帧不会回退或覆盖已提交消息。
-  - [ ] **连续合并与跳跃回退断言**：`prevCommitSeq` 连续递增时前端增量应用结果与全量 `snapshot` 深度相等；人为注入序号跳跃（如 `1 → 3`）或 `incarnation` 变更时，前端 `100%` 丢弃增量帧并触发全量 `snapshot` 同步，无残留旧预览。
-  - [ ] **断连回收断言**：SSE 连接关闭后，关联的节流任务取消且会话池引用计数准确递减归零；`./tools/fast-check.sh web` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
+  - [x] **流式零整树转换断言**：单轮连续产生 30 个流式 chunk 期间，服务端全量 `ConversationDto` 转换次数 `== 0`（仅发射节流后的单消息 `message_preview`），且终态 `node_commit` 发出后迟到的节流帧不会回退或覆盖已提交消息。
+  - [x] **连续合并与跳跃回退断言**：`prevCommitSeq` 连续递增时前端增量应用结果与全量 `snapshot` 深度相等；人为注入序号跳跃（如 `1 → 3`）或 `incarnation` 变更时，前端 `100%` 丢弃增量帧并触发全量 `snapshot` 同步，无残留旧预览。
+  - [x] **断连回收断言**：SSE 连接关闭后，关联的节流任务取消且会话池引用计数准确递减归零；`./tools/fast-check.sh web` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
 - **里程碑真机验收**：本阶段免独立打包，与 Phase 06 合并进入 **节点 4 真机调试验收**（跑 [E2E-WEB-001](acceptance.md#e2e-web-001)）。
 
 ### 最新交接
 
-- **当前状态**：未开始，等待前置阶段完成。
-- **范围裁定**：仅聚焦单会话双速 SSE（40ms 单消息预览 + `commitSeq` 不连续即回退 `snapshot`）；原 `07A` 已前移至 Phase 02，原 `07C` 类型生成器按总纲 Out of Scope 不做。
-- **下一步**：对接 Phase 02 `ConversationFacade` 暴露的 `committed/preview` 流与提交序号，先实现服务端三事件流与序号跳跃/断连回收单测。
+- **当前状态**：05A 服务端与 Web UI 已同步切换三事件协议，`fast-check.sh web` 和无筛选 `pre-push --with-web` 通过。未独立打包，真机验收未执行。
+- **提交基准**：沿用 `ConversationSession` 已写入基线，成功写入才推进 `commitSeq`；每连接只对比相邻版本，跳号、换代或复杂结构变化直接发快照。
+- **预览与恢复**：40 ms 按需合并，区分追加、分支、原位覆盖；预览只进时间线。重连 `?reconnect=true` 不切换助手，不并发请求详情 GET。
+- **回归入口**：`ConversationStreamTest` 覆盖 30 chunk 零整树转换、迟到帧和 Ktor 断连归零；`web-ui/tests/conversation-stream.test.ts` 覆盖深度相等、异常帧回退和取消。全局白名单哨兵通过。
+- **下一步**：新会话按总纲进入 Phase 06；到节点 4 再合包执行 `E2E-WEB-001` 与 `E2E-ACP-001`，通过后再标记已验收。

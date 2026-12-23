@@ -244,6 +244,12 @@ class ChatService(
     override fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         sessionManager.observeDisplay(conversationId)
 
+    override fun observeStream(conversationId: Uuid, selectAssistant: Boolean) =
+        sessionManager.observeStream(conversationId, errors) { session ->
+            ensureInitialized(session)
+            if (selectAssistant) settingsStore.selectAssistant(session.committed.value.assistantId)
+        }
+
     override suspend fun getConversation(conversationId: Uuid): Conversation? =
         sessionManager.get(conversationId)?.takeIf { it.isInitialized }?.committed?.value
             ?: conversationRepo.getConversationById(conversationId)

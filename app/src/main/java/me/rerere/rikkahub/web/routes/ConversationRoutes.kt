@@ -9,14 +9,8 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
-import io.ktor.server.sse.heartbeat
-import io.ktor.server.sse.sse
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -26,15 +20,11 @@ import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
-import me.rerere.rikkahub.web.dto.ConversationDto
-import me.rerere.rikkahub.web.dto.ConversationNodeUpdateEvent
-import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.EditMessageRequest
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
-import me.rerere.rikkahub.web.dto.ErrorEvent
 import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
 import me.rerere.rikkahub.web.dto.ForkConversationResponse
@@ -50,8 +40,6 @@ import me.rerere.rikkahub.web.dto.UpdateConversationConfigRequest
 import me.rerere.rikkahub.web.dto.UpdateConversationTitleRequest
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.toListDto
-import me.rerere.rikkahub.utils.JsonInstant
-import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
 fun Route.conversationRoutes(
@@ -399,97 +387,8 @@ fun Route.conversationRoutes(
             }
         }
 
-        // SSE /api/conversations/{id}/stream - Stream conversation updates
-        sse("/{id}/stream") {
-            val id = call.parameters["id"] ?: return@sse
-            val uuid = runCatching { Uuid.parse(id) }.getOrNull() ?: return@sse
-
-            chatService.addConversationReference(uuid)
-            try {
-                chatService.initializeConversation(uuid)
-                heartbeat {
-                    period = 1.seconds
-                }
-
-                var sequence = 0L
-                var previousDto: ConversationDto? = null
-
-                val knownErrorIds = chatService.errors.value.map { it.id }.toMutableSet()
-
-                val conversationEvents = combine(
-                    chatService.observeDisplay(uuid),
-                    chatService
-                        .getGenerationJobStateFlow(uuid)
-                        .map { it != null }
-                        .distinctUntilChanged()
-                ) { conversation, isGenerating ->
-                    ConversationStreamPayload.Conversation(conversation.committed.toDto(isGenerating, conversation.nodes))
-                }
-
-                val errorEvents = chatService.errors.map { errors ->
-                    errors
-                        .asSequence()
-                        .filter { it.conversationId == uuid && knownErrorIds.add(it.id) }
-                        .map { chatError ->
-                            chatError.error.message?.takeIf { it.isNotBlank() }
-                                ?: chatError.error.toString()
-                        }
-                        .toList()
-                }.map { events ->
-                    ConversationStreamPayload.BatchErrors(events)
-                }
-
-                merge(conversationEvents, errorEvents).collect { payload ->
-                    when (payload) {
-                        is ConversationStreamPayload.Conversation -> {
-                            sequence += 1
-                            val currentDto = payload.value
-                            val nodeDiff = previousDto?.singleNodeDiffOrNull(currentDto)
-                            if (nodeDiff != null) {
-                                val json = JsonInstant.encodeToString(
-                                    ConversationNodeUpdateEvent(
-                                        seq = sequence,
-                                        conversationId = currentDto.id,
-                                        nodeId = nodeDiff.node.id,
-                                        nodeIndex = nodeDiff.nodeIndex,
-                                        node = nodeDiff.node,
-                                        updateAt = currentDto.updateAt,
-                                        isGenerating = currentDto.isGenerating
-                                    )
-                                )
-                                send(data = json, event = "node_update")
-                            } else {
-                                val json = JsonInstant.encodeToString(
-                                    ConversationSnapshotEvent(
-                                        seq = sequence,
-                                        conversation = currentDto
-                                    )
-                                )
-                                send(data = json, event = "snapshot")
-                            }
-                            previousDto = currentDto
-                        }
-
-                        is ConversationStreamPayload.BatchErrors -> {
-                            payload.messages.forEach { message ->
-                                val json = JsonInstant.encodeToString(
-                                    ErrorEvent(message = message)
-                                )
-                                send(data = json, event = "error")
-                            }
-                        }
-                    }
-                }
-            } finally {
-                chatService.removeConversationReference(uuid)
-            }
-        }
+        conversationStreamRoute(chatService::observeStream)
     }
-}
-
-private sealed interface ConversationStreamPayload {
-    data class Conversation(val value: ConversationDto) : ConversationStreamPayload
-    data class BatchErrors(val messages: List<String>) : ConversationStreamPayload
 }
 
 private suspend fun ConversationRepository.requireConversation(id: Uuid) {

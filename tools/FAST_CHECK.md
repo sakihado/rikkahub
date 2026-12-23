@@ -19,7 +19,7 @@ Run from the repository checkout:
 # This does not assemble an APK.
 ./tools/fast-check.sh resources
 
-# Frontend-only work: React Router type generation + TypeScript checking.
+# Frontend-only work: React Router type generation + TypeScript checking + conversation SSE tests.
 # Does not invoke Gradle, auto-fix lint or reformat files.
 ./tools/fast-check.sh web
 
@@ -28,7 +28,7 @@ Run from the repository checkout:
 # Set FAST_CHECK_INCLUDE_WORKSPACE=0|1 to override auto-detection (arm64/PRoot skips workspace by default).
 ./tools/fast-check.sh pre-push
 
-# Also changed web-ui? Typecheck it first, then run the same integration check.
+# Also changed web-ui? Run the Web checks first, then the same integration check.
 ./tools/fast-check.sh pre-push --with-web
 
 # Inspect scope without claiming that any validation has run.
@@ -78,7 +78,7 @@ The wrapper checks staged and unstaged whitespace with `git diff --check`. This 
 
 ## What CI checks
 
-The branch APK workflow runs the wrapper's Python regression tests, frontend typecheck, all AI and workspace JVM tests, the shared core App groups, and additional host/phone tests. APK building/upload depends on the test job passing. JUnit reports are retained even on failure. This workflow does not claim full Android Lint, emulator/UI coverage, every App test, or live provider API coverage.
+The branch APK workflow runs the wrapper's Python regression tests, frontend typecheck and SSE tests, all AI and workspace JVM tests, the shared core App groups, and additional host/phone tests. APK building/upload depends on the test job passing. JUnit reports are retained even on failure. This workflow does not claim full Android Lint, emulator/UI coverage, every App test, or live provider API coverage.
 
 Local PRoot process-tree/signal behavior differs from the CI host; the documented host-process cancellation test can fail locally. Keep those environment-sensitive tests out of the default local core group, but do not silently waive them in CI.
 

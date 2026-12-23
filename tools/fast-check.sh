@@ -14,13 +14,13 @@ Scopes:
   app        App Kotlin/KSP compilation + core app tests (default).
   ai         All AI module unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
-  web        Frontend typecheck only; no Gradle and no auto-fixing lint.
+  web        Frontend typecheck and SSE tests; no Gradle or auto-fixing lint.
   pre-push   AI + workspace tests + App compilation/resource linking + core app tests.
 
 Options:
   --tests PATTERN   Replace default app filters, or filter the AI test task.
                    Quote patterns containing spaces or wildcard characters.
-  --with-web       Run frontend typecheck before the selected Gradle checks.
+  --with-web       Run frontend typecheck and SSE tests before Gradle.
   --plan           Show commands only; does NOT validate code or run tests.
   --help           Show this help.
   --               Stop parsing wrapper options and forward remaining arguments.

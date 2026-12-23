@@ -180,29 +180,45 @@ export interface ConversationDto {
   isGenerating: boolean;
 }
 
-export interface ConversationSnapshotEventDto {
+interface ConversationRevision {
+  incarnation: number;
+  commitSeq: number;
+}
+
+export interface ConversationSnapshotEventDto extends ConversationRevision {
   type: "snapshot";
-  seq: number;
   conversation: ConversationDto;
+  preview: MessagePreviewEventDto | null;
+  failed: boolean;
   serverTime: number;
 }
 
-export interface ConversationNodeUpdateEventDto {
-  type: "node_update";
-  seq: number;
-  conversationId: string;
+export interface MessagePreviewEventDto extends ConversationRevision {
+  type: "message_preview";
+  turnId: string;
   nodeId: string;
-  nodeIndex: number;
-  node: MessageNodeDto;
-  updateAt: number;
-  isGenerating: boolean;
+  messageId: string;
+  target: "APPEND" | "BRANCH" | "REPLACE";
+  message: MessageDto;
+}
+
+export interface NodeCommitEventDto extends ConversationRevision {
+  type: "node_commit";
+  prevCommitSeq: number;
+  /** Complete header, but messages contains only replacements. */
+  delta: ConversationDto;
+  appended: MessageNodeDto[];
+  removedNodeIds: string[];
+  retainedContext: MessageContextStatus[];
+  keepPreview: boolean;
+  failed: boolean;
   serverTime: number;
 }
 
-export interface ConversationErrorEventDto {
-  type: "error";
-  message: string;
-}
+export type ConversationStreamEvent =
+  | ConversationSnapshotEventDto
+  | MessagePreviewEventDto
+  | NodeCommitEventDto;
 
 export interface MessageSearchResultDto {
   nodeId: string;

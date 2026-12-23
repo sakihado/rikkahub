@@ -18,7 +18,9 @@ import me.rerere.rikkahub.data.model.*
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.toDto
-import me.rerere.rikkahub.web.routes.singleNodeDiffOrNull
+import me.rerere.rikkahub.service.ConversationRevision
+import me.rerere.rikkahub.service.ConversationStreamState
+import me.rerere.rikkahub.web.routes.commitSince
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -411,8 +413,10 @@ class ContextV2Test {
         assertEquals(1, dto.handoffs.size)
         assertEquals(2, dto.messages.count { it.contextStatus?.handoffId != null })
         assertEquals(clone.statuses.values.toList(), dto.messages.map { it.contextStatus })
-        val edited = dto.copy(handoffs = dto.handoffs.map { it.copy(handoff = "changed") })
-        assertNull(dto.singleNodeDiffOrNull(edited))
+        val edited = fork.copy(contextState = fork.contextState.revise(clone.checkpoint!!.id, "changed"))
+        val next = ConversationStreamState(ConversationRevision(0, 1L, edited), null, false, false, false)
+        assertNull(next.commitSince(ConversationRevision(0, 0L, fork), keepPreview = false))
+        assertEquals("changed", edited.toDto().handoffs.single().handoff)
         val pin = clone.change(reply, ContextAction.PIN_BODY)
         assertTrue((pin.active.first().parts.single() as UIMessagePart.Text).isVerbatim)
         assertNull((reply.parts.first() as UIMessagePart.Text).metadata)

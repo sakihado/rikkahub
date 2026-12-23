@@ -28,7 +28,12 @@ import { useCurrentModel } from "~/hooks/use-current-model";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
-import api, { sse } from "~/services/api";
+import api from "~/services/api";
+import {
+  displayNodes,
+  subscribeConversation,
+  type ConversationState,
+} from "~/services/conversation-stream";
 import { useChatInputStore, useAppStore } from "~/stores";
 import { WorkbenchHost } from "~/components/workbench/workbench-host";
 import {
@@ -37,12 +42,8 @@ import {
   WorkbenchProvider,
 } from "~/components/workbench/workbench-context";
 import {
-  type ConversationDto,
   type MessageNodeDto,
   type MessageDto,
-  type ConversationNodeUpdateEventDto,
-  type ConversationErrorEventDto,
-  type ConversationSnapshotEventDto,
   type ProviderModel,
   type Settings,
   type UIMessagePart,
@@ -55,11 +56,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import i18n from "~/i18n";
-
-type ConversationStreamEvent =
-  | ConversationSnapshotEventDto
-  | ConversationNodeUpdateEventDto
-  | ConversationErrorEventDto;
 
 interface SelectedNodeMessage {
   node: MessageNodeDto;
@@ -280,139 +276,52 @@ function buildEditedParts(session: EditingSession, draftParts: UIMessagePart[]):
   return [...preservedParts, ...appendedAttachments];
 }
 
-function applyNodeUpdate(
-  conversation: ConversationDto,
-  event: ConversationNodeUpdateEventDto,
-): ConversationDto {
-  if (conversation.id !== event.conversationId) {
-    return conversation;
-  }
-
-  const nextNodes = [...conversation.messages];
-  const indexById = nextNodes.findIndex((node) => node.id === event.nodeId);
-  const targetIndex = indexById >= 0 ? indexById : event.nodeIndex;
-
-  if (targetIndex < 0) {
-    return conversation;
-  }
-
-  if (targetIndex < nextNodes.length) {
-    nextNodes[targetIndex] = event.node;
-  } else if (targetIndex === nextNodes.length) {
-    nextNodes.push(event.node);
-  } else {
-    return conversation;
-  }
-
-  return {
-    ...conversation,
-    messages: nextNodes,
-    updateAt: event.updateAt,
-    isGenerating: event.isGenerating,
-  };
-}
-
 function useConversationDetail(activeId: string | null, updateSummary: ConversationSummaryUpdater) {
   const { t } = useTranslation("page");
-  const [detail, setDetail] = React.useState<ConversationDto | null>(null);
-  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [state, setState] = React.useState<ConversationState | null>(null);
   const [detailError, setDetailError] = React.useState<string | null>(null);
+  const current = state?.conversation.id === activeId ? state : null;
 
   const resetDetail = React.useCallback(() => {
-    setDetail(null);
+    setState(null);
     setDetailError(null);
-    setDetailLoading(false);
   }, []);
 
   React.useEffect(() => {
-    if (!activeId) {
-      resetDetail();
-      return;
-    }
-
-    let mounted = true;
-    setDetailLoading(true);
-    setDetailError(null);
-
-    const abortController = new AbortController();
-
-    api
-      .get<ConversationDto>(`conversations/${activeId}`)
-      .then((data) => {
-        if (!mounted) return;
-        setDetail(data);
-        updateSummary(toConversationSummaryUpdate(data));
-      })
-      .catch((err: Error) => {
-        if (!mounted) return;
-        setDetailError(err.message || t("conversations.errors.load_detail_failed"));
-        setDetail(null);
-      })
-      .finally(() => {
-        if (!mounted) return;
-        setDetailLoading(false);
-      });
-
-    void sse<ConversationStreamEvent>(
-      `conversations/${activeId}/stream`,
-      {
-        onMessage: ({ event, data }) => {
-          if (!mounted) return;
-
-          if (event === "error" && data.type === "error") {
-            toast.error(data.message);
-            return;
-          }
-
-          if (event === "snapshot" && data.type === "snapshot") {
-            useAppStore.getState().setClockOffset(data.serverTime);
-            setDetail(data.conversation);
-            updateSummary(toConversationSummaryUpdate(data.conversation));
-            setDetailError(null);
-            setDetailLoading(false);
-            return;
-          }
-
-          if (event !== "node_update" || data.type !== "node_update") return;
-
-          useAppStore.getState().setClockOffset(data.serverTime);
-          setDetail((prev) => {
-            if (!prev) return prev;
-            const next = applyNodeUpdate(prev, data);
-            if (next === prev) return prev;
-            if (prev.isGenerating !== next.isGenerating) {
-              updateSummary(toConversationSummaryUpdate(next));
-            }
-            return next;
-          });
-          setDetailError(null);
-          setDetailLoading(false);
-        },
-        onError: (streamError) => {
-          if (!mounted) return;
-          console.error("Conversation detail SSE error:", streamError);
-        },
+    resetDetail();
+    if (!activeId) return;
+    return subscribeConversation(
+      activeId,
+      (next, event) => {
+        setState(next);
+        if (event.type === "message_preview") return;
+        useAppStore.getState().setClockOffset(event.serverTime);
+        updateSummary(toConversationSummaryUpdate(next.conversation));
+        setDetailError(null);
+        if (event.failed) {
+          toast.error(t("common:conversation_sidebar.action_failed_retry"));
+        }
       },
-      { signal: abortController.signal },
+      (error) => {
+        setState(null);
+        setDetailError(
+          error ? error.message || t("conversations.errors.load_detail_failed") : null,
+        );
+      },
     );
-
-    return () => {
-      mounted = false;
-      abortController.abort();
-    };
   }, [activeId, resetDetail, t, updateSummary]);
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
-    if (!detail) return [];
-    return detail.messages.map((node) => ({
+    if (!current) return [];
+    return displayNodes(current).map((node) => ({
       node,
       message: node.messages[node.selectIndex] ?? node.messages[0],
     }));
-  }, [detail]);
+  }, [current]);
 
   return {
-    detail,
-    detailLoading,
+    detail: current?.conversation ?? null,
+    detailLoading: !!activeId && !current && !detailError,
     detailError,
     selectedNodeMessages,
     resetDetail,

@@ -27,7 +27,7 @@ pnpm run dev
 # 生产构建 (构建 + 复制到后端)
 pnpm run build
 
-# 类型检查和生成
+# 路由类型生成、TypeScript 检查和单会话 SSE 回归测试
 pnpm run typecheck
 
 # 代码格式化
@@ -488,17 +488,13 @@ useSettingsStore.setSettings() 更新全局状态
 ```
 用户选择/创建对话
   ↓
-GET /api/conversations/:id (获取初始快照)
+建立 SSE 连接: GET /api/conversations/:id/stream（不并发请求详情 GET）
   ↓
-返回 ConversationDto (完整消息树)
+app/services/conversation-stream.ts 以 snapshot 建立已提交基准和独立的预览层
   ↓
-建立 SSE 连接: GET /api/conversations/:id/stream
+只合并同代、连续的 node_commit；message_preview 只投影到时间线
   ↓
-后端推送事件:
-  - ConversationSnapshotEventDto (大更新 - 完整快照)
-  - ConversationNodeUpdateEventDto (增量更新 - 节点变化)
-  ↓
-UI 实时渲染消息和生成进度
+断线、缺目标或不连续时丢弃增量和旧预览，重连（?reconnect=true）取新 snapshot
 ```
 
 #### 消息发送流程
@@ -508,13 +504,13 @@ UI 实时渲染消息和生成进度
   ↓
 useChatInputStore.getSubmitParts(conversationId)  // 构建消息部分
   ↓
-POST /api/conversations/:id/send
+POST /api/conversations/:id/messages
   body: { parts: UIMessagePart[] }
   ↓
 后端处理并启动生成
   ↓
 SSE 流推送:
-  - node_update 事件 (每个 token 或部分)
+  - message_preview（约 40 ms 合并当前消息），node_commit（提交后立即发送）
   - conversation.isGenerating = true → false
   ↓
 UI 实时显示流式响应
@@ -585,7 +581,7 @@ web-ui/build/client/
 - `GET /api/conversations` - 对话列表
 - `GET /api/conversations/:id` - 获取对话
 - `GET /api/conversations/:id/stream` - 对话 SSE 流
-- `POST /api/conversations/:id/send` - 发送消息
+- `POST /api/conversations/:id/messages` - 发送消息
 - `POST /api/files/upload` - 文件上传
 - `GET /api/files/path/*` - 文件访问
 
