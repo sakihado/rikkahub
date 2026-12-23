@@ -1,0 +1,228 @@
+package me.rerere.rikkahub.ui.pages.chat
+
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.bettertext.markdown.MarkdownBlock
+import me.rerere.bettertext.markdown.MarkdownDocument
+import me.rerere.bettertext.markdown.MarkdownStreamParser
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
+import me.rerere.rikkahub.service.ConversationDisplay
+import me.rerere.rikkahub.ui.components.message.MessagePartBlock
+import me.rerere.rikkahub.ui.components.message.ThinkingStep
+import me.rerere.rikkahub.ui.components.message.groupMessageParts
+import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
+import kotlin.uuid.Uuid
+
+internal data class TimelineProjectionConfig(
+    val splitAssistantParagraphs: Boolean = false,
+    val chainOfThoughtStyle: ChainOfThoughtStyle = ChainOfThoughtStyle.CARD,
+    val includeReasoning: Boolean = true,
+    val includeNotices: Boolean = true,
+)
+
+internal enum class TimelineContentType {
+    HEADER, THINKING, MARKDOWN, TABLE, CODE, CHART, IMAGE, VIDEO, AUDIO, DOCUMENT, TRANSLATION, FOOTER,
+}
+
+/** Stable keys are independent of list position, preview length and the number of sibling blocks. */
+internal sealed class TimelineItem(
+    val nodeId: Uuid,
+    val messageId: Uuid,
+    blockId: String,
+    val contentType: TimelineContentType,
+) {
+    val key = "$nodeId/$messageId/$blockId"
+
+    class Header(node: Uuid, id: Uuid) : TimelineItem(node, id, "header", TimelineContentType.HEADER)
+    class Footer(node: Uuid, id: Uuid) : TimelineItem(node, id, "footer", TimelineContentType.FOOTER)
+
+    class Thinking(node: Uuid, id: Uuid, val steps: List<ThinkingStep>, val collapsedVisibleCount: Int) :
+        TimelineItem(node, id, "thinking:${steps.first().index}", TimelineContentType.THINKING)
+
+    class Chart(node: Uuid, id: Uuid, val partIndex: Int, val tool: UIMessagePart.Tool) :
+        TimelineItem(node, id, "chart:$partIndex", TimelineContentType.CHART)
+
+    class Attachment(node: Uuid, id: Uuid, val partIndex: Int, val part: UIMessagePart, type: TimelineContentType) :
+        TimelineItem(node, id, "attachment:$partIndex", type)
+
+    class Translation(node: Uuid, id: Uuid, val text: String) :
+        TimelineItem(node, id, "translation", TimelineContentType.TRANSLATION)
+
+    /**
+     * Sealed parts keep only coordinates, never an AST. Only the active preview holds block snapshots;
+     * copy its small slices so reusing one cannot pin a previous version of the growing document.
+     */
+    class Markdown(
+        node: Uuid,
+        id: Uuid,
+        val partIndex: Int,
+        val blocks: IntRange?,
+        type: TimelineContentType,
+        val streaming: Boolean,
+        val previewBlocks: List<MarkdownBlock>?,
+    ) : TimelineItem(node, id, "markdown:$partIndex:${blocks?.first ?: 0}", type)
+}
+
+/** Read-only projection. [previous] is an optional sharing hint, never the source of a new turn. */
+internal class TimelineProjection private constructor(
+    val items: List<TimelineItem>,
+    private val messages: Map<Uuid, UIMessage>,
+    private val config: TimelineProjectionConfig,
+    private val previewId: Uuid?,
+) {
+    val indexMap = TimelineIndexMap(items)
+
+    fun message(item: TimelineItem): UIMessage = messages.getValue(item.messageId)
+
+    /** Resolve references against the entire text part, then render only this cluster of top-level blocks. */
+    fun document(item: TimelineItem.Markdown, cache: MarkdownDocumentCache): MarkdownDocument {
+        val source = (message(item).parts[item.partIndex] as UIMessagePart.Text).text
+        item.previewBlocks?.let { return MarkdownDocument(source, it) }
+        val document = cache.get(source)
+        val range = item.blocks ?: return document
+        if (range == document.blocks.indices) return document
+        return document.copy(blocks = document.blocks.subList(range.first, range.last + 1))
+    }
+
+    companion object {
+        /** Pass the page's parser across ticks of one live reply. No parser or previous projection is retained. */
+        fun project(
+            display: ConversationDisplay,
+            history: ContextHistory,
+            markdownCache: MarkdownDocumentCache,
+            config: TimelineProjectionConfig = TimelineProjectionConfig(),
+            previous: TimelineProjection? = null,
+            streamParser: MarkdownStreamParser = MarkdownStreamParser(),
+        ): TimelineProjection {
+            val prior = previous?.takeIf { it.config == config }
+            val messages = mutableMapOf<Uuid, UIMessage>()
+            val preview = display.preview
+            val items = buildList<TimelineItem> {
+                for (node in display.nodes) {
+                    val message = history.display(node.currentMessage)
+                    val id = message.id
+                    val live = preview?.nodeId == node.id && preview.messageId == id
+                    val oldRange = prior?.indexMap?.nodeRange(node.id)
+                    val old = if (oldRange != null && prior.items[oldRange.first].messageId == id) prior.messages[id] else null
+                    // Do not scan the entire history through the LRU on every token, even after eviction.
+                    if (oldRange != null && old == message && live == (prior.previewId == id)) {
+                        messages[id] = message
+                        addAll(prior.items.subList(oldRange.first, oldRange.last + 1))
+                        continue
+                    }
+                    val body = projectBody(node.id, message, live, config, markdownCache, streamParser)
+                    if (body.isEmpty() && (!config.includeNotices || !config.includeReasoning)) continue
+                    messages[id] = message
+                    val compact = body.singleOrNull() is TimelineItem.Markdown && message.annotations.isEmpty()
+                    val start = size
+                    if (!compact) add(TimelineItem.Header(node.id, id))
+                    addAll(body)
+                    if (!compact) add(TimelineItem.Footer(node.id, id))
+                    if (oldRange != null && old != null) {
+                        for (offset in 0 until minOf(size - start, oldRange.last - oldRange.first + 1)) {
+                            val candidate = prior.items[oldRange.first + offset]
+                            if (candidate.reusableFor(this[start + offset], old, message)) this[start + offset] = candidate
+                        }
+                    }
+                }
+            }
+            return TimelineProjection(items, messages, config, preview?.messageId)
+        }
+    }
+}
+
+private fun TimelineItem.reusableFor(next: TimelineItem, old: UIMessage, current: UIMessage): Boolean {
+    if (key != next.key || contentType != next.contentType) return false
+    return when (this) {
+        is TimelineItem.Header, is TimelineItem.Footer -> true // Decorations read the current message by id.
+        is TimelineItem.Thinking -> next is TimelineItem.Thinking && steps == next.steps
+        is TimelineItem.Chart -> next is TimelineItem.Chart && tool == next.tool
+        is TimelineItem.Attachment -> next is TimelineItem.Attachment && part == next.part
+        is TimelineItem.Translation -> next is TimelineItem.Translation && text == next.text
+        is TimelineItem.Markdown -> next is TimelineItem.Markdown && blocks == next.blocks &&
+            streaming == next.streaming && previewBlocks == next.previewBlocks &&
+            (previewBlocks != null || old.parts[partIndex] == current.parts[partIndex])
+    }
+}
+
+private fun projectBody(
+    node: Uuid,
+    message: UIMessage,
+    live: Boolean,
+    config: TimelineProjectionConfig,
+    cache: MarkdownDocumentCache,
+    streamParser: MarkdownStreamParser,
+): List<TimelineItem> = buildList {
+    val id = message.id
+    for (block in message.parts.groupMessageParts(config.includeNotices, config.includeReasoning)) {
+        when (block) {
+            is MessagePartBlock.ThinkingBlock -> add(
+                TimelineItem.Thinking(node, id, block.steps, block.collapsedVisibleCount(config.chainOfThoughtStyle)),
+            )
+            is MessagePartBlock.ChartBlock -> add(TimelineItem.Chart(node, id, block.index, block.tool))
+            is MessagePartBlock.ContentBlock -> {
+                val part = block.part
+                if (part is UIMessagePart.Text) {
+                    val tail = live && block.index == message.parts.lastIndex && block.index >= (message.committedPartCount ?: 0)
+                    addMarkdown(node, message, block.index, part.text, tail, config, cache, streamParser)
+                } else {
+                    val type = when (part) {
+                        is UIMessagePart.Image -> TimelineContentType.IMAGE
+                        is UIMessagePart.Video -> TimelineContentType.VIDEO
+                        is UIMessagePart.Audio -> TimelineContentType.AUDIO
+                        is UIMessagePart.Document -> TimelineContentType.DOCUMENT
+                        else -> continue // Legacy wire-only parts have no visual row.
+                    }
+                    add(TimelineItem.Attachment(node, id, block.index, part, type))
+                }
+            }
+        }
+    }
+    message.translation?.let { add(TimelineItem.Translation(node, id, it)) }
+}
+
+private const val PARAGRAPHS_PER_CLUSTER = 4
+
+private fun MutableList<TimelineItem>.addMarkdown(
+    node: Uuid,
+    message: UIMessage,
+    partIndex: Int,
+    text: String,
+    tail: Boolean,
+    config: TimelineProjectionConfig,
+    cache: MarkdownDocumentCache,
+    streamParser: MarkdownStreamParser,
+) {
+    // Ordinary single-line messages need no parsing until they actually enter the list's cache window.
+    val simpleLine = '\n' !in text && '\r' !in text && '<' !in text &&
+        !text.startsWith(' ') && !text.startsWith('\t') && !text.startsWith("```") && !text.startsWith("~~~")
+    if (!tail && (message.role != MessageRole.ASSISTANT || simpleLine)) {
+        add(TimelineItem.Markdown(node, message.id, partIndex, null, TimelineContentType.MARKDOWN, false, null))
+        return
+    }
+    val doc = if (tail) cache.parseStreaming(text, streamParser) else cache.get(text)
+    val blocks = doc.blocks
+    val limit = if (config.splitAssistantParagraphs) 1 else PARAGRAPHS_PER_CLUSTER
+    var start = 0
+    do {
+        val type = blocks.getOrNull(start).timelineType()
+        var end = (start + 1).coerceAtMost(blocks.size)
+        if (type == TimelineContentType.MARKDOWN) {
+            while (end < blocks.size && end - start < limit && blocks[end].timelineType() == type) end++
+        }
+        add(TimelineItem.Markdown(
+            node, message.id, partIndex, start until end, type,
+            streaming = tail && end == blocks.size,
+            previewBlocks = if (tail) blocks.subList(start, end).toList() else null,
+        ))
+        start = end
+    } while (start < blocks.size)
+}
+
+private fun MarkdownBlock?.timelineType() = when (this) {
+    is MarkdownBlock.Table -> TimelineContentType.TABLE
+    is MarkdownBlock.CodeBlock -> TimelineContentType.CODE
+    else -> TimelineContentType.MARKDOWN
+}

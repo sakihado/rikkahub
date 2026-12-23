@@ -2,7 +2,7 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[01 设计底座与表格引擎](phase-01-table-and-design-primitives.md) · 下游：[03 Project 空间与导航合流](phase-03-project-space-and-navigation.md)
 
-**当前状态：待开工。** 本阶段彻底重构聊天消息的渲染管线：建立纯 Kotlin 展示投影层与页面级有界 `MarkdownDocument` 缓存，将 `ChatList` 从“一条完整 `MessageNode` 一个巨型列表项”升级为块级扁平时间线，并在 **节点 A** 完成性能与交互真机合验。
+**当前状态：进行中，首批为展示投影与文档缓存。** 本阶段彻底重构聊天消息的渲染管线：建立纯 Kotlin 展示投影层与页面级有界 `MarkdownDocument` 缓存，将 `ChatList` 从“一条完整 `MessageNode` 一个巨型列表项”升级为块级扁平时间线，并在 **节点 A** 完成性能与交互真机合验。
 
 ## 1. 范围与源码入口
 
@@ -32,12 +32,18 @@
   - [ ] `ChatPage.kt`、`ChatScrollAnchor.kt`、`ChatListOverlays.kt`、`ChatListPreview.kt` 中零直接拿 `messageNodes.indexOf*` 结果裸调 `chatListState.*scrollToItem` 的残留（统一走 `TimelineIndexMap`）。
   - [ ] `ChatMessageTools.kt` 与 `ChainOfThought` 调用链中，`ask_user` 输入态与步骤展开态零无键局部 `remember { mutableState... }` 残留；`ConversationExport.kt` 删除重复的 `MessagePartBlock` 手工分发树。
 - **定量单测与本地集成门禁**：
-  - [ ] **`TimelineProjectionTest`**：覆盖含多思考步、待审工具（强制露出）、8 张表格、代码块与流式尾部的复合消息；断言块序列、`key`、`contentType` 确定，且流式末尾追加文本时前序已封口块的投影对象与缓存命中保持稳定。
-  - [ ] **`TimelineIndexMapTest`**：断言多消息拆块与分支切换（`selectIndex` 变更）后，任意 `nodeId` 的首项/末项索引、锚点补白高度目标项与反查所属消息均精确无偏移。
-  - [ ] **`MarkdownDocumentCacheTest`**：断言字符权重淘汰上限生效、命中返回同一 `MarkdownDocument` 实例、流式与非流式隔离；无过滤 `./tools/fast-check.sh pre-push` 一次通过。
+  - [x] **`TimelineProjectionTest`**：覆盖含多思考步、待审工具（强制露出）、8 张表格、代码块与流式尾部的复合消息；断言块序列、`key`、`contentType` 确定，且流式末尾追加文本时前序已封口块的投影对象与缓存命中保持稳定。
+  - [x] **`TimelineIndexMapTest`**：断言多消息拆块与分支切换（`selectIndex` 变更）后，任意 `nodeId` 的首项/末项索引、锚点补白高度目标项与反查所属消息均精确无偏移。
+  - [x] **`MarkdownDocumentCacheTest`**：断言字符权重淘汰上限生效、命中返回同一 `MarkdownDocument` 实例、流式与非流式隔离；无过滤 `./tools/fast-check.sh pre-push` 一次通过。
 - **节点 A 真机调试验收**（按 [验收手册](acceptance-ui.md) 执行）：
   - [ ] 末次提交标记 `[apk]` 打包安装，跑通 [E2E-UI-PERF-001](acceptance-ui.md#e2e-ui-perf-001) 与 [E2E-UI-TIMELINE-001](acceptance-ui.md#e2e-ui-timeline-001)，回填 5～8 行量化验收摘要后方可切入 Phase 03。
 
 ### 最新交接
 
-- 待开工：依赖 Phase 01 单阶段表格就位后推进；分批次先落 `TimelineProjection` + `MarkdownDocument` 缓存单测，再切扁平 `ChatList`、导航映射与导出合流，收口打包跑节点 A。
+- Phase 02 进行中，首批交付 `TimelineProjection`、`TimelineIndexMap`、文档缓存与页面交互态。列表仍按节点挂载，未到节点 A。
+- `project(display, history, cache, config, previous, streamParser)` 只投影选中分支；与聊天共用 `MessagePartBlock.kt` 的原始 part 索引、图表和待审露出规则。操作栏只接收 committed 节点。
+- `ChatList` 按会话持有 256K UTF-16 LRU，`MaterialMarkdown` 走文档入口；流式尾部独立解析。扁平化时用 `projection.document(item, cache)` 取块，勿重复解析整段；首投影放后台，续帧传上一帧和同一回复的解析器。
+- `ChatUiInteractionState` 按消息/工具隔离草稿和展开态；调试审批须列表键命中且控件可见。切列表时把 `DebugCardExposure` 的 `itemKey` 从节点 ID 改为思考块复合键。
+- 新增 4 组 18 项回归已纳入 `tools/app-core-tests.txt`；无过滤 `./tools/fast-check.sh pre-push` 通过（AI 343、App 484，零失败、零跳过）。
+- 下一批同步切扁平 `ChatList`、双侧窗口、`TimelineIndexMap` 导航/锚点/多选、跨块选择与长图导出同源；清掉裸消息下标滚动和导出分发树后再勾静态门禁。
+- 阶段收口再打包跑节点 A 两项真机合验，不跨入 Phase 03。

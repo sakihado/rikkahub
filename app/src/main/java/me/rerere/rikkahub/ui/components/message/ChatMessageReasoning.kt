@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,76 +53,10 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
 import kotlin.time.Clock
-import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 
-enum class ReasoningCardState(val expanded: Boolean) {
-    Collapsed(false),
-    Preview(true),
-    Expanded(true),
-}
-
-@Stable
-private class ReasoningState(
-    val scrollState: ScrollState,
-    initialDuration: Duration,
-) {
-    var expandState by mutableStateOf(ReasoningCardState.Collapsed)
-    var duration by mutableStateOf(initialDuration)
-
-    fun onExpandedChange(nextExpanded: Boolean, loading: Boolean) {
-        expandState = if (loading) {
-            if (nextExpanded) ReasoningCardState.Expanded else ReasoningCardState.Preview
-        } else {
-            if (nextExpanded) ReasoningCardState.Expanded else ReasoningCardState.Collapsed
-        }
-    }
-}
-
-@Composable
-private fun rememberReasoningState(
-    reasoning: UIMessagePart.Reasoning,
-    previewWhileLoading: Boolean,
-): Pair<ReasoningState, Boolean> {
-    val settings = LocalSettings.current
-    val loading = reasoning.finishedAt == null
-    val scrollState = rememberScrollState()
-
-    val state = remember(reasoning.createdAt) {
-        ReasoningState(
-            scrollState = scrollState,
-            initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
-                ?: (Clock.System.now() - reasoning.createdAt)
-        )
-    }
-
-    LaunchedEffect(reasoning.reasoning, loading) {
-        if (loading) {
-            if (!state.expandState.expanded && settings.displaySetting.showThinkingContent && previewWhileLoading)
-                state.expandState = ReasoningCardState.Preview
-            scrollState.animateScrollTo(scrollState.maxValue)
-        } else {
-            if (state.expandState.expanded) {
-                state.expandState = if (settings.displaySetting.autoCloseThinking)
-                    ReasoningCardState.Collapsed
-                else
-                    ReasoningCardState.Expanded
-            }
-        }
-    }
-
-    LaunchedEffect(loading) {
-        if (loading) {
-            while (isActive) {
-                state.duration = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
-                delay(50)
-            }
-        }
-    }
-
-    return state to loading
-}
+internal enum class ReasoningCardState { Collapsed, Preview, Expanded }
 
 @Composable
 private fun ReasoningContent(
@@ -191,7 +124,8 @@ private fun ReasoningContent(
 }
 
 @Composable
-fun ChainOfThoughtScope.ChatMessageReasoningStep(
+internal fun ChainOfThoughtScope.ChatMessageReasoningStep(
+    interaction: ChatUiInteractionState.Reasoning,
     reasoning: UIMessagePart.Reasoning,
     model: Model?,
     fadeHeight: Float = 64f,
@@ -199,18 +133,38 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
 ) {
     // 文本样式默认收起，生成中也不自动展开预览
     val previewWhileLoading = style == ChainOfThoughtStyle.CARD
-    val (state, loading) = rememberReasoningState(
-        reasoning = reasoning,
-        previewWhileLoading = previewWhileLoading,
-    )
+    val settings = LocalSettings.current.displaySetting
+    val loading = reasoning.finishedAt == null
+    val scrollState = rememberScrollState()
+    var duration by remember(interaction, reasoning.finishedAt) {
+        mutableStateOf((reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt)
+    }
+    LaunchedEffect(interaction, loading, previewWhileLoading, settings.showThinkingContent, settings.autoCloseThinking) {
+        interaction.update(loading, previewWhileLoading && settings.showThinkingContent, settings.autoCloseThinking)
+    }
+    LaunchedEffect(interaction, reasoning.reasoning, loading) {
+        if (loading) scrollState.animateScrollTo(scrollState.maxValue)
+    }
+    LaunchedEffect(interaction, loading) {
+        while (loading && isActive) {
+            duration = Clock.System.now() - reasoning.createdAt
+            delay(50)
+        }
+    }
     val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
     val showThinkingTitle = loading && thinkingTitle != null
     val chatFontFamily = LocalTextStyle.current.fontFamily
 
     ControlledChainOfThoughtStep(
-        expanded = state.expandState == ReasoningCardState.Expanded,
+        expanded = interaction.mode == ReasoningCardState.Expanded,
         // 不预览时，生成中收起就直接收起，而不是退回预览
-        onExpandedChange = { state.onExpandedChange(it, loading && previewWhileLoading) },
+        onExpandedChange = { expanded ->
+            interaction.mode = when {
+                expanded -> ReasoningCardState.Expanded
+                loading && previewWhileLoading -> ReasoningCardState.Preview
+                else -> ReasoningCardState.Collapsed
+            }
+        },
         icon = {
             Icon(
                 imageVector = HugeIcons.Idea01,
@@ -222,7 +176,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
         label = {
             if (showThinkingTitle) {
                 ReasoningTitle(
-                    title = thinkingTitle!!,
+                    title = thinkingTitle,
                     style = stepLabelTextStyle.copy(fontFamily = chatFontFamily),
                     color = stepLabelColor(),
                 )
@@ -230,7 +184,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                 Text(
                     text = stringResource(
                         R.string.deep_thinking_seconds,
-                        state.duration.toDouble(DurationUnit.SECONDS).toFloat()
+                        duration.toDouble(DurationUnit.SECONDS).toFloat()
                     ),
                     style = stepLabelTextStyle.copy(fontFamily = chatFontFamily),
                     color = stepLabelColor(),
@@ -239,9 +193,9 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             }
         },
         extra = {
-            if (showThinkingTitle && state.duration > 0.seconds) {
+            if (showThinkingTitle && duration > 0.seconds) {
                 Text(
-                    text = state.duration.toString(DurationUnit.SECONDS, 1),
+                    text = duration.toString(DurationUnit.SECONDS, 1),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = chatFontFamily),
                     color = stepLabelColor(),
                     modifier = Modifier.shimmer(isLoading = loading),
@@ -249,12 +203,12 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             }
         },
         collapsedAdaptiveWidth = collapsedAdaptiveWidth,
-        contentVisible = state.expandState != ReasoningCardState.Collapsed,
+        contentVisible = interaction.mode != ReasoningCardState.Collapsed,
         content = {
             ReasoningContent(
                 reasoning = reasoning,
-                expandState = state.expandState,
-                scrollState = state.scrollState,
+                expandState = interaction.mode,
+                scrollState = scrollState,
                 fadeHeight = fadeHeight,
                 loading = loading,
             )

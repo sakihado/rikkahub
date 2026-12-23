@@ -39,7 +39,11 @@ me.rerere.rikkahub.service.CrossSessionCoordinatorTest
 me.rerere.rikkahub.service.PostTurnCoordinatorTest
 me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.service.DebugActionsTest
+me.rerere.rikkahub.ui.components.message.ChatUiInteractionStateTest
 me.rerere.rikkahub.ui.components.richtext.MarkdownTableMathRegressionTest
+me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCacheTest
+me.rerere.rikkahub.ui.pages.chat.TimelineProjectionTest
+me.rerere.rikkahub.ui.pages.chat.TimelineIndexMapTest
 me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
 me.rerere.rikkahub.web.WebSettingsTest

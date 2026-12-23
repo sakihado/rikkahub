@@ -24,6 +24,7 @@ import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +68,11 @@ import me.rerere.rikkahub.data.model.withConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.components.message.ChatUiInteractionState
+import me.rerere.rikkahub.ui.components.message.DebugCardExposure
 import me.rerere.rikkahub.ui.components.message.LocalContextControls
+import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
+import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
@@ -154,39 +159,42 @@ fun ChatList(
                     alpha = if (showNormal) 1f - p * 0.4f else 0f
                 },
         ) {
-            ChatListNormal(
-                innerPadding = innerPadding,
-                conversation = conversation,
-                displayNodes = displayNodes,
-                state = state,
-                scrollAnchor = scrollAnchor,
-                loading = loading,
-                compressing = compressing,
-                processingStatus = processingStatus,
-                settings = settings,
-                hazeState = hazeState,
-                errors = errors,
-                onDismissError = onDismissError,
-                onClearAllErrors = onClearAllErrors,
-                onRegenerate = onRegenerate,
-                onContinue = onContinue,
-                onEdit = onEdit,
-                onForkMessage = onForkMessage,
-                onDelete = onDelete,
-                onUpdateMessage = onUpdateMessage,
-                onRestoreAttachment = onRestoreAttachment,
-                onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored,
-                onClickSuggestion = onClickSuggestion,
-                onTranslate = onTranslate,
-                onClearTranslation = onClearTranslation,
-                onToolApproval = onToolApproval,
-                onToolAnswer = onToolAnswer,
-                onDebugSendApproval = onDebugSendApproval,
-                onDebugSendCardShown = onDebugSendCardShown,
-                onToggleFavorite = onToggleFavorite,
-                onConversationSystemPromptChange = onConversationSystemPromptChange,
-                selectionState = selectionState,
-            )
+            val documents = remember(conversation.id) { MarkdownDocumentCache() }
+            CompositionLocalProvider(LocalMarkdownDocumentCache provides documents) {
+                ChatListNormal(
+                    innerPadding = innerPadding,
+                    conversation = conversation,
+                    displayNodes = displayNodes,
+                    state = state,
+                    scrollAnchor = scrollAnchor,
+                    loading = loading,
+                    compressing = compressing,
+                    processingStatus = processingStatus,
+                    settings = settings,
+                    hazeState = hazeState,
+                    errors = errors,
+                    onDismissError = onDismissError,
+                    onClearAllErrors = onClearAllErrors,
+                    onRegenerate = onRegenerate,
+                    onContinue = onContinue,
+                    onEdit = onEdit,
+                    onForkMessage = onForkMessage,
+                    onDelete = onDelete,
+                    onUpdateMessage = onUpdateMessage,
+                    onRestoreAttachment = onRestoreAttachment,
+                    onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored,
+                    onClickSuggestion = onClickSuggestion,
+                    onTranslate = onTranslate,
+                    onClearTranslation = onClearTranslation,
+                    onToolApproval = onToolApproval,
+                    onToolAnswer = onToolAnswer,
+                    onDebugSendApproval = onDebugSendApproval,
+                    onDebugSendCardShown = onDebugSendCardShown.takeIf { showNormal && !previewMode },
+                    onToggleFavorite = onToggleFavorite,
+                    onConversationSystemPromptChange = onConversationSystemPromptChange,
+                    selectionState = selectionState,
+                )
+            }
         }
 
         if (showPreview) {
@@ -268,7 +276,7 @@ private fun ChatListNormal(
 ) {
     val scope = rememberCoroutineScope()
     val loadingState by rememberUpdatedState(loading)
-    var isRecentScroll by remember { mutableStateOf(false) }
+    var isRecentScroll by remember(state) { mutableStateOf(false) }
     val displayLastIndex by rememberUpdatedState(displayNodes.lastIndex)
     val density = LocalDensity.current
     val activity = LocalActivity.current as? me.rerere.rikkahub.RouteActivity
@@ -308,7 +316,7 @@ private fun ChatListNormal(
 
     // 聊天选择
     val selectedItems = selectionState.selectedItems
-    var showExportSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember(conversation.id) { mutableStateOf(false) }
 
     // 自动跟随键盘滚动
     ImeLazyListAutoScroller(lazyListState = state, canScroll = scrollAnchor::allowsImeScroll)
@@ -335,6 +343,9 @@ private fun ChatListNormal(
     }
     val history = LocalContextControls.current?.history ?: remember(conversation) { ContextHistory(conversation) }
     val lastMessageIndex = displayNodes.lastIndex
+    val interactions = remember(conversation.id) { ChatUiInteractionState() }
+    val latestNodes by rememberUpdatedState(displayNodes)
+    LaunchedEffect(interactions, conversation.messageNodes) { interactions.retain(latestNodes) }
 
     Box(
         modifier = Modifier
@@ -409,14 +420,24 @@ private fun ChatListNormal(
                         val stored = conversation.messageNodes.getOrNull(index)
                         val streaming = node !== stored
                         val display = history.display(node.currentMessage)
+                        val itemKey = node.id
+                        val exposure = remember(state, itemKey, onDebugSendCardShown) {
+                            onDebugSendCardShown?.let { report ->
+                                DebugCardExposure(
+                                    itemVisible = { state.layoutInfo.visibleItemsInfo.any { it.key == itemKey } },
+                                    report = report,
+                                )
+                            }
+                        }
                         ChatMessage(
-                            node = if (display === node.currentMessage) node else node.copy(
-                                messages = node.messages.toMutableList().also { it[node.selectIndex] = display },
-                            ),
+                            interactions = interactions.message(display.id),
+                            message = display,
+                            actionNode = stored.takeUnless { streaming },
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
                             loading = streaming || loading && !compressing && index == lastMessageIndex,
+                            streaming = streaming && node.currentMessage !== stored?.currentMessage,
                             onContinue = if (!streaming && !loading && !compressing && index == lastMessageIndex && node.currentMessage.canContinueFromBreakpoint()) {
                                 { onContinue(node.currentMessage.id) }
                             } else null,
@@ -454,7 +475,7 @@ private fun ChatListNormal(
                             onToolApproval = onToolApproval.takeUnless { streaming },
                             onToolAnswer = onToolAnswer.takeUnless { streaming },
                             onDebugSendApproval = onDebugSendApproval.takeUnless { streaming },
-                            onDebugSendCardShown = onDebugSendCardShown.takeUnless { streaming },
+                            exposure = exposure.takeUnless { streaming },
                             lastMessage = index == lastMessageIndex,
                         )
                     }
@@ -489,7 +510,7 @@ private fun ChatListNormal(
                 Spacer(
                     Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(4.dp)
                 )
             }
             }

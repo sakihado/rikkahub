@@ -11,21 +11,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastForEachIndexed
 import java.util.Locale
-import kotlinx.coroutines.delay
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
@@ -62,6 +55,7 @@ import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.hugeicons.stroke.WebDesign01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.utils.copyMessageToClipboard
@@ -69,11 +63,11 @@ import me.rerere.rikkahub.utils.extractQuotedContentAsText
 import me.rerere.rikkahub.utils.removeBracketedContent
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.rikkahub.utils.toMessageTimeString
+import me.rerere.ui.components.CompactIconButton
 import me.rerere.ui.components.RikkaConfirmDialog
 
 @Composable
 fun ColumnScope.ChatMessageActionButtons(
-    message: UIMessage,
     node: MessageNode,
     onUpdate: (MessageNode) -> Unit,
     onRegenerate: () -> Unit,
@@ -82,19 +76,12 @@ fun ColumnScope.ChatMessageActionButtons(
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
 ) {
+    val message = node.currentMessage
     val context = LocalContext.current
     val settings = LocalSettings.current
-    var isPendingDelete by remember { mutableStateOf(false) }
     var chooseRetry by remember(message.id) { mutableStateOf(false) }
-    var showTranslateDialog by remember { mutableStateOf(false) }
-    var showRegenerateConfirm by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isPendingDelete) {
-        if (isPendingDelete) {
-            delay(3000) // 3秒后自动取消
-            isPendingDelete = false
-        }
-    }
+    var showTranslateDialog by remember(message.id) { mutableStateOf(false) }
+    var showRegenerateConfirm by remember(message.id) { mutableStateOf(false) }
 
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -127,39 +114,37 @@ fun ColumnScope.ChatMessageActionButtons(
             val isSpeaking by tts.isSpeaking.collectAsState()
             val isAvailable by tts.isAvailable.collectAsState()
             // 朗读中换成带底色的方角按钮
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-                IconToggleButton(
-                    checked = isSpeaking,
-                    onCheckedChange = { speak ->
-                        if (speak) {
-                            val text = message.toText()
-                            var textToSpeak = text
-                            if (settings.displaySetting.ttsOnlyReadQuoted) {
-                                textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
-                            }
-                            if (settings.displaySetting.ttsOnlyReadOutsideBrackets) {
-                                textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
-                            }
-                            tts.speak(textToSpeak)
-                        } else {
-                            tts.stop()
+            IconToggleButton(
+                checked = isSpeaking,
+                onCheckedChange = { speak ->
+                    if (speak) {
+                        val text = message.toText()
+                        var textToSpeak = text
+                        if (settings.displaySetting.ttsOnlyReadQuoted) {
+                            textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
                         }
-                    },
-                    shapes = IconButtonDefaults.toggleableShapes(),
-                    modifier = Modifier.size(IconButtonDefaults.extraSmallContainerSize()),
-                    enabled = isAvailable,
-                    colors = IconButtonDefaults.iconToggleButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
-                        contentDescription = stringResource(R.string.tts),
-                        modifier = Modifier.size(ActionIconSize),
-                    )
-                }
+                        if (settings.displaySetting.ttsOnlyReadOutsideBrackets) {
+                            textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
+                        }
+                        tts.speak(textToSpeak)
+                    } else {
+                        tts.stop()
+                    }
+                },
+                shapes = IconButtonDefaults.toggleableShapes(),
+                modifier = Modifier.size(IconButtonDefaults.extraSmallContainerSize()),
+                enabled = isAvailable,
+                colors = IconButtonDefaults.iconToggleButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ),
+            ) {
+                Icon(
+                    imageVector = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
+                    contentDescription = stringResource(R.string.tts),
+                    modifier = Modifier.size(ActionIconSize),
+                )
             }
 
             // Translation button
@@ -243,39 +228,26 @@ private val ActionIconSize = 18.dp
 
 // 消息下方的小号图标按钮，按下时圆形收成方角；高亮态用于提示点击会弹出断点续跑选项
 @Composable
-internal fun ChatMessageActionButton(
+private fun ChatMessageActionButton(
     icon: ImageVector,
-    contentDescription: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
+    contentDescription: String,
     highlighted: Boolean = false,
+    onClick: () -> Unit,
 ) {
-    // 按钮排得密，不让 48dp 的最小触控尺寸把间距撑开
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-        IconButton(
-            onClick = onClick,
-            shapes = IconButtonDefaults.shapes(),
-            modifier = modifier.size(IconButtonDefaults.extraSmallContainerSize()),
-            enabled = enabled,
-            colors = if (highlighted) {
-                IconButtonDefaults.iconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            } else {
-                IconButtonDefaults.iconButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                modifier = Modifier.size(ActionIconSize),
+    CompactIconButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        iconSize = ActionIconSize,
+        onClick = onClick,
+        colors = if (highlighted) {
+            IconButtonDefaults.iconButtonColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             )
-        }
-    }
+        } else {
+            IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
+    )
 }
 
 @Composable
@@ -291,44 +263,17 @@ private fun RetryChoiceSheet(
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-        ) {
-            SegmentedListItem(
+        CardGroup(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            item(
                 onClick = onContinue,
-                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
-                colors = ListItemDefaults.segmentedColors(),
-                leadingContent = {
-                    Icon(
-                        imageVector = HugeIcons.Play,
-                        contentDescription = null,
-                    )
-                },
-                supportingContent = {
-                    Text(stringResource(R.string.agent_continue_desc))
-                },
-            ) {
-                Text(stringResource(R.string.agent_continue))
-            }
-            SegmentedListItem(
+                leadingContent = { Icon(HugeIcons.Play, null) },
+                supportingContent = { Text(stringResource(R.string.agent_continue_desc)) },
+            ) { Text(stringResource(R.string.agent_continue)) }
+            item(
                 onClick = onRegenerate,
-                shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
-                colors = ListItemDefaults.segmentedColors(),
-                leadingContent = {
-                    Icon(
-                        imageVector = HugeIcons.Refresh03,
-                        contentDescription = null,
-                    )
-                },
-                supportingContent = {
-                    Text(stringResource(R.string.agent_regenerate_all_desc))
-                },
-            ) {
-                Text(stringResource(R.string.agent_regenerate_all))
-            }
+                leadingContent = { Icon(HugeIcons.Refresh03, null) },
+                supportingContent = { Text(stringResource(R.string.agent_regenerate_all_desc)) },
+            ) { Text(stringResource(R.string.agent_regenerate_all)) }
         }
     }
 }
@@ -425,34 +370,21 @@ fun ChatMessageActionsSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-            ) {
-                actions.fastForEachIndexed { index, action ->
-                    SegmentedListItem(
+            val destructiveColors = ListItemDefaults.segmentedColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                leadingContentColor = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            CardGroup {
+                actions.forEach { action ->
+                    item(
                         onClick = {
                             onDismissRequest()
                             action.onClick()
                         },
-                        shapes = ListItemDefaults.segmentedShapes(index = index, count = actions.size),
-                        colors = if (action.destructive) {
-                            ListItemDefaults.segmentedColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                leadingContentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                        } else {
-                            ListItemDefaults.segmentedColors()
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = null,
-                            )
-                        },
-                    ) {
-                        Text(action.label)
-                    }
+                        colors = if (action.destructive) destructiveColors else null,
+                        leadingContent = { Icon(action.icon, contentDescription = null) },
+                    ) { Text(action.label) }
                 }
             }
 

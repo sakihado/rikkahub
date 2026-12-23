@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -35,6 +34,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.utils.copyMessageToClipboard
+import me.rerere.ui.components.CompactIconButton
 
 @Composable
 fun ChatMessageCopySheet(
@@ -60,17 +60,15 @@ fun ChatMessageCopySheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = {
-                        onDismissRequest()
-                    }
-                ) {
-                    Icon(HugeIcons.Cancel01, null)
-                }
+                CompactIconButton(
+                    icon = HugeIcons.Cancel01,
+                    contentDescription = stringResource(R.string.cancel),
+                    onClick = onDismissRequest,
+                )
 
                 Text(
                     text = stringResource(R.string.select_and_copy),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
                 )
 
                 TextButton(
