@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 执行内核](phase-02-turn-engine.md)、[03 工具所有权](phase-03-tool-workspace-runtime.md)、[04 确定性投影](phase-04-prompt-compiler.md) · 夹具：[00 的 A1–A8](phase-00-baseline.md#4-00b-既有行为与请求样本)
 
-**当前批次：06A · 收官阶段，等待本地与 Web 基座定型。** 在彻底净身后的新基座上垂直接入 `AcpBackend`：外部 Agent 进程拥有自己的推理与工具循环，RikkaHub 拥有产品会话、授权 UI 与持久化。**本阶段同时检验新基座成色——接入第二后端时不得侵入修改 `LocalModelBackendAdapter` 与 `AgentLoop` 业务逻辑。**
+**当前批次：06A–06C · 代码门禁已过，待节点 4 真机合验。** 在彻底净身后的新基座上垂直接入 `AcpBackend`：外部 Agent 进程拥有自己的推理与工具循环，RikkaHub 拥有产品会话、授权 UI 与持久化。**本阶段同时检验新基座成色——接入第二后端时不得侵入修改 `LocalModelBackendAdapter` 与 `AgentLoop` 业务逻辑。**
 
 ## 1. 范围与源码入口
 
@@ -34,17 +34,21 @@
 ## 3. 刚性验收门禁
 
 - **架构成色与结构硬指标**：
-  - [ ] 本阶段提交中对 `LocalModelBackendAdapter` 与 `:ai` `AgentLoop` 业务逻辑零侵入修改；代码中无跨端历史前缀对账或自动补尾引擎。
+  - [x] 本阶段提交中对 `LocalModelBackendAdapter` 与 `:ai` `AgentLoop` 业务逻辑零侵入修改；代码中无跨端历史前缀对账或自动补尾引擎。
 - **定量单测断言与本地集成门禁**：
-  - [ ] **A1–A8 轨迹全通断言**：真实 `AcpBackend` / Adapter 跑通 `app/src/test/resources/acp-v1/` 全部 9 份协议轨迹（覆盖认证失败、思考交错、重复 `pending`、数字/字符串双向 RPC ID、拒绝无正文终态、取消后迟到帧隔离）。
-  - [ ] **零本地执行断言**：回放与异常注入全过程中，远端工具触发本地工具表执行的计数恒 `== 0`。
-  - [ ] **审批与取消竞态断言**：`request_permission` 严格回传所选对象的真实 `optionId`；用户审批点击与 Stop 并发竞态下，同一 RPC 请求仅发出 `1` 条合法 JSON-RPC 响应。
-  - [ ] **朴素恢复与降级断言**：指纹完全一致时 `session/load` 续聊不产生重复消息；任一本地编辑/切分支/远端错误均直接使旧绑定失效且本地消息树 `100%` 原样保留；`./tools/fast-check.sh :workspace:test` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
+  - [x] **A1–A8 轨迹全通断言**：真实 `AcpBackend` / Adapter 跑通 `app/src/test/resources/acp-v1/` 全部 9 份协议轨迹（覆盖认证失败、思考交错、重复 `pending`、数字/字符串双向 RPC ID、拒绝无正文终态、取消后迟到帧隔离）。
+  - [x] **零本地执行断言**：回放与异常注入全过程中，远端工具触发本地工具表执行的计数恒 `== 0`。
+  - [x] **审批与取消竞态断言**：`request_permission` 严格回传所选对象的真实 `optionId`；用户审批点击与 Stop 并发竞态下，同一 RPC 请求仅发出 `1` 条合法 JSON-RPC 响应。
+  - [x] **朴素恢复与降级断言**：指纹完全一致时 `session/load` 续聊不产生重复消息；任一本地编辑/切分支/远端错误均直接使旧绑定失效且本地消息树 `100%` 原样保留；`./tools/fast-check.sh :workspace:test` 与 `./tools/fast-check.sh pre-push --with-web` 全绿。
 - **节点 4 真机调试验收（合并验收 Phase 05 + Phase 06 · 全方案收官）**：
   - [ ] 打包 `[apk]` 安装后，按 [验收手册](acceptance.md) 跑通 [E2E-WEB-001](acceptance.md#e2e-web-001)（浏览器流式预览与断线重连回退 `snapshot` 双端一致）与 [E2E-ACP-001](acceptance.md#e2e-acp-001)（隔离工作区真实外部 CLI 问答、审批允许/拒绝、Stop 及历史变动后的朴素失效提示），并确认普通本地模型对话正常。
 
 ### 最新交接
 
-- **当前状态**：未开始，作为全套基座重构的收官阶段等待 02–05 完成。
-- **范围裁定**：调整至去旧 RP 与确定性投影（Phase 04）及双速 Web（Phase 05）之后实施；`06C` 锁定为朴素恢复（不一致即失效提示新建，不做历史对账补尾）。
-- **下一步**：前置阶段收口后，核实 `:workspace` LOCAL/SSH 的双向持久 stdio 通道，先用可控假进程跑通 `06A` 与 `A1–A8` 轨迹。
+- **候选构建**：`72db5aab` · [Release Run 51268758633](https://github.com/sakihado/rikkahub/actions/runs/51268758633)；以此 SHA/Run 核对实际安装包，勿用后续文档提交替代。
+- **代码门禁 PASS**：`:workspace:test`、无筛选 `pre-push --with-web` 通过。9 份轨迹、30 轮审批与 Stop 竞态、同名本地工具零执行及失效保留原树均有回归。
+- **范围**：Android 聊天页「＋ → 外部 Agent · ACP」；只支持关闭宿主访问的独立 LOCAL Rootfs、纯文本、已登录的可执行入口 `/usr/local/bin/rikka-acp`。SSH 不支持。
+- **续接**：每轮独立进程；仅 `loadSession=true` 且绑定一致才加载。失效后显式新建远端会话，不补尾、不自动重发；加载失败的待发文本留在暂停队列。
+- **E2E-WEB-001 · BLOCKED**：待确认安装并授权独立测试对话；用普通模型在浏览器发问，中途刷新，核对快照、无重复预览及 Android/Web 终态一致。
+- **E2E-ACP-001 · BLOCKED**：待确认安装和隔离 CLI；用户操作允许、拒绝、Stop、编辑后续聊，调试端只读核对工具 ID、终态、迟到帧与失效提示。
+- **收尾**：未操作真机目标。合验后核对无遗留生成、待审或暂停队列，记录脱敏证据；两卡和普通模型烟雾均通过后才关闭 05/06。
