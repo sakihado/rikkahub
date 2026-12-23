@@ -3,6 +3,7 @@ package me.rerere.ai.agent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -405,6 +406,74 @@ class AgentLoopTest {
         // 没有真正运行的工具不计时
         assertNull(finished.message.tool("call-1").startedAt)
         assertNull(finished.message.tool("call-2").startedAt)
+    }
+
+    @Test
+    fun `delegates checkpoint two in flight and stop cannot replay a paid call`() = runTest {
+        val runs = mutableListOf<DelegatedRun>()
+        var durable: UIMessage? = null
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { durable = message }
+        }
+        val gates = List(3) { CompletableDeferred<Unit>() }
+        val delegate = tool("delegate") {
+            val run = checkNotNull(currentCoroutineContext()[DelegatedRun])
+            val saved = checkNotNull(durable)
+            assertEquals(saved.id, run.parentId)
+            assertTrue(saved.getTools().single { it.delegation?.runId == run.runId }.outcomeUnknown)
+            runs += run
+            gates[runs.lastIndex].await()
+            ok()
+        }.copy(delegation = DelegationPolicy("scope", 3))
+        val tools = listOf(delegate)
+        provider.stream { repeat(4) { toolCall("$it", "delegate") }; finish() }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("0", "1", "2")), waiting.reason)
+        assertTrue(waiting.message.tool("3").outputText().contains("budget exhausted"))
+        val ready = (0..2).fold(waiting.message) { msg, i -> msg.withApproval("$i", ToolApprovalState.Approved) }
+        val job = launch { runToEnd(request(messages = listOf(ready), tools = tools), storage) }
+        testScheduler.runCurrent()
+        assertEquals(2, runs.size)
+        gates[1].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(3, runs.map { it.runId }.distinct().size)
+        job.cancelAndJoin()
+        val stopped = checkNotNull(durable).copy(stopReason = AssistantStopReason.CANCELLED)
+        val restored = json.decodeFromString<UIMessage>(json.encodeToString(stopped)).prepareForResume()!!
+        assertTrue(restored.tool("1").isExecuted)
+        assertTrue(restored.tool("0").isPending && restored.tool("2").isPending)
+        provider.stream { text("done"); finish() }
+        val result = runToEnd(request(messages = listOf(restored), tools = tools)).finished().message
+        assertEquals(3, runs.size)
+        assertTrue(result.tool("0").outcomeUnknown)
+        assertTrue(result.tool("0").outputText().contains("budget exhausted"))
+    }
+
+    @Test
+    fun `delegation denies stale approval and never starts before durable checkpoint`() = runTest {
+        var calls = 0
+        val tool = tool("delegate") { calls++; ok() }.copy(delegation = DelegationPolicy("old", 4))
+        provider.stream { toolCall("d", "delegate"); finish() }
+        val waiting = runToEnd(request(tools = listOf(tool))).finished().message
+        val approved = waiting.withApproval("d", ToolApprovalState.Approved)
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("d").outcomeUnknown) throw IOException("barrier")
+            }
+        }
+        val failure = runCatching { runToEnd(request(listOf(approved), listOf(tool)), storage) }.exceptionOrNull()
+        assertEquals("barrier", failure?.message)
+        provider.stream { text("done"); finish() }
+        val changed = tool.copy(delegation = DelegationPolicy("new", 4))
+        val denied = runToEnd(request(listOf(approved), listOf(changed))).finished().message.tool("d")
+        assertTrue(denied.outputText().contains("scope changed"))
+        assertEquals(0, calls)
+        val modified = approved.copy(parts = listOf(approved.tool("d").copy(input = """{"task":"changed"}""")))
+        provider.stream { text("done"); finish() }
+        val altered = runToEnd(request(listOf(modified), listOf(tool))).finished().message.tool("d")
+        assertTrue(altered.outputText().contains("scope changed"))
+        assertEquals(0, calls)
+        assertFalse(json.encodeToString(UIMessagePart.Tool("id", "normal", "{}")).contains("delegation"))
     }
 
     private fun read(name: String, execute: suspend () -> List<UIMessagePart>) =

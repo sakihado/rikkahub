@@ -7,18 +7,29 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import me.rerere.ai.core.ApprovalGate.LocalCall
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.uuid.Uuid
 
-private const val MAX_IN_FLIGHT = 3
+private enum class Lane(val slots: Int) { EXCLUSIVE(1), READ(3), DELEGATE(2) }
+
+private fun LocalCall.lane(): Lane = when {
+    call.stepIndex == null || call.outcomeUnknown -> Lane.EXCLUSIVE
+    call.approvalState != ToolApprovalState.Auto && call.approvalState != ToolApprovalState.Approved -> Lane.EXCLUSIVE
+    definition?.delegation != null -> Lane.DELEGATE
+    definition?.isReadOnly == true && definition.parallelRead?.invoke(call.inputAsJson()) == true -> Lane.READ
+    else -> Lane.EXCLUSIVE
+}
 
 /** Only the caller emits events and commits results; workers never own a message or a FlowCollector. */
 internal class ToolBatchExecutor(
-    private val onStart: suspend (index: Int, sideEffect: Boolean) -> Unit,
+    private val parentId: Uuid,
+    private val onStart: suspend (index: Int, sideEffect: Boolean, runId: Uuid?) -> Unit,
     private val onResult: suspend (index: Int, result: Result) -> Unit,
 ) {
     class Result(val output: List<UIMessagePart>, val progress: AgentProgress, val finishedAt: Instant? = null)
@@ -34,16 +45,16 @@ internal class ToolBatchExecutor(
         }
 
         var step: Int? = null
+        var lane = Lane.EXCLUSIVE
         for ((index, plan) in batch) {
             val call = plan.call
-            val parallel = call.stepIndex != null && !call.outcomeUnknown &&
-                (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
-                plan.definition?.isReadOnly == true && plan.definition.parallelRead?.invoke(call.inputAsJson()) == true
-            if (!parallel || step != call.stepIndex) {
+            val next = plan.lane()
+            if (next == Lane.EXCLUSIVE || next != lane || step != call.stepIndex) {
                 while (active.isNotEmpty()) commitNext()
-            } else if (active.size == MAX_IN_FLIGHT) {
+            } else if (active.size == next.slots) {
                 commitNext()
             }
+            lane = next
             step = call.stepIndex
             currentCoroutineContext().ensureActive()
             when (val state = call.approvalState) {
@@ -57,10 +68,14 @@ internal class ToolBatchExecutor(
                 ToolApprovalState.Pending -> error("Tool ${call.toolCallId} is still waiting for approval")
                 ToolApprovalState.Auto, ToolApprovalState.Approved -> {
                     check(!call.outcomeUnknown) { "Interrupted tool requires a new decision" }
-                    onStart(index, plan.definition?.isReadOnly != true)
+                    val runId = if (plan.definition?.delegation != null) Uuid.random() else null
+                    onStart(index, runId != null || plan.definition?.isReadOnly != true, runId)
                     currentCoroutineContext().ensureActive()
-                    if (parallel) active[index] = async { runTool(plan) }
-                    else onResult(index, runTool(plan))
+                    suspend fun invoke() = if (runId == null) runTool(plan) else {
+                        withContext(DelegatedRun(parentId, runId)) { runTool(plan) }
+                    }
+                    if (lane == Lane.EXCLUSIVE) onResult(index, invoke())
+                    else active[index] = async { invoke() }
                 }
             }
         }

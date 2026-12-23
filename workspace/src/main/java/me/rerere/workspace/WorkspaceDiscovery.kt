@@ -72,6 +72,18 @@ internal class WorkspaceScanner(
         return DiscoveryPage(hits, skipped, truncated)
     }
 
+    /** Same containment and file limits as discovery, without PRoot fallback or chat attachments. */
+    fun readText(): String {
+        request.validate()
+        checkActive()
+        val relative = request.path.removePrefix(WorkspaceManager.ROOTFS_WORKSPACE_DIR).trim('/')
+        val file = root.resolve(relative).normalize()
+        require(file.startsWith(root) && allowed(file) && Files.isRegularFile(file, NOFOLLOW_LINKS)) {
+            "Expected a regular workspace file without links or other mounts"
+        }
+        return requireNotNull(readBounded(file)) { "Expected a small UTF-8 workspace file" }
+    }
+
     private fun allowed(path: Path): Boolean {
         var current = root.parent
         if (Files.isSymbolicLink(current)) return false
@@ -131,25 +143,29 @@ internal class WorkspaceScanner(
         if (hits.size < hitLimit) hits += hit else truncated = true
     }
 
-    private fun search(entry: Path, path: String, query: String) {
+    private fun readBounded(entry: Path): String? {
         val bytes = buffer
         bytes.clear()
         bytes.limit(minOf(bytes.capacity(), remaining))
-        if (!allowed(entry)) { skipped++; return }
+        if (!allowed(entry)) return null
         Files.newByteChannel(entry, READ, NOFOLLOW_LINKS).use { channel ->
-            if (!allowed(entry)) { skipped++; return }
+            if (!allowed(entry)) return null
             while (bytes.hasRemaining()) {
-                if (stop()) return
+                if (stop()) return null
                 val count = channel.read(bytes)
                 if (count < 0) break
                 remaining -= count
             }
         }
-        if (remaining == 0) { truncated = true; return }
-        if (bytes.position() > fileLimit) { skipped++; return }
+        if (remaining == 0) { truncated = true; return null }
+        if (bytes.position() > fileLimit) return null
         bytes.flip()
         val text = Charsets.UTF_8.newDecoder().decode(bytes).toString()
-        if ('\u0000' in text) { skipped++; return }
+        return text.takeUnless { '\u0000' in it }
+    }
+
+    private fun search(entry: Path, path: String, query: String) {
+        val text = readBounded(entry) ?: run { skipped++; return }
         for ((index, line) in text.lineSequence().withIndex()) {
             if (index % 256 == 0 && stop()) return
             val match = line.indexOf(query, ignoreCase = request.ignoreCase)

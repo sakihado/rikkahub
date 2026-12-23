@@ -1956,4 +1956,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_global_diagnostics_title">全局诊断</string>
   <string name="assistant_page_local_tools_global_diagnostics_desc">跨对话读取应用诊断信息。目前可将近期渲染耗时与布局数量发给模型，需先在设置中开启渲染性能诊断。助手无法启动采集。</string>
   <string name="chat_message_debug_render">读取渲染诊断</string>
+  <string name="stats_page_source_subagent">子代理</string>
+  <string name="assistant_page_local_tools_subagent_title">委派只读任务</string>
+  <string name="assistant_page_local_tools_subagent_desc">每次委派都需确认。任务和获准读取的文件内容会发送给所选模型，可能产生额外费用。</string>
+  <string name="assistant_page_subagent_model">子代理模型（默认跟随当前对话）</string>
 </resources>

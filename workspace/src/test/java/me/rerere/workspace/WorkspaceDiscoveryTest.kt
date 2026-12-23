@@ -74,6 +74,24 @@ class WorkspaceDiscoveryTest {
     }
 
     @Test
+    fun `restricted read has no fallback across links mount shadows or the size cap`() {
+        val outside = tmp.newFolder("external")
+        val leaf = outside.resolve("a").apply { writeText("not shared") }
+        files.resolve("a").writeText("safe")
+        files.resolve("big").writeBytes(ByteArray(512 * 1024 + 1) { 65 })
+        files.resolve("binary").writeBytes(byteArrayOf(65, 0))
+        Files.createSymbolicLink(files.resolve("link").toPath(), outside.toPath())
+        Files.createSymbolicLink(files.resolve("leaf").toPath(), leaf.toPath())
+        files.resolve("mount").apply { mkdir() }.resolve("a").writeText("shadow")
+        val mounts = listOf(WorkspaceBindMount(outside, "/workspace/mount"))
+        assertEquals("safe", manager.readDiscoveredText("test", "/workspace/a", mounts))
+        for (path in listOf("link/a", "leaf", "mount/a", "big", "binary", "../a")) {
+            assertThrows(IllegalArgumentException::class.java) { manager.readDiscoveredText("test", "/workspace/$path", mounts) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { manager.readDiscoveredText("test", "/root/a") }
+    }
+
+    @Test
     fun `early truncation and cancellation stop traversal`() {
         repeat(200) { files.resolve("$it.md").writeText("match") }
         var checks = 0

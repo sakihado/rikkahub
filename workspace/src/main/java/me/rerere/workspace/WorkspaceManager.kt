@@ -268,9 +268,23 @@ class WorkspaceManager(
         request: WorkspaceDiscovery,
         extraMounts: List<WorkspaceBindMount> = emptyList(),
         checkActive: () -> Unit = {},
-    ): DiscoveryPage {
+    ): DiscoveryPage = scanner(root, request, extraMounts, checkActive).scan()
+
+    fun readDiscoveredText(
+        root: String,
+        path: String,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+        checkActive: () -> Unit = {},
+    ): String = scanner(root, WorkspaceDiscovery(path, false, "", 1), extraMounts, checkActive).readText()
+
+    private fun scanner(
+        root: String,
+        request: WorkspaceDiscovery,
+        extraMounts: List<WorkspaceBindMount>,
+        checkActive: () -> Unit,
+    ): WorkspaceScanner {
         val targets = (bindMounts + extraMounts).map { it.target.trimEnd('/') }
-        return WorkspaceScanner(filesDir(root).toPath().toAbsolutePath(), request, targets, config, checkActive).scan()
+        return WorkspaceScanner(filesDir(root).toPath().toAbsolutePath(), request, targets, config, checkActive)
     }
 
     fun glob(root: String, pattern: String, path: String = ""): List<WorkspaceFileEntry> =

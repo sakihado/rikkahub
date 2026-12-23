@@ -30,6 +30,8 @@ import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
+import me.rerere.rikkahub.data.ai.subagent.bindDelegation
+import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
@@ -102,6 +104,7 @@ class ChatRequestFactory(
         conversation: Conversation,
         forCompression: Boolean = false,
         workspaceBindingIsCurrent: () -> Boolean = { true },
+        liveDelegation: (() -> Pair<Settings, Conversation>)? = null,
         currentMessages: () -> List<UIMessage> = { conversation.currentMessages },
     ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
@@ -139,7 +142,22 @@ class ChatRequestFactory(
                 workspaceCwd = conversation.workspaceCwd,
                 workspaceHostAccess = conversation.workspaceHostAccess,
                 workspaceBindingIsCurrent = workspaceBindingIsCurrent,
-            ),
+            ).let { tools ->
+                val delegate = liveDelegation?.let { live ->
+                    bindDelegation(
+                        settings, conversation, tools,
+                        loadWorkspace = workspaceRepository::getById,
+                        openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, conversation.workspaceCwd, current) },
+                        live = live,
+                    ) { setting ->
+                        usageRecorder.wrap(
+                            providerManager.getProviderByType(setting),
+                            UsageTag(UsageSource.SUBAGENT, assistant.id, conversation.id),
+                        )
+                    }
+                }
+                if (delegate == null) tools else tools + delegate
+            },
         )
     }
 
@@ -155,7 +173,9 @@ class ChatRequestFactory(
         prepareContext: suspend (List<UIMessage>, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
-        val enabledTools = turn.tools.filterNot { it.name in excludedToolNames }
+        val enabledTools = turn.tools.filterNot {
+            it.name in excludedToolNames || (it.delegation != null && excludedToolNames.isNotEmpty())
+        }
         val executorTools = if (turn.capabilities.book != null) {
             enabledTools + buildVisualBookPageTool(context)
         } else {

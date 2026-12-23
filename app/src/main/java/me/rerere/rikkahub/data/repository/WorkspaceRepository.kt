@@ -259,7 +259,23 @@ class WorkspaceRepository(
         expected: WorkspaceEntity,
         request: WorkspaceDiscovery,
         bindingIsCurrent: () -> Boolean,
-    ): DiscoveryPage {
+    ): DiscoveryPage = withLocalFiles(expected, bindingIsCurrent) { checkActive ->
+        manager.discover(expected.root, request, expected.extraBindMounts(), checkActive)
+    }
+
+    internal suspend fun readDiscoveredText(
+        expected: WorkspaceEntity,
+        path: String,
+        bindingIsCurrent: () -> Boolean,
+    ): String = withLocalFiles(expected, bindingIsCurrent) { checkActive ->
+        manager.readDiscoveredText(expected.root, path, expected.extraBindMounts(), checkActive)
+    }
+
+    private suspend fun <T> withLocalFiles(
+        expected: WorkspaceEntity,
+        bindingIsCurrent: () -> Boolean,
+        read: (() -> Unit) -> T,
+    ): T {
         suspend fun verify() {
             val current = dao.getById(expected.id)
             check(bindingIsCurrent() && current != null && current.type == WorkspaceType.LOCAL.name &&
@@ -270,7 +286,7 @@ class WorkspaceRepository(
         verify()
         val context = currentCoroutineContext()
         val result = runInterruptible(Dispatchers.IO) {
-            manager.discover(expected.root, request, expected.extraBindMounts()) {
+            read {
                 context.ensureActive()
                 check(bindingIsCurrent()) { "Workspace binding changed" }
             }

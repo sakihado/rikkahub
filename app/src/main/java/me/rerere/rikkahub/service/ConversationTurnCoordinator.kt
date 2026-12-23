@@ -502,11 +502,17 @@ internal class ConversationTurnCoordinator(
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
             val loadedSettings = checkNotNull(settings)
             val boundWorkspace = loadedSettings.getAssistantOf(conversation).workspaceId
-            val turn = requestFactory.createContext(loadedSettings, conversation, workspaceBindingIsCurrent = {
-                val current = session.committed.value
-                settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
-                    (!conversation.workspaceHostAccess || current.workspaceHostAccess)
-            }) {
+            val turn = requestFactory.createContext(
+                loadedSettings, conversation,
+                workspaceBindingIsCurrent = {
+                    val current = session.committed.value
+                    settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
+                        (!conversation.workspaceHostAccess || current.workspaceHostAccess)
+                },
+                liveDelegation = if (debugRequestId != null) null else {
+                    { settingsStore.settingsFlow.value to session.committed.value }
+                },
+            ) {
                 ContextHistory.recall(session.committed.value, regenerateNodeId, session.replyMessageId.value)
             }
             val maintenance = SessionContext(

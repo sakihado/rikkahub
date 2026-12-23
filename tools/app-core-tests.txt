@@ -18,6 +18,8 @@ me.rerere.rikkahub.data.ai.transformers.VisualTextPdfBookTest
 me.rerere.rikkahub.data.ai.CompressionSummaryTest
 me.rerere.rikkahub.data.ai.context.*Test
 me.rerere.rikkahub.data.ai.MemoryConsolidatorTest
+me.rerere.rikkahub.data.ai.UsageRecorderTest
+me.rerere.rikkahub.data.ai.subagent.*Test
 me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest

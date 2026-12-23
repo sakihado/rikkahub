@@ -1954,4 +1954,8 @@
   <string name="assistant_page_local_tools_global_diagnostics_title">Global diagnostics</string>
   <string name="assistant_page_local_tools_global_diagnostics_desc">Read app-wide diagnostics across chats. Currently sends recent render timings and layout counts to the model when Render diagnostics is enabled in Settings. Cannot start recording.</string>
   <string name="chat_message_debug_render">Read render diagnostics</string>
+  <string name="stats_page_source_subagent">Subagents</string>
+  <string name="assistant_page_local_tools_subagent_title">Delegate read-only tasks</string>
+  <string name="assistant_page_local_tools_subagent_desc">Approve each task before sending it and any authorized file contents to the selected model. Extra model calls may incur charges.</string>
+  <string name="assistant_page_subagent_model">Subagent model (defaults to the conversation model)</string>
 </resources>

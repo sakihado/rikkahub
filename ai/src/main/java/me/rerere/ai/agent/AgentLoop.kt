@@ -1,6 +1,7 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -11,8 +12,10 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
@@ -80,10 +83,13 @@ internal class AgentLoop(
     }
 
     private suspend fun planTools(current: UIMessage): List<Pair<Int, ApprovalGate.LocalCall>> {
+        // Use the durable reply, not a mutable runtime counter: approving a batch recreates the backend.
+        val budget = DelegationBudget(current, currentCoroutineContext()[DelegatedRun] != null)
         val batch = current.parts.mapIndexedNotNull { index, part ->
-            if (part is UIMessagePart.Tool) {
-                ApprovalGate.planLocal(part) { name -> request.tools.find { it.name == name } }?.let { index to it }
-            } else null
+            if (part !is UIMessagePart.Tool) return@mapIndexedNotNull null
+            val plan = ApprovalGate.planLocal(part) { name -> request.tools.find { it.name == name } }
+                ?: return@mapIndexedNotNull null
+            index to budget.check(plan)
         }
         val parts = current.parts.toMutableList()
         var hasRejections = false
@@ -94,7 +100,10 @@ internal class AgentLoop(
                 hooks.onProgress(AgentProgress.TOOL_DENIED)
                 // Persist the rejection even if another call is awaiting an answer. No executor
                 // ran, and an earlier unknown outcome must remain unknown.
-                plan.call.copy(output = blocked.output ?: errorOutput(blocked.reason))
+                plan.call.copy(
+                    approvalState = ToolApprovalState.Denied(blocked.reason),
+                    output = blocked.output ?: errorOutput(blocked.reason),
+                )
             }
         }
         if (parts != current.parts) {
@@ -132,7 +141,13 @@ internal class AgentLoop(
                         json.parseToJsonElement(part.input.ifBlank { "{}" }) is kotlinx.serialization.json.JsonObject
                     }.getOrDefault(false)) { "Invalid tool arguments JSON for ${part.toolName}" }
                 }
-                part.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts
+                val policy = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.delegation else null
+                val call = if (policy == null) part.copy(delegation = null) else part.copy(
+                    // Neither a provider nor an imported tool result can issue approval or assign a run identity.
+                    delegation = DelegationStamp(policy.binding(finished.id, part)), approvalState = ToolApprovalState.Auto,
+                    output = emptyList(), outcomeUnknown = false, startedAt = null, finishedAt = null,
+                )
+                call.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts
                     .asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count())
             }
         }
@@ -230,9 +245,14 @@ internal class AgentLoop(
 
     private suspend fun executeTools(batch: List<Pair<Int, ApprovalGate.LocalCall>>) {
         ToolBatchExecutor(
-            onStart = { index, sideEffect ->
+            parentId = checkNotNull(message).id,
+            onStart = { index, sideEffect, runId ->
                 updateTool(index, persist = sideEffect) {
-                    it.copy(startedAt = Clock.System.now(), finishedAt = null, outcomeUnknown = sideEffect)
+                    val stamp = it.delegation
+                    it.copy(
+                        startedAt = Clock.System.now(), finishedAt = null, outcomeUnknown = sideEffect,
+                        delegation = if (runId == null) stamp else checkNotNull(stamp).copy(starts = stamp.starts + 1, runId = runId),
+                    )
                 }
                 hooks.onProgress(AgentProgress.TOOL_STARTED)
             },

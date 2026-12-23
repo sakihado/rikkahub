@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ClipboardPaste
@@ -50,6 +51,7 @@ import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
+import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
@@ -236,6 +238,29 @@ private fun AssistantLocalToolContent(
             .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val delegation = assistant.localTools.filterIsInstance<LocalToolOption.Subagents>().singleOrNull()
+        CardGroup {
+            toolItem(
+                option = delegation ?: LocalToolOption.Subagents(),
+                icon = HugeIcons.Tools,
+                title = R.string.assistant_page_local_tools_subagent_title,
+                description = R.string.assistant_page_local_tools_subagent_desc,
+            )
+            if (delegation != null) {
+                formItem(headlineContent = { Text(stringResource(R.string.assistant_page_subagent_model)) }) {
+                    val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+                    ModelSelector(
+                        modelId = delegation.modelId,
+                        providers = settings.providers.filter { it.enabled },
+                        type = ModelType.CHAT,
+                        allowClear = true,
+                    ) { selected ->
+                        val updated = delegation.copy(modelId = selected.id.takeIf { selected.modelId.isNotBlank() })
+                        onUpdate(assistant.copy(localTools = assistant.localTools.map { if (it == delegation) updated else it }))
+                    }
+                }
+            }
+        }
         CardGroup {
             toolItem(
                 option = LocalToolOption.TimeInfo,

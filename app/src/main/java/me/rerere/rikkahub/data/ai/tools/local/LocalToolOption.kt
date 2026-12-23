@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.uuid.Uuid
 
 @Serializable
 sealed class LocalToolOption {
@@ -40,6 +41,11 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("android_shell")
     data object AndroidShell : LocalToolOption()
+
+    /** Only an explicit assistant setting grants delegation. Null inherits the active conversation model. */
+    @Serializable
+    @SerialName("delegate_task")
+    data class Subagents(val modelId: Uuid? = null) : LocalToolOption()
 
     @Serializable
     @SerialName("session_diagnostics")
