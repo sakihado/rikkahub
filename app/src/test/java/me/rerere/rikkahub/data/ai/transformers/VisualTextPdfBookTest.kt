@@ -292,7 +292,7 @@ class VisualTextPdfBookTest {
     fun `buildVisualBookParts labels multi-volume PDFs sequentially for split OpenAI and Claude books`() {
         val dir = Files.createTempDirectory("vtc-parts-test").toFile()
         try {
-            val vol1 = File(dir, "book-part01.pdf").apply { writeText("%PDF-1.4 vol1") }
+            val vol1 = File(dir, "中文 book #01.pdf").apply { writeText("%PDF-1.4 vol1") }
             val vol2 = File(dir, "book-part02.pdf").apply { writeText("%PDF-1.4 vol2") }
             val result = VisualTextPdfConverter.Result(
                 bookId = "b".repeat(64),
@@ -312,6 +312,8 @@ class VisualTextPdfBookTest {
             assertTrue(intro.contains("215 PDF pages split across 2 sequential PDF volumes"))
             val doc1 = parts[1] as UIMessagePart.Document
             val doc2 = parts[2] as UIMessagePart.Document
+            assertTrue(doc1.url.startsWith("file:///"))
+            assertEquals(vol1, File(java.net.URI(doc1.url)))
             assertEquals("神的模仿犯1-part01of02.pdf", doc1.fileName)
             assertEquals("神的模仿犯1-part02of02.pdf", doc2.fileName)
         } finally {

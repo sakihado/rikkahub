@@ -1,0 +1,257 @@
+package me.rerere.rikkahub.data.ai
+
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.runAgent
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.VisualBookMode
+import me.rerere.ai.ui.AttachmentBudgetMetadata
+import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.ToolExecutionOwner
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.encodeBase64
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceInstruction
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceShellEnvironment
+import me.rerere.rikkahub.data.model.ContextCheckpoint
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.CoveredMessage
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.service.replyTargetOf
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.workspace.WorkspaceLayout
+import me.rerere.workspace.WorkspaceType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.uuid.Uuid
+
+class PromptCompilerTest {
+    @get:Rule val root = TemporaryFolder()
+    private val model = Model(modelId = "test", requestSizeLimitMb = 8)
+    private val setting = ProviderSetting.OpenAI(visualBookMode = VisualBookMode.IMAGE)
+    private val params = TextGenerationParams(model, tools = listOf(
+        Tool("tool", "fixture", systemPrompt = { _, _ -> "guide {{user}}" }) { error("not called") },
+    ))
+    private val raw = "```\n{{user}} {% if %} keep\r\n```"
+    private val signature = buildJsonObject { put("thoughtSignature", raw) }
+    private val workspace = WorkspaceEnvironmentSnapshot(
+        "local", WorkspaceType.LOCAL, "Box", WorkspaceLayout("/workspace", listOf("/workspace")), "project", true,
+        WorkspaceShellEnvironment("/bin/bash", "Ubuntu"), instructions = listOf(WorkspaceInstruction("AGENTS.md", raw)),
+    )
+    private var reads = 0
+    private var renders = 0
+    private var ocr = 0
+    private var encodes = 0
+    private val compiler = PromptCompiler("resolved", "memory {{user}}", null, TurnAttachments(
+        ProviderCapabilities.resolve(setting, model),
+        render = { doc, _, _, _ ->
+            renders++
+            if (doc.fileName == "book.txt") listOf(UIMessagePart.Text("visual"), UIMessagePart.Image("data:image/png;base64,AQID"))
+            else null
+        },
+        ocr = { ocr++; raw },
+        read = { _, file -> reads++; file.readText() },
+    ))
+    private fun document(name: String) = UIMessagePart.Document(root.newFile(name).apply { writeText(raw) }.toURI().toString(), name)
+
+    @Test
+    fun `real streaming dispatch receives the exact measured request, zero omitted IO and one active read`() = runTest {
+        val omitted = AttachmentBudgetMetadata(omitted = true).toMetadata()
+        val doc = document("sample.txt")
+        val image = UIMessagePart.Image("file:///omitted.png", metadata = omitted)
+        val hidden = document("hidden.txt").copy(metadata = omitted)
+        val evidence = UIMessage.assistant("").copy(parts = listOf(
+            UIMessagePart.Tool("mirror", "remote", "{}", owner = ToolExecutionOwner.ACP_REMOTE_AGENT),
+            UIMessagePart.Tool("call", "tool", "{}", output = listOf(image, hidden)),
+        ))
+        val input = UIMessage.user("").copy(parts = listOf(doc, hidden, image, UIMessagePart.Text(raw)))
+        val history = listOf(evidence, input)
+        val before = JsonInstant.encodeToString(history)
+        lateinit var measured: StepRequest
+        var calls = 0
+        val provider = object : Provider<ProviderSetting> {
+            override suspend fun listModels(providerSetting: ProviderSetting) = listOf(model)
+            override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams) =
+                error("stream required")
+            override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams) =
+                flowOf(StreamChunk.TextStart("a"), StreamChunk.TextDelta("a", raw), StreamChunk.Finish("stop")).also {
+                    calls++
+                    assertSame(measured.messages, messages)
+                    assertSame(measured.params, params)
+                    fun encode(parts: List<UIMessagePart>) {
+                        for (part in parts) when (part) {
+                            is UIMessagePart.Image -> {
+                                encodes++
+                                part.encodeBase64().getOrThrow()
+                            }
+                            is UIMessagePart.Tool -> encode(part.output)
+                            else -> Unit
+                        }
+                    }
+                    messages.forEach { encode(it.parts) }
+                    assertEquals(listOf("call"), messages.flatMap { it.getTools() }.map { it.toolCallId })
+                    assertEquals(listOf(doc), messages.flatMap { it.parts }.filterIsInstance<UIMessagePart.Document>())
+                    assertTrue(messages.last().toText().contains(raw))
+                }
+        }
+        val hooks = ChatStepHooks(GeneratedMediaSaver { error("no image") }, { emptyList() }) { messages ->
+            val projection = ContextProjection(ContextHistory(messages, ConversationContext()))
+            val first = compiler.compile(projection, params, null).measure(setting)
+            val second = compiler.compile(projection, params, null).measure(setting)
+            assertEquals(first, second)
+            second.budget.requireFits()
+            measured = second.step
+            measured
+        }
+        val event = runAgent(AgentRequest(provider, setting, history, tools = params.tools), hooks).last() as AgentEvent.Finished
+        assertEquals(raw, event.message.toText())
+        assertEquals(1, calls)
+        assertEquals(1, reads)
+        assertEquals(1, renders)
+        assertEquals(0, ocr)
+        assertEquals(0, encodes)
+        assertEquals(before, JsonInstant.encodeToString(history))
+    }
+
+    @Test
+    fun `stable system book handoff signed tool batch notice and live state without mutation`() = runTest {
+        val doc = document("book.txt")
+        val covered = UIMessage.user("covered")
+        val user = UIMessage.user("").copy(parts = listOf(doc, doc, UIMessagePart.Text(raw)))
+        val tool = UIMessagePart.Tool("c", "tool", "{}", output = listOf(UIMessagePart.Text(raw)), metadata = signature)
+        val chain = listOf(UIMessagePart.Reasoning(raw, metadata = signature), tool)
+        val reply = UIMessage.assistant("").copy(parts = chain + UIMessagePart.Notice("job", "done {{user}}"))
+        val state = ConversationContext(checkpoints = listOf(ContextCheckpoint(
+            parentId = null, covered = listOf(CoveredMessage(covered.id, 1)), handoff = "summary {{user}}",
+        )))
+        val projection = ContextProjection(ContextHistory(listOf(covered, user, reply), state))
+        val first = compiler.compile(projection, params, workspace)
+        assertEquals(first, compiler.compile(projection, params, workspace))
+        val changed = compiler.compile(projection, params, workspace.copy(cwd = "new", instructions = emptyList(), hostAccess = false))
+        assertEquals(first.messages.dropLast(1), changed.messages.dropLast(1))
+        val messages = first.messages
+        assertEquals(7, messages.size)
+        assertEquals(MessageRole.SYSTEM, messages[0].role)
+        assertTrue(messages[0].toText().startsWith("resolved\nmemory {{user}}\nguide {{user}}\n\n<workspace>"))
+        assertFalse(messages[0].toText().contains("project"))
+        assertTrue(messages[1].isSynthetic && messages[1].role == MessageRole.USER)
+        assertEquals("visual", messages[1].toText())
+        assertTrue(messages[2].toText().endsWith("summary {{user}}"))
+        assertEquals(raw, messages[3].toText())
+        assertEquals(chain, messages[4].parts)
+        assertEquals("done {{user}}", messages[5].toText())
+        assertTrue(messages.last().toText().contains(raw))
+        assertTrue(messages.last().toText().contains("`project`"))
+        assertTrue(changed.messages.last().toText().contains("`new`"))
+        assertEquals(0, reads)
+        assertEquals(1, renders)
+        assertSame(doc, user.parts.first())
+    }
+
+    @Test
+    fun `continuation stays last and regeneration cannot read replaced reply future or excluded evidence`() = runTest {
+        val excluded = UIMessage.user("").copy(parts = listOf(document("excluded.txt")))
+        val user = UIMessage.user(raw)
+        val old = UIMessage.assistant("abandoned")
+        val future = UIMessage.user("").copy(parts = listOf(document("future.txt")))
+        val chat = Conversation(assistantId = Uuid.random(), messageNodes = listOf(excluded, user, old, future).map { it.toMessageNode() },
+            contextState = ConversationContext(excludedMessages = setOf(excluded.id)))
+        val target = replyTargetOf(chat, chat.messageNodes[2].id)
+        val history = ContextHistory(target.history, chat.contextState)
+        val request = compiler.compile(ContextProjection(history), params, null)
+        assertEquals(listOf(user), request.messages.drop(1))
+        assertEquals(0, reads + renders)
+        val signed = old.copy(parts = listOf(UIMessagePart.Reasoning(raw, metadata = signature), UIMessagePart.Text(raw)))
+        val continued = compiler.compile(ContextProjection(null, listOf(user, signed)), params, workspace)
+        assertSame(signed, continued.messages.last())
+        assertTrue(continued.messages[continued.messages.lastIndex - 1].toText().contains("workspace_state"))
+    }
+
+    @Test
+    fun `replacement, eviction, parser failure and cancellation do not populate stale cache entries`() = runTest {
+        val file = root.newFile("data.txt").apply { writeText("one") }
+        val doc = UIMessagePart.Document(file.toURI().toString(), file.name)
+        val source = UIMessage.user("").copy(parts = listOf(doc))
+        val reader = TurnAttachments(ProviderCapabilities.resolve(null, model), { _, _, _, _ -> null }, { error("no OCR") }) { _, f ->
+            when (++reads) {
+                1 -> throw IOException("bad file")
+                2 -> throw CancellationException("cancelled")
+                else -> f.readText()
+            }
+        }
+        suspend fun text() = reader.project(listOf(source)).history.single().toText()
+        assertTrue(text().contains("[ERROR"))
+        assertTrue(runCatching { text() }.exceptionOrNull() is CancellationException)
+        assertTrue(text().contains("one"))
+        assertTrue(text().contains("one"))
+        assertEquals(3, reads)
+        file.writeText("replaced")
+        assertTrue(text().contains("replaced"))
+        assertEquals(4, reads)
+        file.writeText("new text")
+        assertTrue(file.setLastModified(file.lastModified() + 5000))
+        assertTrue(text().contains("new text"))
+        assertEquals(5, reads)
+        reader.project(listOf(source.copy(parts = List(65) { document("$it.txt") })))
+        assertTrue(text().contains("new text"))
+        assertEquals(71, reads)
+    }
+
+    @Test
+    fun `failed OCR retries, successful OCR is turn local and native PDF skips extraction`() = runTest {
+        val image = UIMessagePart.Image(root.newFile("img.png").apply { writeText("image") }.toURI().toString())
+        val pdf = document("native.pdf").copy(mime = "application/pdf")
+        val original = UIMessage.user("").copy(parts = listOf(pdf, image))
+        val caps = ProviderCapabilities.resolve(ProviderSetting.Google(useNativeFileUpload = true), model)
+        fun newTurn() = TurnAttachments(caps, { _, _, _, _ -> error("no book") }, {
+            if (++ocr == 1) throw IOException("read failed")
+            raw
+        }, { _, _ -> error("no text extraction") })
+        val turn = newTurn()
+        suspend fun project(reader: TurnAttachments) = reader.project(listOf(original)).history.single()
+        assertTrue(project(turn).toText().contains("OCR failed"))
+        repeat(2) {
+            val output = project(turn)
+            assertSame(pdf, output.parts.first())
+            assertEquals(raw, output.toText())
+        }
+        assertEquals(2, ocr)
+        assertEquals(raw, project(newTurn()).toText())
+        assertEquals(3, ocr)
+        assertSame(image, original.parts.last())
+    }
+
+    @Test
+    fun `empty visible history still produces a repeatable synthetic request`() = runTest {
+        val empty = ContextProjection(null, emptyList())
+        val first = compiler.compile(empty, params, workspace)
+        assertEquals(first, compiler.compile(empty, params, workspace))
+        assertTrue(first.messages.all { it.isSynthetic })
+        assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), first.messages.map { it.role })
+    }
+}

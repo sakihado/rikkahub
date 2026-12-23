@@ -27,6 +27,7 @@ import me.rerere.common.android.Logging
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.systemPromptSource
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
@@ -495,7 +496,9 @@ internal class ConversationTurnCoordinator(
                 session, turn, requestFactory, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
-                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history))
+                        val source = turn.assistant.systemPromptSource(conversation.customSystemPrompt)
+                        val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
+                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded))
                         diagnostics.recordProjectedStep(conversationId, turnToken, step.toSanitizedProjectedJson(turnToken))
                     }
                 },

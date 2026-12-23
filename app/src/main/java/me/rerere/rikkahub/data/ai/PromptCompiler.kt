@@ -1,0 +1,89 @@
+package me.rerere.rikkahub.data.ai
+
+import kotlinx.datetime.LocalDateTime
+import kotlin.uuid.Uuid
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.agent.requestNote
+import me.rerere.ai.agent.withoutToolMirrors
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
+import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
+import me.rerere.rikkahub.data.ai.transformers.applyTimeReminder
+import me.rerere.rikkahub.data.ai.transformers.dynamicPrompt
+import me.rerere.rikkahub.data.ai.transformers.omitAttachments
+import me.rerere.rikkahub.data.ai.transformers.staticPrompt
+
+/** Discard non-local calls and folded payloads before inspecting a file, including nested tool output. */
+internal fun List<UIMessage>.requestHistory(): List<UIMessage> =
+    omitAttachments(applyHistoryTrim(withoutToolMirrors()))
+
+/** Full compilation, never a mutable prefix. Only attachment work survives another pass of the planner. */
+internal class PromptCompiler(
+    val prompt: String,
+    private val memory: String?,
+    private val reminderMinutes: Int?,
+    private val attachments: TurnAttachments,
+) {
+    suspend fun compile(
+        projection: ContextProjection,
+        params: TextGenerationParams,
+        workspace: WorkspaceEnvironmentSnapshot?,
+        progress: (String) -> Unit = {},
+    ): StepRequest {
+        val visible = projection.render().requestHistory()
+        val view = attachments.project(visible, progress)
+        val history = if (reminderMinutes == null) view.history else applyTimeReminder(view.history, reminderMinutes)
+        val assembled = assembleChatInput(
+            resolvedPrompt = prompt,
+            memory = memory,
+            toolPrompts = params.tools.map { it.systemPrompt(params.model, visible) },
+            book = view.book,
+            history = history,
+            workspace = workspace?.staticPrompt(),
+        )
+        val messages = assembled.withWorkspaceTail(workspace?.dynamicPrompt()).expandNotices()
+        return StepRequest(messages, params)
+    }
+}
+
+/** 0: system; 1: optional visual book; 2: handoff and visible evidence. Never expand data as a template. */
+internal fun assembleChatInput(
+    resolvedPrompt: String,
+    memory: String?,
+    toolPrompts: List<String>,
+    book: UIMessage?,
+    history: List<UIMessage>,
+    workspace: String? = null,
+): List<UIMessage> = buildList {
+    val system = buildString {
+        if (resolvedPrompt.isNotBlank()) append(resolvedPrompt)
+        if (memory != null) appendLine().append(memory)
+        for (prompt in toolPrompts) appendLine().append(prompt)
+        if (workspace != null) append("\n\n").append(workspace)
+    }
+    if (system.isNotBlank()) {
+        val origin = history.firstOrNull() ?: book
+        add(origin?.requestNote("system", system, MessageRole.SYSTEM) ?: UIMessage(
+            id = Uuid.fromLongs(0, 0), role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text(system)),
+            createdAt = LocalDateTime(1970, 1, 1, 0, 0), isSynthetic = true,
+        ))
+    }
+    if (book != null) add(book)
+    addAll(history)
+}
+
+/** 3: one request-only note. Never turn an assistant prefill into a new user turn or split its signed batch. */
+private fun List<UIMessage>.withWorkspaceTail(state: String?): List<UIMessage> {
+    val last = lastOrNull() ?: return this
+    if (state.isNullOrBlank()) return this
+    val part = last.parts.lastOrNull()
+    val continuation = last.role == MessageRole.ASSISTANT && part !is UIMessagePart.Notice &&
+        !(part is UIMessagePart.Tool && part.isExecuted)
+    val at = if (continuation) lastIndex else size
+    return toMutableList().apply { add(at, last.requestNote("workspace", state)) }
+}

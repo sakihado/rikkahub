@@ -3,9 +3,9 @@ package me.rerere.rikkahub.data.ai.transformers
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import me.rerere.ai.agent.requestNote
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.isVisualBookPart
 import me.rerere.rikkahub.utils.toLocalDateTime
 import java.time.ZoneId
 import java.time.format.TextStyle
@@ -29,7 +29,7 @@ internal fun applyTimeReminder(
     var firstUserFound = false
     var lastRealMessage: UIMessage? = null
     for (current in messages) {
-        if (current.isPinnedVisualBookPrefix()) {
+        if (current.isSynthetic) { // Neither a visual book nor an internal handoff is a user turn.
             result.add(current)
             continue
         }
@@ -37,14 +37,14 @@ internal fun applyTimeReminder(
             val currInstant = current.createdAt.toInstant(tz)
             if (!firstUserFound) {
                 firstUserFound = true
-                result.add(buildTimeReminderMessage(null, currInstant))
+                result.add(current.buildTimeReminderMessage(null, currInstant))
             } else {
                 val previous = lastRealMessage
                 if (previous != null) {
                     val prevInstant = previous.createdAt.toInstant(tz)
                     val gapSeconds = (currInstant - prevInstant).inWholeSeconds
                     if (gapSeconds > thresholdSeconds) {
-                        result.add(buildTimeReminderMessage(gapSeconds, currInstant))
+                        result.add(current.buildTimeReminderMessage(gapSeconds, currInstant))
                     }
                 }
             }
@@ -58,12 +58,7 @@ internal fun applyTimeReminder(
     return result
 }
 
-private fun UIMessage.isPinnedVisualBookPrefix(): Boolean =
-    isSynthetic &&
-        role == MessageRole.USER &&
-        parts.any { it.isVisualBookPart() }
-
-private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMessage {
+private fun UIMessage.buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMessage {
     val javaInstant = instant.toJavaInstant()
     val dayOfWeek = javaInstant.atZone(ZoneId.systemDefault()).dayOfWeek
         .getDisplayName(TextStyle.FULL, Locale.getDefault())
@@ -74,7 +69,7 @@ private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMes
     } else {
         "<time_reminder>Current time: $dayOfWeek, $timeStr</time_reminder>"
     }
-    return UIMessage.user(content).copy(isSynthetic = true)
+    return requestNote("time", content)
 }
 
 private fun formatGap(seconds: Long): String {

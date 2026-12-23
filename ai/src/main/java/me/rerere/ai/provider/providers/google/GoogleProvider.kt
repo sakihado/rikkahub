@@ -33,6 +33,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.Modality
@@ -487,10 +488,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         })
 
         // Contents (user messages)
+        val capabilities = ProviderCapabilities.resolve(providerSetting, params.model)
         val replayContext = providerSetting?.let {
             ThoughtReplayContext(
                 currentOrigin = it.thoughtSignatureOrigin(),
-                policy = it.crossChannelThoughtPolicy,
+                policy = capabilities.thoughtPolicy,
             )
         } ?: ThoughtReplayContext()
         put(
@@ -499,10 +501,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         )
 
         // Client function tools and model built-in tools share the same array.
-        val compatMode = providerSetting?.builtInToolCompatMode ?: GoogleBuiltInToolCompatMode.STANDARD
+        val compatMode = capabilities.toolCompat
         val useFunctionTools =
             params.tools.isNotEmpty() && params.model.abilities.contains(ModelAbility.TOOL)
-        val allowBuiltInTools = !(useFunctionTools && compatMode == GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS)
+        val allowBuiltInTools = capabilities.allowsBuiltInTools(useFunctionTools)
         val useBuiltInTools = allowBuiltInTools && params.model.tools.any {
             it == BuiltInTools.Search || it == BuiltInTools.UrlContext
         }

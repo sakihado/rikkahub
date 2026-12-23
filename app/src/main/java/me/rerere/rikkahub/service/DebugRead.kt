@@ -10,6 +10,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
@@ -45,6 +46,7 @@ internal fun StepRequest.debugShape(
     turn: String,
     budget: RequestBudget,
     history: ContextHistory? = null,
+    expandedPrompt: String? = null,
 ): JsonObject = buildJsonObject {
     put("turn", turn)
     put("modelId", params.model.id.toString())
@@ -53,6 +55,13 @@ internal fun StepRequest.debugShape(
     put("estimatedBodyBytes", budget.bodyBytes)
     put("bodyLimit", budget.bodyLimit)
     put("messageCount", messages.size)
+    // Compare in memory. Do not export text, hashes, variable names, or replacement values.
+    if (!expandedPrompt.isNullOrBlank()) {
+        val system = messages.firstOrNull()?.takeIf { it.role == MessageRole.SYSTEM && it.isSynthetic }
+        val text = (system?.parts?.firstOrNull() as? UIMessagePart.Text)?.text
+        put("systemExpansionMatches", text != null && text.startsWith(expandedPrompt) &&
+            (text.length == expandedPrompt.length || text[expandedPrompt.length] == '\n'))
+    }
     if (history != null) {
         put("checkpointId", history.checkpoint?.id?.toString())
         put("sourceCount", history.branch.size)
@@ -85,6 +94,16 @@ internal fun StepRequest.debugShape(
                 put("messageId", message.id.toString())
                 put("role", message.role.name)
                 put("synthetic", message.isSynthetic)
+                if (history != null && !message.isSynthetic && message.role == MessageRole.USER &&
+                    message.id !in history.state.excludedMessages) {
+                    val source = history.byId[message.id]
+                    if (source?.role == MessageRole.USER && source.parts.isNotEmpty() && source.parts.all { it is UIMessagePart.Text }) {
+                        val exact = source.parts.size == message.parts.size && source.parts.indices.all { i ->
+                            (source.parts[i] as UIMessagePart.Text).text == (message.parts[i] as? UIMessagePart.Text)?.text
+                        }
+                        put("sourceTextExact", exact)
+                    }
+                }
                 put("textChars", message.parts.sumOf { (it as? UIMessagePart.Text)?.text?.length ?: 0 })
                 put("partCount", message.parts.size)
                 putJsonArray("parts") { message.parts.take(64).forEach { add(JsonPrimitive(it.kind())) } }

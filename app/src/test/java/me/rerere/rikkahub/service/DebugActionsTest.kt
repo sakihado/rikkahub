@@ -186,6 +186,23 @@ class DebugActionsTest {
     }
 
     @Test
+    fun `request evidence detects equal length rewrites without exposing prompt or source text`() {
+        val user = UIMessage.user("```\n{{user}} private-code\n```")
+        val history = ContextHistory(listOf(user), ConversationContext())
+        val system = UIMessage.system("expanded-private\nother").copy(isSynthetic = true)
+        fun evidence(input: UIMessage, expected: String?) = StepRequest(listOf(system, input), TextGenerationParams(model))
+            .debugShape("turn", RequestBudget(1, 2, 3, 4), history, expected)
+        val good = evidence(user, "expanded-private")
+        assertEquals("true", good.getValue("systemExpansionMatches").toString())
+        assertEquals("true", good.getValue("messages").jsonArray.last().jsonObject.getValue("sourceTextExact").toString())
+        val changed = evidence(user.copy(parts = listOf(UIMessagePart.Text(user.toText().replace("user", "USER")))), "expanded")
+        assertEquals("false", changed.getValue("systemExpansionMatches").toString())
+        assertEquals("false", changed.getValue("messages").jsonArray.last().jsonObject.getValue("sourceTextExact").toString())
+        assertFalse("systemExpansionMatches" in evidence(user, null))
+        assertFalse((good.toString() + changed).contains("private"))
+    }
+
+    @Test
     fun `input shape includes actual budget and no text or provider configuration`() = runTest {
         val observer = Uuid.random()
         val d = ChatDiagnostics(this) { File("unused") }

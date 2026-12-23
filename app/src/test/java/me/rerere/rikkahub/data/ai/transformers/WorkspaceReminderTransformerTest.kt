@@ -110,8 +110,11 @@ class WorkspaceReminderTransformerTest {
                 "/workspace/project/AGENTS.md" to 65_536L,
             ), reads,
         )
-        val firstPrompt = first.renderPrompt()
+        val firstPrompt = first.staticPrompt() + first.dynamicPrompt()
         assertTrue(firstPrompt.contains("Ubuntu Fixture"))
+        assertEquals(first.staticPrompt(), first.copy(cwd = "other", hostAccess = false, instructions = emptyList()).staticPrompt())
+        assertFalse(first.staticPrompt().contains("instructions for"))
+        assertTrue(first.dynamicPrompt().contains("Read-Only Phone Storage"))
         assertTrue(firstPrompt.contains("Read-Only Phone Storage"))
         assertTrue(firstPrompt.contains("Current working directory: `project`"))
         assertTrue(firstPrompt.contains("instructions for /workspace/project/AGENTS.md"))
@@ -122,7 +125,7 @@ class WorkspaceReminderTransformerTest {
         assertFalse(switched.hostAccess)
         assertNull(switched.cwd)
         assertEquals(listOf("/etc/os-release", "/root/.agents/AGENTS.md", "/workspace/AGENTS.md"), reads.map { it.first })
-        val switchedPrompt = switched.renderPrompt()
+        val switchedPrompt = switched.staticPrompt() + switched.dynamicPrompt()
         assertFalse(switchedPrompt.contains("Read-Only Phone Storage"))
         assertFalse(switchedPrompt.contains("/workspace/project"))
     }
@@ -156,7 +159,7 @@ class WorkspaceReminderTransformerTest {
         assertTrue(after.storageMounts.isEmpty())
         assertEquals(2200, after.sshEndpoint?.port)
         assertEquals(before.shellEnvironment, after.shellEnvironment)
-        val prompt = after.renderPrompt()
+        val prompt = after.staticPrompt() + after.dynamicPrompt()
         assertTrue(prompt.contains("tester@example.invalid"))
         assertTrue(prompt.contains("Current working directory: `new`"))
         assertFalse(prompt.contains("AGENTS.md"))
@@ -178,8 +181,8 @@ class WorkspaceReminderTransformerTest {
                 readText = { _, _ -> fileProbes++; null },
             )
             assertNull(snapshot.shellEnvironment)
-            assertTrue(snapshot.renderPrompt().contains("currently unreachable"))
-            assertFalse(snapshot.renderPrompt().contains("private transport diagnostic"))
+            assertTrue(snapshot.staticPrompt().contains("currently unreachable"))
+            assertFalse(snapshot.staticPrompt().contains("private transport diagnostic"))
         }
         assertEquals(0, fileProbes)
         assertEquals(1, attempts)

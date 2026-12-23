@@ -7,18 +7,16 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
-import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import kotlinx.coroutines.CancellationException
-import me.rerere.ai.provider.GoogleVisualBookMode
+import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderCapabilities.BookLayout
 import me.rerere.ai.provider.GoogleVisualTextPdfResolution
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.VisualBookMode
-import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.isOmitted
 import me.rerere.document.EpubParser
@@ -204,89 +202,24 @@ internal object VisualBookProfiles {
     )
 }
 
-internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): VisualBookSpec? {
-    return when (provider) {
-        is ProviderSetting.Google -> {
-            if (provider.vertexAI) return null
-            val isGemini4 = ModelRegistry.GEMINI_4.match(model.modelId)
-            val canUploadFiles = provider.useNativeFileUpload || provider.useInlineFileUpload
-            val minChars = provider.visualBookMinChars.minChars
-            when (provider.effectiveVisualBookMode) {
-                GoogleVisualBookMode.OFF -> null
-                GoogleVisualBookMode.VECTOR_PDF -> {
-                    if (!canUploadFiles || !isGemini4) null
-                    else VisualBookSpec(
-                        profile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
-                        minSourceChars = minChars,
-                        googleResolution = provider.visualTextPdfResolution,
-                        useGemini4PageImageLayer = true,
-                    )
-                }
-                GoogleVisualBookMode.BITMAP_PDF -> {
-                    if (!canUploadFiles) null
-                    else VisualBookSpec(
-                        profile = VisualBookProfiles.GOOGLE_BITMAP_PDF,
-                        minSourceChars = minChars,
-                        googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
-                        useGemini4PageImageLayer = false,
-                    )
-                }
-                GoogleVisualBookMode.IMAGE -> {
-                    VisualBookSpec(
-                        profile = VisualBookProfiles.THREE_COL_PNG_1152,
-                        minSourceChars = minChars,
-                        googleResolution = provider.visualTextPdfResolution.takeIf { isGemini4 },
-                    )
-                }
-            }
-        }
+internal fun resolveVisualBookSpec(provider: ProviderSetting?, model: Model): VisualBookSpec? =
+    ProviderCapabilities.resolve(provider, model).book?.renderSpec()
 
-        is ProviderSetting.OpenAI -> {
-            val minChars = provider.visualBookMinChars.minChars
-            when (provider.visualBookMode) {
-                VisualBookMode.OFF -> null
-                VisualBookMode.IMAGE -> {
-                    if (provider.useResponseApi) {
-                        VisualBookSpec(
-                            profile = VisualBookProfiles.OPENAI_RESPONSES_PNG_1536x2048,
-                            minSourceChars = minChars,
-                            openAiDetail = "original",
-                        )
-                    } else {
-                        VisualBookSpec(
-                            profile = VisualBookProfiles.OPENAI_CHAT_PNG_768x2048,
-                            minSourceChars = minChars,
-                            openAiDetail = "high",
-                        )
-                    }
-                }
-                VisualBookMode.BITMAP_PDF -> {
-                    VisualBookSpec(
-                        profile = VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536,
-                        minSourceChars = minChars,
-                    )
-                }
-            }
-        }
-
-        is ProviderSetting.Claude -> {
-            val minChars = provider.visualBookMinChars.minChars
-            when (provider.visualBookMode) {
-                VisualBookMode.OFF -> null
-                VisualBookMode.IMAGE -> VisualBookSpec(
-                    profile = VisualBookProfiles.THREE_COL_PNG_1152,
-                    minSourceChars = minChars,
-                )
-                VisualBookMode.BITMAP_PDF -> VisualBookSpec(
-                    profile = VisualBookProfiles.CLAUDE_BITMAP_PDF_1152x1536,
-                    minSourceChars = minChars,
-                )
-            }
-        }
-
-        else -> null
-    }
-}
+internal fun ProviderCapabilities.Book.renderSpec() = VisualBookSpec(
+    profile = when (layout) {
+        BookLayout.GOOGLE_VECTOR -> VisualBookProfiles.GOOGLE_VECTOR_PDF
+        BookLayout.GOOGLE_BITMAP -> VisualBookProfiles.GOOGLE_BITMAP_PDF
+        BookLayout.IMAGE -> VisualBookProfiles.THREE_COL_PNG_1152
+        BookLayout.RESPONSES_IMAGE -> VisualBookProfiles.OPENAI_RESPONSES_PNG_1536x2048
+        BookLayout.CHAT_IMAGE -> VisualBookProfiles.OPENAI_CHAT_PNG_768x2048
+        BookLayout.OPENAI_BITMAP -> VisualBookProfiles.OPENAI_BITMAP_PDF_1152x1536
+        BookLayout.CLAUDE_BITMAP -> VisualBookProfiles.CLAUDE_BITMAP_PDF_1152x1536
+    },
+    minSourceChars = minChars,
+    googleResolution = resolution,
+    openAiDetail = detail,
+    useGemini4PageImageLayer = layout == BookLayout.GOOGLE_VECTOR,
+)
 
 internal fun shouldUseVisualTextPdf(provider: ProviderSetting?, model: Model): Boolean =
     resolveVisualBookSpec(provider, model) != null
@@ -355,29 +288,6 @@ internal object VisualTextPdfConverter {
         val page: Int,
         val title: String,
     )
-
-    /**
-     * Fast pre-check without parsing the full book when cached or clearly out of bounds.
-     * Used before [convert] so non-qualifying short TXT/EPUB files are never hoisted out of their turn.
-     */
-    fun isDefinitelyIneligible(
-        context: Context,
-        document: UIMessagePart.Document,
-        profile: VisualBookLayoutProfile = VisualBookProfiles.GOOGLE_VECTOR_PDF,
-        minSourceChars: Int = DEFAULT_MIN_SOURCE_CHARS,
-    ): Boolean {
-        if (!document.isVisualBookCandidateFormat()) return true
-        val source = sourceFile(document.url) ?: return true
-        if (!source.isFile || source.length() > MAX_SOURCE_BYTES) return true
-        val isEpub = isEpubDocument(document.fileName, document.mime)
-        if (!isEpub && source.length() < minSourceChars) return true
-        val key = computeCacheKey(source, profile)
-        val dir = File(context.cacheDir, "visual_text_pdf/$key")
-        readKnownCharCount(dir)?.let { knownChars ->
-            return knownChars < minSourceChars
-        }
-        return false
-    }
 
     fun convert(
         context: Context,
@@ -876,11 +786,6 @@ internal object VisualTextPdfConverter {
         }
     }
 
-    fun sourceFile(url: String): File? = runCatching {
-        val uri = Uri.parse(url)
-        if (uri.scheme != "file") null else uri.path?.let(::File)
-    }.getOrNull()
-
     private fun isEpubDocument(fileName: String, mime: String): Boolean =
         fileName.endsWith(".epub", ignoreCase = true) ||
             mime.equals("application/epub+zip", ignoreCase = true)
@@ -956,15 +861,6 @@ internal object VisualTextPdfConverter {
     private fun readIneligibleCharCount(marker: File): Int? =
         if (!marker.isFile) null
         else runCatching { marker.readText().trim().toIntOrNull() }.getOrNull()
-
-    private fun readKnownCharCount(dir: File): Int? {
-        readIneligibleCharCount(File(dir, "ineligible.marker"))?.let { return it }
-        val metaFile = File(dir, "meta.json")
-        if (!metaFile.isFile) return null
-        return runCatching {
-            JSONObject(metaFile.readText()).optInt("charCount", -1).takeIf { it >= 0 }
-        }.getOrNull()
-    }
 
     private fun loadCachedResult(
         cacheKey: String,

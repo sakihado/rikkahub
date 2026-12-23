@@ -1,7 +1,9 @@
 package me.rerere.ai.agent
 
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import kotlin.uuid.Uuid
 
 /**
  * 把消息里的 [UIMessagePart.Notice] 在所在位置拆成 user 消息，组装请求时在最后调用。
@@ -22,10 +24,10 @@ fun List<UIMessage>.expandNotices(): List<UIMessage> = flatMap { message ->
             if (buffer.isNotEmpty()) add(message.copy(parts = buffer.toList()))
             buffer.clear()
         }
-        message.parts.forEach { part ->
+        message.parts.forEachIndexed { index, part ->
             if (part is UIMessagePart.Notice) {
                 flush()
-                add(UIMessage.user(part.text).copy(createdAt = message.createdAt, isSynthetic = true))
+                add(message.requestNote("notice:$index", part.text))
             } else {
                 buffer.add(part)
             }
@@ -33,3 +35,13 @@ fun List<UIMessage>.expandNotices(): List<UIMessage> = flatMap { message ->
         flush()
     }
 }
+
+/** Stable, request-only identity. Never allocate a conversation node for generated context. */
+fun UIMessage.requestNote(kind: String, text: String, role: MessageRole = MessageRole.USER): UIMessage =
+    UIMessage(
+        id = id.toLongs { high, low -> Uuid.fromLongs(high xor kind.hashCode().toLong(), low) },
+        role = role,
+        parts = listOf(UIMessagePart.Text(text)),
+        createdAt = createdAt,
+        isSynthetic = true,
+    )

@@ -10,10 +10,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
@@ -35,7 +33,7 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ChatToolFactory"
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
-    return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
+    return ProviderCapabilities.resolve(null, model).needsExternalSearch(assistant.enableWebSearch)
 }
 
 internal fun buildVisualBookPageTool(context: Context) = Tool(
@@ -100,18 +98,17 @@ class ChatToolFactory(
     suspend fun createTools(
         settings: Settings,
         assistant: Assistant,
-        model: Model,
+        capabilities: ProviderCapabilities,
         conversationId: Uuid,
         workspaceCwd: String? = null,
         workspaceHostAccess: Boolean = false,
         workspaceBindingIsCurrent: () -> Boolean = { true },
         currentMessages: () -> List<UIMessage>,
-        providerSetting: ProviderSetting? = null,
     ): List<Tool> {
         val workspaceTools = createWorkspaceToolsIfReady(
             assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess, workspaceBindingIsCurrent,
         )
-        val useExternalSearch = shouldUseExternalWebSearch(assistant, model)
+        val useExternalSearch = capabilities.needsExternalSearch(assistant.enableWebSearch)
         val archive = HistoryArchive(toolOutputStore, conversationId)
         val tools = buildList {
             // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
@@ -166,13 +163,7 @@ class ChatToolFactory(
             }
             // Google 兼容模式设置为 PREFER_FUNCTION_TOOLS 时，只要存在任意客户端函数工具，
             // GoogleProvider 会抑制内置 googleSearch；若助手同时开启了联网搜索，这里自动回退到外部搜索。
-            if (!useExternalSearch &&
-                assistant.enableWebSearch &&
-                BuiltInTools.Search in model.tools &&
-                isNotEmpty() &&
-                providerSetting is ProviderSetting.Google &&
-                providerSetting.builtInToolCompatMode == GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
-            ) {
+            if (!useExternalSearch && capabilities.needsExternalSearch(assistant.enableWebSearch, isNotEmpty())) {
                 addAll(createSearchTools(settings))
             }
         }

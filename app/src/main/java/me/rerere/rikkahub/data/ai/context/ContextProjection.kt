@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.context
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
+import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -27,7 +28,13 @@ internal data class ContextProjection(
         val summary = checkpoint ?: return messages
         val text = "[Internal handoff — not a new request. Earlier retained evidence takes precedence over this summary. Do not repeat past tasks. Use conversation_history for exact results.]\n" +
             summary.handoff
-        return listOf(UIMessage.user(text).copy(id = summary.id, isSynthetic = true, parts = listOf(UIMessagePart.Text(text).verbatim()))) + messages
+        val handoff = UIMessage.user(text).copy(
+            id = summary.id,
+            createdAt = messages.firstOrNull()?.createdAt ?: LocalDateTime(1970, 1, 1, 0, 0),
+            isSynthetic = true,
+            parts = listOf(UIMessagePart.Text(text).verbatim()),
+        )
+        return listOf(handoff) + messages
     }
 }
 

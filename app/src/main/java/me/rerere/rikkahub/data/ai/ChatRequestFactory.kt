@@ -6,9 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.withContext
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -16,12 +13,12 @@ import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
@@ -35,24 +32,15 @@ import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
-import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
-import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
+import me.rerere.rikkahub.data.ai.transformers.ImageOcr
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
-import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
-import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
-import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
-import me.rerere.rikkahub.data.ai.transformers.applyTimeReminder
-import me.rerere.rikkahub.data.ai.transformers.buildVisualBookParts
-import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
-import me.rerere.rikkahub.data.ai.transformers.omitAttachments
-import me.rerere.rikkahub.data.ai.transformers.resolveVisualBookSpec
-import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
+import me.rerere.rikkahub.data.ai.transformers.renderBook
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -82,16 +70,16 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
  * 正常对话和压缩请求共享模型、会话 ID 和基础助手配置，但压缩请求使用独立的无工具构造路径，
  * 避免普通工具定义和动态输入转换破坏摘要请求的可靠性。
  */
-class ChatTurnContext(
+class ChatTurnContext internal constructor(
     val settings: Settings,
     val assistant: Assistant,
     val model: Model,
     val providerSetting: ProviderSetting,
     val conversationId: Uuid,
-    val resolvedSystemPrompt: String,
+    val capabilities: ProviderCapabilities,
+    internal val compiler: PromptCompiler?,
     val workspaceCwd: String?,
     val workspaceHostAccess: Boolean,
-    val memories: List<MemoryFile>,
     val tools: List<Tool>,
 )
 
@@ -103,10 +91,10 @@ class ChatRequestFactory(
     private val chatToolFactory: ChatToolFactory,
     private val memoryRepository: MemoryRepository,
     filesManager: FilesManager,
-    workspaceRepository: WorkspaceRepository,
+    private val workspaceRepository: WorkspaceRepository,
 ) {
     private val mediaSaver = GeneratedMediaSaver(filesManager)
-    private val workspaceReminder = WorkspaceReminderTransformer(workspaceRepository)
+    private val environments = WorkspaceEnvironmentReader()
 
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
     suspend fun createContext(
@@ -121,29 +109,36 @@ class ChatRequestFactory(
         val model = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val capabilities = ProviderCapabilities.resolve(provider, model)
         return ChatTurnContext(
             settings = settings,
             assistant = assistant,
             model = model,
             providerSetting = provider,
             conversationId = conversation.id,
-            resolvedSystemPrompt = if (forCompression) "" else {
-                SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
-                    .resolve(assistant, conversation.customSystemPrompt)
-            },
+            capabilities = capabilities,
+            compiler = if (forCompression) null else PromptCompiler(
+                prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
+                    .resolve(assistant, conversation.customSystemPrompt),
+                memory = if (assistant.enableMemory) buildMemoryPrompt(memoryRepository.getFiles(assistant.memoryId)) else null,
+                reminderMinutes = assistant.timeReminderIntervalMinutes.takeIf { assistant.enableTimeReminder },
+                attachments = TurnAttachments(
+                    capabilities = capabilities,
+                    render = context::renderBook,
+                    ocr = ImageOcr(settings, providerManager, usageRecorder)::read,
+                ),
+            ),
             workspaceCwd = conversation.workspaceCwd,
             workspaceHostAccess = conversation.workspaceHostAccess,
-            memories = if (!forCompression && assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
             tools = if (forCompression) emptyList() else chatToolFactory.createTools(
                 currentMessages = { conversation.contextState.modelHistory(currentMessages()) },
                 settings = settings,
                 assistant = assistant,
-                model = model,
+                capabilities = capabilities,
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
                 workspaceHostAccess = conversation.workspaceHostAccess,
                 workspaceBindingIsCurrent = workspaceBindingIsCurrent,
-                providerSetting = provider,
             ),
         )
     }
@@ -161,7 +156,7 @@ class ChatRequestFactory(
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
         val enabledTools = turn.tools.filterNot { it.name in excludedToolNames }
-        val executorTools = if (shouldUseVisualTextPdf(turn.providerSetting, turn.model)) {
+        val executorTools = if (turn.capabilities.book != null) {
             enabledTools + buildVisualBookPageTool(context)
         } else {
             enabledTools
@@ -177,10 +172,19 @@ class ChatRequestFactory(
             stream = turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
         )
+        val params = chatParams(turn, executorTools)
+        val compiler = checkNotNull(turn.compiler)
         val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
             Log.i(TAG, "prepareStep: ${turn.model.id}")
-            prepareContext(history) { projection ->
-                buildStep(turn, projection.render(), executorTools, processingStatus).measure(turn.providerSetting)
+            val snapshot = turn.assistant.workspaceId?.let { id ->
+                environments.capture(workspaceRepository, id.toString(), turn.workspaceCwd, turn.workspaceHostAccess)
+            }
+            try {
+                prepareContext(history) { projection ->
+                    compiler.compile(projection, params, snapshot) { processingStatus.value = it }.measure(turn.providerSetting)
+                }
+            } finally {
+                processingStatus.value = null
             }
         }
         return request to hooks
@@ -246,7 +250,7 @@ class ChatRequestFactory(
     /**
      * 构造内部压缩请求。
      *
-     * 这里故意不复用普通聊天的 buildStep：普通请求会注册工具、做工作区提醒、文档解析、OCR，
+     * 这里故意不复用普通聊天编译器：普通请求会注册工具、做工作区提醒、文档解析、OCR，
      * 这些行为会让摘要请求变得不确定，甚至让模型发起工具调用。压缩只保留安全的历史裁剪、附件省略和最终体积检查。
      */
     private suspend fun buildCompressionStep(
@@ -264,120 +268,13 @@ class ChatRequestFactory(
             add(UIMessage.user(compressPrompt))
         }.expandNotices()
         return prepareCompressionStep(
-            omitAttachments(applyHistoryTrim(requestMessages)), assistant, turn.model, turn.providerSetting, turn.conversationId,
+            requestMessages.requestHistory(), assistant, turn.model, turn.providerSetting, turn.conversationId,
         )
     }
 
-    /** 一步请求实际发出的消息和参数；历史从不参与 System 变量解析 */
-    private suspend fun buildStep(
-        turn: ChatTurnContext,
-        messages: List<UIMessage>,
-        stepTools: List<Tool>,
-        processingStatus: MutableStateFlow<String?>,
-    ): StepRequest {
+    private fun chatParams(turn: ChatTurnContext, stepTools: List<Tool>): TextGenerationParams {
         val assistant = turn.assistant
-        val sourceMessages = messages
-        val pinnedBookUrls = mutableSetOf<String>()
-        val pinnedBookParts = mutableListOf<UIMessagePart>()
-        var pinnedOriginCreatedAt = sourceMessages.firstOrNull()?.createdAt
-
-        val visualSpec = resolveVisualBookSpec(turn.providerSetting, turn.model)
-        if (visualSpec != null) {
-            val seenUrls = mutableSetOf<String>()
-            val candidates = mutableListOf<Pair<UIMessage, UIMessagePart.Document>>()
-            for (msg in sourceMessages) {
-                for (part in msg.parts) {
-                    if (part is UIMessagePart.Document && part.isVisualBookCandidateFormat() && seenUrls.add(part.url)) {
-                        val source = VisualTextPdfConverter.sourceFile(part.url)
-                        if (source != null && source.isFile && source.length() > VisualTextPdfConverter.MAX_SOURCE_BYTES) {
-                            throw IllegalStateException("长文本附件超过视觉书页转换上限（32 MB）：${part.fileName}")
-                        }
-                        if (!VisualTextPdfConverter.isDefinitelyIneligible(
-                                context = context,
-                                document = part,
-                                profile = visualSpec.profile,
-                                minSourceChars = visualSpec.minSourceChars,
-                            )
-                        ) {
-                            candidates += msg to part
-                        }
-                    }
-                }
-            }
-
-            if (candidates.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        for ((originMsg, doc) in candidates) {
-                            val source = VisualTextPdfConverter.sourceFile(doc.url) ?: continue
-                            val converted = try {
-                                VisualTextPdfConverter.convert(
-                                    context = context,
-                                    source = source,
-                                    displayName = doc.fileName,
-                                    mime = doc.mime,
-                                    profile = visualSpec.profile,
-                                    minSourceChars = visualSpec.minSourceChars,
-                                    onProgress = { processingStatus.value = it },
-                                )
-                            } catch (error: kotlinx.coroutines.CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                Log.e(TAG, "Failed to convert ${doc.fileName} to visual book", error)
-                                throw IllegalStateException(
-                                    "长文本转视觉书页失败：${doc.fileName}（${error.message ?: "未知错误"}）",
-                                    error,
-                                )
-                            }
-                            if (converted != null) {
-                                if (pinnedBookUrls.isEmpty()) {
-                                    pinnedOriginCreatedAt = originMsg.createdAt
-                                }
-                                pinnedBookUrls += doc.url
-                                pinnedBookParts += buildVisualBookParts(doc.fileName, converted, visualSpec)
-                            }
-                        }
-                    } finally {
-                        processingStatus.value = null
-                    }
-                }
-            }
-        }
-
-        val retainedMessages = sourceMessages
-            .mapNotNull { message ->
-                if (pinnedBookUrls.isEmpty()) {
-                    message
-                } else {
-                    val parts = message.parts.filterNot {
-                        it is UIMessagePart.Document && it.url in pinnedBookUrls
-                    }
-                    message.copy(parts = parts).takeIf { parts.isNotEmpty() }
-                }
-            }
-
-        val book = if (pinnedBookParts.isEmpty()) null else UIMessage(
-            role = MessageRole.USER,
-            parts = pinnedBookParts,
-            createdAt = pinnedOriginCreatedAt ?: Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
-            isSynthetic = true,
-        )
-        val assembled = assembleChatInput(
-            resolvedPrompt = turn.resolvedSystemPrompt,
-            memory = if (assistant.enableMemory) buildMemoryPrompt(turn.memories) else null,
-            toolPrompts = stepTools.map { it.systemPrompt(turn.model, sourceMessages) },
-            book = book,
-            history = retainedMessages,
-        )
-        val timed = if (assistant.enableTimeReminder) {
-            applyTimeReminder(assembled, assistant.timeReminderIntervalMinutes)
-        } else assembled
-        val docs = DocumentAsPromptTransformer.transform(timed, context, turn.model, turn.providerSetting, processingStatus)
-        val images = OcrTransformer.transform(docs, turn.model, processingStatus)
-        val requestMessages = workspaceReminder.transform(
-            images, assistant.workspaceId?.toString(), turn.workspaceCwd, turn.workspaceHostAccess,
-        ).expandNotices()
-        val params = TextGenerationParams(
+        return TextGenerationParams(
             model = turn.model,
             temperature = assistant.temperature,
             topP = assistant.topP,
@@ -394,7 +291,6 @@ class ChatRequestFactory(
             },
             sessionId = turn.conversationId.toString(),
         )
-        return StepRequest(requestMessages, params)
     }
 }
 
@@ -412,7 +308,7 @@ internal suspend fun prepareCompressionStep(
         model = model.copy(tools = emptySet()),
         temperature = assistant.temperature,
         topP = assistant.topP,
-        maxTokens = if (provider is ProviderSetting.OpenAI) {
+        maxTokens = if (ProviderCapabilities.resolve(provider, model).openAiHandoff) {
             assistant.maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
         } else {
             reserve
@@ -431,7 +327,7 @@ internal suspend fun <T : ProviderSetting> Provider<T>.generateCompression(
     providerSetting: T,
     step: StepRequest,
     streamOutput: Boolean,
-): TextGenerationResult = if (providerSetting is ProviderSetting.OpenAI && streamOutput) {
+): TextGenerationResult = if (streamOutput && ProviderCapabilities.resolve(providerSetting, step.params.model).openAiHandoff) {
     streamText(providerSetting, step.messages, step.params).collectTextGeneration(step.params.model)
 } else {
     generateText(providerSetting, step.messages, step.params)
@@ -450,24 +346,6 @@ internal fun UIMessage.compressionSummaryOrNull(): String? {
         .toText()
         .trim()
         .takeIf(String::isNotBlank)
-}
-
-/** The prompt has already been resolved. Memory, tools, attachments and history are always literal data. */
-internal fun assembleChatInput(
-    resolvedPrompt: String,
-    memory: String?,
-    toolPrompts: List<String>,
-    book: UIMessage?,
-    history: List<UIMessage>,
-): List<UIMessage> = buildList {
-    val system = buildString {
-        if (resolvedPrompt.isNotBlank()) append(resolvedPrompt)
-        if (memory != null) appendLine().append(memory)
-        for (prompt in toolPrompts) appendLine().append(prompt)
-    }
-    if (system.isNotBlank()) add(UIMessage.system(system).copy(isSynthetic = true))
-    if (book != null) add(book)
-    addAll(omitAttachments(applyHistoryTrim(history)))
 }
 
 /** 标题、建议、记忆整理这类后台请求的参数：只带模型自己的自定义请求头和请求体 */

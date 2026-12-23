@@ -1,0 +1,69 @@
+package me.rerere.ai.provider
+
+import me.rerere.ai.registry.ModelRegistry
+
+/** Request policy only. Rendering, upload and wire formats stay with their existing owners. */
+class ProviderCapabilities private constructor(provider: ProviderSetting?, model: Model) {
+    enum class Pdf { TEXT, NATIVE, INLINE }
+    enum class BookLayout { GOOGLE_VECTOR, GOOGLE_BITMAP, IMAGE, CHAT_IMAGE, RESPONSES_IMAGE, OPENAI_BITMAP, CLAUDE_BITMAP }
+    data class Book(
+        val layout: BookLayout,
+        val minChars: Int,
+        val resolution: GoogleVisualTextPdfResolution? = null,
+        val detail: String? = null,
+    )
+
+    val pdf = when {
+        provider !is ProviderSetting.Google || provider.vertexAI -> Pdf.TEXT
+        provider.useNativeFileUpload -> Pdf.NATIVE
+        provider.useInlineFileUpload -> Pdf.INLINE
+        else -> Pdf.TEXT
+    }
+    val acceptsImages = Modality.IMAGE in model.inputModalities
+    val openAiHandoff = provider is ProviderSetting.OpenAI
+    val thoughtPolicy = (provider as? ProviderSetting.Google)?.crossChannelThoughtPolicy
+        ?: GoogleCrossChannelThoughtPolicy.PASSTHROUGH
+    val toolCompat = (provider as? ProviderSetting.Google)?.builtInToolCompatMode ?: GoogleBuiltInToolCompatMode.STANDARD
+    private val builtInSearch = BuiltInTools.Search in model.tools
+
+    fun allowsBuiltInTools(functionTools: Boolean) =
+        !functionTools || toolCompat != GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
+
+    fun needsExternalSearch(enabled: Boolean, functionTools: Boolean = false) =
+        enabled && (!builtInSearch || !allowsBuiltInTools(functionTools))
+
+    val book: Book? = when (provider) {
+        is ProviderSetting.Google -> if (provider.vertexAI) null else {
+            val gemini4 = ModelRegistry.GEMINI_4.match(model.modelId)
+            val resolution = provider.visualTextPdfResolution.takeIf { gemini4 }
+            val min = provider.visualBookMinChars.minChars
+            when (provider.effectiveVisualBookMode) {
+                GoogleVisualBookMode.OFF -> null
+                GoogleVisualBookMode.VECTOR_PDF -> if (pdf == Pdf.TEXT || !gemini4) null
+                    else Book(BookLayout.GOOGLE_VECTOR, min, resolution)
+                GoogleVisualBookMode.BITMAP_PDF -> if (pdf == Pdf.TEXT) null
+                    else Book(BookLayout.GOOGLE_BITMAP, min, resolution)
+                GoogleVisualBookMode.IMAGE -> Book(BookLayout.IMAGE, min, resolution)
+            }
+        }
+        is ProviderSetting.OpenAI -> {
+            val min = provider.visualBookMinChars.minChars
+            when (provider.visualBookMode) {
+                VisualBookMode.OFF -> null
+                VisualBookMode.IMAGE -> if (provider.useResponseApi) Book(BookLayout.RESPONSES_IMAGE, min, detail = "original")
+                    else Book(BookLayout.CHAT_IMAGE, min, detail = "high")
+                VisualBookMode.BITMAP_PDF -> Book(BookLayout.OPENAI_BITMAP, min)
+            }
+        }
+        is ProviderSetting.Claude -> when (provider.visualBookMode) {
+            VisualBookMode.OFF -> null
+            VisualBookMode.IMAGE -> Book(BookLayout.IMAGE, provider.visualBookMinChars.minChars)
+            VisualBookMode.BITMAP_PDF -> Book(BookLayout.CLAUDE_BITMAP, provider.visualBookMinChars.minChars)
+        }
+        else -> null
+    }
+
+    companion object {
+        fun resolve(provider: ProviderSetting?, model: Model) = ProviderCapabilities(provider, model)
+    }
+}

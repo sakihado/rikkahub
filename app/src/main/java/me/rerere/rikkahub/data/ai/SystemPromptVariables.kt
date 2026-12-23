@@ -32,8 +32,7 @@ internal class SystemPromptVariables(
     )
 
     fun resolve(assistant: Assistant, conversationPrompt: String?): String {
-        val source = conversationPrompt?.takeIf { assistant.allowConversationSystemPrompt && it.isNotBlank() }
-            ?: assistant.systemPrompt
+        val source = assistant.systemPromptSource(conversationPrompt)
         return TOKEN.replace(source) { match -> values[match.groupValues[1]] ?: match.value }
     }
 
@@ -56,3 +55,6 @@ internal class SystemPromptVariables(
         }
     }
 }
+
+internal fun Assistant.systemPromptSource(conversationPrompt: String?): String =
+    conversationPrompt?.takeIf { allowConversationSystemPrompt && it.isNotBlank() } ?: systemPrompt

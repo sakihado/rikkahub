@@ -114,15 +114,9 @@ internal class AgentLoop(
         val current = message
         hooks.onProgress(AgentProgress.PREPARING_INPUT)
         val step = hooks.prepareStep(if (current == null) history else history + current)
-        val params = step.params.copy(tools = request.tools)
-        // A mirror isn't a function_call/result pair in this provider's protocol. Keep it in the
-        // committed reply, but do not send it as a local tool call when switching backends.
-        val providerMessages = step.messages.mapNotNull { message ->
-            if (message.parts.none { it.isToolMirror() }) message else {
-                val parts = message.parts.filterNot { it.isToolMirror() }
-                message.copy(parts = parts).takeIf { parts.isNotEmpty() }
-            }
-        }
+        // Compiled requests already use this exact table and projection. Other hooks cannot bypass ownership.
+        val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
+        val providerMessages = step.messages.withoutToolMirrors()
         // 只带着追加内容创建的消息还没有模型 id
         val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: UIMessage(
             role = MessageRole.ASSISTANT,
@@ -322,6 +316,16 @@ internal class AgentLoop(
             AgentFinishReason.Paused -> AssistantStopReason.RUNNING
         }
         events.emit(AgentEvent.Finished(checkNotNull(message).copy(stopReason = stop), reason))
+    }
+}
+
+/** Remote evidence is not a local provider call/result. Project before measurement, guard again at dispatch. */
+fun List<UIMessage>.withoutToolMirrors(): List<UIMessage> {
+    if (none { message -> message.parts.any { it.isToolMirror() } }) return this
+    return mapNotNull { message ->
+        if (message.parts.none { it.isToolMirror() }) return@mapNotNull message
+        val visible = message.parts.filterNot { it.isToolMirror() }
+        message.copy(parts = visible).takeIf { visible.isNotEmpty() }
     }
 }
 
