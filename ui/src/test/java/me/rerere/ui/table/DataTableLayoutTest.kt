@@ -6,7 +6,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DataTableLayoutTest {
@@ -75,7 +77,7 @@ class DataTableLayoutTest {
     }
 
     @Test
-    fun `handles contradictory min greater than max and large inputs without overflow`() {
+    fun `clamps extreme single-column inputs within Compose Constraints representable range`() {
         val widths = computeTableColumnWidths(
             columnCount = 2,
             naturalContentWidths = intArrayOf(Int.MAX_VALUE, -50),
@@ -85,8 +87,69 @@ class DataTableLayoutTest {
             viewportMaxWidth = 500,
             stretchToFillWidth = true,
         )
-        // col0 不因 Int.MAX_VALUE + 16 溢出为负数；col1 在 min > max 时以 max 为上界
-        assertArrayEquals(intArrayOf(Int.MAX_VALUE, 100), widths)
+        // col0 收敛到 Compose Constraints 18-bit 上限，col1 在 min > max 时以 max 为上界
+        assertArrayEquals(intArrayOf(MAX_CELL_CONSTRAINT_WIDTH, 100), widths)
+        // 构造实际 Compose Constraints 不会抛 IllegalArgumentException
+        val cc0 = cellMeasureConstraints(widths[0], horizontalPaddingPx = 16)
+        assertEquals(MAX_CELL_CONSTRAINT_WIDTH - 16, cc0.maxWidth)
+        assertEquals(Constraints.Infinity, cc0.maxHeight)
+    }
+
+    @Test
+    fun `saturates extreme table width, height, and stretch within Compose layout bounds`() {
+        val hugeCols = IntArray(100) { MAX_CELL_CONSTRAINT_WIDTH }
+        val hugeRows = IntArray(100) { 300_000 }
+        val geometry = TableLayoutGeometry(
+            colWidths = hugeCols,
+            headerHeight = 500_000,
+            rowHeights = hugeRows,
+        )
+        // 100 * 262_142 = 26_214_200 > MAX_LAYOUT_DIMENSION；30_500_000 > MAX_LAYOUT_DIMENSION
+        assertEquals(MAX_LAYOUT_DIMENSION, geometry.tableWidth)
+        assertEquals(MAX_LAYOUT_DIMENSION, geometry.tableHeight)
+
+        // 极端 viewport 下 stretchToFillWidth 不会把单列拉爆出 Constraints 上限
+        val stretched = computeTableColumnWidths(
+            columnCount = 2,
+            naturalContentWidths = intArrayOf(100, 200),
+            horizontalPaddingPx = 0,
+            minWidthsPx = intArrayOf(0, 0),
+            maxWidthsPx = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE),
+            viewportMaxWidth = 1_000_000,
+            stretchToFillWidth = true,
+        )
+        assertArrayEquals(intArrayOf(MAX_CELL_CONSTRAINT_WIDTH, MAX_CELL_CONSTRAINT_WIDTH), stretched)
+        stretched.forEach { w ->
+            val cc = cellMeasureConstraints(w, horizontalPaddingPx = 8)
+            assertTrue(cc.hasBoundedWidth)
+            assertEquals(w - 8, cc.maxWidth)
+        }
+    }
+
+    @Test
+    fun `fallbackCellMeasureConstraints bounds SubcomposeLayout cells safely`() {
+        val byMax = fallbackCellMeasureConstraints(
+            maxWidthPx = 600,
+            horizontalPaddingPx = 16,
+            viewportMaxWidth = 1080,
+        )
+        assertTrue(byMax.hasBoundedWidth)
+        assertEquals(584, byMax.maxWidth)
+
+        val byViewport = fallbackCellMeasureConstraints(
+            maxWidthPx = Int.MAX_VALUE,
+            horizontalPaddingPx = 16,
+            viewportMaxWidth = 1080,
+        )
+        assertTrue(byViewport.hasBoundedWidth)
+        assertEquals(1064, byViewport.maxWidth)
+
+        val unbounded = fallbackCellMeasureConstraints(
+            maxWidthPx = Int.MAX_VALUE,
+            horizontalPaddingPx = 16,
+            viewportMaxWidth = Constraints.Infinity,
+        )
+        assertFalse(unbounded.hasBoundedWidth)
     }
 
     @Test
@@ -123,10 +186,11 @@ class DataTableLayoutTest {
     }
 
     @Test
-    fun `computes row height keeping vertical padding for empty rows`() {
+    fun `computes row height keeping vertical padding for empty rows and clamping extremes`() {
         assertEquals(16, computeTableRowHeight(intArrayOf(), verticalPaddingPx = 16))
         assertEquals(16, computeTableRowHeight(intArrayOf(0, 0, 0), verticalPaddingPx = 16))
         assertEquals(96, computeTableRowHeight(intArrayOf(24, 80, 48), verticalPaddingPx = 16))
+        assertEquals(MAX_LAYOUT_DIMENSION, computeTableRowHeight(intArrayOf(Int.MAX_VALUE), verticalPaddingPx = 16))
     }
 
     @Test

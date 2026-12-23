@@ -14,11 +14,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 
 /**
- * 紧凑型图标操作按钮：用于表格栏、代码块头、卡片角等密集工具栏区域。
- * 基于 MD3 Expressive [IconButton]，统一规整点击水波纹、按压形变、无障碍按钮角色与 32dp 级紧凑触控热区，
- * 避免裸写 `Icon + Modifier.onClick + size(16.dp)`。
+ * 紧凑型图标操作按钮：用于表格栏、代码块头、卡片角等工具栏区域。
+ * 视觉上采用 MD3 Expressive extra-small 容器（32dp）与紧凑图标（默认 16dp）及按压形变，
+ * 同时默认保留 [LocalMinimumInteractiveComponentSize]（48dp）最小触控热区与 [IconButton] 无障碍按钮语义；
+ * 如确需在极窄密集行中收紧相邻按钮间距，可通过 [minimumTouchTargetSize] 显式指定下限（不小于视觉容器尺寸）。
  */
 @Composable
 fun CompactIconButton(
@@ -26,12 +28,18 @@ fun CompactIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     containerSize: DpSize = IconButtonDefaults.extraSmallContainerSize(),
+    minimumTouchTargetSize: Dp = Dp.Unspecified,
     colors: IconButtonColors = IconButtonDefaults.iconButtonColors(
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+    val resolvedMinTouch = if (minimumTouchTargetSize.isSpecified) {
+        maxOf(minimumTouchTargetSize, containerSize.width, containerSize.height)
+    } else {
+        LocalMinimumInteractiveComponentSize.current
+    }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides resolvedMinTouch) {
         IconButton(
             onClick = onClick,
             modifier = modifier.size(containerSize),
@@ -46,12 +54,13 @@ fun CompactIconButton(
 @Composable
 fun CompactIconButton(
     icon: ImageVector,
-    contentDescription: String?,
+    contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconSize: Dp = 16.dp,
     containerSize: DpSize = IconButtonDefaults.extraSmallContainerSize(),
+    minimumTouchTargetSize: Dp = Dp.Unspecified,
     colors: IconButtonColors = IconButtonDefaults.iconButtonColors(
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
@@ -61,6 +70,7 @@ fun CompactIconButton(
         modifier = modifier,
         enabled = enabled,
         containerSize = containerSize,
+        minimumTouchTargetSize = minimumTouchTargetSize,
         colors = colors,
     ) {
         Icon(
