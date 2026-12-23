@@ -1788,7 +1788,7 @@
 
   <!-- Auto trim history tool output -->
   <string name="auto_trim_title">Automatic context maintenance</string>
-  <string name="auto_trim_hint">Only for this chat. Before each request, trim older tool outputs first. If still above the threshold, summarize completed turns. Original history remains available.</string>
+  <string name="auto_trim_hint">Only for this chat. Maintenance trims older tool outputs first. If input still exceeds 85% of the lower of the trigger and the available input limit, it tries to summarize completed work. Original history remains available.</string>
   <string name="auto_trim_keep_steps">Keep recent Agent steps</string>
   <string name="auto_trim_keep_steps_desc">Tool outputs from this many recent model-request steps stay intact; multiple tools called in one step count as a group.</string>
   <string name="auto_trim_keep_steps_value">%1$d Agent steps</string>

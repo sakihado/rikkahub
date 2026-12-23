@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.CoveredSlice
 
 internal const val CONTEXT_TARGET_WATERMARK_PERCENT = 50
+private const val POST_TRIM_WATERMARK_PERCENT = 85
 internal const val RECENT_WORKSPACE_BUDGET_PERCENT = 15
 
 /** Pure decisions. Absolute trigger is a soft watermark; only the provider budget can block a request. */
@@ -76,6 +77,11 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
     private fun percent(value: Int) = (high.toLong() * value / 100).toInt()
     val target = percent(CONTEXT_TARGET_WATERMARK_PERCENT)
     val recentBudget = percent(RECENT_WORKSPACE_BUDGET_PERCENT)
+
+    // Only after maintenance has started. A small trim should not leave the next step at the trigger.
+    fun needsHandoffAfterTrim(budget: RequestBudget) =
+        !budget.fits || budget.inputTokens > percent(POST_TRIM_WATERMARK_PERCENT)
+
     private val messages = history.modelBranch
     val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
     private val timeline = history.units.filterNot { it.part.incomplete }.mapNotNull { it.batch }.distinct()
