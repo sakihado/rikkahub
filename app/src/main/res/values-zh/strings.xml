@@ -1951,4 +1951,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_debug_auto_summary">连续调试 · %1$s · %2$s</string>
   <string name="chat_debug_auto_sending">正在执行调试动作</string>
   <string name="action_close">关闭</string>
+  <string name="setting_page_render_sampling">渲染性能诊断</string>
+  <string name="setting_page_render_sampling_desc">在内存中记录全应用的帧与组件耗时，不含聊天内容或会话 ID。已授权的助手可读取近期记录。关闭即清空，重启后默认关闭。</string>
+  <string name="assistant_page_local_tools_global_diagnostics_title">全局诊断</string>
+  <string name="assistant_page_local_tools_global_diagnostics_desc">跨对话读取应用诊断信息。目前可将近期渲染耗时与布局数量发给模型，需先在设置中开启渲染性能诊断。助手无法启动采集。</string>
+  <string name="chat_message_debug_render">读取渲染诊断</string>
 </resources>

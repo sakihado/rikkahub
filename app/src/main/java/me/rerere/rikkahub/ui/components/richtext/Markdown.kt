@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import me.rerere.ui.diagnostics.RenderPart
+import me.rerere.ui.diagnostics.renderMeasure
 import android.content.ClipData
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -209,7 +211,8 @@ fun MarkdownBlock(
 
     MaterialMarkdown(
         content = content,
-        modifier = modifier.padding(horizontal = 4.dp),
+        modifier = modifier.renderMeasure(RenderPart.MARKDOWN, content.length, streaming = streaming)
+            .padding(horizontal = 4.dp),
         style = style,
         theme = theme,
         components = components,

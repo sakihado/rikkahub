@@ -1949,4 +1949,9 @@
   <string name="chat_debug_auto_summary">Continuous · %1$s · %2$s</string>
   <string name="chat_debug_auto_sending">Executing action</string>
   <string name="action_close">Close</string>
+  <string name="setting_page_render_sampling">Render diagnostics</string>
+  <string name="setting_page_render_sampling_desc">Collect app-wide frame and component timings in memory. No chat text or IDs. Assistants with read access can query recent samples. Turning off clears the buffer. Off after restart.</string>
+  <string name="assistant_page_local_tools_global_diagnostics_title">Global diagnostics</string>
+  <string name="assistant_page_local_tools_global_diagnostics_desc">Read app-wide diagnostics across chats. Currently sends recent render timings and layout counts to the model when Render diagnostics is enabled in Settings. Cannot start recording.</string>
+  <string name="chat_message_debug_render">Read render diagnostics</string>
 </resources>

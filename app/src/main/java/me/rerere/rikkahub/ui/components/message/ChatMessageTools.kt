@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.ui.diagnostics.RenderDiagnostics
+import me.rerere.ui.diagnostics.RenderPart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -194,11 +196,15 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
     val outputJson = remember(tool) {
         if (tool.isExecuted) {
-            runCatching {
+            val recording = RenderDiagnostics.active
+            val start = if (recording != null) System.nanoTime() else 0L
+            val result = runCatching {
                 JsonInstant.parseToJsonElement(
                     tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
                 )
             }.getOrNull()
+            recording?.finish(RenderPart.TOOL_JSON, start, recording.nextInstance(), tool.output.size)
+            result
         } else {
             null
         }

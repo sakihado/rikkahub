@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.ui.diagnostics.RenderPart
+import me.rerere.ui.diagnostics.renderMeasure
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -408,7 +410,7 @@ private fun MessagePartsBlock(
                         ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
                     }
                     ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
+                        modifier = Modifier.renderMeasure(RenderPart.STEPS, block.steps.size).animateContentSize(),
                         steps = block.steps,
                         collapsedVisibleCount = collapsedVisibleCount,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,

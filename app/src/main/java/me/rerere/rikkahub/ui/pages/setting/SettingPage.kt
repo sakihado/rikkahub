@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import me.rerere.rikkahub.ui.components.ui.switchItem
+import me.rerere.ui.diagnostics.RenderDiagnostics
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.widget.Toast
@@ -284,6 +286,18 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                             }
                         },
                         headlineContent = { Text(stringResource(R.string.setting_page_chat_storage)) },
+                    )
+                }
+            }
+
+            item("renderDiagnostics") {
+                val enabled = RenderDiagnostics.active != null
+                CardGroup {
+                    switchItem(
+                        checked = enabled,
+                        onCheckedChange = RenderDiagnostics::setEnabled,
+                        headlineContent = { Text(stringResource(R.string.setting_page_render_sampling)) },
+                        supportingContent = { Text(stringResource(R.string.setting_page_render_sampling_desc)) },
                     )
                 }
             }

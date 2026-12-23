@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.ui.diagnostics.RenderPart
+import me.rerere.ui.diagnostics.renderMeasure
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -381,7 +383,12 @@ private fun ChatListNormal(
                 key = { index, item -> item.id },
             ) { index, node ->
                 Column(
-                    modifier = if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier,
+                    modifier = (if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier)
+                        .renderMeasure(
+                            RenderPart.MESSAGE, node.currentMessage.parts.size, index,
+                            streaming = node !== conversation.messageNodes.getOrNull(index),
+                            list = state,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     ListSelectableItem(

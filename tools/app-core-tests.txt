@@ -34,6 +34,7 @@ me.rerere.rikkahub.service.AcpBackendTest
 me.rerere.rikkahub.service.AcpTurnHostTest
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
+me.rerere.rikkahub.service.GlobalDiagnosticsTest
 me.rerere.rikkahub.service.CrossSessionCoordinatorTest
 me.rerere.rikkahub.service.PostTurnCoordinatorTest
 me.rerere.rikkahub.service.DebugSendRequestTest

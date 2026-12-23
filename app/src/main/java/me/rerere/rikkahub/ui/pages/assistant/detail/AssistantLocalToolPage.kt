@@ -268,6 +268,12 @@ private fun AssistantLocalToolContent(
                 description = R.string.assistant_page_local_tools_session_diagnostics_desc,
             )
             toolItem(
+                option = LocalToolOption.GlobalDiagnostics,
+                icon = HugeIcons.ChartLineData01,
+                title = R.string.assistant_page_local_tools_global_diagnostics_title,
+                description = R.string.assistant_page_local_tools_global_diagnostics_desc,
+            )
+            toolItem(
                 option = LocalToolOption.ChartDisplay,
                 icon = HugeIcons.ChartLineData01,
                 title = R.string.assistant_page_local_tools_chart_display_title,

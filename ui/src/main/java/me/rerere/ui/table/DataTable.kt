@@ -2,6 +2,9 @@
 
 package me.rerere.ui.table
 
+import androidx.compose.runtime.remember
+import me.rerere.ui.diagnostics.RenderDiagnostics
+import me.rerere.ui.diagnostics.RenderPart
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +57,8 @@ fun DataTable(
     shape: Shape = MaterialTheme.shapes.small,
     stretchToFillWidth: Boolean = true,
 ) {
+    val recording = RenderDiagnostics.active
+    val instance = if (recording == null) 0 else remember(recording) { recording.nextInstance() }
     val hScroll = rememberScrollState()
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
 
@@ -126,6 +131,8 @@ fun DataTable(
                 return p
             }
 
+            val cells = columnCount * (rowCount + 1)
+            val naturalStart = if (recording != null) System.nanoTime() else 0L
             for (c in 0 until columnCount) headerP1[c] = subcomposeHeaderOnce(c)
             for (r in 0 until rowCount) for (c in 0 until columnCount) bodyP1[r * columnCount + c] =
                 subcomposeBodyOnce(r, c)
@@ -138,6 +145,7 @@ fun DataTable(
                 h
             }
             val headerHeight = headerP1.maxOf { it?.height ?: 0 }
+            recording?.finish(RenderPart.TABLE_NATURAL, naturalStart, instance, cells)
 
             // ---------- 列宽拉伸：内容较窄时按比例铺满视口宽度 ----------
             val naturalWidth = colWidths.sum()
@@ -171,6 +179,7 @@ fun DataTable(
                 )
             }
 
+            val fixedStart = if (recording != null) System.nanoTime() else 0L
             val headerPlaceables = Array(columnCount) { c ->
                 val measurables = subcompose("h2_$c") {
                     CellBox(
@@ -203,6 +212,7 @@ fun DataTable(
                 measurables.first().measure(constraintsFor(colWidths[c], rowHeights[r]))
             }
 
+            recording?.finish(RenderPart.TABLE_FIXED, fixedStart, instance, cells)
             val tableWidth = colWidths.sum()
             val tableHeight = headerHeight + rowHeights.sum()
             val finalWidth = tableWidth.coerceIn(constraints.minWidth, constraints.maxWidth)

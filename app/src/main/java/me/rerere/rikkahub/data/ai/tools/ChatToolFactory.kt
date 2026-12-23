@@ -128,7 +128,7 @@ class ChatToolFactory(
             if (useExternalSearch) {
                 addAll(createSearchTools(settings))
             }
-            addAll(localTools.getTools(assistant.localTools, conversationId, archive))
+            addAll(localTools.getTools(assistant.localTools, assistant.id, conversationId, archive))
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
             }

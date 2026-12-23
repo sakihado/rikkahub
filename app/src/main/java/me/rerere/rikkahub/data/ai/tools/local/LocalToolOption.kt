@@ -44,6 +44,10 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("session_diagnostics")
     data object SessionDiagnostics : LocalToolOption()
+
+    @Serializable
+    @SerialName("global_diagnostics")
+    data object GlobalDiagnostics : LocalToolOption()
 }
 
 /** Only a recognized entry grants a tool. Keep the original list format on write. */

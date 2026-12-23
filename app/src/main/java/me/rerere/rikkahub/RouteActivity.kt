@@ -1,5 +1,6 @@
 package me.rerere.rikkahub
 
+import me.rerere.rikkahub.ui.diagnostics.WindowRenderMetrics
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -201,6 +202,7 @@ class RouteActivity : ComponentActivity() {
             handleIntent(intent)
         }
         setContent {
+            WindowRenderMetrics(window)
             RikkahubTheme {
                 setSingletonImageLoaderFactory { context ->
                     ImageLoader.Builder(context)

@@ -44,12 +44,14 @@ private const val DEBUG_PROPOSAL_TTL_MS = 10 * 60 * 1000L
 const val DEBUG_SESSIONS_TOOL_NAME = "debug_sessions"
 const val DEBUG_CONVERSATION_TOOL_NAME = "debug_conversation"
 const val DEBUG_TRACE_TOOL_NAME = "debug_trace"
+const val DEBUG_RENDER_TOOL_NAME = "debug_render"
 const val DEBUG_READ_TOOL_NAME = "debug_read"
 const val DEBUG_ACTION_TOOL_NAME = "debug_action"
 // Never allow a persisted legacy card to fall through to generic tool approval.
 internal val debugExecutionTools = setOf(DEBUG_ACTION_TOOL_NAME, "debug_send_request")
 internal val allDebugTools = debugExecutionTools + setOf(
     DEBUG_READ_TOOL_NAME, DEBUG_SESSIONS_TOOL_NAME, DEBUG_CONVERSATION_TOOL_NAME, DEBUG_TRACE_TOOL_NAME,
+    DEBUG_RENDER_TOOL_NAME,
 )
 
 /** A safe, non-content snapshot exposed to the local diagnostics tools. */
