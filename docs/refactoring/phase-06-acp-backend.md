@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 执行内核](phase-02-turn-engine.md)、[03 工具所有权](phase-03-tool-workspace-runtime.md)、[04 确定性投影](phase-04-prompt-compiler.md) · 夹具：[00 的 A1–A8](phase-00-baseline.md#4-00b-既有行为与请求样本)
 
-**当前批次：06A–06C · 代码门禁已过，待节点 4 真机合验。** 在彻底净身后的新基座上垂直接入 `AcpBackend`：外部 Agent 进程拥有自己的推理与工具循环，RikkaHub 拥有产品会话、授权 UI 与持久化。**本阶段同时检验新基座成色——接入第二后端时不得侵入修改 `LocalModelBackendAdapter` 与 `AgentLoop` 业务逻辑。**
+**当前批次：06A–06C · 代码门禁已过，节点 4 仅余 ACP 真机验收。** 在彻底净身后的新基座上垂直接入 `AcpBackend`：外部 Agent 进程拥有自己的推理与工具循环，RikkaHub 拥有产品会话、授权 UI 与持久化。**本阶段同时检验新基座成色——接入第二后端时不得侵入修改 `LocalModelBackendAdapter` 与 `AgentLoop` 业务逻辑。**
 
 ## 1. 范围与源码入口
 
@@ -45,10 +45,10 @@
 
 ### 最新交接
 
-- **候选构建**：`72db5aab` · [Release Run 51268758633](https://github.com/sakihado/rikkahub/actions/runs/51268758633)；以此 SHA/Run 核对实际安装包，勿用后续文档提交替代。
+- **已安装构建**：用户确认 `72db5aab` · [Release Run 51268758633](https://github.com/sakihado/rikkahub/actions/runs/51268758633)；后续文档提交不改变 APK。
 - **代码门禁 PASS**：`:workspace:test`、无筛选 `pre-push --with-web` 通过。9 份轨迹、30 轮审批与 Stop 竞态、同名本地工具零执行及失效保留原树均有回归。
-- **范围**：Android 聊天页「＋ → 外部 Agent · ACP」；只支持关闭宿主访问的独立 LOCAL Rootfs、纯文本、已登录的可执行入口 `/usr/local/bin/rikka-acp`。SSH 不支持。
-- **续接**：每轮独立进程；仅 `loadSession=true` 且绑定一致才加载。失效后显式新建远端会话，不补尾、不自动重发；加载失败的待发文本留在暂停队列。
-- **E2E-WEB-001 · BLOCKED**：待确认安装并授权独立测试对话；用普通模型在浏览器发问，中途刷新，核对快照、无重复预览及 Android/Web 终态一致。
-- **E2E-ACP-001 · BLOCKED**：待确认安装和隔离 CLI；用户操作允许、拒绝、Stop、编辑后续聊，调试端只读核对工具 ID、终态、迟到帧与失效提示。
-- **收尾**：未操作真机目标。合验后核对无遗留生成、待审或暂停队列，记录脱敏证据；两卡和普通模型烟雾均通过后才关闭 05/06。
+- **E2E-WEB-001 · PASS**：用户确认浏览器流式输出顺畅，中途刷新后继续，单份回复、无旧预览，Android/Web 终态一致。新连接仅能由 `snapshot` 建立基准，未直接抓帧。
+- **普通模型 · PASS**：重启并重新授权后只读对照原末节点，仅新增一问一答；回复首尾标记各一次、编号 1–12 完整，`COMPLETED`、提交 `2/2`、无工具调用。
+- **收尾**：本轮无新增 trace，以上依据用户观察和重启后回读。目标 `idle`、无待审、队列空且未暂停；未重发、未启动 CLI。
+- **E2E-ACP-001 · BLOCKED**：按维护者要求暂缓。正式接入后核对安装版本，使用关闭宿主访问的独立 LOCAL Rootfs 和已登录的 `/usr/local/bin/rikka-acp`，不使用 SSH。
+- **下一步**：用户在隔离测试对话操作允许、拒绝、Stop、编辑后续聊；只读核对工具 ID、零本地误执行、真实终态、迟到帧隔离与历史保留。验完并核实队列清理后再关闭节点 4。

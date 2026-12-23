@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[01C Web 脱敏](phase-01-safety-persistence.md)、[02 双速会话与门面](phase-02-turn-engine.md) · 下游：[06 ACP 接入](phase-06-acp-backend.md)
 
-**当前批次：05A · 代码门禁通过，待节点 4 合验。** 本阶段将 Phase 02 已分离的 `preview / committed` 双速状态接通至单会话 Web SSE（`/api/conversations/{id}/stream`）与 `web-ui`，消除每个流式 token 全量转换整棵会话 DTO 的开销，并采用**“序号不连续即回退全量 `snapshot`”**的极简一致性协议。
+**当前批次：05A · Web 真机验收通过，待节点 4 合验收尾。** 本阶段将 Phase 02 已分离的 `preview / committed` 双速状态接通至单会话 Web SSE（`/api/conversations/{id}/stream`）与 `web-ui`，消除每个流式 token 全量转换整棵会话 DTO 的开销，并采用**“序号不连续即回退全量 `snapshot`”**的极简一致性协议。
 
 ## 1. 范围与源码入口
 
@@ -35,8 +35,8 @@
 
 ### 最新交接
 
-- **当前状态**：05A 服务端与 Web UI 已同步切换三事件协议，`fast-check.sh web` 和无筛选 `pre-push --with-web` 通过。未独立打包，真机验收未执行。
+- **E2E-WEB-001 · PASS**：节点 4 合包 `72db5aab`（Run `51268758633`）。用户确认浏览器流式输出中途刷新后继续，无重复或残影，Android 与 Web 终态一致。
 - **提交基准**：沿用 `ConversationSession` 已写入基线，成功写入才推进 `commitSeq`；每连接只对比相邻版本，跳号、换代或复杂结构变化直接发快照。
 - **预览与恢复**：40 ms 按需合并，区分追加、分支、原位覆盖；预览只进时间线。重连 `?reconnect=true` 不切换助手，不并发请求详情 GET。
 - **回归入口**：`ConversationStreamTest` 覆盖 30 chunk 零整树转换、迟到帧和 Ktor 断连归零；`web-ui/tests/conversation-stream.test.ts` 覆盖深度相等、异常帧回退和取消。全局白名单哨兵通过。
-- **下一步**：新会话按总纲进入 Phase 06；到节点 4 再合包执行 `E2E-WEB-001` 与 `E2E-ACP-001`，通过后再标记已验收。
+- **下一步**：节点 4 仅余 ACP 真机验收，按 [Phase 06 最新交接](phase-06-acp-backend.md#最新交接)继续。
