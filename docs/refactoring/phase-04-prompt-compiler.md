@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 执行内核](phase-02-turn-engine.md)、[03 工具与工作区](phase-03-tool-workspace-runtime.md) · 下游：[05 双速 Web SSE](phase-05-web-sse.md)、[06 ACP 接入](phase-06-acp-backend.md)
 
-**当前节点：04A/04B 代码完成，等待节点 3 打包与真机合验。** 本阶段在现有 `ChatRequestFactory` 与 `ContextProjection` 基础上一次性完成**“拔除 4 类旧 RP 执行改写链 + 删除全部旧 RP 配置界面 + 落地确定性全量请求编译与附件内存去重”**，彻底消除篡改代码/双花括号/思考签名的历史包袱，且零数据库迁移风险。
+**当前节点：04A/04B 代码门禁通过，已与 Phase 03 通过节点 3 真机合验。** 本阶段在现有 `ChatRequestFactory` 与 `ContextProjection` 基础上一次性完成**“拔除 4 类旧 RP 执行改写链 + 删除全部旧 RP 配置界面 + 落地确定性全量请求编译与附件内存去重”**，彻底消除篡改代码/双花括号/思考签名的历史包袱，且零数据库迁移风险。
 
 ## 1. 范围与源码入口
 
@@ -41,13 +41,14 @@
   - [x] **省略跳过与同轮去重断言**：已 `omitted` 附件的文档解析/图片编码调用计数 `== 0`；同轮内「预算测量 + 实际发送」对同一未省略附件的解析计数 `== 1`。
   - [x] `./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web`（触及 `:document` 则加 `:document:test`）全绿。
 - **节点 3 真机调试验收（合并验收 Phase 03 + Phase 04）**：
-  - [ ] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-TOOL-001](acceptance.md#e2e-tool-001)（真实工具审批允许/拒绝）与 [E2E-CTX-003](acceptance.md#e2e-ctx-003)（包含 `{{user}}` 代码块消息并调 `debug_read(view=request)` 验证真机最终请求投影零篡改、正文保护生效）。
+  - [x] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-TOOL-001](acceptance.md#e2e-tool-001)（真实工具审批允许/拒绝）与 [E2E-CTX-003](acceptance.md#e2e-ctx-003)（包含 `{{user}}` 代码块消息并调 `debug_read(view=request)` 验证真机最终请求投影零篡改、正文保护生效）。
 
 ### 最新交接
 
-- **状态**：04A `e7e11716` 已通过远端 verify；04B 完成四段请求编译、能力归口、同轮附件去重。没有改 Room、传输、水位或黄金文件。
-- **本地**：静态零残留；`ai`、无筛选 `pre-push --with-web` 通过（343 + 431，五类黄金样本全绿），门禁脚本 27 项通过；04A 另跑过 `resources`。
-- **构建**：本次 `[apk]` 提交是节点 3 候选；按打包 SHA/Run 核对实际安装版本。未安装或未授权独立测试会话前，两张卡均为 BLOCKED，未发起调试动作。
-- **E2E-TOOL-001**：只观察无害工具；用户在目标本机允许、拒绝各一次，核对待审前零执行、允许后一次执行、拒绝无副作用。
-- **E2E-CTX-003**：选含已知变量的 System，保护近期正文后发送含 `{{user}}` 的短代码；回读 `request` 的 `ORIGINAL:PINNED`、对应 USER 的 `sourceTextExact=true` 和 `systemExpansionMatches=true`，最后解除保护。
-- **停止点**：按验收手册核实清理状态并写回证据；03/04 合验前不切换 05。
+- **节点 3 PASS**：用户确认已安装最新 CI；`main` Release `2e3c09b6`（含 Android 工作区路径修复），[Run 51231826328](https://github.com/sakihado/rikkahub/actions/runs/51231826328) 测试与 ARM64 打包成功。
+- **代码门禁**：旧 RP 静态检查零残留；复核既有 `ai`、`resources`、`pre-push --with-web`、`:workspace:test` 与修复后 `pre-push` 均通过。JUnit 343 + 431 + 69 项，含五类黄金样本，零失败、错误或跳过。
+- **E2E-CTX-003 PASS**：设置含已知变量的 System 后，同一步 `request` 中受保护正文为 `ORIGINAL:PINNED`，含 `{{user}}` 和未知占位符的代码块对应 USER `sourceTextExact=true`，`systemExpansionMatches=true`。
+- **E2E-TOOL-001 PASS**：首次未开启命令审批的调用不计入。独立测试区开启审批后，两次 `RIKKAHUB_LOCAL` 的 `workspace_shell` 均先持久化待审，`pending=true`、输出空、`toolCalls=0`。
+- **本机允许**：`tool_approval=approved` 后仅一次 `tool_started` / `tool_returned`，`exitCode=0`，标准输出与固定标记一致。
+- **本机拒绝**：`tool_approval=denied` → `tool_denied`，`toolCalls=0`，无 `tool_started`。仅回填拒绝错误；`executed=true` 表示已有输出，不代表命令启动。
+- **清理与停止点**：已解除正文保护；两个目标均空闲、无待审，队列为空且未暂停。节点 3 收口，Phase 05 留待新会话。

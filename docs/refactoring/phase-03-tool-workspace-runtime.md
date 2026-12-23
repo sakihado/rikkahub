@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 双速会话与服务拆解](phase-02-turn-engine.md) · 下游：[04 确定性请求编译与去 RP](phase-04-prompt-compiler.md)
 
-**03A–03C 代码完成，待节点 3 合并真机验收。** 本阶段一次性收口工具与工作区层：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落审批收拢为单一轻量门控、统一大输出 `ToolOutputStore` 归档，并打磨 `workspace_read_file / workspace_edit_file` 核心读写体验**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
+**03A–03C 已与 Phase 04 通过节点 3 真机合验。** 本阶段一次性收口工具与工作区层：**用 `ToolExecutionOwner` 焊死本地与远端工具执行边界、将散落审批收拢为单一轻量门控、统一大输出 `ToolOutputStore` 归档，并打磨 `workspace_read_file / workspace_edit_file` 核心读写体验**。保持串行执行与现有 `Assistant.localTools` 落盘格式不变。
 
 ## 1. 范围与源码入口
 
@@ -50,13 +50,13 @@
   - [x] **统一归档断言**：`AndroidShellTool` 超长输出经 `ToolOutputStore` 归档可分页回读且分叉独立。
   - [x] **读写编辑打磨断言**：① 读取 2,000 行（>60KB）大源码文件时，`workspace_read_file` 返回合法完整 JSON（不被 `HistoryArchive` 截断）、`"text"` 无行号污染且 `nextOffset` 翻页拼接等于全文；② `workspace_edit_file` 传入 3 项 `edits` 且第 3 项不匹配时磁盘原文件字节零变化，全部匹配时 `writeAbsoluteText` 仅调用 `1` 次；`BlockAnchorReplacer` 对首尾行相同但中间完全无关的同长度块匹配数 `== 0`；③ 本地 `/workspace` 普通文件直写路径下 `WorkspaceShellRunner` 调用计数 `== 0`，遇到符号链接时正常回退 shellRunner。
   - [x] `./tools/fast-check.sh ai`、`./tools/fast-check.sh :workspace:test` 与 `./tools/fast-check.sh pre-push`（触及 DTO 则加 `--with-web`）全绿。
-- **里程碑真机验收**：本阶段免独立打包，与 Phase 04 合并进入 **节点 3 真机调试验收**。
+- [x] **里程碑真机验收**：与 Phase 04 合并通过节点 3，见 [合验证据](phase-04-prompt-compiler.md#最新交接)。
 
 ### 最新交接
 
-- **当前状态**：03A–03C 代码门禁通过，未独立打包；Phase 03 与 Phase 04 在节点 3 合并真机验收。
+- **当前状态**：03A–03C 代码门禁通过，节点 3 合验 PASS（Release `2e3c09b6`，Run `51231826328`）。
 - **边界**：保留本地所有权、审批和写前屏障。`WorkspaceEnvironmentSnapshot` 仅瞬态使用，SSH 不读 AGENTS；Android Shell 大输出沿用会话归档及分叉复制。
 - **读写**：按完整 JSON 的 UTF-8 大小分页，`text` 保留原始换行；单行超预算返回明确错误，不拆行或静默跳过。图片及 8 MiB 读入上限不变。
 - **编辑**：单对替换与 `edits` 二选一；按序内存匹配，全部成功才写一次。锚点要求至少半数有效中间行同位匹配；普通 `/workspace` 文件同目录原子发布，软链、嵌套挂载走原 Shell。
 - **门禁**：`fast-check ai`、`:workspace:test`、无筛选 `pre-push` 全绿，JUnit 797 项、零失败或跳过；检查脚本测试 27 项通过。
-- **下一步**：新会话从 [04A](phase-04-prompt-compiler.md#最新交接) 开工。04B 收口后再打包运行 `E2E-TOOL-001` 和 `E2E-CTX-003`。
+- **合验**：`E2E-TOOL-001` 本机允许后执行一次、拒绝后零执行；`E2E-CTX-003` PASS。详见 [节点 3 交接](phase-04-prompt-compiler.md#最新交接)，后续按总纲入口推进。
