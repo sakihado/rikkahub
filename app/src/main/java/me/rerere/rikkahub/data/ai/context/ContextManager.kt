@@ -138,7 +138,7 @@ internal class ContextManager(
         val afterTrim = request.budget.inputTokens
         trace("after_trim", afterTrim)
         var result = if (trimmed > 0) "trimmed" else "no_safe_range"
-        if (ContextPlanner.needsMaintenance(policy, request.budget)) {
+        if (window.needsHandoffAfterTrim(request.budget)) {
             // Local preflight may also fail (e.g. missing archived media). Apply the same fallback as generation.
             try {
                 fun budget() = HandoffBudget(request.step.params.model, provider, candidate.checkpoint, request.budget, window.target)
@@ -148,7 +148,10 @@ internal class ContextManager(
                     relaxed = true
                     trace("relax_soft_only", 1)
                     trim(true)
-                    plan = if (!request.budget.fits) candidate.handoffPlan(window, relax = true, budget = budget()) else null
+                    // Restore normal protection as soon as the emergency trim clears the hard limit.
+                    plan = if (window.needsHandoffAfterTrim(request.budget)) {
+                        candidate.handoffPlan(window, relax = !request.budget.fits, budget = budget())
+                    } else null
                     if (trimmed > 0) result = "trimmed"
                 }
                 if (plan != null) {

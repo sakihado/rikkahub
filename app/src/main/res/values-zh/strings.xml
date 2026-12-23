@@ -1775,7 +1775,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
 
   <!-- 自动裁剪历史工具输出 -->
   <string name="auto_trim_title">自动维护上下文</string>
-  <string name="auto_trim_hint">仅影响当前会话。发送前先移出较早的工具输出，仍达阈值时再交接已完成的对话。原始记录可按需回读。</string>
+  <string name="auto_trim_hint">仅影响当前会话。触发维护后先移出较早的工具输出。若输入仍超过有效阈值的 85%，再尝试交接已完成的内容。有效阈值取设置值和可用输入上限中的较小值。原始记录可回读。</string>
   <string name="auto_trim_keep_steps">保留最近 Agent 步骤</string>
   <string name="auto_trim_keep_steps_desc">最近这么多个模型请求步骤里的工具输出保持完整；同一步调用的多个工具算作一组。</string>
   <string name="auto_trim_keep_steps_value">%1$d 个 Agent 步骤</string>

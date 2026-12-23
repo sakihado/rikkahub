@@ -43,6 +43,87 @@ class ContextManagerTest {
     }
 
     @Test
+    fun `85 percent only applies after maintenance starts and uses the smaller input limit`() {
+        val source = ContextHistory(history.original, ConversationContext())
+        val normal = RequestBudget(271_999, 400_000, 0, 100)
+        assertFalse(ContextPlanner.needsMaintenance(source.state.policy, normal))
+        val window = ProtectionWindow(source, normal)
+        assertFalse(window.needsHandoffAfterTrim(normal.copy(inputTokens = 231_200)))
+        assertTrue(window.needsHandoffAfterTrim(normal.copy(inputTokens = 231_201)))
+        val small = normal.copy(inputLimit = 100_000)
+        val limited = ProtectionWindow(source, small)
+        assertFalse(limited.needsHandoffAfterTrim(small.copy(inputTokens = 85_000)))
+        assertTrue(limited.needsHandoffAfterTrim(small.copy(inputTokens = 85_001)))
+        assertTrue(limited.needsHandoffAfterTrim(small.copy(inputTokens = 1, bodyBytes = 101)))
+    }
+
+    @Test
+    fun `small trim triggers one handoff in the same step but a sufficient trim stops at 85 percent`() = runTest {
+        fun reply(id: String) = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool(
+            toolCallId = id, toolName = "read", input = "{}", stepIndex = 1,
+            output = listOf(UIMessagePart.Text("x".repeat(3000))),
+        )))
+        val source = ContextHistory(history.original + reply("old") + UIMessage.user("next") + reply("recent"), state)
+        var calls = 0
+        suspend fun prepare(initial: Int, afterTrim: Int, fail: Boolean = false): PreparedContext {
+            val manager = ContextManager(null) { projection, _ ->
+                calls++
+                assertTrue(projection.messages.flatMap { it.parts }.any { it.isHistoryTrimmed() })
+                if (fail) error("offline")
+                "done"
+            }
+            return manager.prepare(source, { if (!fail) throw it }) { projection ->
+                projection.request(when {
+                    projection.checkpoint != null -> 250
+                    projection.messages.flatMap { it.parts }.any { it.isHistoryTrimmed() } -> afterTrim
+                    else -> initial
+                })
+            }
+        }
+        assertNull(prepare(499, 426).record)
+        assertEquals("trimmed", prepare(500, 425).record?.result)
+        assertEquals(0, calls)
+        val combined = prepare(500, 426)
+        assertEquals(1, calls)
+        assertEquals("handoff", combined.record?.result)
+        assertEquals(426, combined.record?.afterTrim)
+        assertEquals(250, combined.budget.inputTokens)
+        assertEquals("old", combined.state.trimmed.single().toolCallId)
+        assertEquals(1, combined.state.checkpoints.size)
+        assertFalse(requireNotNull(combined.record).softRelaxed)
+        val fallback = prepare(500, 499, fail = true)
+        assertEquals(2, calls)
+        assertEquals(499, fallback.budget.inputTokens)
+        assertEquals("old", fallback.state.trimmed.single().toolCallId)
+        assertTrue(fallback.state.checkpoints.isEmpty())
+        assertTrue(source.state.trimmed.isEmpty())
+    }
+
+    @Test
+    fun `emergency trim above 85 percent restores normal protection for the handoff`() = runTest {
+        val old = UIMessagePart.Tool("old", "read", "{}", stepIndex = 1,
+            output = listOf(UIMessagePart.Text("x".repeat(3000))))
+        val recent = old.copy(toolCallId = "recent", stepIndex = 2)
+        val reply = UIMessage.assistant("").copy(parts = listOf(old, recent))
+        val source = ContextHistory(history.original + reply, state.copy(policy = policy.copy(keepRecentAgentSteps = 2)))
+        val manager = ContextManager(null) { projection, _ ->
+            assertEquals(history.original.take(2), projection.messages)
+            "summary"
+        }
+        val result = manager.prepare(source, { throw it }) { projection ->
+            val input = when {
+                projection.checkpoint != null -> 250
+                projection.messages.last().parts.first().isHistoryTrimmed() -> 426
+                else -> 650
+            }
+            projection.request(input).copy(budget = RequestBudget(input, 500, 0, Long.MAX_VALUE))
+        }
+        assertEquals("handoff", result.record?.result)
+        assertEquals("old", result.state.trimmed.single().toolCallId)
+        assertEquals(recent, result.request.messages.last().parts.last())
+    }
+
+    @Test
     fun `same long assistant turn trims old groups before any summary and sends the measured request`() = runTest {
         val tools = listOf(1, 1, 2).mapIndexed { i, step ->
             UIMessagePart.Tool(
