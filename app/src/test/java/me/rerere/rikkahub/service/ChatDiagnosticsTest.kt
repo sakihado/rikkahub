@@ -6,6 +6,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.Settings
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
@@ -141,11 +145,19 @@ class ChatDiagnosticsTest {
     }
 
     @Test
-    fun `input uses target user rules before approval`() {
+    fun `diagnostic previews and queued input ignore legacy user rules`() {
         val assistant = Assistant(id = Uuid.random(), regexes = listOf(AssistantRegex(
             id = Uuid.random(), findRegex = "x", replaceString = "xx", affectingScope = setOf(AssistantAffectScope.USER),
         )))
-        assertEquals("xx", assistant.debugInput("x"))
+        val chat = Conversation(assistantId = assistant.id, messageNodes = emptyList())
+        val command = parseDebugCommand(buildJsonObject {
+            put("action", "send")
+            put("text", "x {{user}}")
+        }, chat, Settings(assistants = listOf(assistant), assistantId = assistant.id))
+        assertFalse(command.preview.contains("After input rules"))
+        val sent = command.action as ConversationAction.Send
+        assertEquals(listOf(UIMessagePart.Text("x {{user}}")), sent.parts)
+        assertEquals("x {{user}}", QueuedMessage(parts = sent.parts, debugRequestId = "d1").asUserMessage().toText())
     }
 
     @Test

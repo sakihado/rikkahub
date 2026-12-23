@@ -2,7 +2,7 @@
 
 [返回总纲](../architecture-refactoring-plan.md) · 前置：[02 执行内核](phase-02-turn-engine.md)、[03 工具与工作区](phase-03-tool-workspace-runtime.md) · 下游：[05 双速 Web SSE](phase-05-web-sse.md)、[06 ACP 接入](phase-06-acp-backend.md)
 
-**下一批：04A · 拔除旧 RP 执行链与配置界面。** 本阶段在现有 `ChatRequestFactory` 与 `ContextProjection` 基础上一次性完成**“拔除 4 类旧 RP 执行改写链 + 删除全部旧 RP 配置界面 + 落地确定性全量请求编译与附件内存去重”**，彻底消除篡改代码/双花括号/思考签名的历史包袱，且零数据库迁移风险。
+**下一批：04B · 确定性全量请求编译与附件轻量内存去重。** 本阶段在现有 `ChatRequestFactory` 与 `ContextProjection` 基础上一次性完成**“拔除 4 类旧 RP 执行改写链 + 删除全部旧 RP 配置界面 + 落地确定性全量请求编译与附件内存去重”**，彻底消除篡改代码/双花括号/思考签名的历史包袱，且零数据库迁移风险。
 
 ## 1. 范围与源码入口
 
@@ -33,18 +33,18 @@
 ## 3. 刚性验收门禁
 
 - **结构与瘦身硬指标**：
-  - [ ] `PromptPage.kt`、`TemplateTransformer.kt`、`PromptInjectionTransformer.kt`、`RegexOutputTransformer.kt`、`extension-picker.tsx` 已物理删除，`rg "TemplateTransformer|PromptInjectionTransformer|RegexOutputTransformer|PromptPage|ExtensionSelector" app/src/main/ web-ui/` 命中数为 `0`。
-  - [ ] 含旧 RP 字段的存量 `Settings` / `ConversationEntity` JSON 样本反序列化完全兼容。
+  - [x] `PromptPage.kt`、`TemplateTransformer.kt`、`PromptInjectionTransformer.kt`、`RegexOutputTransformer.kt`、`extension-picker.tsx` 已物理删除，`rg "TemplateTransformer|PromptInjectionTransformer|RegexOutputTransformer|PromptPage|ExtensionSelector" app/src/main/ web-ui/` 命中数为 `0`。
+  - [x] 含旧 RP 字段的存量 `Settings` / `ConversationEntity` JSON 样本反序列化完全兼容。
 - **定量单测断言与本地集成门禁**：
-  - [ ] **历史零篡改与 8 变量断言**：用户与助手消息中包含 `{{user}}`、`{% if %}`、代码块及旧正则匹配词时，经发送、编辑、流式输出与续跑后原文及思考签名 `100%` 字节级原样保留；System Prompt 中的 8 个变量准确展开且未知 `{{foo}}` 原样保留。
-  - [ ] **黄金请求快照断言**：五种请求格式全部通过 Phase 00 `ProviderRequestGoldenTest` 对照（任何快照更新仅限移除旧 RP 带来的预期净差异，逐项可解释）。
+  - [x] **历史零篡改与 8 变量断言**：用户与助手消息中包含 `{{user}}`、`{% if %}`、代码块及旧正则匹配词时，经发送、编辑、流式输出与续跑后原文及思考签名 `100%` 字节级原样保留；System Prompt 中的 8 个变量准确展开且未知 `{{foo}}` 原样保留。
+  - [x] **黄金请求快照断言**：五种请求格式全部通过 Phase 00 `ProviderRequestGoldenTest` 对照（任何快照更新仅限移除旧 RP 带来的预期净差异，逐项可解释）。
   - [ ] **省略跳过与同轮去重断言**：已 `omitted` 附件的文档解析/图片编码调用计数 `== 0`；同轮内「预算测量 + 实际发送」对同一未省略附件的解析计数 `== 1`。
-  - [ ] `./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web`（触及 `:document` 则加 `:document:test`）全绿。
+  - [x] `./tools/fast-check.sh ai` 与 `./tools/fast-check.sh pre-push --with-web`（触及 `:document` 则加 `:document:test`）全绿。
 - **节点 3 真机调试验收（合并验收 Phase 03 + Phase 04）**：
   - [ ] 打包 `[apk]` 安装后，通过自动调试会话跑通 [E2E-TOOL-001](acceptance.md#e2e-tool-001)（真实工具审批允许/拒绝）与 [E2E-CTX-003](acceptance.md#e2e-ctx-003)（包含 `{{user}}` 代码块消息并调 `debug_read(view=request)` 验证真机最终请求投影零篡改、正文保护生效）。
 
 ### 最新交接
 
-- **当前状态**：04A 未开始。Phase 02 已验收，Phase 03 代码门禁通过，真机验收并入本阶段节点 3。
-- **范围裁定**：已将旧 RP 界面删除合并入 `04A`，采用“断执行链 + 删 UI + 保留底层序列化空壳字段”策略，一次彻底清退 RP 包袱且不触碰数据库列迁移；不做磁盘派生缓存与跨轮 `PromptEpoch`。
-- **下一步**：先补齐历史 `{{...}}` 原样送达与 System 8 变量单测，再断开 4 类旧 RP 执行链并移除对应 UI 页面。
+- **当前状态**：04A 完成；Android/Web RP 入口与执行框架已清退，旧字段和迁移器保留，System 8 变量按回合展开，思考解析和终态图片落盘分离。
+- **验收**：零残留；`ai`、`resources`、无筛选 `pre-push --with-web` 全绿（341 + 412），五类请求黄金样本未变。04B 收口需重跑，本阶段未打包、未真机验收。
+- **下一步**：04B 先在预算前处理工具镜像、附件省略及去重，再把工作区动态内容移至合法尾部，能力判断归入 `:ai`；不改传输、水位与持久化契约。通过后以 `[apk]` 打包做节点 3 合验。

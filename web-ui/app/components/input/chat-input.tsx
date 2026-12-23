@@ -22,7 +22,7 @@ import { ModelList } from "~/components/input/model-list";
 import { ReasoningPickerButton } from "~/components/input/reasoning-picker";
 import { SearchPickerButton } from "~/components/input/search-picker";
 import { McpPickerButton } from "~/components/input/mcp-picker";
-import { ExtensionPickerButton } from "~/components/input/extension-picker";
+import { QuickMessagePicker } from "~/components/input/quick-message-picker";
 import { useSettingsStore } from "~/stores";
 import { Button } from "~/components/ui/button";
 import {
@@ -701,10 +701,7 @@ function ChatInputInner({
               </DropdownMenu>
               <SearchPickerButton disabled={!canSwitchModel} conversation={conversation} />
               <McpPickerButton disabled={!canSwitchModel} conversation={conversation} />
-              <ExtensionPickerButton
-                conversation={conversation}
-                disabled={!canSwitchModel}
-              />
+              <QuickMessagePicker disabled={!canSwitchModel} />
               <QuickMessageButton
                 quickMessages={quickMessages}
                 disabled={!canUseQuickMessage}

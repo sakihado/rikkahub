@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.transformers
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -29,7 +30,7 @@ import kotlin.time.Duration.Companion.days
 
 private const val TAG = "OcrTransformer"
 
-object OcrTransformer : InputMessageTransformer, KoinComponent {
+object OcrTransformer : KoinComponent {
     private val cache by lazy {
         val context = get<Context>()
         val json = Json { allowStructuredMapKeys = true }
@@ -48,11 +49,12 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
         )
     }
 
-    override suspend fun transform(
-        ctx: TransformerContext,
+    suspend fun transform(
         messages: List<UIMessage>,
+        model: Model,
+        processingStatus: MutableStateFlow<String?>,
     ): List<UIMessage> {
-        if (ctx.model.inputModalities.contains(Modality.IMAGE)) {
+        if (model.inputModalities.contains(Modality.IMAGE)) {
             return messages
         }
 
@@ -65,7 +67,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
 
         return withContext(Dispatchers.IO) {
             try {
-                ctx.processingStatus.value = "正在识别图片..."
+                processingStatus.value = "正在识别图片..."
                 messages.map { message ->
                     message.copy(
                         parts = message.parts.map { part ->
@@ -80,7 +82,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                     )
                 }
             } finally {
-                ctx.processingStatus.value = null
+                processingStatus.value = null
             }
         }
     }

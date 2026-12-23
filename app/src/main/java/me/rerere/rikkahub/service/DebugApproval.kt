@@ -6,9 +6,7 @@ import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.utils.JsonInstant
 import java.security.MessageDigest
 
@@ -25,7 +23,7 @@ internal fun Conversation.debugScopeKey(settings: Settings): String {
             }
         }),
         assistant.enableWebSearch.toString(), assistant.enableMemory.toString(), assistant.useGlobalMemory.toString(),
-        assistant.enableRecentChatsReference.toString(), JsonInstant.encodeToString(assistant.regexes),
+        assistant.enableRecentChatsReference.toString(),
     )
     return debugKey(settings.getChatModelOf(this), permissions, null)
 }
@@ -46,8 +44,6 @@ private fun Conversation.debugKey(model: Model?, permissions: List<String>, inpu
     add(model?.modelId.orEmpty())
     add(JsonInstant.encodeToString(config))
     add(customSystemPrompt.orEmpty())
-    add(modeInjectionIds.sorted().joinToString())
-    add(lorebookIds.sorted().joinToString())
     add(workspaceCwd.orEmpty())
     add(workspaceHostAccess.toString())
     permissions.forEach(::add)
@@ -65,12 +61,6 @@ private fun Conversation.debugKey(model: Model?, permissions: List<String>, inpu
         }
     }
     return digest.digest().toHexString()
-}
-
-internal fun Assistant.debugInput(text: String): String {
-    require(text.isNotBlank() && text.length <= 32 * 1024)
-    val prepared = listOf(UIMessagePart.Text(text)).replaceUserRegexes(this).single() as UIMessagePart.Text
-    return prepared.text
 }
 
 /** An interrupted or persisted tool call cannot acquire a new grant while resuming its old message. */

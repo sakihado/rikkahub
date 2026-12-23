@@ -1,13 +1,16 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.core.net.toFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.GoogleVisualTextPdfResolution
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.GoogleVisualTextPdfMetadata
 import me.rerere.ai.ui.UIMessage
@@ -19,7 +22,6 @@ import me.rerere.document.DocxParser
 import me.rerere.document.EpubParser
 import me.rerere.document.PdfParser
 import me.rerere.document.PptxParser
-import me.rerere.rikkahub.data.datastore.findProvider
 import java.io.File
 
 private const val TAG = "DocumentAsPromptTransformer"
@@ -93,16 +95,18 @@ internal fun buildVisualBookParts(
     }
 }
 
-object DocumentAsPromptTransformer : InputMessageTransformer {
-    override suspend fun transform(
-        ctx: TransformerContext,
+internal object DocumentAsPromptTransformer {
+    suspend fun transform(
         messages: List<UIMessage>,
+        context: Context,
+        model: Model,
+        provider: ProviderSetting,
+        processingStatus: MutableStateFlow<String?>,
     ): List<UIMessage> {
-        val provider = ctx.model.findProvider(ctx.settings.providers)
         // 只有在「原生上传」或「inline 上传」任一开启时，PDF 才跳过本地纯文本提取，交给 GoogleProvider 原样发送
         val useGeminiFileParts = provider is ProviderSetting.Google && !provider.vertexAI &&
             (provider.useNativeFileUpload || provider.useInlineFileUpload)
-        val visualSpec = resolveVisualBookSpec(provider, ctx.model)
+        val visualSpec = resolveVisualBookSpec(provider, model)
 
         return withContext(Dispatchers.IO) {
             try {
@@ -131,13 +135,13 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                             if (source != null && source.isFile) {
                                 val converted = try {
                                     VisualTextPdfConverter.convert(
-                                        context = ctx.context,
+                                        context = context,
                                         source = source,
                                         displayName = part.fileName,
                                         mime = part.mime,
                                         profile = visualSpec.profile,
                                         minSourceChars = visualSpec.minSourceChars,
-                                        onProgress = { ctx.processingStatus.value = it },
+                                        onProgress = { processingStatus.value = it },
                                     )
                                 } catch (error: CancellationException) {
                                     throw error
@@ -191,7 +195,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                     message.copy(parts = prefixPrompts + transformedParts)
                 }
             } finally {
-                ctx.processingStatus.value = null
+                processingStatus.value = null
             }
         }
     }

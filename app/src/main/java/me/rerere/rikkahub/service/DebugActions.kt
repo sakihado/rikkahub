@@ -20,7 +20,6 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.utils.JsonInstant
@@ -76,11 +75,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
     fun parts(): List<UIMessagePart> = buildList {
         if ("text" in args) {
             val text = string("text")
-            if (text.isNotBlank()) {
-                val effective = settings.getStoredAssistantOf(chat).debugInput(text)
-                if (text != effective) details += "After input rules: $effective"
-                add(UIMessagePart.Text(text)) // Raw input, just like Android. Only the preview uses the transformed text.
-            }
+            if (text.isNotBlank()) add(UIMessagePart.Text(text))
         }
         if ("attachments" in args) {
             used += "attachments"

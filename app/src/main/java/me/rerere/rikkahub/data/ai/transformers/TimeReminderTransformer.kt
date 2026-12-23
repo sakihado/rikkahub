@@ -18,16 +18,6 @@ import kotlin.time.toJavaInstant
  * 在时间间隔较大的消息之前自动注入 <time_reminder>，帮助 AI 了解对话的时间间隔。
  * 注意：置顶的合成视觉长书前缀消息必须跳过，绝不能在几十万 Token 的整书 PDF 之前插入动态时间戳，否则会击穿前缀缓存。
  */
-object TimeReminderTransformer : InputMessageTransformer {
-    override suspend fun transform(
-        ctx: TransformerContext,
-        messages: List<UIMessage>,
-    ): List<UIMessage> {
-        if (!ctx.assistant.enableTimeReminder) return messages
-        return applyTimeReminder(messages, ctx.assistant.timeReminderIntervalMinutes)
-    }
-}
-
 internal fun applyTimeReminder(
     messages: List<UIMessage>,
     intervalMinutes: Int = 60,

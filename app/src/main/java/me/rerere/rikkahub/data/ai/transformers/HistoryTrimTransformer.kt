@@ -24,13 +24,6 @@ import me.rerere.rikkahub.utils.formatBytes
  *   绝不局部篡改加密块，而是整块替换为普通 [UIMessagePart.Text] 说明，避免触发服务端签名校验 400。
  * - 同时作用于正常聊天请求和 `generateCompressionSummary`（LLM 摘要压缩），避免压缩请求本身因上下文过大报 503。
  */
-object HistoryTrimTransformer : InputMessageTransformer {
-    override suspend fun transform(
-        ctx: TransformerContext,
-        messages: List<UIMessage>,
-    ): List<UIMessage> = applyHistoryTrim(messages)
-}
-
 internal fun applyHistoryTrim(messages: List<UIMessage>): List<UIMessage> = messages.map { message ->
     if (message.parts.none { it.isHistoryTrimmed() }) {
         message

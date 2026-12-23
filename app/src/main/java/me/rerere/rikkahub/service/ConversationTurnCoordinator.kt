@@ -39,9 +39,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.getAssistantOf
-import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
-import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.web.NotFoundException
@@ -101,9 +99,6 @@ internal class ConversationTurnCoordinator(
                     return@launchGenerationJob
                 }
                 finishInterruptedPendingTools(session)
-                val assistant = settings.getStoredAssistantOf(session.committed.value)
-                val processedContent = queued.parts.replaceUserRegexes(assistant).markDebugSource(receipt)
-
                 val previousIds = session.committed.value.currentMessages.mapTo(HashSet()) { it.id }
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
                 // 不回复时留在收件箱，这一轮结束后单独开一轮
@@ -112,10 +107,7 @@ internal class ConversationTurnCoordinator(
                     it.copy(
                         messageNodes = it.messageNodes +
                             listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                            UIMessage(
-                                role = MessageRole.USER,
-                                parts = processedContent,
-                            ).toMessageNode(),
+                            queued.asUserMessage().toMessageNode(),
                     )
                 }
                 session.flush()
@@ -589,3 +581,9 @@ internal class ConversationTurnCoordinator(
         session.flush()
     }
 }
+
+/** The diagnostic audit marker changes only metadata. Queued and immediate sends share this path. */
+internal fun QueuedMessage.asUserMessage() = UIMessage(
+    role = MessageRole.USER,
+    parts = parts.markDebugSource(debugRequestId),
+)

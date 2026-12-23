@@ -7,11 +7,8 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.local.LenientLocalToolOptionListSerializer
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
-import me.rerere.rikkahub.utils.SimpleCache
-import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
 @Serializable
@@ -30,6 +27,7 @@ data class Assistant(
     val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
     val autoConsolidateMemory: Boolean = true, // 对话停下来后在后台自动整理记忆; 关闭后只能手动整理
     val enableRecentChatsReference: Boolean = false,
+    // Legacy RP fields are retained only for settings/backup compatibility.
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),
     val quickMessageIds: Set<Uuid> = emptySet(),
@@ -77,54 +75,6 @@ data class AssistantRegex(
     val affectingScope: Set<AssistantAffectScope> = setOf(),
     val visualOnly: Boolean = false, // 是否仅在视觉上影响
 )
-
-// 流式输出时每个chunk都会调用replaceRegexes，正则必须缓存编译结果，
-// 否则长回复期间会重复编译上万次；编译失败也缓存，避免反复构造异常
-private val regexCache = SimpleCache.builder<String, Result<Regex>>()
-    .expireAfterWrite(10, TimeUnit.MINUTES)
-    .build()
-
-private fun compileRegexCached(pattern: String): Regex? {
-    regexCache.getIfPresent(pattern)?.let { return it.getOrNull() }
-    val result = runCatching { Regex(pattern) }.onFailure { it.printStackTrace() }
-    regexCache.put(pattern, result)
-    return result.getOrNull()
-}
-
-fun String.replaceRegexes(
-    assistant: Assistant?,
-    scope: AssistantAffectScope,
-    visual: Boolean = false
-): String {
-    if (assistant == null) return this
-    if (assistant.regexes.isEmpty()) return this
-    return assistant.regexes.fold(this) { acc, regex ->
-        if (regex.enabled && regex.visualOnly == visual && regex.affectingScope.contains(scope)) {
-            val compiled = compileRegexCached(regex.findRegex) ?: return@fold acc
-            try {
-                acc.replace(
-                    regex = compiled,
-                    replacement = regex.replaceString,
-                )
-            } catch (e: Exception) {
-                e.printStackTrace()
-                // 替换字符串可能引用不存在的分组，失败时返回原字符串
-                acc
-            }
-        } else {
-            acc
-        }
-    }
-}
-
-/** 对用户输入的文本应用助手作用于用户消息的正则替换 */
-fun List<UIMessagePart>.replaceUserRegexes(assistant: Assistant): List<UIMessagePart> = map { part ->
-    if (part is UIMessagePart.Text) {
-        part.copy(text = part.text.replaceRegexes(assistant, AssistantAffectScope.USER, visual = false))
-    } else {
-        part
-    }
-}
 
 /**
  * 注入位置
@@ -213,64 +163,3 @@ data class Lorebook(
     val enabled: Boolean = true,
     val entries: List<PromptInjection.RegexInjection> = emptyList(),
 )
-
-/**
- * 检查 RegexInjection 是否被触发
- *
- * @param context 要扫描的上下文文本
- * @return 是否触发
- */
-fun PromptInjection.RegexInjection.isTriggered(context: String): Boolean {
-    if (!enabled) return false
-    if (constantActive) return true
-    if (keywords.isEmpty()) return false
-
-    return keywords.any { keyword ->
-        if (useRegex) {
-            try {
-                val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                Regex(keyword, options).containsMatchIn(context)
-            } catch (e: Exception) {
-                false
-            }
-        } else {
-            if (caseSensitive) {
-                context.contains(keyword)
-            } else {
-                context.contains(keyword, ignoreCase = true)
-            }
-        }
-    }
-}
-
-/**
- * 从消息列表中提取用于匹配的上下文文本
- *
- * @param messages 消息列表
- * @param scanDepth 扫描深度（最近N条消息）
- * @return 拼接的文本内容
- */
-fun extractContextForMatching(
-    messages: List<UIMessage>,
-    scanDepth: Int
-): String {
-    return messages
-        .takeLast(scanDepth)
-        .joinToString("\n") { it.toText() }
-}
-
-/**
- * 获取所有被触发的注入，按优先级排序
- *
- * @param injections 所有注入规则
- * @param context 上下文文本
- * @return 被触发的注入列表，按优先级降序排列
- */
-fun getTriggeredInjections(
-    injections: List<PromptInjection.RegexInjection>,
-    context: String
-): List<PromptInjection.RegexInjection> {
-    return injections
-        .filter { it.isTriggered(context) }
-        .sortedByDescending { it.priority }
-}

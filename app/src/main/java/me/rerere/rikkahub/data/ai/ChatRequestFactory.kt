@@ -35,30 +35,20 @@ import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
-import me.rerere.rikkahub.data.ai.transformers.AttachmentOmitTransformer
-import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
+import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
+import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
+import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
+import me.rerere.rikkahub.data.ai.transformers.applyTimeReminder
 import me.rerere.rikkahub.data.ai.transformers.buildVisualBookParts
 import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
+import me.rerere.rikkahub.data.ai.transformers.omitAttachments
 import me.rerere.rikkahub.data.ai.transformers.resolveVisualBookSpec
 import me.rerere.rikkahub.data.ai.transformers.shouldUseVisualTextPdf
-import me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformer
-import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
-import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
-import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
-import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
-import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
-import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
-import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
-import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
-import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
-import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
-import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
-import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
-import me.rerere.rikkahub.data.ai.transformers.transforms
-import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -98,7 +88,7 @@ class ChatTurnContext(
     val model: Model,
     val providerSetting: ProviderSetting,
     val conversationId: Uuid,
-    val conversationSystemPrompt: String?,
+    val resolvedSystemPrompt: String,
     val workspaceCwd: String?,
     val workspaceHostAccess: Boolean,
     val memories: List<MemoryFile>,
@@ -112,27 +102,11 @@ class ChatRequestFactory(
     private val usageRecorder: UsageRecorder,
     private val chatToolFactory: ChatToolFactory,
     private val memoryRepository: MemoryRepository,
-    templateTransformer: TemplateTransformer,
+    filesManager: FilesManager,
     workspaceRepository: WorkspaceRepository,
 ) {
-    private val inputTransformers: List<InputMessageTransformer> = listOf(
-        // 已裁剪的工具输出与已省略的附件必须在文档解析 / OCR 之前换成占位文本，否则仍会被解析和识别
-        HistoryTrimTransformer,
-        AttachmentOmitTransformer,
-        TimeReminderTransformer,
-        PromptInjectionTransformer,
-        PlaceholderTransformer,
-        DocumentAsPromptTransformer,
-        OcrTransformer,
-        templateTransformer,
-        WorkspaceReminderTransformer(workspaceRepository),
-    )
-
-    private val outputTransformers: List<OutputMessageTransformer> = listOf(
-        ThinkTagTransformer,
-        Base64ImageToLocalFileTransformer,
-        RegexOutputTransformer,
-    )
+    private val mediaSaver = GeneratedMediaSaver(filesManager)
+    private val workspaceReminder = WorkspaceReminderTransformer(workspaceRepository)
 
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
     suspend fun createContext(
@@ -153,7 +127,10 @@ class ChatRequestFactory(
             model = model,
             providerSetting = provider,
             conversationId = conversation.id,
-            conversationSystemPrompt = conversation.customSystemPrompt,
+            resolvedSystemPrompt = if (forCompression) "" else {
+                SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
+                    .resolve(assistant, conversation.customSystemPrompt)
+            },
             workspaceCwd = conversation.workspaceCwd,
             workspaceHostAccess = conversation.workspaceHostAccess,
             memories = if (!forCompression && assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
@@ -200,27 +177,11 @@ class ChatRequestFactory(
             stream = turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
         )
-        val hooks = object : AgentHooks {
-            override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
-                Log.i(TAG, "prepareStep: ${turn.model.id}")
-                return prepareContext(messages) { projection ->
-                    buildStep(turn, projection.render(), executorTools, processingStatus).measure(turn.providerSetting)
-                }
+        val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
+            Log.i(TAG, "prepareStep: ${turn.model.id}")
+            prepareContext(history) { projection ->
+                buildStep(turn, projection.render(), executorTools, processingStatus).measure(turn.providerSetting)
             }
-
-            override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
-                message.transformNewParts(newPartsFrom) {
-                    it.visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
-                }
-
-            override suspend fun finishStep(message: UIMessage, newPartsFrom: Int) =
-                message.transformNewParts(newPartsFrom) {
-                    it.transforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
-                        .visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
-                        .onGenerationFinish(outputTransformers, context, turn.model, turn.assistant, turn.settings)
-                }
-
-            override suspend fun pendingParts() = takePendingParts()
         }
         return request to hooks
     }
@@ -285,7 +246,7 @@ class ChatRequestFactory(
     /**
      * 构造内部压缩请求。
      *
-     * 这里故意不复用普通聊天的 buildStep：普通请求会注册工具、做工作区提醒、文档解析、OCR 和模板转换，
+     * 这里故意不复用普通聊天的 buildStep：普通请求会注册工具、做工作区提醒、文档解析、OCR，
      * 这些行为会让摘要请求变得不确定，甚至让模型发起工具调用。压缩只保留安全的历史裁剪、附件省略和最终体积检查。
      */
     private suspend fun buildCompressionStep(
@@ -301,24 +262,13 @@ class ChatRequestFactory(
             add(UIMessage.system(system).copy(isSynthetic = true))
             addAll(sourceMessages)
             add(UIMessage.user(compressPrompt))
-        }.expandNotices().transforms(
-            transformers = listOf(
-                HistoryTrimTransformer,
-                AttachmentOmitTransformer,
-            ),
-            context = context,
-            model = turn.model,
-            assistant = assistant,
-            settings = turn.settings,
-            processingStatus = MutableStateFlow(null),
-            workspaceCwd = turn.workspaceCwd,
-            workspaceHostAccess = turn.workspaceHostAccess,
+        }.expandNotices()
+        return prepareCompressionStep(
+            omitAttachments(applyHistoryTrim(requestMessages)), assistant, turn.model, turn.providerSetting, turn.conversationId,
         )
-
-        return prepareCompressionStep(requestMessages, assistant, turn.model, turn.providerSetting, turn.conversationId)
     }
 
-    /** 一步请求实际发出的消息和参数；普通聊天保留现有 transformer 链 */
+    /** 一步请求实际发出的消息和参数；历史从不参与 System 变量解析 */
     private suspend fun buildStep(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
@@ -406,53 +356,26 @@ class ChatRequestFactory(
                 }
             }
 
-        val requestMessages = buildList {
-            val system = buildString {
-                val effectiveSystemPrompt =
-                    if (assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
-                        turn.conversationSystemPrompt
-                    } else {
-                        assistant.systemPrompt
-                    }
-                if (effectiveSystemPrompt.isNotBlank()) {
-                    append(effectiveSystemPrompt)
-                }
-
-                // 记忆
-                if (assistant.enableMemory) {
-                    appendLine()
-                    append(buildMemoryPrompt(turn.memories))
-                }
-                // 工具prompt
-                stepTools.forEach { tool ->
-                    appendLine()
-                    append(tool.systemPrompt(turn.model, sourceMessages))
-                }
-            }
-            if (system.isNotBlank()) {
-                add(UIMessage.system(prompt = system).copy(isSynthetic = true))
-            }
-            if (pinnedBookParts.isNotEmpty()) {
-                add(
-                    UIMessage(
-                        role = MessageRole.USER,
-                        parts = pinnedBookParts,
-                        createdAt = pinnedOriginCreatedAt ?: Clock.System.now()
-                            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()),
-                        isSynthetic = true,
-                    )
-                )
-            }
-            addAll(retainedMessages)
-        }.transforms(
-            transformers = inputTransformers,
-            context = context,
-            model = turn.model,
-            assistant = assistant,
-            settings = turn.settings,
-            processingStatus = processingStatus,
-            workspaceCwd = turn.workspaceCwd,
-            workspaceHostAccess = turn.workspaceHostAccess,
+        val book = if (pinnedBookParts.isEmpty()) null else UIMessage(
+            role = MessageRole.USER,
+            parts = pinnedBookParts,
+            createdAt = pinnedOriginCreatedAt ?: Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+            isSynthetic = true,
+        )
+        val assembled = assembleChatInput(
+            resolvedPrompt = turn.resolvedSystemPrompt,
+            memory = if (assistant.enableMemory) buildMemoryPrompt(turn.memories) else null,
+            toolPrompts = stepTools.map { it.systemPrompt(turn.model, sourceMessages) },
+            book = book,
+            history = retainedMessages,
+        )
+        val timed = if (assistant.enableTimeReminder) {
+            applyTimeReminder(assembled, assistant.timeReminderIntervalMinutes)
+        } else assembled
+        val docs = DocumentAsPromptTransformer.transform(timed, context, turn.model, turn.providerSetting, processingStatus)
+        val images = OcrTransformer.transform(docs, turn.model, processingStatus)
+        val requestMessages = workspaceReminder.transform(
+            images, assistant.workspaceId?.toString(), turn.workspaceCwd, turn.workspaceHostAccess,
         ).expandNotices()
         val params = TextGenerationParams(
             model = turn.model,
@@ -523,24 +446,28 @@ internal suspend fun <T : ProviderSetting> Provider<T>.generateCompression(
  */
 internal fun UIMessage.compressionSummaryOrNull(): String? {
     if (parts.any { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool }) return null
-    return listOf(this)
-        .transformThinkTags(now = Clock.System.now(), generationFinished = true)
-        .single()
+    return ThinkTagParser.parse(this, 0, Clock.System.now(), finished = true)
         .toText()
         .trim()
         .takeIf(String::isNotBlank)
 }
 
-/**
- * 输出转换只处理这一步新生成的 part：之前步骤的内容已经处理过，再处理一遍会让正则这类改写叠加，
- * 也能让每一步开头的 <think> 都被识别出来。
- */
-internal suspend fun UIMessage.transformNewParts(
-    newPartsFrom: Int,
-    transform: suspend (List<UIMessage>) -> List<UIMessage>,
-): UIMessage {
-    val transformed = transform(listOf(copy(parts = parts.drop(newPartsFrom)))).single()
-    return transformed.copy(parts = parts.take(newPartsFrom) + transformed.parts)
+/** The prompt has already been resolved. Memory, tools, attachments and history are always literal data. */
+internal fun assembleChatInput(
+    resolvedPrompt: String,
+    memory: String?,
+    toolPrompts: List<String>,
+    book: UIMessage?,
+    history: List<UIMessage>,
+): List<UIMessage> = buildList {
+    val system = buildString {
+        if (resolvedPrompt.isNotBlank()) append(resolvedPrompt)
+        if (memory != null) appendLine().append(memory)
+        for (prompt in toolPrompts) appendLine().append(prompt)
+    }
+    if (system.isNotBlank()) add(UIMessage.system(system).copy(isSynthetic = true))
+    if (book != null) add(book)
+    addAll(omitAttachments(applyHistoryTrim(history)))
 }
 
 /** 标题、建议、记忆整理这类后台请求的参数：只带模型自己的自定义请求头和请求体 */

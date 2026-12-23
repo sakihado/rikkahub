@@ -175,7 +175,7 @@ val appModule = module {
             usageRecorder = get(),
             chatToolFactory = get(),
             memoryRepository = get(),
-            templateTransformer = get(),
+            filesManager = get(),
             workspaceRepository = get(),
         )
     }

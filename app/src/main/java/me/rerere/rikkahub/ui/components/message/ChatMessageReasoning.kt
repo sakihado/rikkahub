@@ -43,9 +43,6 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.AssistantAffectScope
-import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
@@ -131,7 +128,6 @@ private fun rememberReasoningState(
 @Composable
 private fun ReasoningContent(
     reasoning: UIMessagePart.Reasoning,
-    assistant: Assistant?,
     expandState: ReasoningCardState,
     scrollState: ScrollState,
     fadeHeight: Float,
@@ -181,11 +177,7 @@ private fun ReasoningContent(
     ) {
         val reasoningContent = @Composable {
             MarkdownBlock(
-                content = reasoning.reasoning.replaceRegexes(
-                    assistant = assistant,
-                    scope = AssistantAffectScope.ASSISTANT,
-                    visual = true,
-                ),
+                content = reasoning.reasoning,
                 style = reasoningTextStyle,
                 streaming = loading,
                 modifier = Modifier.fillMaxSize(),
@@ -202,7 +194,6 @@ private fun ReasoningContent(
 fun ChainOfThoughtScope.ChatMessageReasoningStep(
     reasoning: UIMessagePart.Reasoning,
     model: Model?,
-    assistant: Assistant?,
     fadeHeight: Float = 64f,
     collapsedAdaptiveWidth: Boolean = false,
 ) {
@@ -262,7 +253,6 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
         content = {
             ReasoningContent(
                 reasoning = reasoning,
-                assistant = assistant,
                 expandState = state.expandState,
                 scrollState = state.scrollState,
                 fadeHeight = fadeHeight,

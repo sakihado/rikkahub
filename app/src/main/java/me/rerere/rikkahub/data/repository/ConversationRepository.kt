@@ -543,33 +543,6 @@ class ConversationRepository(
         )
     }
 
-    fun conversationEntityToConversation(
-        conversationEntity: ConversationEntity,
-        messageNodes: List<MessageNode>
-    ): Conversation {
-        val parsedConfig = conversationEntity.config.ifEmpty { null }
-            ?.let { JsonInstant.decodeFromString<me.rerere.rikkahub.data.model.ConversationConfig>(it) }
-        return Conversation(
-            id = Uuid.parse(conversationEntity.id),
-            title = conversationEntity.title,
-            messageNodes = messageNodes.filter { it.messages.isNotEmpty() },
-            createAt = Instant.ofEpochMilli(conversationEntity.createAt),
-            updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
-            assistantId = Uuid.parse(conversationEntity.assistantId),
-            chatSuggestions = JsonInstant.decodeFromString(conversationEntity.chatSuggestions),
-            isPinned = conversationEntity.isPinned,
-            customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
-            modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
-            lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
-            workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
-            workspaceHostAccess = parsedConfig?.workspaceHostAccess ?: false,
-            folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
-            config = parsedConfig,
-            contextState = readContext(conversationEntity.contextState, messageNodes),
-            preview = conversationEntity.preview,
-        )
-    }
-
     fun getPinnedConversations(): Flow<List<Conversation>> {
         return conversationDAO
             .getPinnedConversations()
@@ -681,3 +654,30 @@ data class ConversationPageResult(
     val items: List<Conversation>,
     val nextOffset: Int?,
 )
+
+internal fun conversationEntityToConversation(
+    conversationEntity: ConversationEntity,
+    messageNodes: List<MessageNode>
+): Conversation {
+    val parsedConfig = conversationEntity.config.ifEmpty { null }
+        ?.let { JsonInstant.decodeFromString<me.rerere.rikkahub.data.model.ConversationConfig>(it) }
+    return Conversation(
+        id = Uuid.parse(conversationEntity.id),
+        title = conversationEntity.title,
+        messageNodes = messageNodes.filter { it.messages.isNotEmpty() },
+        createAt = Instant.ofEpochMilli(conversationEntity.createAt),
+        updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
+        assistantId = Uuid.parse(conversationEntity.assistantId),
+        chatSuggestions = JsonInstant.decodeFromString(conversationEntity.chatSuggestions),
+        isPinned = conversationEntity.isPinned,
+        customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
+        modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
+        lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
+        workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
+        workspaceHostAccess = parsedConfig?.workspaceHostAccess ?: false,
+        folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
+        config = parsedConfig,
+        contextState = readContext(conversationEntity.contextState, messageNodes),
+        preview = conversationEntity.preview,
+    )
+}

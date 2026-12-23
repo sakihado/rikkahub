@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import kotlin.time.Instant
 
-class ThinkTagTransformerTest {
+class ThinkTagParserTest {
     private val now = Instant.parse("2026-08-20T00:00:00Z")
 
     @Test
@@ -36,7 +36,7 @@ class ThinkTagTransformerTest {
             parts = listOf(nativeReasoning, text),
         )
 
-        val result = listOf(message).transformThinkTags(now, generationFinished = true).single()
+        val result = ThinkTagParser.parse(message, 0, now, finished = true)
 
         assertEquals(listOf(nativeReasoning, text), result.parts)
     }
@@ -57,7 +57,7 @@ class ThinkTagTransformerTest {
         )
         val message = UIMessage(role = MessageRole.ASSISTANT, parts = parts)
 
-        val result = listOf(message).transformThinkTags(now, generationFinished = true).single()
+        val result = ThinkTagParser.parse(message, 0, now, finished = true)
 
         assertEquals(parts, result.parts)
     }
@@ -66,7 +66,7 @@ class ThinkTagTransformerTest {
     fun `unclosed prefix tag should remain unfinished while streaming`() {
         val message = UIMessage.assistant("<think>reason in progress")
 
-        val result = listOf(message).transformThinkTags(now, generationFinished = false).single()
+        val result = ThinkTagParser.parse(message, 0, now, finished = false)
 
         assertEquals("reason in progress", result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
         assertNull(result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
@@ -75,15 +75,29 @@ class ThinkTagTransformerTest {
     @Test
     fun `generation finish should close reasoning created by visual transform`() {
         val message = UIMessage.assistant("<think>reason in progress")
-        val visualResult = listOf(message).transformThinkTags(now, generationFinished = false)
+        val visualResult = ThinkTagParser.parse(message, 0, now, finished = false)
 
-        val finishedResult = visualResult.transformThinkTags(now, generationFinished = true).single()
+        val finishedResult = ThinkTagParser.parse(visualResult, 0, now, finished = true)
 
         assertEquals(now, finishedResult.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
     }
 
+    @Test
+    fun `never strips a signed text part or the literal in an earlier step`() {
+        for (key in listOf("thoughtSignature", "interactions_signature", "signature", "encrypted_content")) {
+            val original = UIMessage.assistant("unchanged").copy(parts = listOf(
+                UIMessagePart.Text("<think>earlier</think>"),
+                UIMessagePart.Text("<think>signed</think>", metadata = kotlinx.serialization.json.buildJsonObject {
+                    put(key, kotlinx.serialization.json.JsonPrimitive("signed {{user}}"))
+                }),
+            ))
+            assertEquals(original, ThinkTagParser.parse(original, 1, now, finished = false))
+            assertEquals(original, ThinkTagParser.parse(original, 1, now, finished = true))
+        }
+    }
+
     private fun transform(text: String): UIMessage {
         val message = UIMessage.assistant(text)
-        return listOf(message).transformThinkTags(now, generationFinished = true).single()
+        return ThinkTagParser.parse(message, 0, now, finished = true)
     }
 }

@@ -39,9 +39,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ToolPartEditException
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.editMessage
-import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
-import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.withGoogleThoughtSignaturesIgnored
 import me.rerere.rikkahub.data.model.withTranslation
@@ -677,10 +675,9 @@ class ChatService(
         parts: List<UIMessagePart>,
     ) {
         if (parts.isEmptyInputMessage()) return
-        val settings = settingsStore.awaitLoaded()
         mutate(conversationId) { conversation ->
             try {
-                conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)))
+                conversation.editMessage(messageId, parts)
             } catch (e: ToolPartEditException) {
                 throw BadRequestException(checkNotNull(e.message))
             }

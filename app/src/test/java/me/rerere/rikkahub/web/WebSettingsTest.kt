@@ -137,7 +137,7 @@ class WebSettingsTest {
         assertEquals(
             setOf(
                 "assistantId", "chatModelId", "favoriteModels", "assistants", "assistantTags", "providers",
-                "mcpServers", "searchServices", "searchServiceSelected", "modeInjections", "lorebooks",
+                "mcpServers", "searchServices", "searchServiceSelected",
                 "quickMessages", "displaySetting", "webServerJwtEnabled",
             ),
             snapshot.keys,
@@ -188,7 +188,11 @@ class WebSettingsTest {
         post(url, "assistant/model", """{$id,"modelId":"${model.id}"}""")
         post(url, "assistant/thinking-budget", """{$id,"reasoningLevel":"low"}""")
         post(url, "assistant/mcp", """{$id,"mcpServerIds":["${mcp.id}"]}""")
-        post(url, "assistant/injections", """{$id,"modeInjectionIds":[],"lorebookIds":[]}""")
+        val quick = store.settingsFlow.value.quickMessages.single().id
+        val original = store.settingsFlow.value.assistants.single()
+        post(url, "assistant/quick-messages", """{$id,"quickMessageIds":["$quick"]}""")
+        assertEquals(original.copy(quickMessageIds = setOf(quick)), store.settingsFlow.value.assistants.single())
+        post(url, "assistant/quick-messages", """{$id,"quickMessageIds":["${model.id}"]}""", 400)
         post(url, "search/enabled", """{$id,"enabled":true}""")
         post(url, "search/service", """{"index":1}""")
         post(url, "model/built-in-tool", """{"modelId":"${model.id}","tool":"search","enabled":true}""")

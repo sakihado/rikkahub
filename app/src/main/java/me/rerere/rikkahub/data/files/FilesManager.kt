@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
@@ -176,34 +175,11 @@ class FilesManager(
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    suspend fun convertBase64ImagePartToLocalFile(message: UIMessage): UIMessage =
-        withContext(Dispatchers.IO) {
-            message.copy(
-                parts = message.parts.map { part ->
-                    when (part) {
-                        is UIMessagePart.Image -> {
-                            if (part.url.startsWith("data:image")) {
-                                val sourceByteArray = Base64.decode(part.url.substringAfter("base64,").toByteArray())
-                                val bitmap = BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
-                                val byteArray = FileUtils.compressBitmapToPng(bitmap)
-                                val urls = createChatFilesByByteArrays(listOf(byteArray))
-                                Log.i(
-                                    TAG,
-                                    "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
-                                )
-                                part.copy(
-                                    url = urls.first().toString(),
-                                )
-                            } else {
-                                part
-                            }
-                        }
-
-                        else -> part
-                    }
-                }
-            )
-        }
+    internal suspend fun saveGeneratedImage(dataUrl: String): String = withContext(Dispatchers.IO) {
+        val bytes = Base64.decode(dataUrl.substringAfter("base64,"))
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        createChatFilesByByteArrays(listOf(FileUtils.compressBitmapToPng(bitmap))).first().toString()
+    }
 
     suspend fun deleteUploadedFile(file: File): Boolean = withContext(Dispatchers.IO) {
         val deletedFromDisk = !file.exists() || (runCatching { file.delete() }.getOrDefault(false) && !file.exists())

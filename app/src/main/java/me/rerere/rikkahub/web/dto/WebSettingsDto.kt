@@ -22,8 +22,6 @@ internal data class WebSettingsDto(
     val mcpServers: List<McpServer>,
     val searchServices: List<SearchService>,
     val searchServiceSelected: Int,
-    val modeInjections: List<Extension>,
-    val lorebooks: List<Extension>,
     val quickMessages: List<QuickMessage>,
     val displaySetting: Display,
     val webServerJwtEnabled: Boolean,
@@ -39,8 +37,6 @@ internal data class WebSettingsDto(
         val reasoningLevel: ReasoningLevel,
         val enableWebSearch: Boolean,
         val mcpServers: Set<Uuid>,
-        val modeInjectionIds: Set<Uuid>,
-        val lorebookIds: Set<Uuid>,
         val quickMessageIds: Set<Uuid>,
     )
 
@@ -79,9 +75,6 @@ internal data class WebSettingsDto(
     data class SearchService(val id: Uuid, val type: String)
 
     @Serializable
-    data class Extension(val id: Uuid, val name: String, val enabled: Boolean, val description: String = "")
-
-    @Serializable
     data class QuickMessage(val id: Uuid, val title: String, val content: String)
 
     @Serializable
@@ -118,8 +111,6 @@ internal fun Settings.toWebSettings() = WebSettingsDto(
             reasoningLevel = it.reasoningLevel,
             enableWebSearch = it.enableWebSearch,
             mcpServers = it.mcpServers,
-            modeInjectionIds = it.modeInjectionIds,
-            lorebookIds = it.lorebookIds,
             quickMessageIds = it.quickMessageIds,
         )
     },
@@ -153,8 +144,6 @@ internal fun Settings.toWebSettings() = WebSettingsDto(
     },
     searchServices = searchServices.map { WebSettingsDto.SearchService(it.id, it.webType()) },
     searchServiceSelected = searchServiceSelected,
-    modeInjections = modeInjections.map { WebSettingsDto.Extension(it.id, it.name, it.enabled) },
-    lorebooks = lorebooks.map { WebSettingsDto.Extension(it.id, it.name, it.enabled, it.description) },
     quickMessages = quickMessages.map { WebSettingsDto.QuickMessage(it.id, it.title, it.content) },
     displaySetting = with(displaySetting) {
         WebSettingsDto.Display(

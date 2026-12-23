@@ -452,9 +452,6 @@ dependencies {
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
 
-    // pebble (template engine)
-    implementation(libs.pebble)
-
     // java-diff-utils (unified diff)
     implementation(libs.diffutils)
 

@@ -32,27 +32,12 @@ export interface QuickMessage {
   content: string;
 }
 
-export interface ModeInjectionProfile {
-  id: string;
-  name: string;
-  enabled?: boolean;
-}
-
-export interface LorebookProfile {
-  id: string;
-  name: string;
-  description?: string;
-  enabled?: boolean;
-}
-
 export interface AssistantProfile {
   id: string;
   chatModelId?: string | null;
   reasoningLevel?: string | null;
   enableWebSearch?: boolean;
   mcpServers?: string[];
-  modeInjectionIds?: string[];
-  lorebookIds?: string[];
   name: string;
   avatar?: AssistantAvatar;
   useAssistantAvatar?: boolean;
@@ -116,8 +101,6 @@ export interface Settings {
   providers: ProviderProfile[];
   assistants: AssistantProfile[];
   assistantTags: AssistantTag[];
-  modeInjections?: ModeInjectionProfile[];
-  lorebooks?: LorebookProfile[];
   mcpServers: McpServerConfig[];
   searchServices: SearchServiceOption[];
   quickMessages?: QuickMessage[];

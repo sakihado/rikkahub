@@ -19,15 +19,17 @@ import me.rerere.workspace.WorkspaceType
  */
 class WorkspaceReminderTransformer(
     private val workspaceRepository: WorkspaceRepository,
-) : InputMessageTransformer {
+) {
     private val environments = WorkspaceEnvironmentReader()
 
-    override suspend fun transform(
-        ctx: TransformerContext,
+    suspend fun transform(
         messages: List<UIMessage>,
+        workspaceId: String?,
+        cwd: String?,
+        hostAccess: Boolean,
     ): List<UIMessage> {
-        val workspaceId = ctx.assistant.workspaceId?.toString() ?: return messages
-        val snapshot = environments.capture(workspaceRepository, workspaceId, ctx.workspaceCwd, ctx.workspaceHostAccess)
+        if (workspaceId == null) return messages
+        val snapshot = environments.capture(workspaceRepository, workspaceId, cwd, hostAccess)
             ?: return messages
         return messages.withPrompt(snapshot.renderPrompt())
     }

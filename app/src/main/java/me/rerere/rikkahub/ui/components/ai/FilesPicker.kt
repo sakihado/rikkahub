@@ -91,7 +91,7 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.ui.components.ui.ExtensionSelector
+import me.rerere.rikkahub.ui.components.ui.QuickMessagesAndSkills
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -365,11 +365,9 @@ internal fun FilesPicker(
                         )
                     }
 
-                    // Extensions (Quick Messages + Prompt Injections + Skills)
+                    // Extensions (Quick Messages + Skills)
                     val activeCount =
                         assistant.quickMessageIds.size +
-                            assistant.modeInjectionIds.size +
-                            assistant.lorebookIds.size +
                             assistant.enabledSkills.size
                     SegmentedListItem(
                         onClick = { page = FilesPickerPage.EXTENSIONS },
@@ -683,7 +681,7 @@ private fun ExtensionPickerPage(
                 }
             },
         )
-        ExtensionSelector(
+        QuickMessagesAndSkills(
             assistant = assistant,
             settings = settings,
             onUpdate = onUpdateAssistant,
@@ -691,10 +689,6 @@ private fun ExtensionPickerPage(
             onNavigateToQuickMessages = {
                 onDismissAll()
                 navController.navigate(Screen.QuickMessages)
-            },
-            onNavigateToPrompts = {
-                onDismissAll()
-                navController.navigate(Screen.Prompts)
             },
             onNavigateToSkills = {
                 onDismissAll()

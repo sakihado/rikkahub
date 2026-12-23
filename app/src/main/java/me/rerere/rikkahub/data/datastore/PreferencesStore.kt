@@ -366,18 +366,10 @@ class SettingsStore internal constructor(
         updateAssistant(assistantId) { it.copy(mcpServers = mcpServers) }
     }
 
-    suspend fun updateAssistantInjections(
+    suspend fun updateAssistantQuickMessages(
         assistantId: Uuid,
-        modeInjectionIds: Set<Uuid>,
-        lorebookIds: Set<Uuid>,
-        quickMessageIds: Set<Uuid> = emptySet(),
+        quickMessageIds: Set<Uuid>,
     ) {
-        updateAssistant(assistantId) {
-            it.copy(
-                modeInjectionIds = modeInjectionIds,
-                lorebookIds = lorebookIds,
-                quickMessageIds = quickMessageIds,
-            )
-        }
+        updateAssistant(assistantId) { it.copy(quickMessageIds = quickMessageIds) }
     }
 }

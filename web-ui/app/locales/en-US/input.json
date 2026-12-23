@@ -7,20 +7,9 @@
     "tools_enabled": "{{enabled}}/{{total}} tools enabled",
     "empty": "No MCP servers available"
   },
-  "injection": {
-    "title": "Extensions",
-    "description": "Enable quick messages, mode injections and lorebooks for current assistant",
-    "update_failed": "Failed to update extensions",
-    "tab_quickmessages": "Quick Messages",
-    "tab_mode": "Mode Injection",
-    "tab_lorebook": "Lorebook",
-    "unnamed_mode": "Unnamed Mode Injection",
-    "unnamed_lorebook": "Unnamed Lorebook",
-    "unnamed_quickmessage": "Unnamed Quick Message",
-    "disabled": "Disabled",
-    "empty_mode": "No mode injections available",
-    "empty_lorebook": "No lorebooks available",
-    "empty_quickmessages": "No quick messages available"
+  "quick_messages": {
+    "title": "Choose quick messages",
+    "update_failed": "Failed to update quick messages"
   },
   "reasoning": {
     "title": "Reasoning",
