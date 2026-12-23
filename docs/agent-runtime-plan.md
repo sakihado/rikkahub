@@ -1,13 +1,13 @@
 # Agent 能力增强 · 独立开发线
 
-基线 `ba58cfd6`，分支 `feat/agent-runtime`。当前入口：[Agent-03](agent-runtime/phase-03-workspace-search.md)。
+基线 `ba58cfd6`，分支 `feat/agent-runtime`。[里程碑 A](agent-runtime/phase-03-workspace-search.md) 本地门禁通过，真机待验。下一阶段：[Agent-04](agent-runtime/phase-04-subagent-runtime.md)。
 本线重新开放[原基座计划](architecture-refactoring-plan.md)暂缓的轻量 typedTool、工具并发和本地子代理，保留其余不变量。不是原 Phase 06 ACP 施工单。先读 `AGENTS.md`、`../LOCAL_BUILD.md`、`tools/FAST_CHECK.md` 和当前施工单，按真实源码执行。
 
 | 阶段 | 交付 | 节点 |
 |---|---|---|
 | 01 | [已验证](agent-runtime/phase-01-typed-tools.md) · 类型化参数和扁平 Schema 辅助，少量试点；保留手写与动态工具 | A |
 | 02 | [已验证](agent-runtime/phase-02-parallel-tools.md) · 同步审批后连续只读分组，限并发，独占屏障，单写者逐项提交 | A |
-| 03 | 工作区原生目录与内容检索，权限、输出、内存和取消有界 | A |
+| 03 | [已验证](agent-runtime/phase-03-workspace-search.md) · 工作区原生目录与内容检索，权限、输出、内存和取消有界 | A |
 | 04 | 主代理同步委派；独立 runAgent、模型、上下文与只读工具，深度 1、限并发与共享预算 | B |
 | 05 | A：活动与结果投影；B：工具卡片、详情、来源、停止与角色配置 | C |
 | 06 | A：本地执行目标解析及有界交接；B：接入有效分支与 Project 会话快照 | D |
