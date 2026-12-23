@@ -9,6 +9,8 @@ me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformerTest
 me.rerere.rikkahub.data.ai.SystemPromptVariablesTest
 me.rerere.rikkahub.data.ai.PromptCompilerTest
 me.rerere.rikkahub.data.ai.tools.ExternalWebSearchTest
+me.rerere.rikkahub.data.ai.tools.ConversationSearchToolTest
+me.rerere.rikkahub.data.ai.tools.SkillsToolsTest
 me.rerere.rikkahub.data.ai.TransformNewPartsTest
 me.rerere.rikkahub.data.ai.transformers.ThinkTagParserTest
 me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformerTest

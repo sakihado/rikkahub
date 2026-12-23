@@ -9,14 +9,19 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolField
+import me.rerere.ai.core.typedTool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -243,6 +248,52 @@ class AgentLoopTest {
         assertTrue(provider.requests.takeLast(2).all { req -> req.messages.none { it.getTools().isNotEmpty() } })
         assertEquals(0, lookups)
         assertEquals(0, executions)
+    }
+
+    @Serializable
+    private data class Lookup(@SerialName("item_id") val id: String, val limit: Int = 2)
+
+    @Test
+    fun `typed calls validate before approval and coexist with raw calls on resume`() = runTest {
+        val approved = mutableListOf<Lookup>()
+        val executed = mutableListOf<Lookup>()
+        val lookup = typedTool(
+            name = "lookup",
+            description = "test",
+            serializer = Lookup.serializer(),
+            fields = mapOf("item_id" to ToolField("ID"), "limit" to ToolField("Count", 1..5)),
+            approvalPolicy = { args ->
+                approved += args
+                ApprovalGate.Requirement.Confirm
+            },
+        ) { args ->
+            executed += args
+            ok()
+        }
+        var rawCalls = 0
+        val tools = listOf(lookup, tool("raw") { rawCalls++; ok() })
+        provider.stream {
+            toolCall("bad", "lookup", """{"item_id":"private","limit":99}""")
+            toolCall("good", "lookup", """{"item_id":"abc","extra":42}""")
+            toolCall("raw", "raw")
+            finish()
+        }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("good")), waiting.reason)
+        val error = waiting.message.tool("bad").outputText()
+        assertTrue(error.contains("limit must be in 1..5"))
+        assertFalse(error.contains("private"))
+        assertEquals(listOf(Lookup("abc")), approved)
+        assertTrue(executed.isEmpty())
+        assertEquals(0, rawCalls)
+
+        provider.stream { text("done"); finish() }
+        val resumed = waiting.message.withApproval("good", ToolApprovalState.Approved)
+        val done = runToEnd(request(messages = listOf(resumed), tools = tools)).finished()
+        assertEquals(AgentFinishReason.Completed, done.reason)
+        assertEquals(listOf(Lookup("abc"), Lookup("abc")), approved)
+        assertEquals(listOf(Lookup("abc")), executed)
+        assertEquals(1, rawCalls)
     }
 
     @Test

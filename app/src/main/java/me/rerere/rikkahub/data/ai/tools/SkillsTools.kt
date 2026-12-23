@@ -1,11 +1,9 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import me.rerere.ai.core.InputSchema
+import kotlinx.serialization.Serializable
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolField
+import me.rerere.ai.core.typedTool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.skills.SkillFrontmatterParser
 import me.rerere.rikkahub.data.skills.SkillMetadata
@@ -13,6 +11,9 @@ import me.rerere.rikkahub.data.skills.SkillPaths
 
 // 与 Agent Skills 规范的 description 上限一致
 private const val MAX_SKILL_DESCRIPTION_LENGTH = 1024
+
+@Serializable
+private data class SkillArgs(val name: String, val path: String? = null)
 
 fun createSkillTools(
     enabledSkills: Set<String>,
@@ -22,7 +23,7 @@ fun createSkillTools(
     if (available.isEmpty()) return emptyList()
 
     return listOf(
-        Tool(
+        typedTool(
             name = "use_skill",
             description = """
                 Load and apply a skill to get specialized instructions or capabilities.
@@ -44,31 +45,20 @@ fun createSkillTools(
                     appendLine()
                 }
             },
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("name", buildJsonObject {
-                            put("type", "string")
-                            put("description", "The name of the skill to use")
-                        })
-                        put("path", buildJsonObject {
-                            put("type", "string")
-                            put(
-                                "description",
-                                "Optional relative path to a file inside the skill directory. Omit to read the default SKILL.md instructions. Only use paths extracted from Markdown links in the SKILL.md content. Do NOT guess or infer paths."
-                            )
-                        })
-                    },
-                    required = listOf("name")
-                )
-            },
-            execute = {
-                val name = it.jsonObject["name"]?.jsonPrimitive?.content
-                    ?: error("name is required")
+            serializer = SkillArgs.serializer(),
+            fields = mapOf(
+                "name" to ToolField("The name of the skill to use"),
+                "path" to ToolField(
+                    "Optional relative path to a file inside the skill directory. Omit to read the default SKILL.md instructions. " +
+                        "Only use paths extracted from Markdown links in the SKILL.md content. Do NOT guess or infer paths."
+                ),
+            ),
+            execute = { args ->
+                val name = args.name
                 // 模型可能照抄系统提示中转义后的名称，两种形式都接受
                 val skill = available.firstOrNull { skill -> skill.name == name || skill.name.escapeXml() == name }
                     ?: error("Skill '$name' is not available. Available skills: ${available.joinToString { it.name }}")
-                val path = it.jsonObject["path"]?.jsonPrimitive?.content
+                val path = args.path
                 val content = if (path.isNullOrBlank()) {
                     require(skill.skillFile.exists()) { "Skill '$name' not found" }
                     SkillFrontmatterParser.extractBody(skill.skillFile.readText())
