@@ -18,11 +18,16 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 fun createSearchTools(settings: Settings): Set<Tool> {
+    val options = settings.searchServices.getOrElse(settings.searchServiceSelected) { SearchServiceOptions.DEFAULT }
+    val service = SearchService.getService(options)
+    // Only audited request-local implementations. Custom JS and new services stay exclusive.
+    val parallel = options is SearchServiceOptions.BingLocalOptions || options is SearchServiceOptions.TavilyOptions
     return buildSet {
         add(
             Tool(
                 name = "search_web",
                 isReadOnly = true,
+                parallelRead = { parallel },
                 description = """
                     Search the web for up-to-date or specific information.
                     Use this when the user asks for the latest news, current facts, or needs verification.
@@ -54,17 +59,9 @@ fun createSearchTools(settings: Settings): Set<Tool> {
                     The population is about 2.1 million. [citation,example.com](abc123) [citation,example2.com](def456)
                     """.trimIndent(),
                 parameters = {
-                    val options = settings.searchServices.getOrElse(
-                        index = settings.searchServiceSelected,
-                        defaultValue = { SearchServiceOptions.DEFAULT })
-                    val service = SearchService.getService(options)
                     service.parameters(options)
                 },
                 execute = {
-                    val options = settings.searchServices.getOrElse(
-                        index = settings.searchServiceSelected,
-                        defaultValue = { SearchServiceOptions.DEFAULT })
-                    val service = SearchService.getService(options)
                     val result = service.search(
                         params = it.jsonObject,
                         commonOptions = settings.searchCommonOptions,
@@ -87,15 +84,12 @@ fun createSearchTools(settings: Settings): Set<Tool> {
             )
         )
 
-        val options = settings.searchServices.getOrElse(
-            index = settings.searchServiceSelected,
-            defaultValue = { SearchServiceOptions.DEFAULT })
-        val service = SearchService.getService(options)
         if (service.scrapingParameters(options) != null) {
             add(
                 Tool(
                     name = "scrape_web",
                     isReadOnly = true,
+                    parallelRead = { parallel },
                     description = """
                         Scrape a URL for detailed page content.
                         Use this when the user requests content from a specific page, when search snippets are insufficient,
@@ -103,17 +97,9 @@ fun createSearchTools(settings: Settings): Set<Tool> {
                         Avoid using it for common questions unless the user asks.
                         """.trimIndent(),
                     parameters = {
-                        val options = settings.searchServices.getOrElse(
-                            index = settings.searchServiceSelected,
-                            defaultValue = { SearchServiceOptions.DEFAULT })
-                        val service = SearchService.getService(options)
                         service.scrapingParameters(options)
                     },
                     execute = {
-                        val options = settings.searchServices.getOrElse(
-                            index = settings.searchServiceSelected,
-                            defaultValue = { SearchServiceOptions.DEFAULT })
-                        val service = SearchService.getService(options)
                         val result = service.scrape(
                             params = it.jsonObject,
                             commonOptions = settings.searchCommonOptions,

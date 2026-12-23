@@ -18,6 +18,8 @@ data class Tool(
     val isReadOnly: Boolean = false,
     // Optional richer policy; hard rejections are rechecked even for an already approved call.
     val approvalPolicy: ((JsonElement) -> ApprovalGate.Requirement)? = null,
+    // Scheduling is opt-in per invocation, independent of replay safety and authorization.
+    val parallelRead: ((JsonElement) -> Boolean)? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

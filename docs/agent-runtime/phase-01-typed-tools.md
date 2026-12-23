@@ -9,4 +9,6 @@
 
 ### 最新交接
 
-- 基线 `ba58cfd6`，分支 `feat/agent-runtime`；待实施与验证。
+- 基线 `ba58cfd6`，分支 `feat/agent-runtime`；代码 `3f814140` 已推送开发分支。
+- AI 定向 34 项通过；无过滤 pre-push：AI 348、App 核心 468，零跳过、失败或错误。未调用外部模型。
+- 下一步：[Agent-02](phase-02-parallel-tools.md)，不改 UI、数据库与 ACP。

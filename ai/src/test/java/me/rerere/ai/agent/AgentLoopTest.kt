@@ -407,6 +407,137 @@ class AgentLoopTest {
         assertNull(finished.message.tool("call-2").startedAt)
     }
 
+    private fun read(name: String, execute: suspend () -> List<UIMessagePart>) =
+        Tool(name, name, isReadOnly = true, parallelRead = { true }) { execute() }
+
+    @Test
+    fun `bounded reads refill in completion order but preserve part order and drain before writing`() = runTest {
+        val saved = mutableListOf<UIMessage>()
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { saved += message }
+        }
+        val gates = List(5) { CompletableDeferred<Unit>() }
+        val started = mutableListOf<Int>()
+        val reads = gates.indices.map { n ->
+            read("read$n") {
+                started += n
+                gates[n].await()
+                if (n == 2) error("read failed")
+                listOf(UIMessagePart.Text("result$n"))
+            }
+        }
+        var writeBarrier: UIMessage? = null
+        val write = tool("write") { writeBarrier = saved.last(); ok() }.copy(parallelRead = { true })
+        provider.stream {
+            repeat(4) { toolCall("$it", "read$it") }
+            toolCall("w", "write")
+            toolCall("4", "read4")
+            finish()
+        }
+        provider.stream { text("done"); finish() }
+        val job = launch { runToEnd(request(tools = reads + write), storage) }
+        testScheduler.runCurrent()
+        assertEquals(listOf(0, 1, 2), started)
+        gates[2].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(listOf(0, 1, 2, 3), started)
+        assertTrue(saved.last().tool("2").outputText().contains("read failed"))
+        assertFalse(saved.last().tool("0").isExecuted)
+        gates[3].complete(Unit)
+        gates[1].complete(Unit)
+        testScheduler.runCurrent()
+        assertNull(writeBarrier)
+        gates[0].complete(Unit)
+        testScheduler.runCurrent()
+        val barrier = checkNotNull(writeBarrier)
+        assertTrue(barrier.tool("w").outcomeUnknown)
+        assertTrue(barrier.getTools().take(4).all { it.isExecuted })
+        assertNull(barrier.tool("4").startedAt)
+        assertTrue(saved.last().tool("w").isExecuted)
+        gates[4].complete(Unit)
+        job.join()
+        val result = provider.requests.last().messages.last()
+        assertEquals(listOf("0", "1", "2", "3", "w", "4"), result.getTools().map { it.toolCallId })
+        assertEquals("result0", result.tool("0").outputText())
+        assertEquals("result3", result.tool("3").outputText())
+    }
+
+    @Test
+    fun `stop cancels active reads and resume skips the out of order durable result`() = runTest {
+        var slowCalls = 0
+        var fastCalls = 0
+        var cancelled = false
+        val tools = listOf(
+            read("slow") {
+                if (++slowCalls == 1) try { awaitCancellation() } finally { cancelled = true }
+                ok()
+            },
+            read("fast") { fastCalls++; ok() },
+        )
+        var durable: UIMessage? = null
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { durable = message }
+        }
+        provider.stream { toolCall("a", "slow"); toolCall("b", "fast"); finish() }
+        val job = launch { runToEnd(request(tools = tools), storage) }
+        testScheduler.runCurrent()
+        job.cancelAndJoin()
+        assertTrue(cancelled)
+        val interrupted = checkNotNull(durable).copy(stopReason = AssistantStopReason.CANCELLED)
+        assertFalse(interrupted.tool("a").isExecuted)
+        assertTrue(interrupted.tool("b").isExecuted)
+        provider.stream { text("done"); finish() }
+        val resume = checkNotNull(interrupted.prepareForResume())
+        val done = runToEnd(request(messages = listOf(resume), tools = tools)).finished()
+        assertEquals(AgentFinishReason.Completed, done.reason)
+        assertEquals(2, slowCalls)
+        assertEquals(1, fastCalls)
+    }
+
+    @Test
+    fun `failed read checkpoint cancels siblings and prevents the next write`() = runTest {
+        var cancelled = false
+        var writes = 0
+        val tools = listOf(
+            read("slow") { try { awaitCancellation() } finally { cancelled = true } },
+            read("fast") { ok() },
+            tool("write") { writes++; ok() },
+        )
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("b").isExecuted) throw IOException("checkpoint")
+            }
+        }
+        provider.stream { toolCall("a", "slow"); toolCall("b", "fast"); toolCall("w", "write"); finish() }
+        val failure = runCatching { runToEnd(request(tools = tools), storage) }.exceptionOrNull()
+        assertEquals("checkpoint", failure?.message)
+        assertTrue(cancelled)
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun `pending approval holds parallel reads and failed write barrier never dispatches`() = runTest {
+        var reads = 0
+        var writes = 0
+        val tools = listOf(read("read") { reads++; ok() }, tool("write", true) { writes++; ok() })
+        provider.stream { toolCall("a", "read"); toolCall("b", "read"); toolCall("w", "write"); finish() }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("w")), waiting.reason)
+        assertEquals(0, reads)
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("w").outcomeUnknown) throw IOException("write barrier")
+            }
+        }
+        val approved = waiting.message.withApproval("w", ToolApprovalState.Approved)
+        val failure = runCatching {
+            runToEnd(request(messages = listOf(approved), tools = tools), storage)
+        }.exceptionOrNull()
+        assertEquals("write barrier", failure?.message)
+        assertEquals(2, reads)
+        assertEquals(0, writes)
+    }
+
     @Test
     fun `stopping during tool execution keeps results of tools that already ran`() = runTest {
         val secondStarted = CompletableDeferred<Unit>()

@@ -164,6 +164,14 @@ internal fun createReadFileTool(
         )
     },
     approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = needsApproval("workspace_read_file")) },
+    // Image reads create chat attachments. Match the executor's normalized path, not the raw suffix.
+    parallelRead = { input ->
+        try {
+            !workspaceFilePath(layout, input.jsonObject, "path").isImagePath()
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    },
     execute = { input ->
         val args = input.jsonObject
         val path = workspaceFilePath(layout, args, "path")
