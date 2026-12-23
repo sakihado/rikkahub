@@ -103,6 +103,28 @@ class LocalWorkspaceBackendTest {
     }
 
     @Test
+    fun androidStyleAncestorSymlinkAboveBaseDirStillUsesDirectHostWrite() {
+        val runner = RecordingShell()
+        val realDataData = tempFolder.newFolder("data_data")
+        val dataUserZero = Files.createSymbolicLink(
+            tempFolder.root.toPath().resolve("data_user_0"),
+            realDataData.toPath(),
+        )
+        val baseDirUnderSymlink = File(dataUserZero.toFile(), "me.rerere.rikkahub/files/workspaces")
+        val manager = WorkspaceManager(baseDir = baseDirUnderSymlink, shellRunner = runner)
+        val backend = manager.backend(root)
+
+        val rootEntry = backend.writeAbsoluteText("/workspace/rh03-root.txt", "line1\nline2\n", overwrite = true)
+        val nestedEntry = backend.writeAbsoluteText("/workspace/sub/nested.txt", "hello android", overwrite = false)
+
+        assertEquals("/workspace/rh03-root.txt", rootEntry.path)
+        assertEquals("/workspace/sub/nested.txt", nestedEntry.path)
+        assertEquals("line1\nline2\n", File(manager.filesDir(root), "rh03-root.txt").readText())
+        assertEquals("hello android", File(manager.filesDir(root), "sub/nested.txt").readText())
+        assertEquals("Ancestor OS symlink /data/user/0 must not force PRoot shell fallback", 0, runner.calls.size)
+    }
+
+    @Test
     fun leafParentAndDanglingSymlinksDelegateToShellWithoutHostWrites() {
         val runner = RecordingShell()
         val (manager, _) = createManager(runner)

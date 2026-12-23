@@ -113,8 +113,14 @@ class LocalWorkspaceBackend(
         val location = manager.resolveRootfsPath(root, path, hostAccess, extraMounts)
         if (location.rootDir != manager.filesDir(root) || location.relativePath != path.removePrefix(prefix)) return null
         manager.requireMountsAvailable(extraMounts)
-        val target = location.rootDir.toPath().resolve(location.relativePath).toAbsolutePath()
-        if (target.hasSymbolicLink()) return null
+        val boundaryRoot = manager.workspaceDir(root).toPath().toAbsolutePath().normalize()
+        val workspaceRoot = location.rootDir.toPath().toAbsolutePath().normalize()
+        val target = workspaceRoot.resolve(location.relativePath).normalize()
+        if (!workspaceRoot.startsWith(boundaryRoot) || !target.startsWith(workspaceRoot) || target == workspaceRoot) {
+            return null
+        }
+        // Ignore OS ancestor symlinks above baseDir (e.g. Android /data/user/0 -> /data/data or macOS /var -> /private/var).
+        if (target.hasSymbolicLinkFrom(boundaryRoot)) return null
         val permissions = if (Files.exists(target, NOFOLLOW_LINKS)) {
             require(overwrite) { "File already exists: $path" }
             require(Files.isRegularFile(target, NOFOLLOW_LINKS)) { "Path is not a file: $path" }
@@ -124,7 +130,7 @@ class LocalWorkspaceBackend(
 
         val parent = requireNotNull(target.parent)
         Files.createDirectories(parent)
-        check(!parent.hasSymbolicLink()) { "Workspace directory changed during write: $path" }
+        check(!parent.hasSymbolicLinkFrom(boundaryRoot)) { "Workspace directory changed during write: $path" }
         val temp = parent.resolve(".workspace-${UUID.randomUUID()}.tmp")
         val bytes = text.toByteArray(Charsets.UTF_8)
         // Exclusive creation and writing use one open handle. Never reopen a temporary path for writes.
@@ -132,7 +138,7 @@ class LocalWorkspaceBackend(
         try {
             output.use { it.write(bytes) }
             if (Thread.currentThread().isInterrupted) throw InterruptedException("Workspace write cancelled")
-            check(!target.hasSymbolicLink()) { "Workspace path changed during write: $path" }
+            check(!target.hasSymbolicLinkFrom(boundaryRoot)) { "Workspace path changed during write: $path" }
             val attributes = Files.getFileAttributeView(temp, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)
             if (permissions != null) attributes.setPermissions(permissions)
             val modified = attributes.readAttributes().lastModifiedTime().toMillis()
@@ -149,9 +155,12 @@ class LocalWorkspaceBackend(
         }
     }
 
-    private fun Path.hasSymbolicLink(): Boolean {
-        var current = requireNotNull(this.root)
-        for (segment in this) {
+    private fun Path.hasSymbolicLinkFrom(boundary: Path): Boolean {
+        require(startsWith(boundary)) { "Path $this is outside $boundary" }
+        if (Files.isSymbolicLink(boundary)) return true
+        if (this == boundary) return false
+        var current = boundary
+        for (segment in boundary.relativize(this)) {
             current = current.resolve(segment)
             if (Files.isSymbolicLink(current)) return true
         }
