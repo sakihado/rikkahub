@@ -2,40 +2,50 @@
 
 package me.rerere.ui.table
 
-import androidx.compose.runtime.remember
-import me.rerere.ui.diagnostics.RenderDiagnostics
-import me.rerere.ui.diagnostics.RenderPart
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MultiContentMeasurePolicy
 import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.max
+import androidx.compose.ui.unit.isFinite
+import androidx.compose.ui.unit.isSpecified
+import me.rerere.ui.diagnostics.RenderDiagnostics
+import me.rerere.ui.diagnostics.RenderPart
+
+private val EmptyCellContent: @Composable () -> Unit = {}
 
 /**
- * DataTable（自定义布局 + 横向滚动 + 行内等高）
- * - 使用 SubcomposeLayout 两阶段测量，避免 Lookahead 下的重复测量异常
- * - 高度自适应内容（不提供纵向滚动）
- * - 宽度可超出视口，外层内置 horizontalScroll
+ * DataTable（单次组合自定义布局 + 横向滚动 + 行内等高）
+ * - 每个单元格在同一布局周期内只组合并测量一次，避免双阶段子组合膨胀与 Lookahead 重复测量异常
+ * - 列宽由 IntrinsicMeasurable 估算并结合上下限及比例拉伸确定，单元格背景、斑马纹与网格线统一在绘制阶段渲染
+ * - 高度自适应内容（不提供纵向滚动），宽度可超出视口，外层内置 horizontalScroll
  */
 @Composable
 fun DataTable(
@@ -57,10 +67,37 @@ fun DataTable(
     shape: Shape = MaterialTheme.shapes.small,
     stretchToFillWidth: Boolean = true,
 ) {
+    val columnCount = resolveTableColumnCount(headers.size, rows.map { it.size })
+    if (columnCount == 0) {
+        Box(modifier = modifier)
+        return
+    }
+
+    val rowCount = rows.size
+    val hasHeader = headers.isNotEmpty()
+    val totalCells = columnCount * (rowCount + if (hasHeader) 1 else 0)
     val recording = RenderDiagnostics.active
     val instance = if (recording == null) 0 else remember(recording) { recording.nextInstance() }
     val hScroll = rememberScrollState()
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+
+    val cellContents = remember(headers, rows, columnCount, hasHeader) {
+        buildList(totalCells) {
+            if (hasHeader) {
+                for (c in 0 until columnCount) {
+                    add(headers.getOrNull(c) ?: EmptyCellContent)
+                }
+            }
+            for (r in 0 until rowCount) {
+                val row = rows[r]
+                for (c in 0 until columnCount) {
+                    add(row.getOrNull(c) ?: EmptyCellContent)
+                }
+            }
+        }
+    }
+
+    val geometryState = remember { mutableStateOf<TableLayoutGeometry?>(null) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -72,191 +109,294 @@ fun DataTable(
         // 捕获滚动视口的可用宽度，用于在内容较窄时把列宽拉伸铺满
         val viewportMaxWidth = constraints.maxWidth
 
-        Box(modifier = Modifier.horizontalScroll(hScroll)) {
-            SubcomposeLayout { constraints ->
-            val columnCount = max(headers.size, rows.maxOfOrNull { it.size } ?: 0)
-            val rowCount = rows.size
-            if (columnCount == 0) return@SubcomposeLayout layout(0, 0) {}
+        val measurePolicy = remember(
+            columnCount,
+            rowCount,
+            hasHeader,
+            viewportMaxWidth,
+            cellPadding,
+            columnMinWidths,
+            columnMaxWidths,
+            cellAlignment,
+            columnAlignments,
+            bodyCellAlignment,
+            stretchToFillWidth,
+            recording,
+            instance,
+        ) {
+            MultiContentMeasurePolicy { measurables, incomingConstraints ->
+                val cellPaddingPx = cellPadding.roundToPx().coerceAtLeast(0)
+                val horizontalPaddingPx = cellPaddingPx * 2
+                val verticalPaddingPx = cellPaddingPx * 2
+                val minWidthsPx = IntArray(columnCount) { c -> toMinWidthPx(columnMinWidths.getOrNull(c)) }
+                val maxWidthsPx = IntArray(columnCount) { c -> toMaxWidthPx(columnMaxWidths.getOrNull(c)) }
 
-            // ---------- 参数 & 中间结果容器 ----------
-            val infinity = Constraints.Infinity
-            val unbounded = Constraints(0, infinity, 0, infinity)
-            val minWidthsPx = IntArray(columnCount) { i -> columnMinWidths.getOrNull(i)?.roundToPx() ?: 0 }
-            val maxWidthsPx = IntArray(columnCount) { i -> columnMaxWidths.getOrNull(i)?.roundToPx() ?: Int.MAX_VALUE }
-            val colWidths = IntArray(columnCount) { 0 }
-            val headerP1 = arrayOfNulls<Placeable>(columnCount)
-            val bodyP1 = arrayOfNulls<Placeable>(rowCount * columnCount)
-
-            // ---------- 第一阶段：自然尺寸测量（估列宽、算行高） ----------
-            fun subcomposeHeaderOnce(c: Int): Placeable {
-                val measurables = subcompose("h1_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = headerBackground,
-                        alignment = columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        headers.getOrNull(c)?.invoke()
+                // ---------- 第一步：基于 Intrinsic 估算自然列宽并执行约束/拉伸 ----------
+                val naturalStart = if (recording != null) System.nanoTime() else 0L
+                val naturalContentWidths = IntArray(columnCount)
+                for (slot in 0 until totalCells) {
+                    val c = slot % columnCount
+                    val cellMeasurables = measurables[slot]
+                    for (i in cellMeasurables.indices) {
+                        val width = cellMeasurables[i].maxIntrinsicWidth(Constraints.Infinity)
+                        if (width > naturalContentWidths[c]) {
+                            naturalContentWidths[c] = width
+                        }
                     }
                 }
-                val constraints = if (maxWidthsPx[c] != Int.MAX_VALUE) {
-                    Constraints(0, maxWidthsPx[c], 0, infinity)
-                } else {
-                    unbounded
-                }
-                val p = measurables.first().measure(constraints)
-                colWidths[c] = max(colWidths[c], max(p.width, minWidthsPx[c])).coerceAtMost(maxWidthsPx[c])
-                return p
-            }
-
-            fun subcomposeBodyOnce(r: Int, c: Int): Placeable {
-                val bg = if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
-                val measurables = subcompose("b1_${r}_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = bg,
-                        alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        rows[r].getOrNull(c)?.invoke()
-                    }
-                }
-                val constraints = if (maxWidthsPx[c] != Int.MAX_VALUE) {
-                    Constraints(0, maxWidthsPx[c], 0, infinity)
-                } else {
-                    unbounded
-                }
-                val p = measurables.first().measure(constraints)
-                colWidths[c] = max(colWidths[c], max(p.width, minWidthsPx[c])).coerceAtMost(maxWidthsPx[c])
-                return p
-            }
-
-            val cells = columnCount * (rowCount + 1)
-            val naturalStart = if (recording != null) System.nanoTime() else 0L
-            for (c in 0 until columnCount) headerP1[c] = subcomposeHeaderOnce(c)
-            for (r in 0 until rowCount) for (c in 0 until columnCount) bodyP1[r * columnCount + c] =
-                subcomposeBodyOnce(r, c)
-
-            val rowHeights = IntArray(rowCount) { r ->
-                var h = 0
-                for (c in 0 until columnCount) {
-                    h = max(h, bodyP1[r * columnCount + c]!!.height)
-                }
-                h
-            }
-            val headerHeight = headerP1.maxOf { it?.height ?: 0 }
-            recording?.finish(RenderPart.TABLE_NATURAL, naturalStart, instance, cells)
-
-            // ---------- 列宽拉伸：内容较窄时按比例铺满视口宽度 ----------
-            val naturalWidth = colWidths.sum()
-            if (stretchToFillWidth &&
-                viewportMaxWidth != Constraints.Infinity &&
-                viewportMaxWidth > naturalWidth &&
-                naturalWidth > 0
-            ) {
-                val extra = viewportMaxWidth - naturalWidth
-                var distributed = 0
-                for (c in 0 until columnCount) {
-                    val add = if (c == columnCount - 1) {
-                        extra - distributed
-                    } else {
-                        (extra.toLong() * colWidths[c] / naturalWidth).toInt()
-                    }
-                    colWidths[c] += add
-                    distributed += add
-                }
-            }
-
-            // ---------- 第二阶段：固定列宽 + 统一行高重新测量 ----------
-            fun constraintsFor(colWidth: Int, minH: Int): Constraints {
-                val safeColWidth = colWidth.coerceAtLeast(0)
-                val safeMinH = minH.coerceAtLeast(0)
-                return Constraints(
-                    minWidth = safeColWidth,
-                    maxWidth = safeColWidth,
-                    minHeight = safeMinH,
-                    maxHeight = infinity,
+                val colWidths = computeTableColumnWidths(
+                    columnCount = columnCount,
+                    naturalContentWidths = naturalContentWidths,
+                    horizontalPaddingPx = horizontalPaddingPx,
+                    minWidthsPx = minWidthsPx,
+                    maxWidthsPx = maxWidthsPx,
+                    viewportMaxWidth = viewportMaxWidth,
+                    stretchToFillWidth = stretchToFillWidth,
                 )
-            }
+                recording?.finish(RenderPart.TABLE_NATURAL, naturalStart, instance, totalCells)
 
-            val fixedStart = if (recording != null) System.nanoTime() else 0L
-            val headerPlaceables = Array(columnCount) { c ->
-                val measurables = subcompose("h2_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = headerBackground,
-                        alignment = columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        headers.getOrNull(c)?.invoke()
+                // ---------- 第二步：按最终列宽单次受限测量全部单元格并求行高 ----------
+                val fixedStart = if (recording != null) System.nanoTime() else 0L
+                val colConstraints = Array(columnCount) { c ->
+                    Constraints(
+                        minWidth = 0,
+                        maxWidth = (colWidths[c] - horizontalPaddingPx).coerceAtLeast(0),
+                        minHeight = 0,
+                        maxHeight = Constraints.Infinity,
+                    )
+                }
+
+                val primaryPlaceables = arrayOfNulls<Placeable>(totalCells)
+                var multiPlaceables: MutableMap<Int, List<Placeable>>? = null
+
+                fun measureCell(slot: Int, col: Int): Int {
+                    val cellMeasurables: List<Measurable> = measurables[slot]
+                    val cc = colConstraints[col]
+                    return when (cellMeasurables.size) {
+                        0 -> 0
+                        1 -> {
+                            val placeable = cellMeasurables[0].measure(cc)
+                            primaryPlaceables[slot] = placeable
+                            placeable.height
+                        }
+                        else -> {
+                            val list = ArrayList<Placeable>(cellMeasurables.size)
+                            var maxH = 0
+                            for (i in cellMeasurables.indices) {
+                                val p = cellMeasurables[i].measure(cc)
+                                list.add(p)
+                                if (p.height > maxH) maxH = p.height
+                            }
+                            val map = multiPlaceables ?: HashMap<Int, List<Placeable>>().also {
+                                multiPlaceables = it
+                            }
+                            map[slot] = list
+                            maxH
+                        }
                     }
                 }
-                measurables.first().measure(constraintsFor(colWidths[c], headerHeight))
-            }
 
-            val bodyPlaceables = Array(rowCount * columnCount) { i ->
-                val r = i / columnCount
-                val c = i % columnCount
-                val bg =
-                    if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
-                val measurables = subcompose("b2_${r}_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = bg,
-                        alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        rows[r].getOrNull(c)?.invoke()
-                    }
+                val headerHeight = if (hasHeader) {
+                    val headerContentHeights = IntArray(columnCount) { c -> measureCell(c, c) }
+                    computeTableRowHeight(headerContentHeights, verticalPaddingPx)
+                } else {
+                    0
                 }
-                measurables.first().measure(constraintsFor(colWidths[c], rowHeights[r]))
-            }
 
-            recording?.finish(RenderPart.TABLE_FIXED, fixedStart, instance, cells)
-            val tableWidth = colWidths.sum()
-            val tableHeight = headerHeight + rowHeights.sum()
-            val finalWidth = tableWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
-            val finalHeight = tableHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
-
-            // ---------- 放置 ----------
-            layout(finalWidth, finalHeight) {
-                var x = 0
-                for (c in 0 until columnCount) {
-                    headerPlaceables[c].placeRelative(x, 0)
-                    x += colWidths[c]
-                }
-                var y = headerHeight
-                for (r in 0 until rowCount) {
-                    x = 0
+                val bodySlotOffset = if (hasHeader) columnCount else 0
+                val rowContentHeights = IntArray(columnCount)
+                val rowHeights = IntArray(rowCount) { r ->
+                    val rowBase = bodySlotOffset + r * columnCount
                     for (c in 0 until columnCount) {
-                        bodyPlaceables[r * columnCount + c].placeRelative(x, y)
-                        x += colWidths[c]
+                        rowContentHeights[c] = measureCell(rowBase + c, c)
                     }
-                    y += rowHeights[r]
+                    computeTableRowHeight(rowContentHeights, verticalPaddingPx)
+                }
+                recording?.finish(RenderPart.TABLE_FIXED, fixedStart, instance, totalCells)
+
+                val geometry = TableLayoutGeometry(
+                    colWidths = colWidths,
+                    headerHeight = headerHeight,
+                    rowHeights = rowHeights,
+                )
+                if (!isLookingAhead) {
+                    val previous = Snapshot.withoutReadObservation { geometryState.value }
+                    if (previous != geometry) {
+                        geometryState.value = geometry
+                    }
+                }
+
+                val finalWidth = geometry.tableWidth.coerceIn(
+                    incomingConstraints.minWidth,
+                    incomingConstraints.maxWidth,
+                )
+                val finalHeight = geometry.tableHeight.coerceIn(
+                    incomingConstraints.minHeight,
+                    incomingConstraints.maxHeight,
+                )
+
+                // ---------- 第三步：按行列几何与对齐方式放置 ----------
+                layout(finalWidth, finalHeight) {
+                    fun placeSlot(
+                        slot: Int,
+                        cellStartX: Int,
+                        cellY: Int,
+                        colWidth: Int,
+                        rowHeight: Int,
+                        alignment: Alignment,
+                    ) {
+                        val single = primaryPlaceables[slot]
+                        if (single != null) {
+                            val pos = computeCellPosition(
+                                cellStartX = cellStartX,
+                                cellY = cellY,
+                                colWidth = colWidth,
+                                rowHeight = rowHeight,
+                                cellPaddingPx = cellPaddingPx,
+                                childWidth = single.width,
+                                childHeight = single.height,
+                                tableWidth = finalWidth,
+                                alignment = alignment,
+                                layoutDirection = layoutDirection,
+                            )
+                            single.place(pos.x, pos.y)
+                            return
+                        }
+                        val multi = multiPlaceables?.get(slot) ?: return
+                        for (i in multi.indices) {
+                            val p = multi[i]
+                            val pos = computeCellPosition(
+                                cellStartX = cellStartX,
+                                cellY = cellY,
+                                colWidth = colWidth,
+                                rowHeight = rowHeight,
+                                cellPaddingPx = cellPaddingPx,
+                                childWidth = p.width,
+                                childHeight = p.height,
+                                tableWidth = finalWidth,
+                                alignment = alignment,
+                                layoutDirection = layoutDirection,
+                            )
+                            p.place(pos.x, pos.y)
+                        }
+                    }
+
+                    if (hasHeader) {
+                        var x = 0
+                        for (c in 0 until columnCount) {
+                            val alignment = columnAlignments.getOrNull(c) ?: cellAlignment
+                            placeSlot(c, x, 0, colWidths[c], headerHeight, alignment)
+                            x += colWidths[c]
+                        }
+                    }
+
+                    var y = headerHeight
+                    for (r in 0 until rowCount) {
+                        var x = 0
+                        val rowBase = bodySlotOffset + r * columnCount
+                        val rowH = rowHeights[r]
+                        for (c in 0 until columnCount) {
+                            val alignment = bodyCellAlignment?.invoke(r, c)
+                                ?: columnAlignments.getOrNull(c)
+                                ?: cellAlignment
+                            placeSlot(rowBase + c, x, y, colWidths[c], rowH, alignment)
+                            x += colWidths[c]
+                        }
+                        y += rowH
+                    }
                 }
             }
-            }
+        }
+
+        Box(modifier = Modifier.horizontalScroll(hScroll)) {
+            Layout(
+                contents = cellContents,
+                modifier = Modifier.drawBehind {
+                    val geometry = geometryState.value ?: return@drawBehind
+                    val widthF = size.width
+                    val heightF = size.height
+
+                    // 表头底色
+                    if (geometry.headerHeight > 0 && headerBackground != Color.Transparent) {
+                        drawRect(
+                            color = headerBackground,
+                            topLeft = Offset.Zero,
+                            size = Size(widthF, geometry.headerHeight.toFloat()),
+                        )
+                    }
+
+                    // 斑马纹底色
+                    if (zebraStriping && surfaceContainer != Color.Transparent) {
+                        var y = geometry.headerHeight.toFloat()
+                        for (r in geometry.rowHeights.indices) {
+                            val rowH = geometry.rowHeights[r].toFloat()
+                            if (r % 2 == 1 && rowH > 0f) {
+                                drawRect(
+                                    color = surfaceContainer,
+                                    topLeft = Offset(0f, y),
+                                    size = Size(widthF, rowH),
+                                )
+                            }
+                            y += rowH
+                        }
+                    }
+
+                    // 内部网格分隔线（外边框由外层 outerBorder 或卡片容器统一承担，避免重描）
+                    if (cellBorder != null) {
+                        val strokeWidth = cellBorder.width.toPx()
+                        if (strokeWidth > 0f) {
+                            val brush = cellBorder.brush
+                            val isRtl = layoutDirection == LayoutDirection.Rtl
+
+                            var x = 0
+                            for (c in 0 until geometry.colWidths.size - 1) {
+                                x += geometry.colWidths[c]
+                                val lineX = if (isRtl) widthF - x.toFloat() else x.toFloat()
+                                drawLine(
+                                    brush = brush,
+                                    start = Offset(lineX, 0f),
+                                    end = Offset(lineX, heightF),
+                                    strokeWidth = strokeWidth,
+                                )
+                            }
+
+                            var y = geometry.headerHeight
+                            if (geometry.headerHeight > 0 && geometry.rowHeights.isNotEmpty()) {
+                                val lineY = y.toFloat()
+                                drawLine(
+                                    brush = brush,
+                                    start = Offset(0f, lineY),
+                                    end = Offset(widthF, lineY),
+                                    strokeWidth = strokeWidth,
+                                )
+                            }
+                            for (r in 0 until geometry.rowHeights.size - 1) {
+                                y += geometry.rowHeights[r]
+                                val lineY = y.toFloat()
+                                drawLine(
+                                    brush = brush,
+                                    start = Offset(0f, lineY),
+                                    end = Offset(widthF, lineY),
+                                    strokeWidth = strokeWidth,
+                                )
+                            }
+                        }
+                    }
+                },
+                measurePolicy = measurePolicy,
+            )
         }
     }
 }
 
-@Composable
-private fun CellBox(
-    padding: Dp,
-    border: BorderStroke?,
-    background: Color,
-    alignment: Alignment,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .then(if (background != Color.Transparent) Modifier.background(background) else Modifier)
-            .then(if (border != null) Modifier.border(border) else Modifier)
-            .padding(padding),
-        contentAlignment = alignment,
-    ) {
-        content()
-    }
+private fun Density.toMinWidthPx(dp: Dp?): Int {
+    if (dp == null || !dp.isSpecified || !dp.isFinite) return 0
+    return dp.roundToPx().coerceAtLeast(0)
+}
+
+private fun Density.toMaxWidthPx(dp: Dp?): Int {
+    if (dp == null || !dp.isSpecified || !dp.isFinite) return Int.MAX_VALUE
+    return dp.roundToPx().coerceAtLeast(0)
 }
 
 // -------------------- 示例 --------------------

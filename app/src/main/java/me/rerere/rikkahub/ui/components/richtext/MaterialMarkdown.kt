@@ -244,6 +244,13 @@ object MaterialMarkdownDefaults {
         shape: Shape = MaterialTheme.shapes.small,
     ) {
         val columnCount = max(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
+        val columnMinWidths = remember(columnCount) { List(columnCount) { 80.dp } }
+        val columnMaxWidths = remember(columnCount) { List(columnCount) { 200.dp } }
+        val columnAlignments = remember(table.alignments, columnCount) {
+            List(columnCount) { index ->
+                table.alignments.getOrNull(index)?.toCellAlignment() ?: Alignment.CenterStart
+            }
+        }
         val headers: List<@Composable () -> Unit> = table.header.mapIndexed { index, cell ->
             @Composable {
                 TableCellContent(cell, table.alignments.getOrNull(index), FontWeight.SemiBold)
@@ -260,11 +267,9 @@ object MaterialMarkdownDefaults {
             headers = headers,
             rows = rows,
             modifier = modifier,
-            columnMinWidths = List(columnCount) { 80.dp },
-            columnMaxWidths = List(columnCount) { 200.dp },
-            columnAlignments = List(columnCount) { index ->
-                table.alignments.getOrNull(index)?.toCellAlignment() ?: Alignment.CenterStart
-            },
+            columnMinWidths = columnMinWidths,
+            columnMaxWidths = columnMaxWidths,
+            columnAlignments = columnAlignments,
             bodyCellAlignment = { row, column ->
                 table.rows.getOrNull(row)?.getOrNull(column)?.style?.textAlign?.toCellAlignment()
             },

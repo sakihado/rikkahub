@@ -2,7 +2,7 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 下游：[02 展示投影与扁平时间线](phase-02-timeline-and-markdown-pipeline.md)
 
-**当前状态：待开工。** 本阶段在不改动聊天列表外层结构的前提下，先拔除实测占比 76%～92% 的表格双倍子组合热点，并把全仓重复的基础 UI 原语一次性收口，建立后续四个阶段共用的轻量设计底座。
+**当前状态：已完成（本地三道门禁已过，免独立打包，与 Phase 02 合入节点 A 真机验收）。** 本阶段在不改动聊天列表外层结构的前提下，先拔除实测占比 76%～92% 的表格双倍子组合热点，并把全仓重复的基础 UI 原语一次性收口，建立后续四个阶段共用的轻量设计底座。
 
 ## 1. 范围与源码入口
 
@@ -26,13 +26,18 @@
 ## 3. 刚性验收门禁
 
 - **结构与静态门禁**：
-  - [ ] `rg 'h2_|b2_' ui/src/main/java/me/rerere/ui/table/DataTable.kt` 匹配数为 `0`；文件 `ui/src/main/java/me/rerere/ui/components/Switch.kt` 已物理删除，`rg 'me\.rerere\.ui\.components\.Switch' app/ ui/` 匹配数为 `0`。
-  - [ ] `TableCard` 与 `HighlightCodeBlock` 顶部操作栏零裸 `Icon + Modifier.onClick` 写法。
+  - [x] `rg 'h2_|b2_' ui/src/main/java/me/rerere/ui/table/DataTable.kt` 匹配数为 `0`；文件 `ui/src/main/java/me/rerere/ui/components/Switch.kt` 已物理删除，`rg 'me\.rerere\.ui\.components\.Switch' app/ ui/` 匹配数为 `0`。
+  - [x] `TableCard` 与 `HighlightCodeBlock` 顶部操作栏零裸 `Icon + Modifier.onClick` 写法。
 - **定量单测与本地集成门禁**：
-  - [ ] 新增表格列宽与行高纯算法单测（覆盖窄表 `stretchToFillWidth` 比例拉伸、超宽列 `maxWidth` 截断与对齐、空行/不等长行列边界），断言计算结果确定且无越界。
-  - [ ] `GlobalDiagnosticsTest` 保持全绿；无过滤 `./tools/fast-check.sh pre-push` 一次通过。
+  - [x] 新增表格列宽与行高纯算法单测（覆盖窄表 `stretchToFillWidth` 比例拉伸、超宽列 `maxWidth` 截断与对齐、空行/不等长行列边界），断言计算结果确定且无越界。
+  - [x] `GlobalDiagnosticsTest` 保持全绿；无过滤 `./tools/fast-check.sh pre-push` 一次通过。
 - **里程碑真机验收**：本阶段免独立打包，与 Phase 02 合并进入 **节点 A**（由 `E2E-UI-PERF-001` 验证单表测量耗时跳水）。
 
 ### 最新交接
 
-- 待开工：基线 `82d85366`。直接从 `DataTable.kt` 单次组合布局 + 网格绘制解耦与 `Switch.kt` 清退切入。
+- **状态**：Phase 01 已完成并验证通过（免独立打包，并入 Phase 02 节点 A 真机量化合验）。
+- **核心设计取舍**：
+  - `DataTable` 改为单次组合 `Layout(contents = ...)` + `MultiContentMeasurePolicy`（无 `SubcomposeLayout` / `CellBox` 套壳），`maxIntrinsicWidth` 估算列宽后单次受限 `measure`，底色/斑马纹/内部网格线统一 `drawBehind` 绘制（`Snapshot.withoutReadObservation` 隔离写回，兼容 Lookahead 与 LTR/RTL）；`TABLE_NATURAL`/`TABLE_FIXED` 诊断口径保持连续。
+  - 新增 `CompactIconButton`（MD3 Expressive `extraSmallContainerSize` + `shapes()`），清退 `ui/.../Switch.kt` 并完成 `TableCard`、`HighlightCodeBlock`、`SettingMcpDetailPage`、`Form`/`Input` 触达清扫。
+- **验证**：静态三门禁 0 违规；`DataTableLayoutTest`（`:ui:testDebugUnitTest`）8/8 通过；无过滤 `./tools/fast-check.sh pre-push`（含 `GlobalDiagnosticsTest` 2/2）一次通过。
+- **下一步**：新会话按 `docs/ui-refactoring-plan.md` 入口直接启动 Phase 02（展示投影、文档缓存与扁平时间线）。

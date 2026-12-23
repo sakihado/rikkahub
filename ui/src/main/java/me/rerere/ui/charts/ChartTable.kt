@@ -88,6 +88,13 @@ internal fun ChartTable(
     val table = remember(spec, colors, seriesNames, seriesHeader) {
         spec.buildTableData(colors, seriesNames, seriesHeader)
     }
+    val columnMinWidths = remember(table) {
+        table.columns.map { if (it.numeric) 64.dp else 48.dp }
+    }
+    val columnMaxWidths = remember(table) {
+        // 数值列不设上限：先按自然内容宽度估算列宽，再在最终列宽约束下右对齐
+        table.columns.map { if (it.numeric) Dp.Infinity else 200.dp }
+    }
 
     Box(
         modifier = modifier
@@ -132,9 +139,8 @@ internal fun ChartTable(
                 }
             },
             cellPadding = 6.dp,
-            columnMinWidths = table.columns.map { if (it.numeric) 64.dp else 48.dp },
-            // 数值列不设上限: 首轮测量为无界约束, fillMaxWidth 不会把列撑大, 次轮固定列宽后才右对齐
-            columnMaxWidths = table.columns.map { if (it.numeric) Dp.Infinity else 200.dp },
+            columnMinWidths = columnMinWidths,
+            columnMaxWidths = columnMaxWidths,
             modifier = Modifier.fillMaxWidth(),
         )
     }

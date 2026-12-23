@@ -29,24 +29,11 @@ fun <T : Number> OutlinedNumberInput(
         value = textFieldValue,
         onValueChange = { newValue ->
             textFieldValue = newValue
-            if (textFieldValue.isValidNumberInput()) {
-                try {
-                    @Suppress("UNCHECKED_CAST")
-                    val newVal = when (value) {
-                        is Int -> newValue.toInt() as T
-                        is Float -> newValue.toFloat() as T
-                        is Double -> newValue.toDouble() as T
-                        else -> throw IllegalArgumentException("Unsupported number type")
-                    }
-                    onValueChange(newVal)
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            parseNumberInput(newValue, value)?.let(onValueChange)
         },
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        isError = !textFieldValue.isValidNumberInput(),
+        isError = parseNumberInput(textFieldValue, value) == null,
         colors = colors
     )
 }
@@ -65,27 +52,26 @@ fun <T : Number> NumberInput(
         value = textFieldValue,
         onValueChange = { newValue ->
             textFieldValue = newValue
-            if (textFieldValue.isValidNumberInput()) {
-                try {
-                    @Suppress("UNCHECKED_CAST")
-                    val newVal = when (value) {
-                        is Int -> newValue.toInt() as T
-                        is Float -> newValue.toFloat() as T
-                        is Double -> newValue.toDouble() as T
-                        else -> throw IllegalArgumentException("Unsupported number type")
-                    }
-                    onValueChange(newVal)
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            parseNumberInput(newValue, value)?.let(onValueChange)
         },
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        isError = !textFieldValue.isValidNumberInput(),
+        isError = parseNumberInput(textFieldValue, value) == null,
         colors = colors
     )
 }
 
 private val NumberRegex = Regex("^[+-]?\\d+(\\.\\d+)?$")
-private fun String.isValidNumberInput() = this.isNotEmpty() && NumberRegex.matches(this)
+
+@Suppress("UNCHECKED_CAST")
+private fun <T : Number> parseNumberInput(raw: String, sample: T): T? {
+    if (raw.isEmpty() || !NumberRegex.matches(raw)) return null
+    val parsed: Number? = when (sample) {
+        is Int -> raw.toIntOrNull()
+        is Long -> raw.toLongOrNull()
+        is Float -> raw.toFloatOrNull()?.takeIf { it.isFinite() }
+        is Double -> raw.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+    return parsed as? T
+}
