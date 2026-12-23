@@ -1,0 +1,289 @@
+package me.rerere.rikkahub.service
+
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ToolExecutionOwner
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.AcpConfig
+import me.rerere.rikkahub.data.model.AcpSessionBinding
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.deleteMessage
+import me.rerere.rikkahub.data.model.editMessage
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.service.acp.AcpException
+import me.rerere.rikkahub.service.acp.AcpFailure
+import me.rerere.rikkahub.service.acp.AcpTarget
+import me.rerere.rikkahub.service.acp.AcpTurnHost
+import me.rerere.rikkahub.utils.JsonInstant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class AcpTurnHostTest {
+    private val question = UIMessage.user("Count")
+    private val answer = UIMessage.assistant("Two").copy(stopReason = AssistantStopReason.COMPLETED)
+    private val branch = MessageNode(messages = listOf(question, UIMessage.user("other")))
+    private val initial = Conversation.ofId(Uuid.random()).copy(
+        config = ConversationConfig(workspaceId = Uuid.random(), acp = AcpConfig()),
+    )
+    private val binding = AcpSessionBinding(AcpConfig.LOCAL, "s-1", "fixture", answer.id)
+    private val existing = initial.copy(
+        messageNodes = listOf(branch, MessageNode.of(answer)),
+        config = initial.config!!.copy(acp = AcpConfig(binding = binding)),
+    )
+    private val queued = QueuedMessage(parts = question.parts)
+
+    private suspend fun CoroutineScope.loaded(store: FakeConversationStore): ConversationSession =
+        ConversationSession(initial.id, initial, this, store, {}).also {
+            it.initialize(load = { store.persisted }, create = { initial })
+        }
+
+    private suspend fun ConversationSession.send(pipe: AgentPipe, fingerprint: String = "fixture"): TurnOutcome =
+        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, queued) { prepared ->
+            TurnEngine().runTurn(this, "test-${Uuid.random()}") { prepared }
+        }
+
+    @Test fun `fresh then reloaded host sends only the new text and ignores all historical events`() = runBlocking {
+        val store = FakeConversationStore()
+        val first = AgentPipe("A2-message") { it.replace("\"loadSession\":false", "\"loadSession\":true") }
+        val session = loaded(store)
+        assertEquals(TurnOutcome.Completed, session.send(first))
+        first.verify()
+        val before = checkNotNull(store.persisted)
+        assertEquals(2, before.messageNodes.size)
+        val config = JsonInstant.decodeFromString<ConversationConfig>(JsonInstant.encodeToString(before.config!!))
+        assertEquals(before.currentMessages.last().id, config.acp?.binding?.tailMessageId)
+        assertNull(JsonInstant.decodeFromString<ConversationConfig>("{}").acp)
+        assertNull(before.fork(before.currentMessages.last().id, emptySet()) { it }!!.config?.acp)
+        store.persisted = before.copy(config = config)
+        store.writes.clear()
+        val reopened = loaded(store)
+        val continuation = AgentPipe("A2-message") { frame ->
+            if ("\"sessionId\":\"s-1\"" in frame && "\"id\":1" in frame) {
+                """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD"}}}}
+                   |{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","toolCallId":"never","status":"pending"}}}
+                   |{"jsonrpc":"2.0","id":1,"result":{}}""".trimMargin()
+            } else frame.replace("\"loadSession\":false", "\"loadSession\":true")
+        }
+        assertEquals(TurnOutcome.Completed, reopened.send(continuation))
+        assertEquals(listOf("initialize", "session/load", "session/prompt"), continuation.sent.map { it["method"].toString().trim('"') })
+        assertEquals(JsonPrimitive("s-1"), continuation.sent[1].getValue("params").jsonObject["sessionId"])
+        assertEquals(continuation.expected.last(), continuation.sent.last())
+        assertEquals(listOf("Count", "Two", "Count", "Two"), store.persisted!!.currentMessages.map { it.toText() })
+        assertTrue(store.writes.all { (_, c) -> c.messageNodes.take(2) == before.messageNodes && c.currentMessages.none { it.getTools().isNotEmpty() } })
+        assertNull(reopened.acpPermission.value)
+        assertEquals(store.persisted!!.currentMessages.last().id, store.persisted!!.config!!.acp!!.binding!!.tailMessageId)
+    }
+
+    @Test fun `local edit delete branch context cwd workspace and interrupted state never load or rewrite history`() = runBlocking {
+        val changes = listOf<(Conversation) -> Conversation>(
+            { it.editMessage(question.id, listOf(UIMessagePart.Text("changed"))) },
+            { it.deleteMessage(question.id)!! },
+            { it.selectBranch(branch.id, 1) },
+            { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(question.id))) },
+            { it.copy(workspaceCwd = "/workspace/new") },
+            { it.copy(config = it.config!!.copy(workspaceId = Uuid.random())) },
+            { it.copy(workspaceHostAccess = true) },
+        )
+        for (change in changes) {
+            val store = FakeConversationStore(existing)
+            val session = loaded(store)
+            val edited = session.update(change)
+            session.flush()
+            assertTrue(edited.config!!.acp!!.needsReset)
+            assertNull(edited.config.acp.binding)
+            val pipe = AgentPipe("A8-load")
+            val error = runCatching { session.send(pipe) }.exceptionOrNull()
+            assertEquals(AcpFailure.RESET, (error as AcpException).kind)
+            assertTrue(pipe.sent.isEmpty())
+            assertEquals(edited, store.persisted)
+            assertEquals(edited, session.committed.value)
+            assertEquals(queued, session.inbox.state.value.messages.single())
+            assertTrue(session.inbox.state.value.paused)
+        }
+        for (invalid in listOf(binding.copy(backendId = "other"), binding.copy(tailMessageId = Uuid.random()),
+            binding.copy(workspaceFingerprint = "moved"), binding.copy(remoteSessionId = ""))) {
+            val store = FakeConversationStore(existing.copy(config = existing.config!!.copy(acp = AcpConfig(binding = invalid))))
+            val session = loaded(store)
+            val pipe = AgentPipe("A8-load")
+            assertTrue(runCatching { session.send(pipe) }.exceptionOrNull() is AcpException)
+            assertTrue(pipe.sent.isEmpty())
+            assertEquals(existing.messageNodes, store.persisted!!.messageNodes)
+            assertNull(store.persisted!!.config!!.acp!!.binding)
+        }
+    }
+
+    @Test fun `no load support auth failure lost session and EOF preserve every node and never retry`() = runBlocking {
+        for (failure in listOf("unavailable", "auth", "lost", "eof")) {
+            val store = FakeConversationStore(existing)
+            val session = loaded(store)
+            val pipe = AgentPipe("A1-auth") { frame ->
+                when {
+                    failure == "unavailable" -> frame
+                    "protocolVersion" in frame -> frame.replace("\"loadSession\":false", "\"loadSession\":true")
+                    failure == "eof" -> ""
+                    failure == "lost" -> frame.replace("-32000", "-32002")
+                    else -> frame
+                }
+            }
+            val error = runCatching { session.send(pipe) }.exceptionOrNull() as AcpException
+            assertEquals(when (failure) {
+                "auth" -> AcpFailure.AUTH
+                "eof" -> AcpFailure.IO
+                else -> AcpFailure.RESET
+            }, error.kind)
+            assertEquals(if (failure == "unavailable") 1 else 2, pipe.sent.size)
+            assertTrue(pipe.sent.none { it["method"] == JsonPrimitive("session/new") })
+            assertEquals(existing.messageNodes, session.committed.value.messageNodes)
+            assertEquals(existing.messageNodes, store.persisted!!.messageNodes)
+            assertTrue(store.persisted!!.config!!.acp!!.needsReset)
+            assertNull(store.persisted!!.config!!.acp!!.binding)
+            assertNull(session.preview.value)
+            assertNull(session.acpPermission.value)
+            assertTrue(pipe.closed)
+        }
+    }
+
+    @Test fun `a failed launch barrier starts zero processes and a failed approval barrier never selects`() = runBlocking {
+        val failed = FakeConversationStore(existing).apply { beforeWrite = { throw IOException("barrier") } }
+        val session = loaded(failed)
+        var opened = 0
+        val host = AcpTurnHost { AcpTarget("/fixture", "fixture") { opened++; AgentPipe("A5-allow") } }
+        val error = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertEquals(0, opened)
+        withTimeout(8000) {
+            for (fail in listOf(false, true)) {
+                val store = FakeConversationStore(initial)
+                val active = loaded(store)
+                val pipe = AgentPipe("A5-allow")
+                var barrier = false
+                store.beforeWrite = {
+                    val candidate = active.committed.value.currentMessages.lastOrNull()?.getTools()?.singleOrNull()
+                    if (candidate?.outcomeUnknown == true && !barrier) {
+                        barrier = true
+                        assertTrue(pipe.sent.none { "result" in it })
+                        if (fail) throw IOException("barrier")
+                    }
+                }
+                val run = async { active.send(pipe) }
+                val card = active.acpPermission.filterNotNull().first()
+                assertFalse(active.committed.value.isAwaitingToolApproval)
+                assertTrue(active.selectPermission(card, card.options.first()))
+                val outcome = run.await()
+                assertTrue(barrier)
+                assertEquals(fail, outcome is TurnOutcome.Failed)
+                assertFalse(active.selectPermission(card, card.options.last()))
+                assertNull(active.acpPermission.value)
+                val result = pipe.sent.single { "result" in it }.getValue("result").jsonObject.getValue("outcome").jsonObject
+                assertEquals(JsonPrimitive(if (fail) "cancelled" else "selected"), result["outcome"])
+                val final = store.persisted!!
+                assertEquals(fail, final.config!!.acp!!.needsReset)
+                assertEquals(ToolExecutionOwner.ACP_REMOTE_AGENT, final.currentMessages.last().getTools().single().owner)
+                if (!fail) pipe.verify()
+            }
+        }
+    }
+
+    @Test fun `first send is durable before CLI launch and auth failure creates no empty placeholder`() = runBlocking {
+        val store = FakeConversationStore()
+        val session = loaded(store)
+        val pipe = AgentPipe("A1-auth")
+        val host = AcpTurnHost {
+            AcpTarget("/fixture", "fixture") {
+                assertEquals("Count", store.writes.single().second.currentMessages.single().toText())
+                pipe
+            }
+        }
+        val error = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        assertEquals(AcpFailure.AUTH, (error as AcpException).kind)
+        pipe.verify()
+        assertEquals("Count", store.persisted!!.currentMessages.single().toText())
+        assertTrue(session.inbox.state.value.messages.isEmpty())
+        assertNull(session.acpPermission.value)
+        assertTrue(store.persisted!!.config!!.acp!!.needsReset)
+    }
+
+    @Test fun `branch change during a permission cancels the owner and retires the old card`() = runBlocking {
+        withTimeout(8000) {
+            val store = FakeConversationStore(initial.copy(messageNodes = listOf(branch)))
+            val session = loaded(store)
+            session.acquire()
+            val pipe = AgentPipe("A7-cancel")
+            val owner = launch(start = CoroutineStart.LAZY) { session.send(pipe) }
+            session.setJob(owner)
+            val card = session.acpPermission.filterNotNull().first()
+            val edited = session.update { it.selectBranch(branch.id, 1) }
+            session.flush()
+            owner.join()
+            assertTrue(owner.isCancelled)
+            assertFalse(session.selectPermission(card, card.options.first()))
+            assertEquals(pipe.expected.take(5), pipe.sent.toList())
+            assertEquals(edited.messageNodes, store.persisted!!.messageNodes)
+            assertEquals(1, store.persisted!!.messageNodes.first().selectIndex)
+            assertTrue(store.persisted!!.config!!.acp!!.needsReset)
+            assertNull(session.acpPermission.value)
+            assertNull(session.preview.value)
+        }
+    }
+
+    @Test fun `remote rejection saves one failed tool without body and failed rebind never permits load`() = runBlocking {
+        withTimeout(8000) {
+            val store = FakeConversationStore(initial)
+            val session = loaded(store)
+            val pipe = AgentPipe("A6-reject") { it.replace("\"loadSession\":false", "\"loadSession\":true") }
+            store.beforeWrite = {
+                if (session.committed.value.config?.acp?.binding != null) throw IOException("binding")
+            }
+            val outcome = async { runCatching { session.send(pipe) }.exceptionOrNull() }
+            val card = session.acpPermission.filterNotNull().first()
+            assertTrue(session.selectPermission(card, card.options.last()))
+            assertTrue(outcome.await() is IOException)
+            pipe.verify()
+            val saved = store.persisted!!.currentMessages.last()
+            assertEquals(AssistantStopReason.COMPLETED, saved.stopReason)
+            val tool = saved.parts.single() as UIMessagePart.Tool
+            assertEquals(JsonPrimitive("failed"), tool.metadata!!["status"])
+            assertFalse(tool.outcomeUnknown)
+            assertTrue(store.persisted!!.config!!.acp!!.needsReset)
+            assertTrue(session.committed.value.config!!.acp!!.needsReset)
+        }
+    }
+
+    @Test fun `stop retires the exact card and never binds the interrupted branch`() = runBlocking {
+        withTimeout(5000) {
+            val store = FakeConversationStore(initial)
+            val session = loaded(store)
+            val pipe = AgentPipe("A7-cancel")
+            val run = launch { session.send(pipe) }
+            val card = session.acpPermission.filterNotNull().first()
+            run.cancelAndJoin()
+            assertTrue(pipe.closed)
+            assertEquals(pipe.expected.take(5), pipe.sent.toList())
+            assertNull(session.acpPermission.value)
+            assertFalse(session.selectPermission(card, card.options.first()))
+            assertNull(session.preview.value)
+            assertTrue(store.persisted!!.config!!.acp!!.needsReset)
+            assertTrue(store.persisted!!.currentMessages.none { "late" in it.toText() })
+        }
+    }
+}

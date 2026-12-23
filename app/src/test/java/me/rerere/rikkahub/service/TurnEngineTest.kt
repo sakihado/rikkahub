@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
@@ -53,6 +54,8 @@ import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
+import me.rerere.rikkahub.service.acp.AcpConnection
+import me.rerere.rikkahub.service.acp.AcpSessionTransport
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ToolApprovalRequest
 import me.rerere.rikkahub.web.dto.toDto
@@ -750,6 +753,49 @@ class TurnEngineTest {
             val saved = session.committed.value.currentMessages.last()
             assertEquals(AssistantStopReason.ERROR, saved.stopReason)
             assertEquals(saved.id, failed.resumeMessageId)
+        }
+    }
+
+    @Test
+    fun `actual ACP mirrors on the local provider path never call a matching tool or policy`() = runBlocking {
+        var lookups = 0
+        var executions = 0
+        val local = buildTool("ACP · Count items", isReadOnly = false) {
+            executions++
+            listOf(UIMessagePart.Text("unexpected"))
+        }.copy(needsApproval = { lookups++; false })
+        val pipe = AgentPipe("A4-updates")
+        val snapshots = mutableListOf<UIMessage>()
+        AcpSessionTransport.connect({ pipe }) {
+            val connection = AcpConnection(it)
+            connection.initialize()
+            connection.session("/fixture", null).run(listOf(UIMessage.user("Count")), object : TurnEventSink {
+                override suspend fun onEvent(event: TurnEvent) {
+                    snapshots += when (event) {
+                        is TurnEvent.PreviewUpdated -> event.message
+                        is TurnEvent.Finished -> event.message
+                        else -> error("Unexpected local activity: $event")
+                    }
+                }
+            })
+        }
+        pipe.verify()
+        assertEquals(7, snapshots.size)
+        for (mirror in snapshots) {
+            assertEquals(local.name, mirror.getTools().single().toolName)
+            val provider = ScriptedProvider().apply {
+                enqueueStream { emitText("m", "done"); emit(StreamChunk.Finish("stop")) }
+            }
+            val adapter = LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
+                AgentRequest(provider = provider, providerSetting = providerSetting, messages = messages,
+                    tools = listOf(local)) to SimpleHooks(model)
+            }
+            adapter.run(listOf(UIMessage.user("test"), mirror), object : TurnEventSink {
+                override suspend fun onEvent(event: TurnEvent) = Unit
+            })
+            assertEquals(1, provider.calls)
+            assertEquals(0, lookups)
+            assertEquals(0, executions)
         }
     }
 

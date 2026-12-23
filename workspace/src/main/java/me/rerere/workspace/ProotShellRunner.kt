@@ -55,6 +55,40 @@ class ProotShellRunner(
         }
     }
 
+    internal fun openAgent(context: WorkspaceShellContext): WorkspaceStdio {
+        unavailableReason(context)?.let { error(it) }
+        val pidFile = File(context.linuxDir, "${EXEC_DIR.trimStart('/')}/${UUID.randomUUID()}.pid")
+        pidFile.parentFile?.mkdirs()
+        val process = processBuilder(context, agentCommand(context, "$EXEC_DIR/${pidFile.name}"))
+            .redirectErrorStream(false).start()
+        return object : WorkspaceStdio {
+            override val stdin = process.outputStream
+            override val stdout = process.inputStream
+            override val stderr = process.errorStream
+
+            override fun close() {
+                try {
+                    if (process.isAlive) terminateProot(process, pidFile, graceMillis = 200)
+                } finally {
+                    pidFile.delete()
+                    for (pipe in listOf(stdin, stdout, stderr)) {
+                        try { pipe.close() } catch (_: java.io.IOException) { /* already disconnected */ }
+                    }
+                }
+            }
+        }
+    }
+
+    // Neither a login shell nor eval: the only executable is the user's fixed, in-Rootfs entrypoint.
+    internal fun agentCommand(context: WorkspaceShellContext, pidPath: String): List<String> = buildList {
+        add(File(nativeLibraryDir, PROOT_EXEC).absolutePath)
+        addAll(prootArgs(context.linuxDir, context.filesDir, context.prootCwd(), emptyList()))
+        addAll(ROOTFS_ENV)
+        addAll(listOf("NO_COLOR=1", WorkspaceManager.rootfsShell(context.linuxDir), "-c",
+            "echo \"\$\$ \$PPID\" > \"\$2\" && cd -- \"\$1\" && exec \"\$3\"",
+            "rikkahub", context.prootCwd(), pidPath, AGENT))
+    }
+
     override fun startBackground(context: WorkspaceShellContext, id: String): WorkspaceBackgroundCommand {
         unavailableReason(context)?.let { error(it) }
         // 日志放在 Rootfs 的 /tmp 下, 模型可以用 shell 直接 tail/grep; 应用启动时随 /tmp 一起清理
@@ -223,7 +257,8 @@ class ProotShellRunner(
         }
     }
 
-    private companion object {
+    companion object {
+        internal const val AGENT = "/usr/local/bin/rikka-acp"
         private const val PROOT_EXEC = "libproot_exec.so"
         private const val PROOT_LOADER = "libproot_loader.so"
         private val WORKSPACE_DIR = WorkspaceManager.ROOTFS_WORKSPACE_DIR

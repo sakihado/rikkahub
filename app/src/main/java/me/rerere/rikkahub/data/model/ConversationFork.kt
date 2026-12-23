@@ -68,7 +68,7 @@ internal fun Conversation.fork(
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
-        config = config,
+        config = config?.copy(acp = null),
         contextState = contextState.copy(
             checkpoints = retained,
             pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },

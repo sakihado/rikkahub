@@ -288,6 +288,16 @@ class WorkspaceManager(
         shellContext(root, command, cwd, timeoutMillis, stdin, shellCompatibilityMode, hostAccess, extraMounts)
     )
 
+    /** No HostShellRunner fallback, global mounts, phone storage or other workspace attachments. */
+    fun openAgent(root: String, cwd: String, shellCompatibilityMode: Boolean): WorkspaceStdio {
+        val runner = shellRunner as? ProotShellRunner ?: error("Agent requires PRoot")
+        val relative = cwd.removePrefix(ROOTFS_WORKSPACE_DIR).removePrefix("/")
+        require(cwd == ROOTFS_WORKSPACE_DIR || cwd == "$ROOTFS_WORKSPACE_DIR/$relative")
+        require(relative.isEmpty() || relative.split('/').all { it.isNotBlank() && it != "." && it != ".." })
+        val context = shellContext(root, ProotShellRunner.AGENT, relative, 0, null, shellCompatibilityMode, false, emptyList())
+        return runner.openAgent(context.copy(bindMounts = emptyList()))
+    }
+
     fun startBackgroundCommand(
         root: String,
         command: String,

@@ -148,6 +148,7 @@ fun ChatInput(
     runningBackgroundTasks: Int = 0,
     onShowBackgroundTasks: () -> Unit = {},
     workspaceHostAccess: Boolean = false,
+    acpLabel: String? = null,
     onDisableWorkspaceHostAccess: () -> Unit = {},
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
@@ -237,6 +238,11 @@ fun ChatInput(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (acpLabel != null) {
+                Surface(onClick = onMoreClick, shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                    Text(acpLabel, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                }
+            }
             MessageQueuePanel(
                 state = messageQueue,
                 onRemove = onRemoveQueuedMessage,

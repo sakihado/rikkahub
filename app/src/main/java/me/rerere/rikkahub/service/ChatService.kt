@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.service
 
 import android.app.Application
+import me.rerere.rikkahub.data.model.AcpConfig
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.service.acp.AcpPermission
+import me.rerere.rikkahub.service.acp.AcpTurnHost
+import me.rerere.rikkahub.service.acp.acpTarget
 import java.util.Locale
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -177,6 +182,7 @@ class ChatService(
         sessionManager = sessionManager,
         conversationStore = conversationStore,
         turnEngine = TurnEngine(),
+        acp = AcpTurnHost { workspaceRepository.acpTarget(it) },
         diagnostics = diagnostics,
         postTurnCoordinator = postTurnCoordinator,
         turnApprovalHandler = { observerId, isDelegated ->
@@ -603,6 +609,29 @@ class ChatService(
 
     fun handleDebugSendApproval(observerId: Uuid, decision: DebugCardDecision) =
         crossSessionCoordinator.handleApproval(observerId, decision)
+
+    internal fun observeAcpPermission(id: Uuid) = sessionManager.getOrCreate(id).acpPermission
+
+    internal fun selectAcpPermission(id: Uuid, request: AcpPermission, option: AcpPermission.Option) =
+        sessionManager.get(id)?.selectPermission(request, option) == true
+
+    /** Only the local Android UI arms or disarms this backend. Never modify assistant defaults. */
+    internal suspend fun configureAcp(id: Uuid, enable: Boolean, expectedWorkspace: Uuid?) {
+        withLoadedSession(id) { session ->
+            val settings = settingsStore.awaitLoaded()
+            val source = session.committed.value.bindConfig(settings)
+            if (enable) workspaceRepository.acpTarget(source)
+            session.update { latest ->
+                check(session.getJob() == null && !latest.isAwaitingToolApproval) { "请先结束当前生成与审批" }
+                val base = latest.bindConfig(settings)
+                val config = checkNotNull(base.config)
+                check(!enable || (config.workspaceId == expectedWorkspace && !base.workspaceHostAccess &&
+                    base.workspaceCwd == source.workspaceCwd)) { "工作区已变更，请重新选择" }
+                base.copy(config = config.copy(acp = if (enable) AcpConfig() else null))
+            }
+            session.flush()
+        }
+    }
 
     override fun handleToolApproval(
         conversationId: Uuid,

@@ -223,7 +223,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     val isTrimmed = tool.isHistoryTrimmed()
     // 执行出错（含被拒绝）时输出是带 error 字段的 JSON，见 AgentLoop 的 errorOutput
-    val failed = isDenied || outputJson?.jsonObjectOrNull?.get("error").let { it != null && it !is JsonNull }
+    val remoteStatus = if (tool.owner == me.rerere.ai.ui.ToolExecutionOwner.ACP_REMOTE_AGENT) {
+        (tool.metadata?.get("status") as? JsonPrimitive)?.contentOrNull
+    } else null
+    val failed = isDenied || remoteStatus == "failed" || outputJson?.jsonObjectOrNull?.get("error").let { it != null && it !is JsonNull }
     val images = tool.output.filterIsInstance<UIMessagePart.Image>()
     val duration = rememberToolDuration(tool, loading)
     val showDuration = duration != null && duration >= 100.milliseconds
@@ -258,7 +261,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = renderer.title(context),
+                text = if (remoteStatus == null) renderer.title(context) else "$remoteStatus · ${tool.toolName}",
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),

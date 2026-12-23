@@ -28,6 +28,7 @@ data class ConversationConfig(
     val enabledSkills: Set<String> = emptySet(),
     /** 当前会话是否开启本地工作区的宿主机只读存储 (/sdcard) 与只读状态探针 (host-sh)，默认关闭 */
     val workspaceHostAccess: Boolean = false,
+    val acp: AcpConfig? = null,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
@@ -76,6 +77,7 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
                     settings.findModelById(updated.chatModelId)?.tools?.contains(BuiltInTools.Search) == true
                 },
                 workspaceHostAccess = effectiveHostAccess,
+                acp = config.acp,
             ),
             modeInjectionIds = updated.modeInjectionIds,
             lorebookIds = updated.lorebookIds,

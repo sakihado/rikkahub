@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.net.Uri
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
@@ -135,6 +137,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
+    val permission by vm.acpPermission.collectAsStateWithLifecycle()
+    permission?.let { AcpPermissionDialog(it, vm::decideAcp, vm::stopGeneration) }
 
     // 新会话发出第一条消息前，跟随抽屉当前选中的文件夹（#2133）
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
@@ -431,6 +435,9 @@ private fun ChatPageContent(
                     onResumeMessageQueue = vm::resumeMessageQueue,
                     runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
                     onShowBackgroundTasks = { showBackgroundTasks = true },
+                    acpLabel = conversation.config?.acp?.let {
+                        if (loadingJob == null && it.needsReset) "ACP · 需新建远端会话" else "ACP · 外部 Agent"
+                    },
                     workspaceHostAccess = conversation.workspaceHostAccess,
                     onDisableWorkspaceHostAccess = { vm.updateWorkspaceHostAccess(false) },
                     loading = loadingJob != null,
@@ -443,7 +450,8 @@ private fun ChatPageContent(
                         vm.stopGeneration()
                     },
                     onSendClick = {
-                        if (currentChatModel == null) {
+                        val acp = conversation.config?.acp
+                        if (acp == null && currentChatModel == null) {
                             toaster.show("请先选择模型", type = ToastType.Error)
                             return@ChatInput
                         }
@@ -455,6 +463,14 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
+                            if (acp != null && contents.any { it !is UIMessagePart.Text }) {
+                                toaster.show("ACP 仅支持纯文本消息", type = ToastType.Error)
+                                return@ChatInput
+                            }
+                            if (acp?.needsReset == true && loadingJob == null) {
+                                toaster.show("请在工作区菜单中新建远端会话，本地历史已保留", type = ToastType.Error)
+                                return@ChatInput
+                            }
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                             vm.handleMessageSend(contents)
                         }
@@ -646,6 +662,7 @@ private fun ChatFilesPickerSheet(
             onUpdateAssistant = vm::updateAssistant,
             onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
             onUpdateWorkspaceHostAccess = vm::updateWorkspaceHostAccess,
+            onConfigureAcp = vm::configureAcp,
             onUpdateSearchMode = { mode ->
                 vm.updateSearch(
                     enableWebSearch = mode == SearchMode.LOCAL,

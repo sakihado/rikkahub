@@ -135,6 +135,13 @@ class ConversationInbox {
         return InboxTurn.Notices.takeIf { current.notices.isNotEmpty() }
     }
 
+    /** A failed handshake must not eat the user's unsent text or automatically retry it. */
+    @Synchronized
+    internal fun holdUnsent(message: QueuedMessage) {
+        val current = state.value
+        mutableState.value = current.copy(items = listOf(message) + current.items, paused = true)
+    }
+
     /** 取出全部通知，按放入顺序；不受暂停影响 */
     @Synchronized
     fun takeNotices(): List<UIMessagePart.Notice> {

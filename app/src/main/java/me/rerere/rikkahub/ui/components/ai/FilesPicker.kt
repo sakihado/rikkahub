@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import kotlin.uuid.Uuid
+import me.rerere.rikkahub.service.acp.supportsAcp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -129,6 +130,7 @@ internal fun FilesPicker(
     onUpdateAssistant: (Assistant) -> Unit,
     onUpdateWorkspaceCwd: (String?) -> Unit,
     onUpdateWorkspaceHostAccess: (Boolean) -> Unit,
+    onConfigureAcp: (Boolean, Uuid?) -> Unit,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
     showCompressDialog: Boolean,
@@ -153,8 +155,25 @@ internal fun FilesPicker(
     }
     val showCwd = boundWorkspace != null && boundWorkspace.shellStatus == WorkspaceShellStatus.READY.name
     // 本机只读存储是会话开关，只对本地工作区有意义
-    val showHostAccess = boundWorkspace != null && !boundWorkspace.isSsh() &&
+    val showHostAccess = conversation.config?.acp == null && boundWorkspace != null && !boundWorkspace.isSsh() &&
         boundWorkspace.shellStatus == WorkspaceShellStatus.READY.name
+    val acp = conversation.config?.acp
+    val acpAvailable = boundWorkspace.supportsAcp() && !conversation.workspaceHostAccess
+    var showAcp by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
+    if (showAcp) {
+        AcpSetupDialog(
+            workspace = boundWorkspace?.name.orEmpty(),
+            cwd = conversation.workspaceCwd ?: "/workspace",
+            available = acpAvailable,
+            selected = acp != null,
+            onSelect = { enable ->
+                showAcp = false
+                onConfigureAcp(enable, assistant.workspaceId)
+                onDismiss()
+            },
+            onDismiss = { showAcp = false },
+        )
+    }
     var showCwdSheet by remember { mutableStateOf(false) }
     var showCompactAttachmentsDialog by remember { mutableStateOf(false) }
     var showTrimHistoryDialog by remember { mutableStateOf(false) }
@@ -262,7 +281,9 @@ internal fun FilesPicker(
                 // 分段列表：各项按显示条件依次占位，首尾项才有大圆角
                 val showWorkspace = workspaces.isNotEmpty()
                 val showMcp = settings.mcpServers.isNotEmpty()
+                val showAcpEntry = boundWorkspace != null || acp != null
                 val itemCount = 5 + listOf(
+                    showAcpEntry,
                     showWorkspace,
                     showWorkspace && showCwd,
                     showWorkspace && showHostAccess,
@@ -280,6 +301,22 @@ internal fun FilesPicker(
                         onClick = { page = FilesPickerPage.SEARCH },
                     )
 
+                    if (showAcpEntry) {
+                        SegmentedListItem(
+                            onClick = { showAcp = true },
+                            shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),
+                        ) {
+                            Column {
+                                Text("外部 Agent · ACP")
+                                Text(when {
+                                    !acpAvailable -> "不可用 · 仅限已就绪、关闭宿主访问的本地工作区"
+                                    acp == null -> "未启用 · 仅影响本对话"
+                                    acp.needsReset -> "需新建远端会话"
+                                    else -> "已启用 · /usr/local/bin/rikka-acp"
+                                }, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     if (showWorkspace) {
                         WorkspacePickerListItem(
                             assistant = assistant,
@@ -316,7 +353,7 @@ internal fun FilesPicker(
                                 },
                             ) {
                                 Text(
-                                    text = conversation.workspaceCwd ?: boundWorkspace?.workspaceDir().orEmpty(),
+                                    text = conversation.workspaceCwd ?: boundWorkspace.workspaceDir(),
                                     // 路径的末尾更有辨识度，放不下时省略开头
                                     maxLines = 1,
                                     overflow = TextOverflow.StartEllipsis,

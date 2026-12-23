@@ -24,10 +24,12 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.changedAcpScope
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.localFileUrls
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
+import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
 
 private const val TAG = "ConversationSession"
@@ -221,10 +223,19 @@ class ConversationSession(
     fun tryUpdate(transform: (Conversation) -> Conversation?): Conversation? {
         check(isInitialized) { "Conversation $id is not loaded yet" }
         val before = _committed.value
-        val updated = transform(before) ?: return null
-        require(updated.id == id)
-        val invalidated = activeReply?.settled == false && !before.sameReplyBase(updated, replyMessageId.value)
-        if (invalidated) activeReply = null
+        val next = transform(before) ?: return null
+        require(next.id == id)
+        val acp = before.config?.acp
+        val changed = acp != null && before.changedAcpScope(next)
+        val updated = if (changed && next.config?.acp != null) {
+            next.copy(config = next.config.copy(acp = next.config.acp.invalidated()))
+        } else next
+        val invalidated = activeReply?.settled == false && (changed || !before.sameReplyBase(updated, replyMessageId.value))
+        if (invalidated) {
+            if (acp != null) getJob()?.cancel()
+            remotePermission.value = null
+            activeReply = null
+        }
         return publishCommitted(updated, clearPreview = invalidated)
     }
 
@@ -238,6 +249,18 @@ class ConversationSession(
         // flush baseline, including for no-op transformations in prepareWrite.
         return committed.value
     }
+
+    private val remotePermission = MutableStateFlow<AcpPermission?>(null)
+    internal val acpPermission = remotePermission.asStateFlow()
+
+    @Synchronized
+    internal fun offerPermission(turn: ReplyTurn, request: AcpPermission?) {
+        if (activeReply === turn) remotePermission.value = request
+    }
+
+    @Synchronized
+    internal fun selectPermission(request: AcpPermission, option: AcpPermission.Option): Boolean =
+        remotePermission.value === request && activeReply?.settled == false && request.select(option)
 
     @Synchronized
     internal fun resetReplyId(resumeId: Uuid? = null) {
@@ -294,6 +317,7 @@ class ConversationSession(
         val enriched = if (base?.id == message.id && base.modelSnapshot != null && message.modelSnapshot == null) {
             message.copy(modelSnapshot = base.modelSnapshot)
         } else message
+        if (terminal) remotePermission.value = null
         turn.settled = terminal
         publishCommitted(latest.upsertMessage(turn.nodeId, enriched), clearPreview = true)
     }
@@ -527,6 +551,7 @@ class ConversationSession(
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
                     activeReply = null
+                    remotePermission.value = null
                     baseVersion++
                     incarnation++
                     _committed.value = conversation
@@ -551,7 +576,8 @@ class ConversationSession(
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
             current.copy(
-                messageNodes = current.messageNodes.map { node ->
+                // The ACP reducer finishes its own reply. Never close a historical branch's thoughts.
+                messageNodes = if (current.config?.acp != null) current.messageNodes else current.messageNodes.map { node ->
                     node.copy(messages = node.messages.map { it.finishReasoning() })
                 },
                 updateAt = Instant.now(),

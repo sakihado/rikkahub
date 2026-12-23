@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
+import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
 
 /** Structured events emitted by a [TurnBackend] and sequentially reduced into [ConversationSession]. */
@@ -23,6 +24,8 @@ sealed interface TurnEvent {
 
     /** Synchronous write-ahead persistence barrier; must commit before returning to the backend. */
     data class StepCheckpointed(val message: UIMessage) : TurnEvent
+
+    data class RemotePermission(val request: AcpPermission?) : TurnEvent
 
     data class Retrying(val attempt: RetryAttempt) : TurnEvent
 
@@ -164,7 +167,8 @@ internal class TurnEngine {
                 check(resumeMessageId == null || latest.messageNodes.lastOrNull()?.currentMessage?.id == resumeMessageId) {
                     "Resume target changed"
                 }
-                latest.copy(chatSuggestions = emptyList()).withoutUnresumableToolCalls(untilNode, resumeMessageId)
+                val base = latest.copy(chatSuggestions = emptyList())
+                if (base.config?.acp != null) base else base.withoutUnresumableToolCalls(untilNode, resumeMessageId)
             }
 
             var target = replyTargetOf(conversation, regenerateNodeId)
@@ -195,6 +199,8 @@ internal class TurnEngine {
                                 is TurnEvent.StepCheckpointed -> {
                                     session.checkpoint(reply, event.message, prepared.onDurableStep)
                                 }
+
+                                is TurnEvent.RemotePermission -> session.offerPermission(reply, event.request)
 
                                 is TurnEvent.Retrying -> {
                                     callbacks.onRetrying(turnId, event.attempt)
@@ -276,7 +282,7 @@ internal class TurnEngine {
             } catch (_: Exception) {
             }
             val tail = session.committed.value.messageNodes.lastOrNull()?.currentMessage
-            val resumeId = if (e is Exception) {
+            val resumeId = if (e is Exception && session.committed.value.config?.acp == null) {
                 tail?.takeIf { it.id == session.replyMessageId.value && it.canContinueFromBreakpoint() }?.id
             } else {
                 null

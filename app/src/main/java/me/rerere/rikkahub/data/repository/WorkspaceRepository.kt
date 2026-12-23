@@ -81,6 +81,11 @@ class WorkspaceRepository(
 
     suspend fun getById(id: String): WorkspaceEntity? = dao.getById(id)
 
+    internal fun openAgent(workspace: WorkspaceEntity, cwd: String): me.rerere.workspace.WorkspaceStdio {
+        check(workspace.type == WorkspaceType.LOCAL.name && workspace.shellStatus == WorkspaceShellStatus.READY.name)
+        return manager.openAgent(workspace.root, cwd, workspace.shellCompatibilityMode)
+    }
+
     suspend fun create(name: String): WorkspaceEntity {
         val id = Uuid.random().toString()
         val now = System.currentTimeMillis()

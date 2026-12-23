@@ -43,6 +43,9 @@ import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.updateMessageById
+import me.rerere.rikkahub.service.acp.AcpException
+import me.rerere.rikkahub.service.acp.AcpFailure
+import me.rerere.rikkahub.service.acp.AcpTurnHost
 import me.rerere.rikkahub.web.NotFoundException
 
 private const val TAG = "ChatService"
@@ -56,6 +59,7 @@ internal class ConversationTurnCoordinator(
     private val sessionManager: ConversationSessionManager,
     private val conversationStore: DatabaseConversationStore,
     private val turnEngine: TurnEngine,
+    private val acp: AcpTurnHost,
     private val diagnostics: ChatDiagnostics,
     private val postTurnCoordinator: PostTurnCoordinator,
     private val turnApprovalHandler: (observerId: Uuid, isDelegatedTurn: Boolean) -> TurnApprovalHandler,
@@ -99,30 +103,37 @@ internal class ConversationTurnCoordinator(
                     conversationStore.cleanupQueuedAttachments(queued)
                     return@launchGenerationJob
                 }
-                finishInterruptedPendingTools(session)
                 val previousIds = session.committed.value.currentMessages.mapTo(HashSet()) { it.id }
-                // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
-                // 不回复时留在收件箱，这一轮结束后单独开一轮
-                val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
-                session.update {
-                    it.copy(
-                        messageNodes = it.messageNodes +
-                            listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                            queued.asUserMessage().toMessageNode(),
+                val result = if (queued.answer && session.committed.value.config?.acp != null) {
+                    acp.send(session, queued) { prepared ->
+                        diagnostics.record(conversationId, "initial_flush_ok", "persisted", requestId = receipt)
+                        runTurn(session, debugRequestId = receipt, external = prepared)
+                    }
+                } else {
+                    finishInterruptedPendingTools(session)
+                    // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
+                    // 不回复时留在收件箱，这一轮结束后单独开一轮
+                    val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
+                    session.update {
+                        it.copy(
+                            messageNodes = it.messageNodes +
+                                listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
+                                queued.asUserMessage().toMessageNode(),
+                        )
+                    }
+                    session.flush()
+                    diagnostics.record(
+                        targetId = conversationId,
+                        phase = "initial_flush_ok",
+                        kind = "persisted",
+                        requestId = queued.debugRequestId,
                     )
-                }
-                session.flush()
-                diagnostics.record(
-                    targetId = conversationId,
-                    phase = "initial_flush_ok",
-                    kind = "persisted",
-                    requestId = queued.debugRequestId,
-                )
-                refreshDiagnostics(session, "state_created")
-                session.submittingMessage = null
+                    refreshDiagnostics(session, "state_created")
+                    session.submittingMessage = null
 
-                if (!queued.answer) diagnostics.progress(queued.debugRequestId, "added", DebugExecution.COMPLETED, persisted = true)
-                val result = if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
+                    if (!queued.answer) diagnostics.progress(queued.debugRequestId, "added", DebugExecution.COMPLETED, persisted = true)
+                    if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
+                }
 
                 queued.reply?.completeWith(runCatching {
                     check(result !is TurnOutcome.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
@@ -193,7 +204,8 @@ internal class ConversationTurnCoordinator(
                 // 存成 user 节点：重新生成和分支都和普通消息一样
                 session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
                 session.flush()
-                runTurn(session)
+                // A background notice must never start a CLI or be forwarded as a user prompt.
+                if (session.committed.value.config?.acp == null) runTurn(session)
                 emitGenerationDone(conversationId)
             } catch (e: NotFoundException) {
                 Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
@@ -226,6 +238,7 @@ internal class ConversationTurnCoordinator(
                     previousJob?.join()
                     session.resetReplyId()
                     ensureInitialized(session)
+                    if (session.committed.value.config?.acp != null) throw AcpException(AcpFailure.TEXT)
                     val node = session.committed.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
@@ -259,6 +272,7 @@ internal class ConversationTurnCoordinator(
             launchGenerationJob(conversationId, true) {
                 try {
                     val updated = session.tryUpdate { conversation ->
+                        if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
                         val node = conversation.messageNodes.lastOrNull() ?: return@tryUpdate null
                         if (node.currentMessage != target) return@tryUpdate null
                         val prepared = target.prepareForResume() ?: return@tryUpdate null
@@ -353,13 +367,14 @@ internal class ConversationTurnCoordinator(
     }
 
     /**
-     * 生成一轮回复：委托 [TurnEngine] 驱动 [LocalModelBackendAdapter]，把结构化事件归约至 [ConversationSession]。
+     * 生成一轮回复：委托 [TurnEngine] 驱动已选后端，把结构化事件归约至 [ConversationSession]。
      */
     suspend fun runTurn(
         session: ConversationSession,
         regenerateNodeId: Uuid? = null,
         resumeMessageId: Uuid? = null,
         debugRequestId: String? = null,
+        external: PreparedTurn? = null,
     ): TurnOutcome {
         val conversationId = session.id
         val turnToken = diagnostics.nextTurnToken()
@@ -482,7 +497,9 @@ internal class ConversationTurnCoordinator(
                     }
                 }
             },
-        ) { conversation ->
+        ) prepare@{ conversation ->
+            if (external != null) return@prepare external
+            if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
             val loadedSettings = checkNotNull(settings)
             val boundWorkspace = loadedSettings.getAssistantOf(conversation).workspaceId
             val turn = requestFactory.createContext(loadedSettings, conversation, workspaceBindingIsCurrent = {

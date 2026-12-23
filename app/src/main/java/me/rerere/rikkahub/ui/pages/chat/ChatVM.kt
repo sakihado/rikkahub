@@ -51,6 +51,7 @@ import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.service.DebugGrantOptions
 import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.acp.AcpPermission
 import me.rerere.rikkahub.service.DraftKey
 import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -96,6 +97,23 @@ class ChatVM(
     private var conversationDeleted: Boolean = false
     val conversation: StateFlow<Conversation> = chatService.observeCommitted(_conversationId)
     internal val display = chatService.observeDisplay(_conversationId)
+    internal val acpPermission = chatService.observeAcpPermission(_conversationId)
+
+    internal fun decideAcp(request: AcpPermission, option: AcpPermission.Option) {
+        chatService.selectAcpPermission(_conversationId, request, option)
+    }
+
+    internal fun configureAcp(enable: Boolean, workspaceId: Uuid?) {
+        viewModelScope.launch {
+            try {
+                chatService.configureAcp(_conversationId, enable, workspaceId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chatService.addError(e, _conversationId, title = "ACP")
+            }
+        }
+    }
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException

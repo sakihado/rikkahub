@@ -30,6 +30,8 @@ me.rerere.rikkahub.service.ConversationReferenceCleanupTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest
 me.rerere.rikkahub.service.ConversationInboxTest
 me.rerere.rikkahub.service.AcpFixtureTest
+me.rerere.rikkahub.service.AcpBackendTest
+me.rerere.rikkahub.service.AcpTurnHostTest
 me.rerere.rikkahub.service.ChatDraftManagerTest
 me.rerere.rikkahub.service.ChatDiagnosticsTest
 me.rerere.rikkahub.service.CrossSessionCoordinatorTest
