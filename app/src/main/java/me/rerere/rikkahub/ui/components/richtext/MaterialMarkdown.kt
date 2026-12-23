@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,12 +48,15 @@ import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.MarkdownInlineContent
 import me.rerere.bettertext.markdown.MarkdownTheme
 import me.rerere.bettertext.markdown.TableCell
+import me.rerere.bettertext.markdown.rememberMarkdownDocument
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.ui.table.DataTable
 import kotlin.math.max
 import me.rerere.bettertext.markdown.Markdown as BetterMarkdown
+
+internal val LocalMarkdownDocumentCache = staticCompositionLocalOf<MarkdownDocumentCache?> { null }
 
 /**
  * 用 Material 3 主题渲染 Markdown，解析和排版交给 BetterText 的 Markdown 模块。
@@ -76,18 +80,23 @@ fun MaterialMarkdown(
     streaming: Boolean = false,
     onLinkClick: ((url: String) -> Unit)? = null,
 ) {
+    val cache = LocalMarkdownDocumentCache.current
+    val document = if (!streaming && cache != null) {
+        remember(cache, content, softBreakAsLineBreak) { cache.get(content, softBreakAsLineBreak) }
+    } else {
+        // 保留 BetterText 自带的增量解析与后台更新，半截语法不进入历史 LRU。
+        rememberMarkdownDocument(content, softBreakAsLineBreak = softBreakAsLineBreak, streaming = streaming)
+    }
     val merged = LocalTextStyle.current.merge(style)
     val resolved = merged.copy(color = merged.color.takeOrElse { LocalContentColor.current })
     // 插槽里的组件（代码块、表格工具栏等）用 Material 的 Text，让它们也拿到正文样式
     ProvideTextStyle(resolved) {
         BetterMarkdown(
-            content = content,
+            document = document,
             modifier = modifier,
             style = resolved,
             theme = theme,
             components = components,
-            softBreakAsLineBreak = softBreakAsLineBreak,
-            streaming = streaming,
             onLinkClick = onLinkClick,
         )
     }

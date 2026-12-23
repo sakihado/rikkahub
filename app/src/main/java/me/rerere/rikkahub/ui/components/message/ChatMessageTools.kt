@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +31,8 @@ import androidx.compose.runtime.Composable
 import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -87,6 +86,8 @@ import me.rerere.rikkahub.ui.components.ui.stepLabelMaxLines
 import me.rerere.rikkahub.ui.components.ui.stepLabelTextStyle
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.ui.components.CompactIconButton
+import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.components.DotLoading
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -101,7 +102,9 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(
     val loading = !tool.isFinished
     val trimmed = tool.isHistoryTrimmed()
     val failed = tool.status == ServerToolStatus.FAILED
-    ChainOfThoughtStep(
+    ControlledChainOfThoughtStep(
+        expanded = false,
+        onExpandedChange = {},
         icon = {
             if (loading) {
                 DotLoading(size = 10.dp)
@@ -136,8 +139,13 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(
 
 /** 发给模型的运行时通知，例如后台命令结束；展开后显示发给模型的原文 */
 @Composable
-fun ChainOfThoughtScope.ChatMessageNoticeStep(notice: UIMessagePart.Notice) {
-    ChainOfThoughtStep(
+internal fun ChainOfThoughtScope.ChatMessageNoticeStep(
+    notice: UIMessagePart.Notice,
+    interaction: ChatUiInteractionState.Toggle,
+) {
+    ControlledChainOfThoughtStep(
+        expanded = interaction.expanded,
+        onExpandedChange = { interaction.expanded = it },
         icon = {
             Icon(
                 imageVector = HugeIcons.Notification01,
@@ -168,14 +176,15 @@ fun ChainOfThoughtScope.ChatMessageNoticeStep(notice: UIMessagePart.Notice) {
 }
 
 @Composable
-fun ChainOfThoughtScope.ChatMessageToolStep(
+internal fun ChainOfThoughtScope.ChatMessageToolStep(
+    interaction: ChatUiInteractionState.Tool,
     tool: UIMessagePart.Tool,
     loading: Boolean = false,
     assistant: Assistant? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
-    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
+    exposure: DebugCardExposure? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
     if (tool.isLocallyOwned && tool.toolName in debugExecutionTools) {
@@ -183,13 +192,14 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             tool = tool,
             loading = loading,
             onApproval = onDebugSendApproval,
-            onShown = onDebugSendCardShown,
+            exposure = exposure,
+            interaction = interaction,
         )
         return
     }
     // ask_user 是交互式问答流程, 不走注册式渲染框架
     if (tool.isLocallyOwned && tool.toolName == ASK_USER_TOOL_NAME) {
-        AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
+        AskUserToolStep(interaction = interaction, tool = tool, loading = loading, onToolAnswer = onToolAnswer)
         return
     }
 
@@ -221,10 +231,9 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         )
     }
 
-    var showResult by remember { mutableStateOf(false) }
-    var showDenyDialog by remember { mutableStateOf(false) }
+    var showDenyDialog by remember(interaction, tool.isPending) { mutableStateOf(false) }
     // 文本样式的步骤内容默认收起
-    var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD) }
+    val expanded = interaction.expanded ?: (style == ChainOfThoughtStyle.CARD)
     val isPending = tool.isPending
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     val isTrimmed = tool.isHistoryTrimmed()
@@ -245,7 +254,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { interaction.expanded = it },
         contentVisible = expanded || alwaysShowContent,
         icon = {
             if (loading) {
@@ -286,7 +295,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (isTrimmed) {
                         TrimmedHistoryBadge(onClick = onRestoreTrimmed)
@@ -306,7 +315,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         } else {
             null
         },
-        onClick = { showResult = true },
+        onClick = { interaction.showResult = true },
         content = if (hasExtraContent) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -357,8 +366,9 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             }
         }
     }
-    if (showDenyDialog && onToolApproval != null) {
+    if (showDenyDialog && isPending && onToolApproval != null) {
         ToolDenyReasonDialog(
+            callId = tool.toolCallId,
             onDismiss = { showDenyDialog = false },
             onConfirm = { reason ->
                 showDenyDialog = false
@@ -367,20 +377,20 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         )
     }
 
-    if (showResult) {
+    if (interaction.showResult) {
         ModalBottomSheet(
             sheetState = rememberBottomSheetState(
                 initialValue = SheetValue.Hidden,
                 enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
             ),
-            onDismissRequest = { showResult = false },
+            onDismissRequest = { interaction.showResult = false },
             content = {
                 if (outputUnparsable) {
                     DefaultToolPreview(context = context)
                 } else {
                     renderer.Preview(
                         context = context,
-                        onDismissRequest = { showResult = false },
+                        onDismissRequest = { interaction.showResult = false },
                     )
                 }
             },
@@ -416,15 +426,24 @@ private fun ApprovalActions(
     onApprove: (() -> Unit)?,
     enabled: Boolean = true,
     approveLabel: Int = R.string.chat_message_tool_approve,
+    modifier: Modifier = Modifier,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalIconButton(onClick = onReject, enabled = enabled, modifier = Modifier.size(32.dp)) {
-            Icon(HugeIcons.Cancel01, stringResource(R.string.chat_message_tool_deny), Modifier.size(16.dp))
-        }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompactIconButton(
+            icon = HugeIcons.Cancel01,
+            contentDescription = stringResource(R.string.chat_message_tool_deny),
+            onClick = onReject,
+            enabled = enabled,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(),
+        )
         if (onApprove != null) {
-            FilledTonalIconButton(onClick = onApprove, enabled = enabled, modifier = Modifier.size(32.dp)) {
-                Icon(HugeIcons.Tick01, stringResource(approveLabel), Modifier.size(16.dp))
-            }
+            CompactIconButton(
+                icon = HugeIcons.Tick01,
+                contentDescription = stringResource(approveLabel),
+                onClick = onApprove,
+                enabled = enabled,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(),
+            )
         }
     }
 }
@@ -434,7 +453,8 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     tool: UIMessagePart.Tool,
     loading: Boolean,
     onApproval: ((DebugCardDecision) -> Unit)?,
-    onShown: ((toolCallId: String) -> Unit)?,
+    exposure: DebugCardExposure?,
+    interaction: ChatUiInteractionState.Tool,
 ) {
     val metadata = tool.metadata
     fun meta(key: String) = (metadata?.get(key) as? JsonPrimitive)?.contentOrNull
@@ -483,8 +503,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     val interactive = pending && !continuous && metadata != null && ready && onApproval != null
     var openGrant by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
     var submitted by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
-    var expanded by remember(tool.toolCallId, pending, interactive) { mutableStateOf(interactive) }
-    LaunchedEffect(cardId, interactive) { if (interactive) onShown?.invoke(tool.toolCallId) }
+    val expanded = interaction.expanded ?: false
     fun decide(approved: Boolean, options: DebugGrantOptions? = null) {
         if (submitted || !pending || onApproval == null || (approved && !ready)) return
         submitted = true
@@ -501,7 +520,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     }
     ControlledChainOfThoughtStep(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { interaction.expanded = it },
         contentVisible = interactive || expanded,
         icon = {
             if (loading && !pending) DotLoading(size = 10.dp) else Icon(
@@ -516,7 +535,15 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         },
         extra = if (pending && onApproval != null && (interactive || !loading)) {
             {
+                // A composed (or even measured) row is not evidence that the user saw this card.
+                var visible by remember(cardId, exposure) { mutableStateOf(false) }
+                if (interactive && exposure != null) {
+                    LaunchedEffect(cardId, exposure, tool.toolCallId) {
+                        exposure.reportWhenVisible(tool.toolCallId) { visible }
+                    }
+                }
                 ApprovalActions(
+                    modifier = Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty },
                     onReject = { decide(false) },
                     onApprove = if (interactive) ({ decide(true) }) else null,
                     enabled = !submitted,
@@ -525,9 +552,9 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
             }
         } else null,
         content = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (ready) {
-                    Text(stringResource(R.string.chat_message_debug_send_target, title, target), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.chat_message_debug_send_target, title, target), style = MaterialTheme.typography.titleSmallEmphasized)
                     val detail = listOfNotNull(model, workspace, cardId.takeUnless { pending }).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -555,6 +582,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChainOfThoughtScope.AskUserToolStep(
+    interaction: ChatUiInteractionState.Tool,
     tool: UIMessagePart.Tool,
     loading: Boolean,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
@@ -578,19 +606,17 @@ private fun ChainOfThoughtScope.AskUserToolStep(
         }.getOrElse { emptyList() }
     }
 
-    // Track answers for text/single questions
-    val answers = remember { mutableStateMapOf<String, String>() }
-    // Track selected options for multi questions
-    val multiAnswers = remember { mutableStateMapOf<String, Set<String>>() }
+    val answers = interaction.answers
+    val multiAnswers = interaction.multiAnswers
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
 
     // 等待回答时必须展开，否则看不到问题和输入框
-    var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD || isPending) }
+    val expanded = interaction.expanded ?: (isPending || style == ChainOfThoughtStyle.CARD)
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { interaction.expanded = it },
         icon = {
             if (loading) {
                 DotLoading(size = 10.dp)
@@ -632,7 +658,7 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                         if (isPending && onToolAnswer != null) {
                             if (q.options.isNotEmpty()) {
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     q.options.forEach { option ->
@@ -745,38 +771,28 @@ private data class AskUserQuestion(
 
 @Composable
 private fun ToolDenyReasonDialog(
+    callId: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var reason by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(stringResource(R.string.chat_message_tool_deny_dialog_title))
-        },
-        text = {
-            OutlinedTextField(
-                value = reason,
-                onValueChange = { reason = it },
-                label = { Text(stringResource(R.string.chat_message_tool_deny_dialog_hint)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = false,
-                minLines = 2,
-                maxLines = 4
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(reason) }) {
-                Text(stringResource(R.string.chat_message_tool_deny))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
-            }
-        }
-    )
+    var reason by remember(callId) { mutableStateOf("") }
+    RikkaConfirmDialog(
+        show = true,
+        title = stringResource(R.string.chat_message_tool_deny_dialog_title),
+        confirmText = stringResource(R.string.chat_message_tool_deny),
+        dismissText = stringResource(android.R.string.cancel),
+        onConfirm = { onConfirm(reason) },
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = reason,
+            onValueChange = { reason = it },
+            label = { Text(stringResource(R.string.chat_message_tool_deny_dialog_hint)) },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+        )
+    }
 }
 
 @Composable
@@ -786,9 +802,9 @@ private fun TrimmedHistoryBadge(onClick: (() -> Unit)?) {
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(MaterialTheme.shapes.extraSmall)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     )
 }

@@ -83,13 +83,14 @@ fun <T> ChainOfThought(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ),
     steps: List<T>,
+    expanded: Boolean = false,
+    onExpandedChange: (Boolean) -> Unit = {},
     collapsedVisibleCount: Int = 2,
     collapsedAdaptiveWidth: Boolean = false,
     style: ChainOfThoughtStyle = ChainOfThoughtStyle.CARD,
     collapsedSummary: (@Composable () -> Unit)? = null,
     content: @Composable ChainOfThoughtScope.(T) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
     val canCollapse = steps.size > collapsedVisibleCount
     val visibleSteps = if (expanded || !canCollapse) {
         steps
@@ -106,7 +107,7 @@ fun <T> ChainOfThought(
                 expanded = expanded,
                 // 所有步骤都已经露在外面（如第一步就在等待审批）时，没有可展开的内容
                 onClick = if (canCollapse) {
-                    { expanded = !expanded }
+                    { onExpandedChange(!expanded) }
                 } else {
                     null
                 },
@@ -118,7 +119,7 @@ fun <T> ChainOfThought(
                 hiddenCount = steps.size - collapsedVisibleCount,
                 fillMaxWidth = style == ChainOfThoughtStyle.TEXT || expanded || !collapsedAdaptiveWidth,
                 iconColumnWidth = style.iconColumnWidth,
-                onClick = { expanded = !expanded },
+                onClick = { onExpandedChange(!expanded) },
             )
         }
 
@@ -300,26 +301,6 @@ interface ChainOfThoughtScope {
     val style: ChainOfThoughtStyle
 
     /**
-     * 声明一个非受控步骤，由组件内部管理展开/折叠状态。
-     *
-     * @param icon 步骤图标
-     * @param label 步骤标题区域
-     * @param extra 标题右侧的附加信息
-     * @param onClick 自定义点击行为；设置后优先于展开/折叠逻辑
-     * @param collapsedAdaptiveWidth 是否在折叠且内容隐藏时使用自适应宽度
-     * @param content 步骤展开后显示的内容；为 `null` 时步骤不可展开
-     */
-    @Composable
-    fun ChainOfThoughtStep(
-        icon: (@Composable () -> Unit)? = null,
-        label: (@Composable () -> Unit),
-        extra: (@Composable () -> Unit)? = null,
-        onClick: (() -> Unit)? = null,
-        collapsedAdaptiveWidth: Boolean = false,
-        content: (@Composable () -> Unit)? = null,
-    )
-
-    /**
      * 声明一个受控步骤，由外部传入展开状态。
      *
      * 适合需要与外部状态联动的场景，例如“推理中预览 / 完成后收起”。
@@ -348,10 +329,10 @@ interface ChainOfThoughtScope {
     )
 }
 
-/** 步骤标题的文字样式：卡片样式为加粗的 titleSmall，文本样式为常规字重的 bodyMedium */
+/** 步骤标题的文字样式：卡片样式为强调标题，文本样式为常规字重的 bodyMedium */
 val ChainOfThoughtScope.stepLabelTextStyle: TextStyle
     @Composable get() = when (style) {
-        ChainOfThoughtStyle.CARD -> MaterialTheme.typography.titleSmall
+        ChainOfThoughtStyle.CARD -> MaterialTheme.typography.titleSmallEmphasized
         ChainOfThoughtStyle.TEXT -> MaterialTheme.typography.bodyMedium
     }
 
@@ -414,29 +395,6 @@ private class ChainOfThoughtScopeImpl(
     private val lineColor: Color,
     override val style: ChainOfThoughtStyle,
 ) : ChainOfThoughtScope {
-    @Composable
-    override fun ChainOfThoughtStep(
-        icon: @Composable (() -> Unit)?,
-        label: @Composable (() -> Unit),
-        extra: @Composable (() -> Unit)?,
-        onClick: (() -> Unit)?,
-        collapsedAdaptiveWidth: Boolean,
-        content: @Composable (() -> Unit)?
-    ) {
-        var expanded by remember { mutableStateOf(false) }
-        ChainOfThoughtStepContent(
-            icon = icon,
-            label = label,
-            extra = extra,
-            onClick = onClick,
-            collapsedAdaptiveWidth = collapsedAdaptiveWidth,
-            expanded = expanded,
-            onExpandedChange = { expanded = it },
-            contentVisible = expanded,
-            content = content,
-        )
-    }
-
     @Composable
     override fun ControlledChainOfThoughtStep(
         expanded: Boolean,
@@ -796,7 +754,6 @@ private fun ChainOfThoughtPreviewContent(style: ChainOfThoughtStyle) {
         val status: String?,
         val hasContent: Boolean = false,
         val hasOnClick: Boolean = false,
-        val controlled: Boolean = false,
     )
 
     MaterialTheme {
@@ -812,10 +769,11 @@ private fun ChainOfThoughtPreviewContent(style: ChainOfThoughtStyle) {
             Column(
                 modifier = Modifier.padding(innerPadding),
             ) {
-                // 受控状态示例
-                var controlledExpanded by remember { mutableStateOf(false) }
+                var expanded by remember(style) { mutableStateOf(false) }
 
                 ChainOfThought(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
@@ -827,7 +785,6 @@ private fun ChainOfThoughtPreviewContent(style: ChainOfThoughtStyle) {
                             HugeIcons.Sparkles,
                             "In progress",
                             hasContent = true,
-                            controlled = true
                         ),
                         StepData("Step without icon", null, null),
                         StepData("Final step", HugeIcons.Sparkles, "Done"),
@@ -901,27 +858,16 @@ private fun ChainOfThoughtPreviewContent(style: ChainOfThoughtStyle) {
                         }
                     } else null
 
-                    if (step.controlled) {
-                        // 受控版本
-                        ControlledChainOfThoughtStep(
-                            expanded = controlledExpanded,
-                            onExpandedChange = { controlledExpanded = it },
-                            icon = iconComposable,
-                            label = labelComposable,
-                            extra = extraComposable,
-                            onClick = onClickHandler,
-                            content = contentComposable,
-                        )
-                    } else {
-                        // 非受控版本
-                        ChainOfThoughtStep(
-                            icon = iconComposable,
-                            label = labelComposable,
-                            extra = extraComposable,
-                            onClick = onClickHandler,
-                            content = contentComposable,
-                        )
-                    }
+                    var stepExpanded by remember(step.label) { mutableStateOf(false) }
+                    ControlledChainOfThoughtStep(
+                        expanded = stepExpanded,
+                        onExpandedChange = { stepExpanded = it },
+                        icon = iconComposable,
+                        label = labelComposable,
+                        extra = extraComposable,
+                        onClick = onClickHandler,
+                        content = contentComposable,
+                    )
                 }
             }
         }

@@ -13,21 +13,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -35,14 +32,10 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
@@ -53,6 +46,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.ai.TranslationLanguages
 import me.rerere.rikkahub.ui.components.ai.translationLanguageName
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.ui.components.CompactIconButton
 import java.util.Locale
 
 @Composable
@@ -65,95 +60,33 @@ fun LanguageSelectionDialog(
         onDismissRequest = onDismissRequest,
         sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        CardGroup(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            title = { Text(stringResource(R.string.translation_language_selection_title)) },
         ) {
-            // 标题
-            Text(
-                text = stringResource(R.string.translation_language_selection_title),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // 语言列表
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(TranslationLanguages) { language ->
-                    Card(
-                        onClick = {
-                            onLanguageSelected(language)
-                        },
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .padding(16.dp)
-                                .fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = HugeIcons.LanguageCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Text(
-                                text = translationLanguageName(language),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    Card(
-                        onClick = {
-                            onClearTranslation()
-                        },
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .padding(16.dp)
-                                .fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = HugeIcons.Cancel01,
-                                contentDescription = null,
-                            )
-                            Text(
-                                text = stringResource(R.string.translation_clear),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-                    }
-                }
+            TranslationLanguages.forEach { language ->
+                item(
+                    onClick = { onLanguageSelected(language) },
+                    leadingContent = { Icon(HugeIcons.LanguageCircle, contentDescription = null) },
+                ) { Text(translationLanguageName(language)) }
             }
+            item(
+                onClick = onClearTranslation,
+                leadingContent = { Icon(HugeIcons.Cancel01, contentDescription = null) },
+            ) { Text(stringResource(R.string.translation_clear)) }
         }
     }
 }
 
 @Composable
-fun CollapsibleTranslationText(
+internal fun CollapsibleTranslationText(
+    interactions: ChatUiInteractionState.Message,
     content: String,
-    onClickCitation: (String) -> Unit
+    onClickCitation: (String) -> Unit,
 ) {
     if (content.isNotBlank()) {
-        var isCollapsed by remember { mutableStateOf(false) }
-
+        val isCollapsed = interactions.translationCollapsed
         Spacer(modifier = Modifier.height(12.dp))
-
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 8.dp),
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-        )
 
         // Translation title and collapse button
         Row(
@@ -173,26 +106,16 @@ fun CollapsibleTranslationText(
                 )
                 Text(
                     text = stringResource(R.string.translation_text),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
                     color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
                 )
             }
 
-            // 折叠/展开按钮
-            IconButton(
-                onClick = { isCollapsed = !isCollapsed },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = if (isCollapsed) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
-                    contentDescription = if (isCollapsed) stringResource(R.string.expand_translation) else stringResource(
-                        R.string.collapse_translation
-                    ),
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            CompactIconButton(
+                icon = if (isCollapsed) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
+                contentDescription = stringResource(if (isCollapsed) R.string.expand_translation else R.string.collapse_translation),
+                onClick = { interactions.translationCollapsed = !isCollapsed },
+            )
         }
 
         // Translation content (collapsible)

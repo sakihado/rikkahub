@@ -82,7 +82,6 @@ import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MessageNode
@@ -109,10 +108,13 @@ import me.rerere.ui.webview.WebViewContentCache
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
-fun ChatMessage(
-    node: MessageNode,
+internal fun ChatMessage(
+    interactions: ChatUiInteractionState.Message,
+    message: UIMessage,
+    actionNode: MessageNode?,
     modifier: Modifier = Modifier,
     loading: Boolean = false,
+    streaming: Boolean = false,
     model: Model? = null,
     assistant: Assistant? = null,
     lastMessage: Boolean = false,
@@ -132,9 +134,8 @@ fun ChatMessage(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
-    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
+    exposure: DebugCardExposure? = null,
 ) {
-    val message = node.messages[node.selectIndex]
     // 助手消息在第一个 token 之前也可能只有 Notice，那时要走下面的流程才有加载状态和操作栏
     if (message.role == MessageRole.USER && message.isNoticeOnly) {
         ChatMessageNotices(
@@ -153,9 +154,9 @@ fun ChatMessage(
         lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio,
         fontFamily = chatFontFamily
     )
-    var showActionsSheet by remember { mutableStateOf(false) }
+    var showActionsSheet by remember(message.id) { mutableStateOf(false) }
     var showSignatureRecoveryConfirm by remember(message.id) { mutableStateOf(false) }
-    var showSelectCopySheet by remember { mutableStateOf(false) }
+    var showSelectCopySheet by remember(message.id) { mutableStateOf(false) }
     val navController = LocalNavController.current
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
@@ -192,16 +193,18 @@ fun ChatMessage(
         ) {
             ContextLabel(message)
             MessagePartsBlock(
+                interactions = interactions,
                 assistant = assistant,
                 role = message.role,
                 parts = message.parts,
                 annotations = message.annotations,
+                streaming = streaming && message.parts.lastIndex >= (message.committedPartCount ?: 0),
                 loading = loading,
                 model = model,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onDebugSendApproval = onDebugSendApproval,
-                onDebugSendCardShown = onDebugSendCardShown,
+                exposure = exposure,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
                 onRestoreAttachment = onRestoreAttachment,
                 contextMessageId = message.id,
@@ -209,17 +212,14 @@ fun ChatMessage(
 
             message.translation?.let { translation ->
                 CollapsibleTranslationText(
+                    interactions = interactions,
                     content = translation,
                     onClickCitation = {}
                 )
             }
         }
 
-        val showActions = if (lastMessage) {
-            !loading
-        } else {
-            message.parts.isEmptyUIMessage().not()
-        }
+        val showActions = actionNode != null && if (lastMessage) !loading else !message.parts.isEmptyUIMessage()
 
         val motionScheme = MaterialTheme.motionScheme
         AnimatedVisibility(
@@ -229,6 +229,8 @@ fun ChatMessage(
             exit = slideOutVertically(motionScheme.fastSpatialSpec()) { it / 2 } +
                 fadeOut(motionScheme.fastEffectsSpec())
         ) {
+            // Exit animations may outlive the committed row. Never send a display overlay to an action.
+            if (actionNode == null) return@AnimatedVisibility
             Column(
                 modifier = Modifier.animateContentSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -237,10 +239,9 @@ fun ChatMessage(
                     BreakpointCard(message.stopReason, onContinue)
                 }
                 ChatMessageActionButtons(
-                    message = message,
                     onRegenerate = onRegenerate,
                     onContinue = onContinue,
-                    node = node,
+                    node = actionNode,
                     onUpdate = onUpdate,
                     onOpenActionSheet = {
                         showActionsSheet = true
@@ -269,9 +270,9 @@ fun ChatMessage(
         }
 
     }
-    if (showActionsSheet) {
+    if (showActionsSheet && actionNode != null) {
         ChatMessageActionsSheet(
-            message = message,
+            message = actionNode.currentMessage,
             onEdit = onEdit,
             onDelete = onDelete,
             onShare = onShare,
@@ -335,22 +336,21 @@ fun ChatMessage(
     }
 }
 
-// 思考链折叠时默认保留的尾部步骤数
-private const val COLLAPSED_VISIBLE_STEPS = 2
-
 @OptIn(FlowPreview::class)
 @Composable
 private fun MessagePartsBlock(
+    interactions: ChatUiInteractionState.Message,
     assistant: Assistant?,
     role: MessageRole,
     model: Model?,
     parts: List<UIMessagePart>,
     annotations: List<UIMessageAnnotation>,
+    streaming: Boolean,
     loading: Boolean,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
-    onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
+    exposure: DebugCardExposure? = null,
     onUserMessageClick: (() -> Unit)? = null,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,
     contextMessageId: kotlin.uuid.Uuid? = null,
@@ -398,21 +398,15 @@ private fun MessagePartsBlock(
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
                     val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
-                    // 等待审批的工具不能折叠起来，否则用户看不到审批按钮，这一轮会一直卡在等待审批
-                    val firstPendingIndex = block.steps.indexOfFirst { it is ThinkingStep.ToolStep && it.tool.isPending }
-                    val pendingStepCount = if (firstPendingIndex == -1) 0 else block.steps.size - firstPendingIndex
                     val chainOfThoughtStyle = settings.displaySetting.chainOfThoughtStyle
-                    // 只有一个步骤时摘要和步骤本身说的是同一件事，直接显示步骤，省得点两次
                     val isSingleStep = block.steps.size == 1
-                    // 文本样式默认整组收成一行摘要，只露出等待审批的步骤
-                    val collapsedVisibleCount = when (chainOfThoughtStyle) {
-                        ChainOfThoughtStyle.CARD -> maxOf(COLLAPSED_VISIBLE_STEPS, pendingStepCount)
-                        ChainOfThoughtStyle.TEXT -> if (isSingleStep) 1 else pendingStepCount
-                    }
+                    val group = interactions.group(block.steps.first().index)
                     ChainOfThought(
+                        expanded = group.expanded,
+                        onExpandedChange = { group.expanded = it },
                         modifier = Modifier.renderMeasure(RenderPart.STEPS, block.steps.size).animateContentSize(),
                         steps = block.steps,
-                        collapsedVisibleCount = collapsedVisibleCount,
+                        collapsedVisibleCount = block.collapsedVisibleCount(chainOfThoughtStyle),
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
                         style = chainOfThoughtStyle,
                         collapsedSummary = if (isSingleStep) {
@@ -426,8 +420,9 @@ private fun MessagePartsBlock(
                     ) { step ->
                         when (step) {
                             is ThinkingStep.ReasoningStep -> {
-                                key(step.reasoning.createdAt) {
+                                key(contextMessageId, step.index, step.reasoning.createdAt) {
                                     ChatMessageReasoningStep(
+                                        interaction = interactions.reasoning(step.index, step.reasoning.createdAt),
                                         reasoning = step.reasoning,
                                         model = model,
                                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
@@ -436,22 +431,23 @@ private fun MessagePartsBlock(
                             }
 
                             is ThinkingStep.ToolStep -> {
-                                key(step.index) {
+                                key(contextMessageId, step.index, step.tool.toolCallId) {
                                     ChatMessageToolStep(
+                                        interaction = interactions.tool(step.tool.toolCallId),
                                         tool = step.tool,
                                         loading = loading && !step.tool.isExecuted,
                                         assistant = assistant,
                                         onToolApproval = onToolApproval,
                                         onToolAnswer = onToolAnswer,
                                         onDebugSendApproval = onDebugSendApproval,
-                                        onDebugSendCardShown = onDebugSendCardShown,
+                                        exposure = exposure,
                                         onRestoreTrimmed = toolContextAction(contextMessageId, step.index),
                                     )
                                 }
                             }
 
                             is ThinkingStep.ServerToolStep -> {
-                                key(step.index) {
+                                key(contextMessageId, step.index, step.tool.toolCallId) {
                                     ChatMessageServerToolStep(
                                         tool = step.tool,
                                         onRestoreTrimmed = toolContextAction(contextMessageId, step.index),
@@ -459,7 +455,10 @@ private fun MessagePartsBlock(
                                 }
                             }
 
-                            is ThinkingStep.NoticeStep -> ChatMessageNoticeStep(notice = step.notice)
+                            is ThinkingStep.NoticeStep -> ChatMessageNoticeStep(
+                                notice = step.notice,
+                                interaction = interactions.notice(step.index),
+                            )
                         }
                     }
                 }
@@ -474,7 +473,7 @@ private fun MessagePartsBlock(
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
                         // 只有正在生成的最后一段文字可能停在没写完的语法上
-                        val streamingText = loading && block.index == parts.lastIndex
+                        val streamingText = streaming && block.index == parts.lastIndex
                         val textContent = @Composable {
                             if (role == MessageRole.USER) {
                                 ChatMessageBubble(
@@ -721,7 +720,7 @@ private fun Modifier.clipDrawing(shape: Shape): Modifier = drawWithCache {
 
 @Composable
 private fun ChatMessageCitations(annotations: List<UIMessageAnnotation>) {
-    var expand by remember { mutableStateOf(false) }
+    var expand by remember(annotations) { mutableStateOf(false) }
     val urls = remember(annotations) {
         annotations.map { annotation ->
             when (annotation) {
