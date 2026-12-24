@@ -8,6 +8,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ProviderCapabilities
@@ -103,6 +104,7 @@ class ChatToolFactory(
         workspaceCwd: String? = null,
         workspaceHostAccess: Boolean = false,
         workspaceBindingIsCurrent: () -> Boolean = { true },
+        currentHandoff: (suspend () -> JsonObject)? = null,
         currentMessages: () -> List<UIMessage>,
     ): List<Tool> {
         val workspaceTools = createWorkspaceToolsIfReady(
@@ -119,7 +121,8 @@ class ChatToolFactory(
                         currentMessages = currentMessages,
                         toolOutputStore = toolOutputStore,
                         conversationId = conversationId,
-                    )
+                    ),
+                    handoff = currentHandoff,
                 )
             )
             if (assistant.enableMemory) {

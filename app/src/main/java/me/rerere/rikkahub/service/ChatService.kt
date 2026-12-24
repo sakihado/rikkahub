@@ -28,6 +28,11 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.subagent.SourceSelection
+import me.rerere.rikkahub.data.ai.subagent.SourceLine
+import me.rerere.rikkahub.data.ai.subagent.readPreview
+import me.rerere.rikkahub.data.ai.subagent.subagentTask
+import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
@@ -249,6 +254,32 @@ class ChatService(
 
     override fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         sessionManager.observeDisplay(conversationId)
+
+    internal fun observeSubagentTask(conversationId: Uuid, parentId: Uuid, partIndex: Int) =
+        sessionManager.observeSubagentTask(conversationId, parentId, partIndex)
+
+    internal fun stopSubagent(conversationId: Uuid, parentId: Uuid, runId: Uuid) =
+        sessionManager.stopSubagent(conversationId, parentId, runId)
+
+    internal suspend fun previewSubagentSource(conversationId: Uuid, selection: SourceSelection): List<SourceLine>? {
+        val repository = workspaceRepository ?: return null
+        val session = sessionManager.get(conversationId) ?: return null
+        return selection.readPreview(
+            current = current@{
+                if (sessionManager.get(conversationId) !== session) return@current null
+                val conversation = session.committed.value
+                if (conversation.config?.acp != null) return@current null
+                val reply = conversation.messageNodes.lastOrNull { it.currentMessage.id == selection.parent }
+                    ?.currentMessage ?: return@current null
+                val task = reply.subagentTask(selection.part) ?: return@current null
+                val assistant = settingsStore.settingsFlow.value.getAssistantOf(conversation)
+                if (assistant.id != conversation.assistantId) return@current null
+                task to (assistant.workspaceId ?: return@current null)
+            },
+            load = repository::getById,
+            read = repository::readDiscoveredText,
+        )
+    }
 
     override fun observeStream(conversationId: Uuid) =
         sessionManager.observeStream(conversationId, errors, ::ensureInitialized)

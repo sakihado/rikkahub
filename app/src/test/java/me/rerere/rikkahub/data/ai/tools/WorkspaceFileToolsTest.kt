@@ -42,6 +42,18 @@ class WorkspaceFileToolsTest {
     private val path = "/workspace/example.kt"
 
     @Test
+    fun `archive wrapper preserves text parallelism but image reads remain exclusive`() {
+        val source = createReadFileTool(layout, { false }, { error("read") }, { error("image") })
+        val store = ToolOutputStore.inDirectory(temporary.newFolder("archives"))
+        val tool = HistoryArchive(store, Uuid.random()).wrap(source)
+        fun canOverlap(file: String) = checkNotNull(tool.parallelRead)(buildJsonObject { put("path", file) })
+        assertTrue(canOverlap(path))
+        assertFalse(canOverlap("/workspace/image.PNG  "))
+        assertFalse(canOverlap("/workspace/image.avif"))
+        assertFalse(canOverlap("/workspace/../outside.txt"))
+    }
+
+    @Test
     fun `2000 source lines round trip through wrapped workspace_read_file without JSON truncation`() = runTest {
         val lines = (1..2000).map { i ->
             "    val source$i = \"中文 \\n escaped 🧩 $i\"\t// \"quoted\"" + if (i % 2 == 0) "\r\n" else "\n"

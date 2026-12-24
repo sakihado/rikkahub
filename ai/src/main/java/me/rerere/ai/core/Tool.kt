@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.agent.DelegationPolicy
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -18,6 +19,9 @@ data class Tool(
     val isReadOnly: Boolean = false,
     // Optional richer policy; hard rejections are rechecked even for an already approved call.
     val approvalPolicy: ((JsonElement) -> ApprovalGate.Requirement)? = null,
+    // Scheduling is opt-in per invocation, independent of replay safety and authorization.
+    val parallelRead: ((JsonElement) -> Boolean)? = null,
+    @kotlinx.serialization.Transient val delegation: DelegationPolicy? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

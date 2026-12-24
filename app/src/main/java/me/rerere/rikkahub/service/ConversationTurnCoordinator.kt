@@ -11,6 +11,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.completeWith
 import me.rerere.ai.agent.AgentFinishReason
@@ -28,7 +29,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
-import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
@@ -39,7 +39,6 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
-import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.updateMessageById
@@ -501,14 +500,13 @@ internal class ConversationTurnCoordinator(
             if (external != null) return@prepare external
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
             val loadedSettings = checkNotNull(settings)
-            val boundWorkspace = loadedSettings.getAssistantOf(conversation).workspaceId
-            val turn = requestFactory.createContext(loadedSettings, conversation, workspaceBindingIsCurrent = {
-                val current = session.committed.value
-                settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
-                    (!conversation.workspaceHostAccess || current.workspaceHostAccess)
-            }) {
-                ContextHistory.recall(session.committed.value, regenerateNodeId, session.replyMessageId.value)
-            }
+            val turn = requestFactory.createContext(
+                loadedSettings, conversation,
+                live = { settingsStore.settingsFlow.value to session.committed.value },
+                regenerateNodeId = regenerateNodeId,
+                replyId = { session.replyMessageId.value },
+                allowDelegation = debugRequestId == null,
+            )
             val maintenance = SessionContext(
                 session, turn, requestFactory, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->
@@ -539,7 +537,7 @@ internal class ConversationTurnCoordinator(
             }
             warnIfToolsUnavailable(turn, conversationId)
             val excludedTools = if (debugRequestId == null) emptySet() else allDebugTools
-            val backend = LocalModelBackendAdapter { history ->
+            val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
                     messages = history,

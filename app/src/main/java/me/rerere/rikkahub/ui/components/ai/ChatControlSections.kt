@@ -43,6 +43,9 @@ import me.rerere.hugeicons.stroke.Video01
 import me.rerere.hugeicons.stroke.Voice
 import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.subagent.childTarget
+import me.rerere.rikkahub.data.ai.subagent.displayLabel
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
@@ -93,6 +96,7 @@ internal fun AddContentSection(
 
 @Composable
 internal fun ModelAndToolsSection(
+    conversation: Conversation,
     assistant: Assistant,
     chatModel: Model?,
     settings: Settings,
@@ -176,7 +180,17 @@ internal fun ModelAndToolsSection(
             onClick = onOpenLocalTools,
             leadingContent = { Icon(HugeIcons.Wrench01, contentDescription = null) },
             supportingContent = {
-                Text(stringResource(R.string.chat_control_local_tools_active, assistant.localTools.size))
+                val count = stringResource(R.string.chat_control_local_tools_active, assistant.localTools.size)
+                if (conversation.config?.acp != null) {
+                    Text(count)
+                } else {
+                    val label = if (assistant.localTools.none { it is LocalToolOption.Subagents }) {
+                        stringResource(R.string.setting_provider_page_disabled)
+                    } else {
+                        settings.childTarget(conversation)?.displayLabel() ?: stringResource(R.string.chat_subagent_unavailable)
+                    }
+                    Text(count + " · " + stringResource(R.string.chat_subagent_control, label))
+                }
             },
             trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
         ) {

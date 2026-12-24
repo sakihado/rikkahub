@@ -99,7 +99,7 @@ class UsageRecorderTest {
     }
 }
 
-private class FakeUsageRecordDAO : UsageRecordDAO {
+internal class FakeUsageRecordDAO : UsageRecordDAO {
     val records = mutableListOf<UsageRecordEntity>()
 
     override suspend fun insert(record: UsageRecordEntity) {

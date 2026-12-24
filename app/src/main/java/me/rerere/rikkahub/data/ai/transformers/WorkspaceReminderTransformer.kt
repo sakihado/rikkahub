@@ -64,6 +64,7 @@ private fun buildWorkspacePrompt(
     }
     appendShellLine(shell)
     appendLine("- Available tools:")
+    appendLine("  - `workspace_list_files` / `workspace_search`: prefer these for local /workspace file discovery and literal text search.")
     appendLine("  - `workspace_read_file`: read file contents.")
     appendLine(
         "  - `workspace_write_file` / `workspace_edit_file`: create files, or make precise edits to existing files."

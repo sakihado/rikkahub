@@ -17,6 +17,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -25,16 +27,30 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.Json
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.subagent.DelegateTask
+import me.rerere.rikkahub.data.ai.subagent.Evidence
+import me.rerere.rikkahub.data.ai.subagent.RunActivity
+import me.rerere.rikkahub.data.ai.subagent.RunPhase
+import me.rerere.rikkahub.data.ai.subagent.SourceLine
+import me.rerere.rikkahub.data.ai.subagent.SourceSelection
+import me.rerere.rikkahub.data.ai.subagent.SubagentResult
+import me.rerere.rikkahub.data.ai.subagent.subagentTask
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.ui.components.message.ChatUiInteractionState
 import me.rerere.rikkahub.ui.components.message.CollapsibleTranslationText
+import me.rerere.rikkahub.ui.components.message.SubagentControls
 import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -51,6 +67,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
 /** Real Android layout, not a reconstructed LazyColumn. No repository writes or provider requests. */
@@ -73,7 +90,12 @@ class TimelineComposeTest {
         }
     }
 
-    private fun mount(conversation: Conversation, target: Uuid) {
+    private fun mount(
+        conversation: Conversation,
+        target: Uuid,
+        controls: SubagentControls? = null,
+        approve: ((String, Boolean, String) -> Unit)? = null,
+    ) {
         val current = mutableStateOf(conversation)
         val initialized = mutableStateOf(false)
         compose.setContent {
@@ -100,11 +122,91 @@ class TimelineComposeTest {
                     settings = settings,
                     hazeState = rememberHazeState(),
                     onToolAnswer = { _, _ -> error("No submission expected") },
+                    subagentControls = controls,
+                    onToolApproval = approve,
                 )
             }
         }
         compose.waitUntil(30_000) { ::list.isInitialized && list.layoutInfo.totalItemsCount > 1 }
         compose.waitForIdle()
+    }
+
+    private fun label(res: Int) = InstrumentationRegistry.getInstrumentation().targetContext.getString(res)
+
+    private fun delegate(run: Uuid? = null) = UIMessagePart.Tool(
+        "task-id", "delegate_task", Json.encodeToString(DelegateTask("explore", "Inspect file", "/workspace/src")),
+        approvalState = if (run == null) ToolApprovalState.Pending else ToolApprovalState.Approved,
+        delegation = DelegationStamp("scope", if (run == null) 0 else 1, run, "Test model", "e".repeat(64)),
+    )
+
+    @Test
+    fun delegatedApprovalUsesOriginalCallAndShowsScope() {
+        val node = MessageNode.of(UIMessage.assistant("").copy(parts = listOf(delegate())))
+        val decisions = mutableListOf<Pair<String, Boolean>>()
+        mount(Conversation.ofId(Uuid.random(), messages = listOf(node)), node.id) { id, allowed, _ ->
+            decisions += id to allowed
+        }
+        compose.onNodeWithText("Inspect file").assertExists()
+        compose.onNodeWithText("/workspace/src", substring = true).assertExists()
+        compose.onNodeWithText("Test model", substring = true).assertExists()
+        compose.onNodeWithContentDescription(label(R.string.chat_subagent_stop)).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(decisions.isEmpty()) }
+        compose.onNodeWithContentDescription(label(R.string.chat_message_tool_approve)).performClick()
+        compose.runOnIdle { assertEquals(listOf("task-id" to true), decisions) }
+    }
+
+    @Test
+    fun delegatedStopTargetsOnlyTheRunningNonTailPart() {
+        val run = Uuid.random()
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(delegate(run).copy(outcomeUnknown = true), UIMessagePart.Text("still here")),
+            stopReason = AssistantStopReason.RUNNING, committedPartCount = 2,
+        )
+        val node = MessageNode.of(reply)
+        val activity = RunActivity(reply.id, run, "Test model", TimeSource.Monotonic.markNow(), RunPhase.MODEL, steps = 1)
+        val updates = MutableStateFlow(reply.subagentTask(0, activity))
+        val stopped = mutableListOf<Pair<Uuid, Uuid>>()
+        val controls = SubagentControls(
+            observe = { parent, index -> check(parent == reply.id && index == 0); updates },
+            stop = { parent, selected ->
+                stopped += parent to selected
+                updates.value = reply.subagentTask(0, activity.copy(phase = RunPhase.STOPPING))
+                true
+            },
+            preview = { error("no automatic preview") },
+        )
+        mount(Conversation.ofId(Uuid.random(), messages = listOf(node)), node.id, controls)
+        val stop = label(R.string.chat_subagent_stop)
+        compose.runOnIdle { assertTrue(stopped.isEmpty()) }
+        compose.onNodeWithContentDescription(stop).performClick()
+        compose.onNodeWithContentDescription(stop).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.chat_subagent_stopping), substring = true).assertExists()
+        compose.runOnIdle { assertEquals(listOf(reply.id to run), stopped) }
+    }
+
+    @Test
+    fun delegatedReceiptOpensDetailsAndReadsSourceOnlyOnUserAction() {
+        val run = Uuid.random()
+        val parent = Uuid.random()
+        val result = SubagentResult(
+            run, parent, "explore", "child", "completed", "Found entry", null,
+            listOf(Evidence("/workspace/src/File.kt", 7)), 2, 1, null, 2300,
+        )
+        val call = delegate(run).copy(output = listOf(UIMessagePart.Text(Json.encodeToString(result))))
+        val node = MessageNode.of(UIMessage.assistant("").copy(id = parent, parts = listOf(call)))
+        val reads = mutableListOf<SourceSelection>()
+        val controls = SubagentControls(
+            observe = { _, _ -> flowOf(null) }, stop = { _, _ -> error("no stop in history") },
+            preview = { reads += it; listOf(SourceLine(7, "sample content", true)) },
+        )
+        mount(Conversation.ofId(Uuid.random(), messages = listOf(node)), node.id, controls)
+        compose.onNodeWithText("Found entry").assertExists()
+        compose.onNodeWithText(label(R.string.chat_subagent_completed), substring = true).performClick()
+        compose.onNodeWithText("/workspace/src/File.kt:7").assertExists()
+        compose.runOnIdle { assertTrue(reads.isEmpty()) }
+        compose.onNodeWithText(label(R.string.chat_subagent_preview)).performScrollTo().performClick()
+        compose.onNodeWithText("sample content", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(listOf(SourceSelection(parent, 0, run, 0)), reads) }
     }
 
     // 8 tables x (header + 5 rows) x 4 columns = 192 cells. The role is never rewritten.

@@ -719,6 +719,7 @@ private fun sourceLabel(source: SourceUsage): String {
     return stringResource(
         when (usageSource) {
             UsageSource.CHAT -> R.string.stats_page_source_chat
+            UsageSource.SUBAGENT -> R.string.stats_page_source_subagent
             UsageSource.COMPRESSION -> R.string.stats_page_source_compression
             UsageSource.TITLE -> R.string.stats_page_source_title
             UsageSource.SUGGESTION -> R.string.stats_page_source_suggestion

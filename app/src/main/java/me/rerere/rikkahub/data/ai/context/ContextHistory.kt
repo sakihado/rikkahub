@@ -277,14 +277,17 @@ internal class ContextHistory(
 
     companion object {
         /** Regenerating an earlier reply must not expose future messages or the abandoned alternative. */
-        fun recall(conversation: Conversation, regenerateNodeId: Uuid?, replyId: Uuid?): List<UIMessage> {
-            if (regenerateNodeId == null) return conversation.contextState.modelHistory(conversation.currentMessages)
+        fun recall(conversation: Conversation, regenerateNodeId: Uuid?, replyId: Uuid?): List<UIMessage> =
+            conversation.contextState.modelHistory(recallBranch(conversation, regenerateNodeId, replyId))
+
+        // Keep excluded positions for checkpoint cursor validation. ContextHistory.modelBranch filters
+        // them before any model-facing access, just as recall() does for the exact history reader.
+        internal fun recallBranch(conversation: Conversation, regenerateNodeId: Uuid?, replyId: Uuid?): List<UIMessage> {
+            if (regenerateNodeId == null) return conversation.currentMessages
             val index = conversation.messageNodes.indexOfFirst { it.id == regenerateNodeId }
             if (index < 0) return emptyList()
             val reply = conversation.messageNodes[index].currentMessage
-            return conversation.contextState.modelHistory(
-                conversation.currentMessages.take(index + if (reply.id == replyId) 1 else 0),
-            )
+            return conversation.messageNodes.take(index + if (reply.id == replyId) 1 else 0).map { it.currentMessage }
         }
     }
 }

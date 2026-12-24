@@ -3,20 +3,26 @@ package me.rerere.ai.agent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolField
+import me.rerere.ai.core.typedTool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -245,6 +251,52 @@ class AgentLoopTest {
         assertEquals(0, executions)
     }
 
+    @Serializable
+    private data class Lookup(@SerialName("item_id") val id: String, val limit: Int = 2)
+
+    @Test
+    fun `typed calls validate before approval and coexist with raw calls on resume`() = runTest {
+        val approved = mutableListOf<Lookup>()
+        val executed = mutableListOf<Lookup>()
+        val lookup = typedTool(
+            name = "lookup",
+            description = "test",
+            serializer = Lookup.serializer(),
+            fields = mapOf("item_id" to ToolField("ID"), "limit" to ToolField("Count", 1..5)),
+            approvalPolicy = { args ->
+                approved += args
+                ApprovalGate.Requirement.Confirm
+            },
+        ) { args ->
+            executed += args
+            ok()
+        }
+        var rawCalls = 0
+        val tools = listOf(lookup, tool("raw") { rawCalls++; ok() })
+        provider.stream {
+            toolCall("bad", "lookup", """{"item_id":"private","limit":99}""")
+            toolCall("good", "lookup", """{"item_id":"abc","extra":42}""")
+            toolCall("raw", "raw")
+            finish()
+        }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("good")), waiting.reason)
+        val error = waiting.message.tool("bad").outputText()
+        assertTrue(error.contains("limit must be in 1..5"))
+        assertFalse(error.contains("private"))
+        assertEquals(listOf(Lookup("abc")), approved)
+        assertTrue(executed.isEmpty())
+        assertEquals(0, rawCalls)
+
+        provider.stream { text("done"); finish() }
+        val resumed = waiting.message.withApproval("good", ToolApprovalState.Approved)
+        val done = runToEnd(request(messages = listOf(resumed), tools = tools)).finished()
+        assertEquals(AgentFinishReason.Completed, done.reason)
+        assertEquals(listOf(Lookup("abc"), Lookup("abc")), approved)
+        assertEquals(listOf(Lookup("abc")), executed)
+        assertEquals(1, rawCalls)
+    }
+
     @Test
     fun `a tool needing approval holds back the whole batch`() = runTest {
         val executed = mutableListOf<String>()
@@ -354,6 +406,205 @@ class AgentLoopTest {
         // 没有真正运行的工具不计时
         assertNull(finished.message.tool("call-1").startedAt)
         assertNull(finished.message.tool("call-2").startedAt)
+    }
+
+    @Test
+    fun `delegates checkpoint two in flight and stop cannot replay a paid call`() = runTest {
+        val runs = mutableListOf<DelegatedRun>()
+        var durable: UIMessage? = null
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { durable = message }
+        }
+        val gates = List(3) { CompletableDeferred<Unit>() }
+        val delegate = tool("delegate") {
+            val run = checkNotNull(currentCoroutineContext()[DelegatedRun])
+            val saved = checkNotNull(durable)
+            assertEquals(saved.id, run.parentId)
+            assertTrue(saved.getTools().single { it.delegation?.runId == run.runId }.outcomeUnknown)
+            runs += run
+            gates[runs.lastIndex].await()
+            ok()
+        }.copy(delegation = DelegationPolicy("scope", 3))
+        val tools = listOf(delegate)
+        provider.stream { repeat(4) { toolCall("$it", "delegate") }; finish() }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("0", "1", "2")), waiting.reason)
+        assertTrue(waiting.message.tool("3").outputText().contains("budget exhausted"))
+        val ready = (0..2).fold(waiting.message) { msg, i -> msg.withApproval("$i", ToolApprovalState.Approved) }
+        val job = launch { runToEnd(request(messages = listOf(ready), tools = tools), storage) }
+        testScheduler.runCurrent()
+        assertEquals(2, runs.size)
+        gates[1].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(3, runs.map { it.runId }.distinct().size)
+        job.cancelAndJoin()
+        val stopped = checkNotNull(durable).copy(stopReason = AssistantStopReason.CANCELLED)
+        val restored = json.decodeFromString<UIMessage>(json.encodeToString(stopped)).prepareForResume()!!
+        assertTrue(restored.tool("1").isExecuted)
+        assertTrue(restored.tool("0").isPending && restored.tool("2").isPending)
+        provider.stream { text("done"); finish() }
+        val result = runToEnd(request(messages = listOf(restored), tools = tools)).finished().message
+        assertEquals(3, runs.size)
+        assertTrue(result.tool("0").outcomeUnknown)
+        assertTrue(result.tool("0").outputText().contains("budget exhausted"))
+    }
+
+    @Test
+    fun `delegation denies stale approval and never starts before durable checkpoint`() = runTest {
+        var calls = 0
+        val tool = tool("delegate") { calls++; ok() }.copy(delegation = DelegationPolicy("old", 4))
+        provider.stream { toolCall("d", "delegate"); finish() }
+        val waiting = runToEnd(request(tools = listOf(tool))).finished().message
+        val approved = waiting.withApproval("d", ToolApprovalState.Approved)
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("d").outcomeUnknown) throw IOException("barrier")
+            }
+        }
+        val failure = runCatching { runToEnd(request(listOf(approved), listOf(tool)), storage) }.exceptionOrNull()
+        assertEquals("barrier", failure?.message)
+        provider.stream { text("done"); finish() }
+        val changed = tool.copy(delegation = DelegationPolicy("new", 4))
+        val denied = runToEnd(request(listOf(approved), listOf(changed))).finished().message.tool("d")
+        assertTrue(denied.outputText().contains("scope changed"))
+        assertEquals(0, calls)
+        val modified = approved.copy(parts = listOf(approved.tool("d").copy(input = """{"task":"changed"}""")))
+        provider.stream { text("done"); finish() }
+        val altered = runToEnd(request(listOf(modified), listOf(tool))).finished().message.tool("d")
+        assertTrue(altered.outputText().contains("scope changed"))
+        assertEquals(0, calls)
+        assertFalse(json.encodeToString(UIMessagePart.Tool("id", "normal", "{}")).contains("delegation"))
+    }
+
+    private fun read(name: String, execute: suspend () -> List<UIMessagePart>) =
+        Tool(name, name, isReadOnly = true, parallelRead = { true }) { execute() }
+
+    @Test
+    fun `bounded reads refill in completion order but preserve part order and drain before writing`() = runTest {
+        val saved = mutableListOf<UIMessage>()
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { saved += message }
+        }
+        val gates = List(5) { CompletableDeferred<Unit>() }
+        val started = mutableListOf<Int>()
+        val reads = gates.indices.map { n ->
+            read("read$n") {
+                started += n
+                gates[n].await()
+                if (n == 2) error("read failed")
+                listOf(UIMessagePart.Text("result$n"))
+            }
+        }
+        var writeBarrier: UIMessage? = null
+        val write = tool("write") { writeBarrier = saved.last(); ok() }.copy(parallelRead = { true })
+        provider.stream {
+            repeat(4) { toolCall("$it", "read$it") }
+            toolCall("w", "write")
+            toolCall("4", "read4")
+            finish()
+        }
+        provider.stream { text("done"); finish() }
+        val job = launch { runToEnd(request(tools = reads + write), storage) }
+        testScheduler.runCurrent()
+        assertEquals(listOf(0, 1, 2), started)
+        gates[2].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(listOf(0, 1, 2, 3), started)
+        assertTrue(saved.last().tool("2").outputText().contains("read failed"))
+        assertFalse(saved.last().tool("0").isExecuted)
+        gates[3].complete(Unit)
+        gates[1].complete(Unit)
+        testScheduler.runCurrent()
+        assertNull(writeBarrier)
+        gates[0].complete(Unit)
+        testScheduler.runCurrent()
+        val barrier = checkNotNull(writeBarrier)
+        assertTrue(barrier.tool("w").outcomeUnknown)
+        assertTrue(barrier.getTools().take(4).all { it.isExecuted })
+        assertNull(barrier.tool("4").startedAt)
+        assertTrue(saved.last().tool("w").isExecuted)
+        gates[4].complete(Unit)
+        job.join()
+        val result = provider.requests.last().messages.last()
+        assertEquals(listOf("0", "1", "2", "3", "w", "4"), result.getTools().map { it.toolCallId })
+        assertEquals("result0", result.tool("0").outputText())
+        assertEquals("result3", result.tool("3").outputText())
+    }
+
+    @Test
+    fun `stop cancels active reads and resume skips the out of order durable result`() = runTest {
+        var slowCalls = 0
+        var fastCalls = 0
+        var cancelled = false
+        val tools = listOf(
+            read("slow") {
+                if (++slowCalls == 1) try { awaitCancellation() } finally { cancelled = true }
+                ok()
+            },
+            read("fast") { fastCalls++; ok() },
+        )
+        var durable: UIMessage? = null
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) { durable = message }
+        }
+        provider.stream { toolCall("a", "slow"); toolCall("b", "fast"); finish() }
+        val job = launch { runToEnd(request(tools = tools), storage) }
+        testScheduler.runCurrent()
+        job.cancelAndJoin()
+        assertTrue(cancelled)
+        val interrupted = checkNotNull(durable).copy(stopReason = AssistantStopReason.CANCELLED)
+        assertFalse(interrupted.tool("a").isExecuted)
+        assertTrue(interrupted.tool("b").isExecuted)
+        provider.stream { text("done"); finish() }
+        val resume = checkNotNull(interrupted.prepareForResume())
+        val done = runToEnd(request(messages = listOf(resume), tools = tools)).finished()
+        assertEquals(AgentFinishReason.Completed, done.reason)
+        assertEquals(2, slowCalls)
+        assertEquals(1, fastCalls)
+    }
+
+    @Test
+    fun `failed read checkpoint cancels siblings and prevents the next write`() = runTest {
+        var cancelled = false
+        var writes = 0
+        val tools = listOf(
+            read("slow") { try { awaitCancellation() } finally { cancelled = true } },
+            read("fast") { ok() },
+            tool("write") { writes++; ok() },
+        )
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("b").isExecuted) throw IOException("checkpoint")
+            }
+        }
+        provider.stream { toolCall("a", "slow"); toolCall("b", "fast"); toolCall("w", "write"); finish() }
+        val failure = runCatching { runToEnd(request(tools = tools), storage) }.exceptionOrNull()
+        assertEquals("checkpoint", failure?.message)
+        assertTrue(cancelled)
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun `pending approval holds parallel reads and failed write barrier never dispatches`() = runTest {
+        var reads = 0
+        var writes = 0
+        val tools = listOf(read("read") { reads++; ok() }, tool("write", true) { writes++; ok() })
+        provider.stream { toolCall("a", "read"); toolCall("b", "read"); toolCall("w", "write"); finish() }
+        val waiting = runToEnd(request(tools = tools)).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("w")), waiting.reason)
+        assertEquals(0, reads)
+        val storage = object : AgentHooks by hooks {
+            override suspend fun onCheckpoint(message: UIMessage) {
+                if (message.tool("w").outcomeUnknown) throw IOException("write barrier")
+            }
+        }
+        val approved = waiting.message.withApproval("w", ToolApprovalState.Approved)
+        val failure = runCatching {
+            runToEnd(request(messages = listOf(approved), tools = tools), storage)
+        }.exceptionOrNull()
+        assertEquals("write barrier", failure?.message)
+        assertEquals(2, reads)
+        assertEquals(0, writes)
     }
 
     @Test

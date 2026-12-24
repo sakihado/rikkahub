@@ -15,6 +15,7 @@ import com.google.firebase.analytics.FirebaseAnalytics
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import me.rerere.rikkahub.ui.components.message.SubagentControls
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -98,6 +99,11 @@ class ChatVM(
     private var conversationDeleted: Boolean = false
     val conversation: StateFlow<Conversation> = chatService.observeCommitted(_conversationId)
     internal val display = chatService.observeDisplay(_conversationId)
+    internal val subagentControls = SubagentControls(
+        observe = { parent, index -> chatService.observeSubagentTask(_conversationId, parent, index) },
+        stop = { parent, run -> chatService.stopSubagent(_conversationId, parent, run) },
+        preview = { selection -> chatService.previewSubagentSource(_conversationId, selection) },
+    )
     internal val acpPermission = chatService.observeAcpPermission(_conversationId)
 
     internal fun decideAcp(request: AcpPermission, option: AcpPermission.Option) {

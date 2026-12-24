@@ -89,7 +89,11 @@ internal fun List<UIMessagePart>.groupMessageParts(
             }
 
             is UIMessagePart.Tool -> {
-                if (part.isSuccessfulChartDisplay()) {
+                if (part.isLocallyOwned && part.toolName == "delegate_task" && part.delegation != null) {
+                    // A stable, single-step row in either style keeps a non-tail stop action reachable.
+                    flushThinkingSteps()
+                    result.add(MessagePartBlock.ThinkingBlock(listOf(ThinkingStep.ToolStep(part, index))))
+                } else if (part.isSuccessfulChartDisplay()) {
                     flushThinkingSteps()
                     result.add(MessagePartBlock.ChartBlock(part, index))
                 } else {

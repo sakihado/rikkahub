@@ -1,6 +1,7 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -8,10 +9,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.core.Tool
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
@@ -23,9 +24,6 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
-
-// 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
-private const val EMPTY_TOOL_OUTPUT = "(no output)"
 
 private class TruncatedToolStep(val preview: UIMessage) : RuntimeException()
 
@@ -85,10 +83,13 @@ internal class AgentLoop(
     }
 
     private suspend fun planTools(current: UIMessage): List<Pair<Int, ApprovalGate.LocalCall>> {
+        // Use the durable reply, not a mutable runtime counter: approving a batch recreates the backend.
+        val budget = DelegationBudget(current, currentCoroutineContext()[DelegatedRun] != null)
         val batch = current.parts.mapIndexedNotNull { index, part ->
-            if (part is UIMessagePart.Tool) {
-                ApprovalGate.planLocal(part) { name -> request.tools.find { it.name == name } }?.let { index to it }
-            } else null
+            if (part !is UIMessagePart.Tool) return@mapIndexedNotNull null
+            val plan = ApprovalGate.planLocal(part) { name -> request.tools.find { it.name == name } }
+                ?: return@mapIndexedNotNull null
+            index to budget.check(plan)
         }
         val parts = current.parts.toMutableList()
         var hasRejections = false
@@ -99,7 +100,10 @@ internal class AgentLoop(
                 hooks.onProgress(AgentProgress.TOOL_DENIED)
                 // Persist the rejection even if another call is awaiting an answer. No executor
                 // ran, and an earlier unknown outcome must remain unknown.
-                plan.call.copy(output = blocked.output ?: errorOutput(blocked.reason))
+                plan.call.copy(
+                    approvalState = ToolApprovalState.Denied(blocked.reason),
+                    output = blocked.output ?: errorOutput(blocked.reason),
+                )
             }
         }
         if (parts != current.parts) {
@@ -137,7 +141,18 @@ internal class AgentLoop(
                         json.parseToJsonElement(part.input.ifBlank { "{}" }) is kotlinx.serialization.json.JsonObject
                     }.getOrDefault(false)) { "Invalid tool arguments JSON for ${part.toolName}" }
                 }
-                part.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts
+                val policy = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.delegation else null
+                val call = if (policy == null) part.copy(delegation = null) else part.copy(
+                    // Neither a provider nor an imported tool result can issue approval or assign a run identity.
+                    delegation = DelegationStamp(
+                        scope = policy.binding(finished.id, part),
+                        modelLabel = policy.modelLabel,
+                        workspaceRef = policy.workspaceRef,
+                    ),
+                    approvalState = ToolApprovalState.Auto,
+                    output = emptyList(), outcomeUnknown = false, startedAt = null, finishedAt = null,
+                )
+                call.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts
                     .asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count())
             }
         }
@@ -233,40 +248,30 @@ internal class AgentLoop(
             stop?.startsWith("incomplete") == true) throw TruncatedToolStep(result.copy(stepCount = base.stepCount))
     }
 
-    // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢
     private suspend fun executeTools(batch: List<Pair<Int, ApprovalGate.LocalCall>>) {
-        for ((index, plan) in batch) {
-            val tool = plan.call
-            val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
-            if (runs) {
-                check(!tool.outcomeUnknown) { "Interrupted tool requires a new decision" }
-                val sideEffect = plan.definition?.isReadOnly != true
+        ToolBatchExecutor(
+            parentId = checkNotNull(message).id,
+            onStart = { index, sideEffect, runId ->
                 updateTool(index, persist = sideEffect) {
-                    it.copy(startedAt = Clock.System.now(), finishedAt = null, outcomeUnknown = sideEffect)
-                }
-            }
-            val output = when (val state = tool.approvalState) {
-                is ToolApprovalState.Denied -> {
-                    hooks.onProgress(AgentProgress.TOOL_DENIED)
-                    errorOutput(
-                        "Tool execution denied by user. Reason: ${state.reason.ifBlank { "No reason provided" }}"
+                    val stamp = it.delegation
+                    it.copy(
+                        startedAt = Clock.System.now(), finishedAt = null, outcomeUnknown = sideEffect,
+                        delegation = if (runId == null) stamp else checkNotNull(stamp).copy(starts = stamp.starts + 1, runId = runId),
                     )
                 }
-                is ToolApprovalState.Answered -> {
-                    hooks.onProgress(AgentProgress.TOOL_ANSWERED)
-                    listOf(UIMessagePart.Text(state.answer))
+                hooks.onProgress(AgentProgress.TOOL_STARTED)
+            },
+            onResult = { index, result ->
+                hooks.onProgress(result.progress)
+                updateTool(index, persist = true) {
+                    it.copy(
+                        output = result.output,
+                        outcomeUnknown = false,
+                        finishedAt = result.finishedAt ?: it.finishedAt,
+                    )
                 }
-                ToolApprovalState.Auto, ToolApprovalState.Approved -> runTool(tool, plan.definition)
-                ToolApprovalState.Pending -> error("Tool ${tool.toolCallId} is still waiting for approval")
-            }
-            updateTool(index, persist = true) {
-                it.copy(
-                    outcomeUnknown = false,
-                    output = output,
-                    finishedAt = if (runs) Clock.System.now() else it.finishedAt,
-                )
-            }
-        }
+            },
+        ).execute(batch)
     }
 
     private suspend fun updateTool(index: Int, persist: Boolean, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {
@@ -275,21 +280,6 @@ internal class AgentLoop(
         val parts = current.parts.toMutableList().apply { this[index] = transform(this[index] as UIMessagePart.Tool) }
         val updated = current.copy(parts = parts)
         if (persist) checkpoint(updated) else update(updated)
-    }
-
-    private suspend fun runTool(tool: UIMessagePart.Tool, definition: Tool?): List<UIMessagePart> = try {
-        checkNotNull(definition) { "Tool ${tool.toolName} not found" }
-        val args = runCatching { json.parseToJsonElement(tool.input.ifBlank { "{}" }) }
-            .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}") }
-        hooks.onProgress(AgentProgress.TOOL_STARTED)
-        definition.execute(args).ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
-            .also { hooks.onProgress(AgentProgress.TOOL_RETURNED) }
-    } catch (e: CancellationException) {
-        // 取消必须向上传播，否则停止生成会被误报为工具执行错误
-        throw e
-    } catch (e: Throwable) {
-        hooks.onProgress(AgentProgress.TOOL_FAILED)
-        errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
     }
 
     private suspend fun checkpoint(updated: UIMessage) {
@@ -337,7 +327,7 @@ private fun UIMessagePart.needsLocalHandling() =
 private fun UIMessagePart?.isModelsTurn() =
     (this is UIMessagePart.Tool && isExecuted) || this is UIMessagePart.Notice
 
-private fun errorOutput(error: String): List<UIMessagePart> =
+internal fun errorOutput(error: String): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject { put("error", error) }.toString()))
 
 // 把本步的 usage 和生成耗时累加到之前步骤的统计上；接收者只带本步的 usage

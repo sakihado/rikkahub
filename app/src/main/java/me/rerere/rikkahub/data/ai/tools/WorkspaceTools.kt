@@ -40,6 +40,7 @@ import me.rerere.workspace.WorkspaceCapabilities
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
+import me.rerere.workspace.WorkspaceType
 import org.koin.java.KoinJavaComponent.getKoin
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -91,6 +92,11 @@ suspend fun createWorkspaceTools(
         add(createReadFileTool(layout, ::needsApproval, ::readText) { path ->
             workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
         })
+        if (workspace.type == WorkspaceType.LOCAL.name) {
+            addAll(workspaceDiscoveryTools(needsApproval("workspace_read_file")) { request ->
+                workspaceRepository.discover(workspace, request, bindingIsCurrent)
+            })
+        }
         if (workspace.capabilities().fileWriteTools) {
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
             add(createEditFileTool(layout, ::needsApproval, ::readText) { path, text ->
@@ -164,6 +170,14 @@ internal fun createReadFileTool(
         )
     },
     approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = needsApproval("workspace_read_file")) },
+    // Image reads create chat attachments. Match the executor's normalized path, not the raw suffix.
+    parallelRead = { input ->
+        try {
+            !workspaceFilePath(layout, input.jsonObject, "path").isImagePath()
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    },
     execute = { input ->
         val args = input.jsonObject
         val path = workspaceFilePath(layout, args, "path")

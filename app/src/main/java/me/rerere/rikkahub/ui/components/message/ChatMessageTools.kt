@@ -56,6 +56,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.isHistoryTrimmed
@@ -179,6 +180,8 @@ internal fun ChainOfThoughtScope.ChatMessageNoticeStep(
 internal fun ChainOfThoughtScope.ChatMessageToolStep(
     interaction: ChatUiInteractionState.Tool,
     tool: UIMessagePart.Tool,
+    parent: UIMessage,
+    partIndex: Int,
     loading: Boolean = false,
     assistant: Assistant? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
@@ -203,9 +206,10 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         return
     }
 
+    val task = rememberSubagentTask(parent, partIndex, tool, interaction.showResult)
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
-    val outputJson = remember(tool) {
-        if (tool.isExecuted) {
+    val outputJson = remember(tool, task != null) {
+        if (task == null && tool.isExecuted) {
             val recording = RenderDiagnostics.active
             val start = if (recording != null) System.nanoTime() else 0L
             val result = runCatching {
@@ -241,16 +245,16 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     val remoteStatus = if (tool.owner == me.rerere.ai.ui.ToolExecutionOwner.ACP_REMOTE_AGENT) {
         (tool.metadata?.get("status") as? JsonPrimitive)?.contentOrNull
     } else null
-    val failed = isDenied || remoteStatus == "failed" || outputJson?.jsonObjectOrNull?.get("error").let { it != null && it !is JsonNull }
+    val failed = task?.hasProblem == true || isDenied || remoteStatus == "failed" || outputJson?.jsonObjectOrNull?.get("error").let { it != null && it !is JsonNull }
     val images = tool.output.filterIsInstance<UIMessagePart.Image>()
-    val duration = rememberToolDuration(tool, loading)
+    val duration = rememberToolDuration(tool, loading && task == null)
     val showDuration = duration != null && duration >= 100.milliseconds
 
     // 摘要由注册的渲染器决定; 图片输出与拒绝原因为所有工具通用
-    val hasExtraContent = renderer.hasSummary(context) || isDenied || images.isNotEmpty()
+    val hasExtraContent = task != null || renderer.hasSummary(context) || isDenied || images.isNotEmpty()
     // 行点击固定用来打开详情，没有地方切换展开，文本样式下普通摘要就一直收起；
     // 但等待审批（要看清批准的是什么）、被拒绝（拒绝原因）、有图片输出时必须直接显示
-    val alwaysShowContent = isPending || isDenied || images.isNotEmpty()
+    val alwaysShowContent = task != null || isPending || isDenied || images.isNotEmpty()
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
@@ -277,7 +281,7 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = if (remoteStatus == null) renderer.title(context) else "$remoteStatus · ${tool.toolName}",
+                text = task?.title() ?: if (remoteStatus == null) renderer.title(context) else "$remoteStatus · ${tool.toolName}",
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -292,6 +296,8 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
                     onApprove = { onToolApproval(tool.toolCallId, true, "") },
                 )
             }
+        } else if (task?.canStop == true) {
+            { StopSubagentButton(task) }
         } else if (isTrimmed || showDuration || (tool.isExecuted && onRestoreTrimmed != null)) {
             {
                 Row(
@@ -320,7 +326,7 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         content = if (hasExtraContent) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    renderer.Summary(context)
+                    if (task != null) SubagentSummary(task, isPending) else renderer.Summary(context)
                     if (images.isNotEmpty()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -386,7 +392,9 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
             ),
             onDismissRequest = { interaction.showResult = false },
             content = {
-                if (outputUnparsable) {
+                if (task != null) {
+                    SubagentDetail(task, partIndex, isPending)
+                } else if (outputUnparsable) {
                     DefaultToolPreview(context = context)
                 } else {
                     renderer.Preview(

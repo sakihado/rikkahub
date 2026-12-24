@@ -7,6 +7,21 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.uuid.Uuid
+
+/** Locally assigned at generation/start checkpoints. Attempts survive approval, Stop and process recovery. */
+@Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+data class DelegationStamp(
+    val scope: String,
+    val starts: Int = 0,
+    val runId: Uuid? = null,
+    // Display hints only. Never use imported history as authorization or to select a model.
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val modelLabel: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val workspaceRef: String? = null,
+)
 
 @Serializable
 sealed class ToolApprovalState {
@@ -198,6 +213,10 @@ sealed class UIMessagePart {
         // Set durably BEFORE a side effect; cleared only by a result or an explicit retry decision.
         val outcomeUnknown: Boolean = false,
         val owner: ToolExecutionOwner = ToolExecutionOwner.RIKKAHUB_LOCAL,
+        // Keep legacy tool JSON (including context fingerprints) byte-compatible.
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val delegation: DelegationStamp? = null,
     ) : UIMessagePart() {
         val isLocallyOwned: Boolean get() = owner == ToolExecutionOwner.RIKKAHUB_LOCAL
         /** Whether the tool has been executed (has output) */

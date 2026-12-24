@@ -20,11 +20,13 @@ import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.model.normalizeStorageMountPath
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.SecretCipher
+import me.rerere.workspace.DiscoveryPage
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceBackend
 import me.rerere.workspace.WorkspaceBackgroundCommand
 import me.rerere.workspace.WorkspaceCommandResult
+import me.rerere.workspace.WorkspaceDiscovery
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
@@ -252,6 +254,46 @@ class WorkspaceRepository(
         } else {
             manager.layout(hostAccess = hostAccess, extraMounts = workspace.extraBindMounts())
         }
+
+    internal suspend fun discover(
+        expected: WorkspaceEntity,
+        request: WorkspaceDiscovery,
+        bindingIsCurrent: () -> Boolean,
+    ): DiscoveryPage = withLocalFiles(expected, bindingIsCurrent) { checkActive ->
+        manager.discover(expected.root, request, expected.extraBindMounts(), checkActive)
+    }
+
+    internal suspend fun readDiscoveredText(
+        expected: WorkspaceEntity,
+        path: String,
+        bindingIsCurrent: () -> Boolean,
+    ): String = withLocalFiles(expected, bindingIsCurrent) { checkActive ->
+        manager.readDiscoveredText(expected.root, path, expected.extraBindMounts(), checkActive)
+    }
+
+    private suspend fun <T> withLocalFiles(
+        expected: WorkspaceEntity,
+        bindingIsCurrent: () -> Boolean,
+        read: (() -> Unit) -> T,
+    ): T {
+        suspend fun verify() {
+            val current = dao.getById(expected.id)
+            check(bindingIsCurrent() && current != null && current.type == WorkspaceType.LOCAL.name &&
+                current.shellStatus == WorkspaceShellStatus.READY.name && current.root == expected.root &&
+                current.createdAt == expected.createdAt && current.storageMounts == expected.storageMounts &&
+                current.toolApprovals == expected.toolApprovals) { "Workspace or permissions changed; request discovery again" }
+        }
+        verify()
+        val context = currentCoroutineContext()
+        val result = runInterruptible(Dispatchers.IO) {
+            read {
+                context.ensureActive()
+                check(bindingIsCurrent()) { "Workspace binding changed" }
+            }
+        }
+        verify()
+        return result
+    }
 
     suspend fun listFiles(
         id: String,

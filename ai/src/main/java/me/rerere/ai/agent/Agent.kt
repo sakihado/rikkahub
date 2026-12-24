@@ -111,9 +111,9 @@ sealed interface AgentFinishReason {
 /**
  * 运行 agent 循环：请求模型 → 执行工具 → 再请求模型，直到模型不再调用工具、有工具需要审批、调用方要求暂停或达到步数上限。
  *
- * 工具按调用顺序逐个执行，有任意一个需要审批时，同一批的工具都等审批后再一起执行。
+ * 同一步连续且明确允许并发的只读工具可乱序完成，其余独占执行；有任一待审批则整批等待。
  * 返回的 Flow 不切换调度器，Provider 请求和工具执行都在收集方的上下文里运行，需要时由调用方 flowOn。
- * 取消时直接抛出，最后一个 [AgentEvent.MessageUpdated] 就是取消前的状态，已经执行完的工具结果都在里面。
+ * 取消时直接抛出，最后一个 [AgentEvent.MessageUpdated] 就是取消前的状态，已经提交的工具结果都在里面。
  */
 fun runAgent(request: AgentRequest, hooks: AgentHooks): Flow<AgentEvent> = flow {
     require(request.maxSteps > 0) { "maxSteps must be positive" }
