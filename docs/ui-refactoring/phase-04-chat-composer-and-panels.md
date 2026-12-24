@@ -44,5 +44,5 @@
 - 状态：Phase 04 代码与门禁已完成，真机验收并入节点 B；下一阶段推进 [Phase 05 · 高复杂度配置页与预设页收口](phase-05-settings-modernization.md)。
 - 编排与输入拆解：抽出纯 Kotlin `ChatSendController`（统一发送、长按仅追加、历史编辑、生成中取消与 ACP 校验）及 `ChatTopBar.kt`，`ChatPage.kt` 降至 493 行；`ChatInput.kt`（198 行）拆分为 `ChatStatusStrip`、`ChatComposerField`、`ChatComposerBar`（含独立 `rememberAsrDictationHandle`）。
 - 控制中心与触达清扫：物理删除 `FilesPicker.kt`（`rg '\bFilesPicker\b' app/src/main` 为 0），重组为四分区单层导航 `ChatControlSheet.kt`（335 行，子分区/工作区/CWD 全部面板内联切换，消除二级 Sheet 套娃）；触达弹窗统一收口 `RikkaConfirmDialog`。
-- 过程卡片减负与时间线气泡连续性修复：`ChainOfThought` 与 `ChatMessageTools` 改用无描边底色阶差与紧凑进度行，仅 `isPending` 步骤自动高亮展开；新增 `BubbleSegment`（`SINGLE/FIRST/MIDDLE/LAST`）解耦虚拟化切块与视觉气泡边界，同步覆盖 `ChatList` 与 `ConversationExport` 长图导出并兼容 `bubbleOpacity`。
-- 门禁：通过 `resources`、`:app:compileGithubDebugAndroidTestKotlin`、`ChatSendControllerTest`（11 例）、`TimelineProjectionTest` 视觉气泡回归测试及无过滤 `./tools/fast-check.sh pre-push`。
+- 过程卡片减负与时间线气泡/空白段修复：`ChainOfThought` 与 `ChatMessageTools` 改用无描边底色阶差与紧凑进度行，仅 `isPending` 步骤自动高亮展开；新增 `BubbleSegment`（`SINGLE/FIRST/MIDDLE/LAST`）恢复多切片视觉连续气泡（同步覆盖 `ChatList` 与 `ConversationExport`）；`groupMessageParts` 忽略纯空白 `Text Part`（保原始 `partIndex` 与原文）且 `addMarkdown` 跳过零块文档，消除连续工具链被打断与空白小气泡。
+- 门禁：通过 `resources`、`:app:compileGithubDebugAndroidTestKotlin`、`ChatSendControllerTest`（11 例）、`ChatMessageCotTest`、`TimelineProjectionTest` 气泡与空白段回归测试及无过滤 `./tools/fast-check.sh pre-push`。

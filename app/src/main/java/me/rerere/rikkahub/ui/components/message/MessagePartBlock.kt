@@ -105,8 +105,8 @@ internal fun List<UIMessagePart>.groupMessageParts(
                 if (includeNotices) currentThinkingSteps.add(ThinkingStep.NoticeStep(part, index))
             }
 
-            // 只承载 thoughtSignature 等元数据的空文本不显示，也不打断思考块
-            is UIMessagePart.Text if part.text.isEmpty() -> Unit
+            // 只承载 thoughtSignature 等元数据或纯空白（空格/换行/Tab）的文本不显示，也不打断思考块
+            is UIMessagePart.Text if part.text.isBlank() -> Unit
 
             else -> {
                 flushThinkingSteps()

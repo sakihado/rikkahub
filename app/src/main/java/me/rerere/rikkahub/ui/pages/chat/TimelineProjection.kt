@@ -283,13 +283,14 @@ private fun MutableList<TimelineItem>.addMarkdown(
         return
     }
     val doc = if (tail) cache.parseStreaming(text, streamParser) else cache.timeline(text)
-    val oversized = if (!tail && cache.overBudget(text)) ActiveDocument(doc) else null
     val blocks = doc.blocks
+    if (blocks.isEmpty()) return
+    val oversized = if (!tail && cache.overBudget(text)) ActiveDocument(doc) else null
     val limit = if (config.splitAssistantParagraphs) 1 else PARAGRAPHS_PER_CLUSTER
     val formulaEnds = if ("$$" in text) blocks.splitFormulaEnds() else emptyMap()
     var start = 0
-    do {
-        val type = blocks.getOrNull(start).timelineType()
+    while (start < blocks.size) {
+        val type = blocks[start].timelineType()
         var end = formulaEnds[start] ?: (start + 1).coerceAtMost(blocks.size)
         if (type == TimelineContentType.MARKDOWN) {
             while (end < blocks.size && end - start < limit && blocks[end].timelineType() == type) {
@@ -311,7 +312,7 @@ private fun MutableList<TimelineItem>.addMarkdown(
             bubbleSegment = bubbleSegment,
         ))
         start = end
-    } while (start < blocks.size)
+    }
 }
 
 // Blank lines inside a display formula can leave the two standalone delimiters in separate
@@ -334,7 +335,7 @@ private fun List<MarkdownBlock>.splitFormulaEnds(): Map<Int, Int> = buildMap {
     }
 }
 
-private fun MarkdownBlock?.timelineType() = when (this) {
+private fun MarkdownBlock.timelineType() = when (this) {
     is MarkdownBlock.Table -> TimelineContentType.TABLE
     is MarkdownBlock.CodeBlock -> TimelineContentType.CODE
     else -> TimelineContentType.MARKDOWN
