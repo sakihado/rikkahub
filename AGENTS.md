@@ -26,9 +26,13 @@ Material 3 look (cards with dividers, plain forms).
 - Read relevant code and instructions as needed. Use `tools/FAST_CHECK.md` for command details,
   `../LOCAL_BUILD.md` for device constraints and the current phase sheet for architecture work.
   Keep reports brief; ask about consequential decisions rather than routine implementation.
-- Iterate with targeted checks. Before pushing a completed code batch run `./tools/fast-check.sh pre-push`
-  once without test filters (`--with-web` for web-ui; add `:workspace:test` / `:speech:test` when touched).
-  Docs only: review diff, no Gradle. Check actual results. Run long tasks in the background; serialize
+- Iterate with targeted checks. Run `./tools/fast-check.sh pre-push` once per completed code batch,
+  not per push. Include divergent merges (even clean ones), conflict resolutions and manual code edits.
+  Use no test filters; add `--with-web` for web-ui and `:workspace:test` / `:speech:test` when touched.
+- Skip local builds/tests for CI-only dispatch, docs-only changes (review diff), repeat pushes of a
+  verified tree, or promotion of an existing branch when the target is its ancestor and the result
+  exactly matches the source tree. See `tools/FAST_CHECK.md` for evidence and exceptions. CI gates stay intact.
+- Check actual results. Run long tasks in the background; serialize
   Gradle with `--no-daemon`, preserve caches and memory limits. No routine clean, forced reruns,
   repository-wide Spotless or local Release/AAB/R8.
 - Unless asked otherwise, commit and push verified batches to `origin main`. Ordinary pushes run tests

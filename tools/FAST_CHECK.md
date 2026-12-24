@@ -2,6 +2,27 @@
 
 Use local checks to catch common compile, resource, serialization and logic regressions quickly. Let Actions build APKs and run environment-sensitive tests. There is no measured guarantee that this catches a fixed percentage of bugs or always finishes within a particular time.
 
+## When to run local checks
+
+Validate new code, not every Git operation. These rules do not change CI or the requirement that tests pass before packaging.
+
+- **CI dispatch only:** confirm the ref and mode; no local build or tests.
+- **Documentation only:** review the diff and run `git diff --check`; no Gradle. Packaged Markdown under `src/` is not documentation-only.
+- **Repeat push:** reuse a recorded passing result if the Git tree, required check scope and build inputs match. A commit message change alone does not invalidate it. Record the tree ID, commands and results from a clean checkout; do not infer a pass from a commit ID or a dry run.
+- **Promoting an existing branch:** skip local checks for a fast-forward or equivalent `--no-ff` merge with no new edits. Save the target and source tips before merging, then verify both ancestry and tree identity:
+
+```bash
+# Before merging, after syncing refs (replace SOURCE_REF with the branch name):
+target=$(git rev-parse HEAD)
+source_tip=$(git rev-parse --verify 'SOURCE_REF^{commit}')
+# After merging, all three checks must succeed to skip local tests:
+git merge-base --is-ancestor "$target" "$source_tip" &&
+  test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${source_tip}^{tree}")" &&
+  test -z "$(git status --porcelain)"
+```
+
+For new code, divergent merges (even without conflicts), conflict resolutions or manual code edits, run `pre-push` once before pushing, without custom test filters. Include `--with-web` for web-ui and ensure `:workspace:test` / `:speech:test` run for touched modules. If evidence for a skip is missing, run the applicable checks. Report skipped checks as skipped, not passed.
+
 ## Choose a scope
 
 Run from the repository checkout:
@@ -23,7 +44,7 @@ Run from the repository checkout:
 # Does not invoke Gradle, auto-fix lint or reformat files.
 ./tools/fast-check.sh web
 
-# Once a batch of changes is ready / before pushing:
+# Once per completed code batch (see exceptions above):
 # AI (+ workspace on desktop/x86_64) tests + App compile + resource linking + core App tests in ONE Gradle invocation.
 # Set FAST_CHECK_INCLUDE_WORKSPACE=0|1 to override auto-detection (arm64/PRoot skips workspace by default).
 ./tools/fast-check.sh pre-push
