@@ -2,7 +2,7 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[04 聊天页编排与输入面板](phase-04-chat-composer-and-panels.md)
 
-**当前状态：待开工。** 本阶段完成前端重构的最后一块拼图：将助手配置页彻底对齐纯 Agent Preset 定位，并用统一的 MD3 Expressive `CardGroup` 与表单原语拆解仓库内四个超过千行的巨型配置页，最后在 **节点 B** 完成全量真机收官验收。
+**当前状态：进行中（批次 1 已通过本地门禁）。** 本阶段完成前端重构的最后一块拼图：将助手配置页彻底对齐纯 Agent Preset 定位，并用统一的 MD3 Expressive `CardGroup` 与表单原语拆解仓库内四个超过千行的巨型配置页，最后在 **节点 B** 完成全量真机收官验收。
 
 ## 1. 范围与源码入口
 
@@ -38,4 +38,15 @@
 
 ### 最新交接
 
-- 待开工：待 Phase 04 收口后启动，完成后打包执行节点 B 收官验收。
+- 状态：批次 1 已在 `main` 完成，通过 `resources`、配置/序列化定向测试与无过滤 `pre-push`（`verify`，未打 `[apk]`）。
+- 已交付：
+  - 助手预设：`ui/pages/assistant/` 文案对齐 Agent Preset（新增 `assistant_page_default_workspace`，明确为“Project 未指定工作区时的回退项”），`Card`→`Surface`，裸 `AlertDialog`→`RikkaConfirmDialog`/下拉菜单，数值标签改 `CardGroupValue`。
+  - `SettingSearchDetailPage.kt` 1,097→139 行；拆出 `components/SearchServiceOptionsEditor.kt`（284）与 `SearchTestSection.kt`（140），全部走 `CardGroup` / `formItem` / `switchItem`，测试结果不再套 `Card`；删除加确认弹窗。
+  - `WorkspaceDetailPage.kt` 1,230→328 行；拆出 `WorkspaceEnvironmentSection.kt`（382）与 `WorkspaceFilesTab.kt`（575），裸 `AlertDialog` 全部改 `RikkaConfirmDialog`；未触及 `:workspace`。
+  - 未改任何 DataStore 字段名/默认值与后端语义。
+- 取舍：`WorkspaceStorageMountCard.kt` 的三按钮编辑弹窗保持 `AlertDialog`（`RikkaConfirmDialog` 仅两键），留待批次 2 评估。
+- 下一步（批次 2）：
+  1. `SettingProviderDetailPage.kt`（1,714）与 `TTSProviderConfigure.kt`（1,379）各拆至 `<= 600` 行，按职责分文件并清扫 6 条反模式。
+  2. 跑 `resources` 与无过滤 `pre-push`（触及 `:speech` 则追加 `:speech:test`）。
+  3. 末次提交标 `[apk]`，执行节点 B：`E2E-UI-PROJECT-001` + `E2E-UI-PANEL-001`，回填摘要后关闭总纲。
+- 环境提示：WSL 非交互 shell 需先导出 `JAVA_HOME`（`~/.local/share/jdk-21`）与 node-22/pnpm 的 `PATH` 再跑 `fast-check.sh`。
