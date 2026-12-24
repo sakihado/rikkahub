@@ -1,11 +1,5 @@
 package me.rerere.rikkahub.ui.pages.setting.components
 
-import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Add01
-import me.rerere.hugeicons.stroke.ArrowDown01
-import me.rerere.hugeicons.stroke.ArrowUp01
-import me.rerere.hugeicons.stroke.Delete01
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,10 +8,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,9 +25,17 @@ import me.rerere.ai.provider.QuotaQuery
 import me.rerere.ai.provider.QuotaQueryMethod
 import me.rerere.ai.provider.renderQuotaTemplate
 import me.rerere.common.http.isJsonExprValid
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowUp01
+import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.DEFAULT_PROVIDERS
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
+import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -54,41 +52,33 @@ fun SettingProviderQuotaQuery(
     var expand by remember { mutableStateOf(false) }
     val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetbrainsMono)
     CardGroup(modifier = modifier) {
-        formItem(
+        switchItem(
+            checked = query.enabled,
+            onCheckedChange = { onEdit(query.copy(enabled = it)) },
             headlineContent = { Text(stringResource(R.string.setting_provider_page_balance_info)) },
             supportingContent = supportingContent,
-            trailingContent = {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { expand = !expand }) {
-                        Icon(
-                            imageVector = if (expand) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
-                            contentDescription = null,
-                        )
-                    }
-                    Switch(
-                        checked = query.enabled,
-                        onCheckedChange = { onEdit(query.copy(enabled = it)) },
+            leadingContent = {
+                IconButton(onClick = { expand = !expand }) {
+                    Icon(
+                        imageVector = if (expand) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
+                        contentDescription = stringResource(
+                            if (expand) R.string.code_block_collapse else R.string.code_block_expand
+                        ),
                     )
                 }
             },
-        ) {
-            AnimatedVisibility(visible = expand) {
+        )
+        if (expand) {
+            formItem {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        QuotaQueryMethod.entries.forEachIndexed { index, method ->
-                            SegmentedButton(
-                                selected = query.method == method,
-                                onClick = { onEdit(query.copy(method = method)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, QuotaQueryMethod.entries.size),
-                            ) {
-                                Text(method.name)
-                            }
-                        }
+                    ConnectedChoiceButtons(
+                        options = QuotaQueryMethod.entries,
+                        selected = query.method,
+                        onSelect = { onEdit(query.copy(method = it)) },
+                    ) { method, selected ->
+                        ConnectedChoiceLabel(text = method.name, selected = selected)
                     }
                     OutlinedTextField(
                         value = query.url,

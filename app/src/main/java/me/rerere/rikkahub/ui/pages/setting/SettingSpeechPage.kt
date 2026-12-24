@@ -2,46 +2,41 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
-import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -53,7 +48,6 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Mic01
-import me.rerere.hugeicons.stroke.StopCircle
 import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.DEFAULT_SYSTEM_TTS_ID
@@ -66,12 +60,13 @@ import me.rerere.rikkahub.ui.components.ui.PagerTab
 import me.rerere.rikkahub.ui.components.ui.PagerTabs
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
+import me.rerere.rikkahub.ui.components.ui.cardGroupItemShape
 import me.rerere.rikkahub.ui.components.ui.longPressReorder
-import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.pages.setting.components.ASRProviderConfigure
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderEditSheet
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderTypeSheet
 import me.rerere.rikkahub.ui.pages.setting.components.TTSProviderConfigure
+import me.rerere.rikkahub.ui.pages.setting.components.TTSTestButton
 import me.rerere.rikkahub.ui.pages.setting.components.typeName
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.tts.provider.TTSProviderSetting
@@ -223,16 +218,17 @@ private fun TTSProviderList(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         state = lazyListState
     ) {
-        items(settings.ttsProviders, key = { it.id }) { provider ->
+        itemsIndexed(settings.ttsProviders, key = { _, item -> item.id }) { index, provider ->
             ReorderableItem(
                 state = reorderableState,
                 key = provider.id
             ) { isDragging ->
                 val isSelected = settings.selectedTTSProviderId == provider.id
                 SpeechProviderItem(
+                    shape = cardGroupItemShape(index, settings.ttsProviders.size),
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(longPressReorder(isDragging)),
@@ -301,15 +297,16 @@ private fun ASRProviderList(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         state = lazyListState
     ) {
-        items(settings.asrProviders, key = { it.id }) { provider ->
+        itemsIndexed(settings.asrProviders, key = { _, item -> item.id }) { index, provider ->
             ReorderableItem(
                 state = reorderableState,
                 key = provider.id
             ) { isDragging ->
                 SpeechProviderItem(
+                    shape = cardGroupItemShape(index, settings.asrProviders.size),
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(longPressReorder(isDragging)),
@@ -451,6 +448,7 @@ private val TTSProviderSetting.typeName: String
 // TTS 和 ASR 列表共用的服务商卡片，点卡片编辑，点单选圈设为当前使用
 @Composable
 private fun SpeechProviderItem(
+    shape: Shape,
     name: String,
     typeName: String,
     isSelected: Boolean,
@@ -471,45 +469,19 @@ private fun SpeechProviderItem(
         animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
     )
 
-    Card(
-        onClick = onEdit,
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
+    ListItem(
+        modifier = modifier.clip(shape).clickable(onClick = onEdit),
+        colors = ListItemDefaults.colors(
             containerColor = containerColor,
-            contentColor = if (isSelected) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AutoAIIcon(
-                name = name,
-                modifier = Modifier.size(40.dp)
-            )
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.titleMediumEmphasized,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = typeName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LocalContentColor.current.copy(alpha = 0.7f)
-                )
+            headlineColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        ),
+        leadingContent = { AutoAIIcon(name, Modifier.size(40.dp)) },
+        headlineContent = {
+            Text(name, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(typeName, style = MaterialTheme.typography.labelSmall)
                 if (isSelected) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -523,65 +495,26 @@ private fun SpeechProviderItem(
                     }
                 }
             }
-
-            RadioButton(
-                selected = isSelected,
-                onClick = onSelect
-            )
-
-            ItemActionMenu(
-                actions = listOf(
-                    ItemAction(
-                        text = stringResource(R.string.delete),
-                        icon = HugeIcons.Delete01,
-                        destructive = true,
-                        enabled = deletable,
-                        onClick = onDelete,
-                    ),
+        },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(
+                    selected = isSelected,
+                    onClick = onSelect
                 )
-            )
-        }
-    }
-}
 
-// 用当前选中的 TTS 念一句测试文本，播放中再点一次停止
-@Composable
-private fun TTSTestButton() {
-    val tts = LocalTTSState.current
-    val isSpeaking by tts.isSpeaking.collectAsState()
-    val isAvailable by tts.isAvailable.collectAsState()
-    if (!isAvailable) return
-
-    val testText = stringResource(R.string.setting_tts_page_test_text)
-    val height = ButtonDefaults.ExtraSmallContainerHeight
-    Button(
-        onClick = {
-            if (!isSpeaking) {
-                tts.speak(testText)
-            } else {
-                tts.stop()
+                ItemActionMenu(
+                    actions = listOf(
+                        ItemAction(
+                            text = stringResource(R.string.delete),
+                            icon = HugeIcons.Delete01,
+                            destructive = true,
+                            enabled = deletable,
+                            onClick = onDelete,
+                        ),
+                    )
+                )
             }
         },
-        // 按下时圆角收紧
-        shapes = ButtonDefaults.shapesFor(height),
-        modifier = Modifier.heightIn(min = height),
-        colors = if (isSpeaking) {
-            ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError,
-            )
-        } else ButtonDefaults.buttonColors(),
-        contentPadding = ButtonDefaults.contentPaddingFor(height, hasStartIcon = true),
-    ) {
-        Icon(
-            imageVector = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
-            contentDescription = null,
-            modifier = Modifier.size(ButtonDefaults.iconSizeFor(height)),
-        )
-        Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
-        Text(
-            text = if (isSpeaking) stringResource(R.string.stop) else stringResource(R.string.test_tts),
-            style = ButtonDefaults.textStyleFor(height),
-        )
-    }
+    )
 }

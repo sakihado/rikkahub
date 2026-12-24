@@ -290,6 +290,19 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `built-in providers are seeded only on first use and deletions survive reopen`() = runBlocking {
+        val store = open().store
+        store.awaitLoaded()
+        val initial = DEFAULT_PROVIDERS.map { it.id }
+        assertEquals(initial, store.settingsFlow.value.providers.map { it.id })
+        val removed = DEFAULT_PROVIDERS.first { it.builtIn }
+        store.update { settings -> settings.copy(providers = settings.providers.filterNot { it.id == removed.id }) }
+        store.update { it.copy(titlePrompt = "unrelated edit") }
+        assertEquals(initial - removed.id, store.settingsFlow.value.providers.map { it.id })
+        assertEquals(initial - removed.id, reopened().providers.map { it.id })
+    }
+
+    @Test
     fun `settings are normalized as soon as they are updated`() = runBlocking {
         val store = open().store
 
@@ -298,7 +311,8 @@ class SettingsStoreTest {
         }
 
         val settings = store.settingsFlow.value
-        assertEquals(DEFAULT_PROVIDERS.map { it.id }, settings.providers.map { it.id })
+        assertTrue(settings.providers.isEmpty())
+        assertTrue(reopened().providers.isEmpty())
         assertEquals(emptyList<Uuid>(), settings.favoriteModels)
         assertEquals(0, settings.searchServiceSelected)
     }

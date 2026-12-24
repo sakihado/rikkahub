@@ -2,7 +2,7 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[04 聊天页编排与输入面板](phase-04-chat-composer-and-panels.md)
 
-**当前状态：进行中（批次 1 已通过本地门禁）。** 本阶段完成前端重构的最后一块拼图：将助手配置页彻底对齐纯 Agent Preset 定位，并用统一的 MD3 Expressive `CardGroup` 与表单原语拆解仓库内四个超过千行的巨型配置页，最后在 **节点 B** 完成全量真机收官验收。
+**当前状态：进行中（批次 2 待节点 B 真机验收）。** 本阶段完成前端重构的最后一块拼图：将助手配置页彻底对齐纯 Agent Preset 定位，并用统一的 MD3 Expressive `CardGroup` 与表单原语拆解仓库内四个超过千行的巨型配置页，最后在 **节点 B** 完成全量真机收官验收。
 
 ## 1. 范围与源码入口
 
@@ -28,25 +28,20 @@
 ## 3. 刚性验收门禁
 
 - **结构与物理瘦身门禁**：
-  - [ ] `SettingProviderDetailPage.kt`、`TTSProviderConfigure.kt`、`WorkspaceDetailPage.kt`、`SettingSearchDetailPage.kt` 四个主入口文件的物理行数**全部 `<= 600` 行**，拆出的子组件职责单一，无套壳大文件转移。
-  - [ ] 上述目录及 `ui/pages/assistant/` 内零旧式 `Card + HorizontalDivider` 设置列表残留、零手搓非标开关残留。
+  - [x] `SettingProviderDetailPage.kt`、`TTSProviderConfigure.kt`、`WorkspaceDetailPage.kt`、`SettingSearchDetailPage.kt` 四个主入口文件的物理行数**全部 `<= 600` 行**，拆出的子组件职责单一，无套壳大文件转移。
+  - [x] 上述目录及 `ui/pages/assistant/` 内零旧式 `Card + HorizontalDivider` 设置列表残留、零手搓非标开关残留。
 - **定量单测与本地集成门禁**：
-  - [ ] `ProviderConfigureConvertToTest`、`GlobalDiagnosticsTest` 及全部配置序列化单测保持通过。
-  - [ ] 无过滤 `./tools/fast-check.sh pre-push`（若触及 `:workspace` 或 `:speech` 代码则按 `AGENTS.md` 追加 `:workspace:test` / `:speech:test`，触及字符串加 `resources`）全绿。
+  - [x] `ProviderConfigureConvertToTest`、`GlobalDiagnosticsTest` 及全部配置序列化单测保持通过。
+  - [x] 无过滤 `./tools/fast-check.sh pre-push`（若触及 `:workspace` 或 `:speech` 代码则按 `AGENTS.md` 追加 `:workspace:test` / `:speech:test`，触及字符串加 `resources`）全绿。
 - **节点 B 真机收官验收**（按 [验收手册](acceptance-ui.md) 执行）：
   - [ ] 末次提交标记 `[apk]` 打包安装，完成 [E2E-UI-PROJECT-001](acceptance-ui.md#e2e-ui-project-001) 与 [E2E-UI-PANEL-001](acceptance-ui.md#e2e-ui-panel-001) 全项真机验证，回填最终验收摘要并关闭总纲全部阶段。
 
 ### 最新交接
 
-- 状态：批次 1 已在 `main` 完成，通过 `resources`、配置/序列化定向测试与无过滤 `pre-push`（`verify`，未打 `[apk]`）。
-- 已交付：
-  - 助手预设：`ui/pages/assistant/` 文案对齐 Agent Preset（新增 `assistant_page_default_workspace`，明确为“Project 未指定工作区时的回退项”），`Card`→`Surface`，裸 `AlertDialog`→`RikkaConfirmDialog`/下拉菜单，数值标签改 `CardGroupValue`。
-  - `SettingSearchDetailPage.kt` 1,097→139 行；拆出 `components/SearchServiceOptionsEditor.kt`（284）与 `SearchTestSection.kt`（140），全部走 `CardGroup` / `formItem` / `switchItem`，测试结果不再套 `Card`；删除加确认弹窗。
-  - `WorkspaceDetailPage.kt` 1,230→328 行；拆出 `WorkspaceEnvironmentSection.kt`（382）与 `WorkspaceFilesTab.kt`（575），裸 `AlertDialog` 全部改 `RikkaConfirmDialog`；未触及 `:workspace`。
-  - 未改任何 DataStore 字段名/默认值与后端语义。
-- 取舍：`WorkspaceStorageMountCard.kt` 的三按钮编辑弹窗保持 `AlertDialog`（`RikkaConfirmDialog` 仅两键），留待批次 2 评估。
-- 下一步（批次 2）：
-  1. `SettingProviderDetailPage.kt`（1,714）与 `TTSProviderConfigure.kt`（1,379）各拆至 `<= 600` 行，按职责分文件并清扫 6 条反模式。
-  2. 跑 `resources` 与无过滤 `pre-push`（触及 `:speech` 则追加 `:speech:test`）。
-  3. 末次提交标 `[apk]`，执行节点 B：`E2E-UI-PROJECT-001` + `E2E-UI-PANEL-001`，回填摘要后关闭总纲。
-- 环境提示：WSL 非交互 shell 需先导出 `JAVA_HOME`（`~/.local/share/jdk-21`）与 node-22/pnpm 的 `PATH` 再跑 `fast-check.sh`。
+- 批次 2：供应商详情 1,714 → 207 行（配置与测试、可排序列表、远端检索、模型表单）；新增/编辑共用单层面板，覆盖草稿独立确认，账号不复制凭据。
+- TTS 1,379 → 121 行：13 种引擎分表单，共用密钥、地址、模型、音色和试听控件。工作区挂载编辑改用 `RikkaConfirmDialog`，保留删除、校验与可写切换。工作区/搜索入口 328/139 行。
+- 用户追加行为变更：列表及详情均可确认删除内置提供商。未存储列表仍用初始模板，已存列表（包括空列表）不再补齐；推荐页可手动添加缺失模板，不恢复已删的个人配置。未改 JSON 字段、默认值或 `:workspace` / `:speech` 代码。
+- 本地 PASS：结构扫描、`resources`、定向 App 81 项（含存储重开、13 引擎 JSON 往返、提供商转换、全局诊断与挂载路径）、`:speech:test` 51 项；无过滤 `pre-push`（AI 354、App 575），各组均无失败或跳过。
+- 节点 B：未核对安装构建，未操作真机会话、未发起生成或审批。先备份，覆盖安装后核对 `[apk]` 源码 SHA / CI Run ID，按 [手册](acceptance-ui.md) 验收。
+- `E2E-UI-PROJECT-001` BLOCKED：待 38 → 39 实机升级证据、历史数据、侧栏切换、双预设同 Project 继承 PRoot 快照及 Web 目录联验。
+- `E2E-UI-PANEL-001` BLOCKED：待点验运行条、普通/长按发送、控制面板及五类配置保存返回；另用临时模板点验删除、重启和手动加回。两卡签收后关闭总纲。
