@@ -10,4 +10,4 @@
 
 - `37e6fcc1`：`ConversationSession` 持有 `SubagentActivities`，仅本地后端通过协程上下文传入。每会话保留最近 8 个运行，每运行最多 32 条步骤/工具事件；不保留内部参数、正文或推理，替换/释放会话时清空。
 - `ChatService.observeSubagentTask(conversationId, parentId, partIndex)` 只观察有效分支的已提交父工具与对应活动，不创建会话。`stopSubagent(conversationId, parentId, runId)` 只取消该次子请求的作用域，重复或过期操作拒绝。子任务返回与父工具结算分开；历史没有实时记录时不提供停止，不把 `outcomeUnknown` 当成功。
-- 定向检查：SubagentActivities 5、SubagentRuntime 9、ConversationSessionManager 6、TurnEngine 8，通过 28 项。覆盖真实回合双任务审批/单停、父取消、替换、重订阅、持久结果校验和有界保留。`02494b7b` 合入 `641d6005`。专用卡片、真机重入和交互仍待 UI-04 后接入；先推进 [06A](phase-06-execution-handoff.md)。
+- 定向检查：SubagentActivities 5、SubagentRuntime 9、ConversationSessionManager 6、TurnEngine 8，通过 28 项。覆盖真实回合双任务审批/单停、父取消、替换、重订阅、持久结果校验和有界保留。`02494b7b` 合入 `641d6005`。专用卡片、真机重入和交互仍待 UI-04 后接入；[06A 与合并后验证记录](phase-06-execution-handoff.md)。
