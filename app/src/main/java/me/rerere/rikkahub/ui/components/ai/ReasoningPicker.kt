@@ -83,7 +83,10 @@ fun ReasoningButton(
                 modifier = Modifier.size(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(reasoningLevel.icon(), null)
+                Icon(
+                    imageVector = reasoningLevel.icon(),
+                    contentDescription = if (onlyIcon) stringResource(R.string.setting_provider_page_reasoning) else null,
+                )
             }
             if (!onlyIcon) Text(stringResource(R.string.setting_provider_page_reasoning))
         }

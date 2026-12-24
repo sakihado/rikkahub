@@ -1,43 +1,20 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.net.Uri
-import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenuGroup
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenuPopup
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import me.rerere.rikkahub.ui.components.message.ContextHost
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -48,35 +25,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.ui.isEmptyInputMessage
-import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.ArrowLeft01
-import me.rerere.hugeicons.stroke.Delete01
-import me.rerere.hugeicons.stroke.LeftToRightListBullet
-import me.rerere.hugeicons.stroke.Menu03
-import me.rerere.hugeicons.stroke.MessageAdd01
-import me.rerere.hugeicons.stroke.MoreVertical
-import me.rerere.hugeicons.stroke.Share04
-import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -85,20 +48,18 @@ import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.SessionActivity
+import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
 import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
-import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
+import me.rerere.rikkahub.ui.components.ai.ChatControlSheet
 import me.rerere.rikkahub.ui.components.ai.ChatInput
-import me.rerere.rikkahub.ui.components.ai.ChatTopBarCapsule
-import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
+import me.rerere.rikkahub.ui.components.message.ContextHost
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.hooks.ChatInputState
-import me.rerere.rikkahub.ui.hooks.EditStateContent
-import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.pages.home.isHomeTwoPane
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.ui.components.RikkaConfirmDialog
@@ -149,15 +110,10 @@ fun ChatPage(
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
-    // Handle back press when drawer is open
     // IM 模式不显示抽屉：从打开的抽屉进设置再开启 IM 模式时，恢复出的抽屉状态仍是打开的，不能拦截返回
     BackHandler(enabled = !imMode && drawerState.isOpen) {
-        scope.launch {
-            drawerState.close()
-        }
+        scope.launch { drawerState.close() }
     }
-
-    // Clear input focus so popup transitions cannot reopen the keyboard.
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) {
             focusManager.clearFocus(force = true)
@@ -166,120 +122,63 @@ fun ChatPage(
     }
 
     val windowAdaptiveInfo = LocalWindowInfo.current.containerDpSize
-    val isBigScreen =
-        windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
-
-    // 进入大屏（永久抽屉）模式时重置抽屉状态为关闭，
-    // 避免从横屏旋转回竖屏后，模态抽屉残留为打开状态且无法关闭（#1304）
+    val isBigScreen = windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
     LaunchedEffect(isBigScreen) {
-        if (isBigScreen && drawerState.isOpen) {
-            drawerState.close()
-        }
+        if (isBigScreen && drawerState.isOpen) drawerState.close()
     }
 
     val startVoiceMode = rememberVoiceModeStarter(vm, setting)
-
-    val inputState = vm.inputState
-
     val chatListState = rememberLazyListState()
 
+    @Composable
+    fun Content(bigScreen: Boolean, im: Boolean = false) {
+        ChatPageContent(
+            onStartVoiceMode = startVoiceMode,
+            inputState = vm.inputState,
+            loadingJob = loadingJob,
+            processingStatus = processingStatus,
+            setting = setting,
+            conversation = conversation,
+            drawerState = drawerState,
+            navController = navController,
+            vm = vm,
+            chatListState = chatListState,
+            initialNodeId = nodeId,
+            assistant = assistant,
+            currentChatModel = currentChatModel,
+            bigScreen = bigScreen,
+            imMode = im,
+            errors = errors,
+            onDismissError = vm::dismissError,
+            onClearAllErrors = vm::clearAllErrors,
+        )
+    }
+
     when {
-        // IM 模式下聊天页是从 Home 推进来的二级页面，不带抽屉；宽屏时它在首页右侧，不需要返回按钮
-        imMode -> {
-            ChatPageContent(
-                onStartVoiceMode = startVoiceMode,
-                inputState = inputState,
-                loadingJob = loadingJob,
-                processingStatus = processingStatus,
-                setting = setting,
-                conversation = conversation,
-                drawerState = drawerState,
-                navController = navController,
-                vm = vm,
-                chatListState = chatListState,
-                initialNodeId = nodeId,
-                assistant = assistant,
-                currentChatModel = currentChatModel,
-                bigScreen = isHomeTwoPane(),
-                imMode = true,
-                errors = errors,
-                onDismissError = { vm.dismissError(it) },
-                onClearAllErrors = { vm.clearAllErrors() },
-            )
-        }
-
-        isBigScreen -> {
-            PermanentNavigationDrawer(
-                drawerContent = {
-                    ChatDrawerContent(
-                        navController = navController,
-                        current = conversation,
-                        vm = vm,
-                        settings = setting
-                    )
-                }
-            ) {
-                ChatPageContent(
-                    onStartVoiceMode = startVoiceMode,
-                    inputState = inputState,
-                    loadingJob = loadingJob,
-                    processingStatus = processingStatus,
-                    setting = setting,
-                    conversation = conversation,
-                    drawerState = drawerState,
+        imMode -> Content(bigScreen = isHomeTwoPane(), im = true)
+        isBigScreen -> PermanentNavigationDrawer(
+            drawerContent = {
+                ChatDrawerContent(
                     navController = navController,
+                    current = conversation,
                     vm = vm,
-                    chatListState = chatListState,
-                    initialNodeId = nodeId,
-                    assistant = assistant,
-                    currentChatModel = currentChatModel,
-                    bigScreen = true,
-                    errors = errors,
-                    onDismissError = { vm.dismissError(it) },
-                    onClearAllErrors = { vm.clearAllErrors() },
+                    settings = setting,
                 )
-            }
-        }
+            },
+        ) { Content(bigScreen = true) }
 
-        else -> {
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ChatDrawerContent(
-                        navController = navController,
-                        current = conversation,
-                        vm = vm,
-                        settings = setting,
-                        onCloseDrawer = {
-                            scope.launch { drawerState.close() }
-                        },
-                    )
-                }
-            ) {
-                ChatPageContent(
-                    onStartVoiceMode = startVoiceMode,
-                    inputState = inputState,
-                    loadingJob = loadingJob,
-                    processingStatus = processingStatus,
-                    setting = setting,
-                    conversation = conversation,
-                    drawerState = drawerState,
+        else -> ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ChatDrawerContent(
                     navController = navController,
+                    current = conversation,
                     vm = vm,
-                    chatListState = chatListState,
-                    initialNodeId = nodeId,
-                    assistant = assistant,
-                    currentChatModel = currentChatModel,
-                    bigScreen = false,
-                    errors = errors,
-                    onDismissError = { vm.dismissError(it) },
-                    onClearAllErrors = { vm.clearAllErrors() },
+                    settings = setting,
+                    onCloseDrawer = { scope.launch { drawerState.close() } },
                 )
-            }
-            BackHandler(drawerState.isOpen) {
-                scope.launch { drawerState.close() }
-            }
-        }
+            },
+        ) { Content(bigScreen = false) }
     }
 }
 
@@ -304,8 +203,11 @@ private fun ChatPageContent(
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
 
@@ -314,16 +216,18 @@ private fun ChatPageContent(
     val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val selectionState = remember(conversation.id) { ChatSelectionState() }
     val directory = directoryViewModel()
+    val projects by directory.projects.collectAsStateWithLifecycle()
+    val activeProject = remember(projects, conversation.folderId) {
+        projects.firstOrNull { it.id == conversation.folderId }
+    }
     var showDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
     val hazeState = rememberHazeState()
-    var showFilesSheet by remember { mutableStateOf(false) }
+    var showControlSheet by remember { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
         inputState = inputState,
         setting = setting,
-        onAttachmentAdded = { showFilesSheet = false },
+        onAttachmentAdded = { showControlSheet = false },
     )
-    val allowAudioVideoAttachments =
-        currentChatModel?.findProvider(setting.providers) is ProviderSetting.Google
 
     val completionProviders = remember(assistant.workspaceId, conversation.workspaceCwd, workspaceRepository) {
         assistant.workspaceId?.let { workspaceId ->
@@ -337,8 +241,6 @@ private fun ChatPageContent(
         }.orEmpty()
     }
 
-    // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
-    // 概览页有自己的列表，切过去后跟着它判断
     val previewListState = rememberLazyListState()
     val chatScrollAnchor = remember(conversation.id, setting.displaySetting.chatScrollMode) {
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
@@ -350,555 +252,241 @@ private fun ChatPageContent(
     }
 
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
+    BackHandler(previewMode) { previewMode = false }
 
-    BackHandler(previewMode) {
-        previewMode = false
+    fun submitInput(mode: ChatSubmitMode) {
+        val decision = ChatSendController.decide(
+            mode = mode,
+            contents = inputState.getContents(),
+            editingMessageId = inputState.editingMessage,
+            loading = loadingJob != null,
+            chatModel = currentChatModel,
+            acp = conversation.config?.acp,
+        )
+        when (decision) {
+            ChatSendDecision.CancelGeneration -> vm.stopGeneration()
+            is ChatSendDecision.EditMessage -> {
+                vm.handleMessageEdit(parts = decision.parts, messageId = decision.messageId)
+                inputState.clearInput()
+            }
+
+            is ChatSendDecision.SendMessage -> {
+                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                vm.handleMessageSend(content = decision.parts, answer = decision.answer)
+                inputState.clearInput()
+            }
+
+            is ChatSendDecision.Rejected -> when (decision.reason) {
+                ChatSendRejection.EMPTY_INPUT -> Unit
+                ChatSendRejection.MISSING_MODEL ->
+                    toaster.show(context.getString(R.string.chat_send_select_model_first), type = ToastType.Error)
+                ChatSendRejection.ACP_NON_TEXT_UNSUPPORTED ->
+                    toaster.show(context.getString(R.string.chat_send_acp_text_only), type = ToastType.Error)
+                ChatSendRejection.ACP_NEEDS_RESET ->
+                    toaster.show(context.getString(R.string.chat_send_acp_needs_reset), type = ToastType.Error)
+            }
+        }
     }
 
     ContextHost(conversation, loadingJob != null, vm::manageContext, vm::reviseCheckpoint) {
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = Modifier.fillMaxSize()
-    ) {
-        AssistantBackground(assistant = assistant, modifier = Modifier.hazeSource(hazeState))
-        Scaffold(
-            topBar = {
-                TopBar(
-                    settings = setting,
-                    assistant = assistant,
-                    chatModel = currentChatModel,
-                    conversation = conversation,
-                    bigScreen = bigScreen,
-                    drawerState = drawerState,
-                    onBack = if (imMode && !bigScreen) navController::popBackStack else null,
-                    hazeState = hazeState,
-                    showCapsuleBackground = listScrolledUnderTopBar,
-                    onNewChat = {
-                        navController.newDirectoryChat(directory.browser.filter.value)
-                    },
-                    onShowOverview = {
-                        selectionState.selecting = false
-                        previewMode = true
-                    },
-                    onExport = {
-                        // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
-                        previewMode = false
-                        selectionState.startAll()
-                    },
-                    onDelete = {
-                        showDeleteConfirm = true
-                    },
-                    continuousActive = debugLeases.isNotEmpty(),
-                    onSelectDiagnosticTarget = {
-                        showDiagnosticTargetDialog = true
-                    },
-                    onUpdateTitle = {
-                        vm.updateTitle(it)
-                    }
-                )
-            },
-            bottomBar = {
-                val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
-                val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-                val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
-                var showBackgroundTasks by remember { mutableStateOf(false) }
-                if (showBackgroundTasks) {
-                    BackgroundTasksSheet(
-                        tasks = backgroundTasks,
-                        onStop = vm::stopBackgroundTask,
-                        onDismiss = { showBackgroundTasks = false },
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            AssistantBackground(assistant = assistant, modifier = Modifier.hazeSource(hazeState))
+            val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
+            Scaffold(
+                topBar = {
+                    ChatTopBar(
+                        settings = setting,
+                        assistant = assistant,
+                        chatModel = currentChatModel,
+                        conversation = conversation,
+                        bigScreen = bigScreen,
+                        drawerState = drawerState,
+                        onBack = if (imMode && !bigScreen) navController::popBackStack else null,
+                        hazeState = hazeState,
+                        showCapsuleBackground = listScrolledUnderTopBar,
+                        onNewChat = { navController.newDirectoryChat(directory.browser.filter.value) },
+                        onShowOverview = {
+                            selectionState.selecting = false
+                            previewMode = true
+                        },
+                        onExport = {
+                            previewMode = false
+                            selectionState.startAll()
+                        },
+                        onDelete = { showDeleteConfirm = true },
+                        continuousActive = debugLeases.isNotEmpty(),
+                        onSelectDiagnosticTarget = { showDiagnosticTargetDialog = true },
+                        onUpdateTitle = vm::updateTitle,
                     )
-                }
-                ChatInput(
-                    contextPolicy = conversation.contextState.policy,
-                    onUpdateContextPolicy = vm::updateContextPolicy,
-                    onStartVoiceMode = onStartVoiceMode,
-                    voiceState = voiceState,
-                    onStopVoiceMode = vm.voiceSession::stop,
-                    state = inputState,
-                    messageQueue = messageQueue,
-                    onRemoveQueuedMessage = vm::removeQueuedMessage,
-                    onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
-                    onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
-                    onResumeMessageQueue = vm::resumeMessageQueue,
-                    runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
-                    onShowBackgroundTasks = { showBackgroundTasks = true },
-                    acpLabel = conversation.config?.acp?.let {
-                        if (loadingJob == null && it.needsReset) "ACP · 需新建远端会话" else "ACP · 外部 Agent"
-                    },
-                    workspaceHostAccess = conversation.workspaceHostAccess,
-                    onDisableWorkspaceHostAccess = { vm.updateWorkspaceHostAccess(false) },
-                    loading = loadingJob != null,
-                    settings = setting,
-                    assistant = assistant,
-                    chatModel = currentChatModel,
-                    hazeState = hazeState,
-                    completionProviders = completionProviders,
-                    onCancelClick = {
-                        vm.stopGeneration()
-                    },
-                    onSendClick = {
-                        val acp = conversation.config?.acp
-                        if (acp == null && currentChatModel == null) {
-                            toaster.show("请先选择模型", type = ToastType.Error)
-                            return@ChatInput
-                        }
-                        val contents = inputState.getContents()
-                        if (contents.isEmptyInputMessage()) return@ChatInput
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = contents,
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            if (acp != null && contents.any { it !is UIMessagePart.Text }) {
-                                toaster.show("ACP 仅支持纯文本消息", type = ToastType.Error)
-                                return@ChatInput
-                            }
-                            if (acp?.needsReset == true && loadingJob == null) {
-                                toaster.show("请在工作区菜单中新建远端会话，本地历史已保留", type = ToastType.Error)
-                                return@ChatInput
-                            }
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(contents)
-                        }
-                        inputState.clearInput()
-                    },
-                    onLongSendClick = {
-                        val contents = inputState.getContents()
-                        if (contents.isEmptyInputMessage()) return@ChatInput
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = contents,
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(content = contents, answer = false)
-                        }
-                        inputState.clearInput()
-                    },
-                    onUpdateChatModel = vm::setChatModel,
-                    onUpdateAssistant = vm::updateAssistant,
-                    onMoreClick = {
-                        showFilesSheet = true
-                    },
-                )
-            },
-            containerColor = Color.Transparent,
-        ) { innerPadding ->
-            val display by vm.display.collectAsStateWithLifecycle(initialValue = ConversationDisplay(conversation, null))
-            ChatList(
-                innerPadding = innerPadding,
-                display = display,
-                initialNodeId = initialNodeId,
-                initialized = vm.chatListInitialized,
-                onInitialized = { vm.chatListInitialized = true },
-                state = chatListState,
-                previewListState = previewListState,
-                selectionState = selectionState,
-                scrollAnchor = chatScrollAnchor,
-                loading = loadingJob != null,
-                compressing = sessionActivity == SessionActivity.Compressing,
-                processingStatus = processingStatus,
-                previewMode = previewMode,
-                onPreviewModeChange = { previewMode = it },
-                settings = setting,
-                hazeState = hazeState,
-                errors = errors,
-                onDismissError = onDismissError,
-                onClearAllErrors = onClearAllErrors,
-                onContinue = vm::continueFromBreakpoint,
-                onRegenerate = {
-                    chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
-                    vm.regenerateAtMessage(it)
                 },
-                onEdit = {
-                    inputState.editingMessage = it.id
-                    inputState.setContents(it.parts)
-                },
-                onForkMessage = {
-                    scope.launch {
-                        val fork = vm.forkMessage(message = it)
-                        navigateToChatPage(navController, chatId = fork.id)
-                    }
-                },
-                onDelete = {
-                    if (loadingJob != null) {
-                        vm.showDeleteBlockedWhileGeneratingError()
-                    } else {
-                        vm.deleteMessage(it)
-                    }
-                },
-                onUpdateMessage = { newNode ->
-                    vm.selectMessageNode(newNode.id, newNode.selectIndex)
-                },
-                onRestoreAttachment = { messageId, partIndex ->
-                    vm.restoreAttachment(messageId, partIndex)
-                },
-                onSetGoogleThoughtSignaturesIgnored = { messageId, ignored ->
-                    vm.setGoogleThoughtSignaturesIgnored(messageId, ignored)
-                },
-                onClickSuggestion = { suggestion ->
-                    inputState.exitEditing()
-                    inputState.setMessageText(suggestion)
-                },
-                onTranslate = { message, locale ->
-                    vm.translateMessage(message, locale)
-                },
-                onClearTranslation = { message ->
-                    vm.clearTranslationField(message.id)
-                },
-                onToolApproval = { toolCallId, approved, reason ->
-                    vm.handleToolApproval(toolCallId, approved, reason)
-                },
-                onToolAnswer = { toolCallId, answer ->
-                    vm.handleToolAnswer(toolCallId, answer)
-                },
-                onDebugSendApproval = vm::handleDebugSendApproval,
-                onDebugSendCardShown = vm::handleDebugSendCardShown,
-                onToggleFavorite = { node ->
-                    vm.toggleMessageFavorite(node)
-                },
-                onConversationSystemPromptChange = { newPrompt ->
-                    vm.updateConversationSystemPrompt(newPrompt)
-                },
-            )
-        }
-
-        RikkaConfirmDialog(
-            show = showDeleteConfirm,
-            title = stringResource(R.string.confirm_delete),
-            confirmText = stringResource(R.string.delete),
-            dismissText = stringResource(R.string.cancel),
-            onConfirm = {
-                showDeleteConfirm = false
-                scope.launch {
-                    vm.deleteConversation(conversation).join()
-                    // IM 模式删完回到会话列表，经典模式开一个新会话
-                    if (imMode) navController.popBackStack() else navController.newDirectoryChat(directory.browser.filter.value)
-                }
-            },
-            onDismiss = { showDeleteConfirm = false },
-            text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
-        )
-
-        if (showFilesSheet) {
-            ChatFilesPickerSheet(
-                inputState = inputState,
-                setting = setting,
-                conversation = conversation,
-                assistant = assistant,
-                chatModel = currentChatModel,
-                vm = vm,
-                attachmentPickerActions = attachmentPickerActions,
-                onStartVoiceMode = onStartVoiceMode,
-                onDismiss = { showFilesSheet = false },
-            )
-        }
-
-        if (showDiagnosticTargetDialog) {
-            DiagnosticTargetSheet(vm, setting, onDismiss = { showDiagnosticTargetDialog = false })
-        }
-    }
-    }
-}
-
-@Composable
-private fun ChatFilesPickerSheet(
-    inputState: ChatInputState,
-    setting: Settings,
-    conversation: Conversation,
-    assistant: Assistant,
-    chatModel: Model?,
-    vm: ChatVM,
-    attachmentPickerActions: ChatAttachmentPickerActions,
-    onStartVoiceMode: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    var showCompressDialog by remember { mutableStateOf(false) }
-
-    fun dismissAll() {
-        showCompressDialog = false
-        onDismiss()
-    }
-
-    val filesSheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-    )
-    ModalBottomSheet(
-        sheetState = filesSheetState,
-        onDismissRequest = { dismissAll() },
-    ) {
-        FilesPicker(
-            conversation = conversation,
-            state = inputState,
-            assistant = assistant,
-            chatModel = chatModel,
-            mcpManager = vm.mcpManager,
-            onCompressContext = vm::handleCompressContext,
-            onCompactAttachments = vm::handleCompactAttachments,
-            onTrimHistory = vm::handleTrimHistory,
-            onUpdateAssistant = vm::updateAssistant,
-            onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
-            onUpdateWorkspaceHostAccess = vm::updateWorkspaceHostAccess,
-            onConfigureAcp = vm::configureAcp,
-            onUpdateSearchMode = { mode ->
-                vm.updateSearch(
-                    enableWebSearch = mode == SearchMode.LOCAL,
-                    builtInSearch = mode == SearchMode.BUILT_IN,
-                )
-            },
-            onUpdateSearchService = { index ->
-                vm.updateSettings { it.copy(searchServiceSelected = index) }
-            },
-            showCompressDialog = showCompressDialog,
-            onShowCompressDialogChange = { showCompressDialog = it },
-            onDismiss = { dismissAll() },
-            onTakePic = attachmentPickerActions.onTakePicture,
-            onPickImage = attachmentPickerActions.onPickImage,
-            onPickVideo = attachmentPickerActions.onPickVideo,
-            onPickAudio = attachmentPickerActions.onPickAudio,
-            onPickFile = attachmentPickerActions.onPickFile,
-            onSketch = attachmentPickerActions.onSketch,
-            onStartVoiceMode = if (
-                setting.getSelectedASRProvider()?.supportsServerVadVoiceMode == true &&
-                voiceState.phase == VoicePhase.Off
-            ) {
-                {
-                    dismissAll()
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    onStartVoiceMode()
-                }
-            } else null,
-        )
-    }
-}
-
-@Composable
-private fun TopBar(
-    settings: Settings,
-    assistant: Assistant,
-    chatModel: Model?,
-    conversation: Conversation,
-    drawerState: DrawerState,
-    bigScreen: Boolean,
-    onBack: (() -> Unit)?,
-    hazeState: HazeState,
-    showCapsuleBackground: Boolean,
-    onNewChat: () -> Unit,
-    onShowOverview: () -> Unit,
-    onExport: () -> Unit,
-    onDelete: () -> Unit,
-    continuousActive: Boolean,
-    onSelectDiagnosticTarget: () -> Unit,
-    onUpdateTitle: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val toaster = LocalToaster.current
-    val titleState = useEditState<String> {
-        onUpdateTitle(it)
-    }
-
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        navigationIcon = {
-            if (onBack != null) {
-                ChatTopBarCapsule(
-                    hazeState = hazeState,
-                    displaySetting = settings.displaySetting,
-                    showBackground = showCapsuleBackground,
-                    modifier = Modifier.padding(start = 8.dp, end = 4.dp),
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(HugeIcons.ArrowLeft01, stringResource(R.string.back))
-                    }
-                }
-            } else if (!bigScreen) {
-                ChatTopBarCapsule(
-                    hazeState = hazeState,
-                    displaySetting = settings.displaySetting,
-                    showBackground = showCapsuleBackground,
-                    modifier = Modifier.padding(start = 8.dp, end = 4.dp),
-                ) {
-                    IconButton(
-                        onClick = {
-                            scope.launch { drawerState.open() }
-                        }
-                    ) {
-                        Icon(HugeIcons.Menu03, stringResource(R.string.chat_page_open_conversation_list))
-                    }
-                }
-            }
-        },
-        title = {
-            val editTitleWarning = stringResource(R.string.chat_page_edit_title_warning)
-            Surface(
-                onClick = {
-                    if (conversation.messageNodes.isNotEmpty()) {
-                        titleState.open(conversation.title)
-                    } else {
-                        toaster.show(editTitleWarning, type = ToastType.Warning)
-                    }
-                },
-                color = Color.Transparent,
-            ) {
-                Column {
-                    val provider = chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
-                    Text(
-                        text = conversation.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
-                        maxLines = 1,
-                        style = MaterialTheme.typography.bodyMedium,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (chatModel != null && provider != null) {
-                        Text(
-                            text = "${assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }} / ${chatModel.displayName} (${provider.name})",
-                            overflow = TextOverflow.Ellipsis,
-                            maxLines = 1,
-                            color = LocalContentColor.current.copy(0.65f),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 8.sp,
-                            )
+                bottomBar = {
+                    val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
+                    val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
+                    var showBackgroundTasks by remember { mutableStateOf(false) }
+                    if (showBackgroundTasks) {
+                        BackgroundTasksSheet(
+                            tasks = backgroundTasks,
+                            onStop = vm::stopBackgroundTask,
+                            onDismiss = { showBackgroundTasks = false },
                         )
                     }
-                }
-            }
-        },
-        actions = {
-            ChatTopBarCapsule(
-                hazeState = hazeState,
-                displaySetting = settings.displaySetting,
-                showBackground = showCapsuleBackground,
-                modifier = Modifier.padding(start = 4.dp, end = 8.dp),
-            ) {
-                IconButton(
-                    onClick = {
-                        onNewChat()
+                    val acpStatusLabel = conversation.config?.acp?.let {
+                        stringResource(
+                            if (loadingJob == null && it.needsReset) R.string.chat_acp_status_needs_reset
+                            else R.string.chat_acp_status_active,
+                        )
                     }
-                ) {
-                    Icon(HugeIcons.MessageAdd01, stringResource(R.string.chat_page_new_conversation))
-                }
-                ChatPageMenu(
-                    enabled = conversation.messageNodes.isNotEmpty(),
-                    onShowOverview = onShowOverview,
-                    onExport = onExport,
-                    onDelete = onDelete,
-                    continuousActive = continuousActive,
-                    onSelectDiagnosticTarget = onSelectDiagnosticTarget,
+                    ChatInput(
+                        contextPolicy = conversation.contextState.policy,
+                        onUpdateContextPolicy = vm::updateContextPolicy,
+                        onStartVoiceMode = onStartVoiceMode,
+                        voiceState = voiceState,
+                        onStopVoiceMode = vm.voiceSession::stop,
+                        state = inputState,
+                        messageQueue = messageQueue,
+                        onRemoveQueuedMessage = vm::removeQueuedMessage,
+                        onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
+                        onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
+                        onResumeMessageQueue = vm::resumeMessageQueue,
+                        runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
+                        onShowBackgroundTasks = { showBackgroundTasks = true },
+                        acpLabel = acpStatusLabel,
+                        workspaceHostAccess = conversation.workspaceHostAccess,
+                        onDisableWorkspaceHostAccess = { vm.updateWorkspaceHostAccess(false) },
+                        loading = loadingJob != null,
+                        settings = setting,
+                        assistant = assistant,
+                        chatModel = currentChatModel,
+                        hazeState = hazeState,
+                        completionProviders = completionProviders,
+                        onSendClick = { submitInput(ChatSubmitMode.SEND) },
+                        onLongSendClick = { submitInput(ChatSubmitMode.APPEND_ONLY) },
+                        onUpdateChatModel = vm::setChatModel,
+                        onUpdateAssistant = vm::updateAssistant,
+                        onMoreClick = { showControlSheet = true },
+                    )
+                },
+                containerColor = Color.Transparent,
+            ) { innerPadding ->
+                val display by vm.display.collectAsStateWithLifecycle(initialValue = ConversationDisplay(conversation, null))
+                ChatList(
+                    innerPadding = innerPadding,
+                    display = display,
+                    initialNodeId = initialNodeId,
+                    initialized = vm.chatListInitialized,
+                    onInitialized = { vm.chatListInitialized = true },
+                    state = chatListState,
+                    previewListState = previewListState,
+                    selectionState = selectionState,
+                    scrollAnchor = chatScrollAnchor,
+                    loading = loadingJob != null,
+                    compressing = sessionActivity == SessionActivity.Compressing,
+                    processingStatus = processingStatus,
+                    previewMode = previewMode,
+                    onPreviewModeChange = { previewMode = it },
+                    settings = setting,
+                    hazeState = hazeState,
+                    errors = errors,
+                    onDismissError = onDismissError,
+                    onClearAllErrors = onClearAllErrors,
+                    onContinue = vm::continueFromBreakpoint,
+                    onRegenerate = {
+                        chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
+                        vm.regenerateAtMessage(it)
+                    },
+                    onEdit = {
+                        inputState.editingMessage = it.id
+                        inputState.setContents(it.parts)
+                    },
+                    onForkMessage = {
+                        scope.launch {
+                            val fork = vm.forkMessage(message = it)
+                            navigateToChatPage(navController, chatId = fork.id)
+                        }
+                    },
+                    onDelete = {
+                        if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
+                        else vm.deleteMessage(it)
+                    },
+                    onUpdateMessage = { newNode -> vm.selectMessageNode(newNode.id, newNode.selectIndex) },
+                    onRestoreAttachment = vm::restoreAttachment,
+                    onSetGoogleThoughtSignaturesIgnored = vm::setGoogleThoughtSignaturesIgnored,
+                    onClickSuggestion = { suggestion ->
+                        inputState.exitEditing()
+                        inputState.setMessageText(suggestion)
+                    },
+                    onTranslate = vm::translateMessage,
+                    onClearTranslation = { message -> vm.clearTranslationField(message.id) },
+                    onToolApproval = vm::handleToolApproval,
+                    onToolAnswer = vm::handleToolAnswer,
+                    onDebugSendApproval = vm::handleDebugSendApproval,
+                    onDebugSendCardShown = vm::handleDebugSendCardShown,
+                    onToggleFavorite = vm::toggleMessageFavorite,
+                    onConversationSystemPromptChange = vm::updateConversationSystemPrompt,
                 )
             }
-        },
-    )
-    titleState.EditStateContent { title, onUpdate ->
-        RikkaConfirmDialog(
-            show = true,
-            title = stringResource(R.string.chat_page_edit_title),
-            confirmText = stringResource(R.string.chat_page_save),
-            dismissText = stringResource(R.string.chat_page_cancel),
-            onConfirm = { titleState.confirm() },
-            onDismiss = { titleState.dismiss() },
-        ) {
-            OutlinedTextField(
-                value = title,
-                onValueChange = onUpdate,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
+
+            RikkaConfirmDialog(
+                show = showDeleteConfirm,
+                title = stringResource(R.string.confirm_delete),
+                confirmText = stringResource(R.string.delete),
+                dismissText = stringResource(R.string.cancel),
+                onConfirm = {
+                    showDeleteConfirm = false
+                    scope.launch {
+                        vm.deleteConversation(conversation).join()
+                        if (imMode) navController.popBackStack()
+                        else navController.newDirectoryChat(directory.browser.filter.value)
+                    }
+                },
+                onDismiss = { showDeleteConfirm = false },
+                text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
             )
-        }
-    }
-}
 
-// 顶栏右侧的会话菜单；空对话没有内容可概览、导出或删除，菜单项全部置灰
-@Composable
-private fun ChatPageMenu(
-    enabled: Boolean,
-    onShowOverview: () -> Unit,
-    onExport: () -> Unit,
-    onDelete: () -> Unit,
-    continuousActive: Boolean,
-    onSelectDiagnosticTarget: () -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-
-    @Composable
-    fun MenuItem(
-        text: String,
-        icon: ImageVector,
-        index: Int,
-        count: Int,
-        destructive: Boolean = false,
-        itemEnabled: Boolean = enabled,
-        onClick: () -> Unit,
-    ) {
-        DropdownMenuItem(
-            text = { Text(text) },
-            onClick = {
-                expanded = false
-                onClick()
-            },
-            shape = MenuDefaults.itemShape(index = index, count = count).shape,
-            leadingIcon = { Icon(icon, contentDescription = null) },
-            enabled = itemEnabled,
-            colors = if (destructive) {
-                val errorColor = MaterialTheme.colorScheme.error
-                MenuDefaults.itemColors(textColor = errorColor, leadingIconColor = errorColor)
-            } else {
-                MenuDefaults.itemColors()
-            },
-        )
-    }
-
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(HugeIcons.MoreVertical, stringResource(R.string.more_options))
-        }
-        DropdownMenuPopup(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
-                MenuItem(
-                    text = stringResource(R.string.chat_page_conversation_map),
-                    icon = HugeIcons.LeftToRightListBullet,
-                    index = 0,
-                    count = 2,
-                    onClick = onShowOverview,
-                )
-                MenuItem(
-                    text = stringResource(R.string.export_title),
-                    icon = HugeIcons.Share04,
-                    index = 1,
-                    count = 2,
-                    onClick = onExport,
+            if (showControlSheet) {
+                ChatControlSheet(
+                    conversation = conversation,
+                    assistant = assistant,
+                    chatModel = currentChatModel,
+                    project = activeProject,
+                    mcpManager = vm.mcpManager,
+                    attachmentPickerActions = attachmentPickerActions,
+                    onStartVoiceMode = if (
+                        setting.getSelectedASRProvider()?.supportsServerVadVoiceMode == true &&
+                        voiceState.phase == VoicePhase.Off
+                    ) {
+                        {
+                            showControlSheet = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onStartVoiceMode()
+                        }
+                    } else null,
+                    onCompressContext = vm::handleCompressContext,
+                    onCompactAttachments = vm::handleCompactAttachments,
+                    onTrimHistory = vm::handleTrimHistory,
+                    onUpdateAssistant = vm::updateAssistant,
+                    onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
+                    onUpdateWorkspaceHostAccess = vm::updateWorkspaceHostAccess,
+                    onConfigureAcp = vm::configureAcp,
+                    onUpdateSearchMode = { mode ->
+                        vm.updateSearch(
+                            enableWebSearch = mode == SearchMode.LOCAL,
+                            builtInSearch = mode == SearchMode.BUILT_IN,
+                        )
+                    },
+                    onUpdateSearchService = { index ->
+                        vm.updateSettings { it.copy(searchServiceSelected = index) }
+                    },
+                    onDismiss = { showControlSheet = false },
                 )
             }
-            Spacer(Modifier.height(MenuDefaults.GroupSpacing))
-            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 3)) {
-                MenuItem(
-                    text = stringResource(if (continuousActive) R.string.chat_debug_active_title else R.string.chat_page_diagnostic_target),
-                    icon = HugeIcons.Tools,
-                    index = 0,
-                    count = 1,
-                    itemEnabled = true,
-                    onClick = onSelectDiagnosticTarget,
-                )
-            }
-            Spacer(Modifier.height(MenuDefaults.GroupSpacing))
-            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 2, count = 3)) {
-                MenuItem(
-                    text = stringResource(R.string.delete),
-                    icon = HugeIcons.Delete01,
-                    index = 0,
-                    count = 1,
-                    destructive = true,
-                    onClick = onDelete,
-                )
+
+            if (showDiagnosticTargetDialog) {
+                DiagnosticTargetSheet(vm, setting, onDismiss = { showDiagnosticTargetDialog = false })
             }
         }
     }

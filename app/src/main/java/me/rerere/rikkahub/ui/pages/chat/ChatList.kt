@@ -448,7 +448,7 @@ private fun ChatListNormal(
                         bottom = 32.dp + innerPadding.calculateBottomPadding(),
                     ),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
@@ -473,10 +473,11 @@ private fun ChatListNormal(
                         }
                         val selectableRow = selectionState.selecting && stored != null
                         val selected = selectableRow && item.nodeId in selectedItems
+                        val topSpacing = timelineItemTopSpacing(index = index, firstInNode = first, item = item)
                         Column(
                             modifier = (if (index == indexMap.lastItem) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier)
                                 .renderMeasure(RenderPart.MESSAGE, message.parts.size, index, streaming, state)
-                                .then(if (first && index > 0) Modifier.padding(top = 8.dp) else Modifier),
+                                .then(if (topSpacing > 0.dp) Modifier.padding(top = topSpacing) else Modifier),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(Modifier.fillMaxWidth()) {
@@ -563,10 +564,12 @@ private fun ChatListNormal(
 
                     if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
                         item(key = "ConversationSystemPrompt") {
-                            ConversationSystemPromptButton(
-                                customSystemPrompt = conversation.customSystemPrompt,
-                                onSystemPromptChange = onConversationSystemPromptChange,
-                            )
+                            Box(modifier = if (projection.items.isNotEmpty()) Modifier.padding(top = 4.dp) else Modifier) {
+                                ConversationSystemPromptButton(
+                                    customSystemPrompt = conversation.customSystemPrompt,
+                                    onSystemPromptChange = onConversationSystemPromptChange,
+                                )
+                            }
                         }
                     }
 
@@ -582,7 +585,7 @@ private fun ChatListNormal(
                         Spacer(
                             Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
+                                .height(if (projection.items.isNotEmpty()) 8.dp else 4.dp)
                         )
                     }
                 }
@@ -656,6 +659,17 @@ private fun ChatListNormal(
             }
         }
     }
+}
+
+internal fun timelineItemTopSpacing(
+    index: Int,
+    firstInNode: Boolean,
+    item: TimelineItem,
+): Dp = when {
+    index == 0 -> 0.dp
+    firstInNode -> 12.dp
+    item.continuesBubbleFromPrevious -> 0.dp
+    else -> 4.dp
 }
 
 // 压缩时也用这一行，processingStatus 显示的是压缩中

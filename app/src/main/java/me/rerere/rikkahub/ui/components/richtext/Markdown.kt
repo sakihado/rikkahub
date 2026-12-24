@@ -48,6 +48,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -131,6 +132,13 @@ private fun MarkdownPreview() {
     }
 }
 
+@Composable
+internal fun rememberMarkdownBlockSpacing(style: TextStyle = LocalTextStyle.current): Dp {
+    val fontSize = LocalTextStyle.current.merge(style).fontSize
+    val density = LocalDensity.current
+    return if (fontSize.isSp) with(density) { fontSize.toDp() } else 12.dp
+}
+
 /**
  * 应用内使用的 Markdown：在通用的 [Markdown] 组件上接入代码高亮、图片预览、LaTeX 渲染、
  * 表格工具栏和搜索引用角标这些和应用相关的能力。
@@ -148,18 +156,17 @@ fun MarkdownBlock(
 ) {
     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
     val enableQuoteHighlight = LocalSettings.current.displaySetting.enableQuoteHighlight
-    val fontSize = LocalTextStyle.current.merge(style).fontSize
-    val density = LocalDensity.current
+    val blockSpacing = rememberMarkdownBlockSpacing(style)
     val quoteColor = MaterialTheme.colorScheme.tertiary
     val defaultTheme = MaterialMarkdownDefaults.theme(style)
-    val theme = remember(defaultTheme, fontSize, density, enableQuoteHighlight, quoteColor) {
+    val theme = remember(defaultTheme, blockSpacing, enableQuoteHighlight, quoteColor) {
         defaultTheme.copy(
             inlineCode = defaultTheme.inlineCode.copy(
                 fontFamily = JetbrainsMono,
                 fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
             ),
             // 段落间距跟随字号，调整字体大小时保持比例
-            blockSpacing = if (fontSize.isSp) with(density) { fontSize.toDp() } else defaultTheme.blockSpacing,
+            blockSpacing = blockSpacing,
             quotedText = SpanStyle(color = quoteColor).takeIf { enableQuoteHighlight },
         )
     }

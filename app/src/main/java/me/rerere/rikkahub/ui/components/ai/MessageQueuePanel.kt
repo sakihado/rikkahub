@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,6 +38,7 @@ import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.service.QueuedNotice
 import me.rerere.rikkahub.ui.hooks.ChatInputState
+import me.rerere.ui.components.RikkaConfirmDialog
 
 @Composable
 internal fun MessageQueuePanel(
@@ -158,36 +158,31 @@ internal fun MessageQueuePanel(
         DisposableEffect(message.id) {
             onDispose { finishEdit(message.id, null) }
         }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text(stringResource(R.string.chat_page_queue_edit_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (input.messageContent.isNotEmpty()) MediaFileInputRow(input)
-                    TextField(
-                        state = input.textContent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_queue_edit_text"),
-                        lineLimits = TextFieldLineLimits.MultiLine(
-                            minHeightInLines = 3,
-                            maxHeightInLines = 8
-                        ),
-                    )
-                }
+        RikkaConfirmDialog(
+            show = true,
+            title = stringResource(R.string.chat_page_queue_edit_title),
+            confirmText = stringResource(R.string.chat_page_save),
+            dismissText = stringResource(R.string.cancel),
+            confirmEnabled = !input.isEmpty(),
+            onConfirm = {
+                onFinishEdit(message.id, input.getContents())
+                editing = null
             },
-            confirmButton = {
-                TextButton(
-                    enabled = !input.isEmpty(),
-                    onClick = {
-                        onFinishEdit(message.id, input.getContents())
-                        editing = null
-                    },
-                ) { Text(stringResource(R.string.chat_page_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) }
-            },
-        )
+            onDismiss = { editing = null },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (input.messageContent.isNotEmpty()) MediaFileInputRow(input)
+                TextField(
+                    state = input.textContent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_queue_edit_text"),
+                    lineLimits = TextFieldLineLimits.MultiLine(
+                        minHeightInLines = 3,
+                        maxHeightInLines = 8
+                    ),
+                )
+            }
+        }
     }
 }

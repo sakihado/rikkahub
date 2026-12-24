@@ -185,13 +185,13 @@ private fun AudioLevelDots(
         else -> listOf(0f, 0f, 0f)
     }
 
-    val barWidth = 3.5.dp
+    val barWidth = 4.dp
     val minHeight = 4.dp
     val maxHeight = 16.dp
 
     Row(
         modifier = modifier.height(maxHeight),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         values.forEachIndexed { index, amp ->

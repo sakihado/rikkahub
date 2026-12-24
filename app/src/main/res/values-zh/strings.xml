@@ -1964,4 +1964,25 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_project_defaults_hint">默认配置仅用于此空间中新建的对话。</string>
   <string name="chat_page_project_follow_preset">跟随预设工作区</string>
   <string name="chat_page_project_last_used">最近使用的预设</string>
+  <string name="chat_send_select_model_first">请先选择模型</string>
+  <string name="chat_send_acp_text_only">ACP 仅支持纯文本消息</string>
+  <string name="chat_send_acp_needs_reset">请在工作环境中新建远端会话，本地历史已保留</string>
+  <string name="chat_acp_status_needs_reset">ACP · 需新建远端会话</string>
+  <string name="chat_acp_status_active">ACP · 外部 Agent</string>
+  <string name="chat_control_section_add_content">添加内容</string>
+  <string name="chat_control_section_model_tools">模型与工具</string>
+  <string name="chat_control_section_environment">工作环境</string>
+  <string name="chat_control_section_context">上下文维护</string>
+  <string name="chat_control_skills_and_quick_messages">技能与快捷消息</string>
+  <string name="chat_control_local_tools_active">已启用 %1$d 项</string>
+  <string name="chat_control_workspace_from_project">%1$s · 继承自空间 \%2$s</string>
+  <string name="chat_control_workspace_session_override">%1$s · 会话覆盖</string>
+  <string name="chat_control_token_overview">Token 占用概览</string>
+  <string name="chat_control_token_overview_auto_on">自动维护已开启</string>
+  <string name="chat_control_token_overview_auto_off">自动维护已关闭</string>
+  <string name="chat_control_acp_title">外部 Agent · ACP</string>
+  <string name="chat_control_acp_unavailable">不可用 · 仅限已就绪、关闭宿主访问的本地工作区</string>
+  <string name="chat_control_acp_off">未启用 · 仅影响本对话</string>
+  <string name="chat_control_acp_needs_reset">需新建远端会话</string>
+  <string name="chat_control_acp_enabled">已启用 · /usr/local/bin/rikka-acp</string>
 </resources>

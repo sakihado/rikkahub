@@ -9,6 +9,10 @@ import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.bettertext.markdown.MarkdownBlock
 import me.rerere.bettertext.markdown.MarkdownStreamParser
 import me.rerere.bettertext.markdown.parseMarkdown
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.unit.dp
+import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.model.Conversation
@@ -17,7 +21,10 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.TrimmedOutput
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.TurnPreview
+import me.rerere.rikkahub.ui.components.message.BubbleCorner
+import me.rerere.rikkahub.ui.components.message.BubbleTailCorner
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
+import me.rerere.rikkahub.ui.components.message.bubbleShape
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.pages.chat.TimelineContentType.*
 import org.junit.Assert.assertEquals
@@ -219,5 +226,131 @@ class TimelineProjectionTest {
         assertFalse(overlay.matchesCommitted(answer))
         assertTrue(export.matchesCommitted(answer))
         assertEquals(2, (export.items[1] as TimelineItem.Markdown).partIndex)
+    }
+
+    @Test
+    fun `nine paragraphs and text-code-text each stay three rendered slices in one visual bubble when paragraph split is off`() {
+        val nineParagraphs = MessageNode.of(UIMessage.assistant(List(9) { "paragraph $it" }.joinToString("\n\n")))
+        val textCodeText = MessageNode.of(UIMessage.assistant("intro\n\n```kt\nval a = 1\n```\n\noutro"))
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(nineParagraphs, textCodeText))
+        val display = ConversationDisplay(conversation, null)
+        val history = ContextHistory(conversation)
+
+        val unsplit = TimelineProjection.project(display, history, cache)
+        val nineSlices = unsplit.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == nineParagraphs.id }
+        assertEquals(3, nineSlices.size)
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.MIDDLE, BubbleSegment.LAST), nineSlices.map { it.bubbleSegment })
+        assertEquals(1, unsplit.visualBubbles(nineParagraphs.id).size)
+
+        val codeSlices = unsplit.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == textCodeText.id }
+        assertEquals(listOf(MARKDOWN, CODE, MARKDOWN), codeSlices.map { it.contentType })
+        assertEquals(3, codeSlices.size)
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.MIDDLE, BubbleSegment.LAST), codeSlices.map { it.bubbleSegment })
+        assertEquals(1, unsplit.visualBubbles(textCodeText.id).size)
+
+        // Paragraph splitting enabled preserves separate visual bubbles per paragraph/block.
+        val split = TimelineProjection.project(
+            display, history, cache,
+            TimelineProjectionConfig(splitAssistantParagraphs = true),
+            previous = unsplit,
+        )
+        val splitNineSlices = split.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == nineParagraphs.id }
+        assertEquals(9, splitNineSlices.size)
+        assertTrue(splitNineSlices.all { it.bubbleSegment == BubbleSegment.SINGLE })
+        assertEquals(9, split.visualBubbles(nineParagraphs.id).size)
+
+        val splitCodeSlices = split.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == textCodeText.id }
+        assertEquals(3, splitCodeSlices.size)
+        assertTrue(splitCodeSlices.all { it.bubbleSegment == BubbleSegment.SINGLE })
+        assertEquals(3, split.visualBubbles(textCodeText.id).size)
+    }
+
+    @Test
+    fun `multi-table assistant part virtualizes independently inside one continuous bubble without merging non-markdown parts`() {
+        val longMultiTableText = List(4) { "section $it\n\n$table" }.joinToString("\n\n") + "\n\n$code\n\nconclusion"
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(
+                reasoning,
+                UIMessagePart.Text(longMultiTableText),
+                chart,
+                UIMessagePart.Text("after chart\n\nsecond paragraph"),
+                UIMessagePart.Image("file:///tmp/demo.png"),
+            ),
+            translation = "翻译内容",
+        )
+        val firstNode = MessageNode.of(reply)
+        val nextAssistantNode = MessageNode.of(UIMessage.assistant("next turn\n\n$code"))
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(firstNode, nextAssistantNode))
+        val projection = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), cache)
+
+        val firstNodeMarkdown = projection.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == firstNode.id }
+        val part1Slices = firstNodeMarkdown.filter { it.partIndex == 1 }
+        assertEquals(10, part1Slices.size)
+        assertEquals(4, part1Slices.count { it.contentType == TABLE })
+        assertEquals(BubbleSegment.FIRST, part1Slices.first().bubbleSegment)
+        assertTrue(part1Slices.subList(1, part1Slices.lastIndex).all { it.bubbleSegment == BubbleSegment.MIDDLE })
+        assertEquals(BubbleSegment.LAST, part1Slices.last().bubbleSegment)
+
+        // Thinking, native chart, attachments, translation, and the next assistant message never merge into part 1's bubble.
+        val allBubbles = projection.visualBubbles()
+        assertEquals(3, allBubbles.size)
+        assertEquals(part1Slices, allBubbles[0])
+        assertEquals(listOf(BubbleSegment.SINGLE), allBubbles[1].map { it.bubbleSegment })
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.LAST), allBubbles[2].map { it.bubbleSegment })
+
+        // Zero external spacing only inside the same continuous visual bubble (chat list & image export).
+        projection.items.forEachIndexed { index, item ->
+            val range = checkNotNull(projection.indexMap.nodeRange(item.nodeId))
+            val firstInNode = index == range.first
+            val chatSpacing = timelineItemTopSpacing(index = index, firstInNode = firstInNode, item = item)
+            if (item is TimelineItem.Markdown && item.bubbleSegment.continuesFromPrevious) {
+                assertEquals("chat index $index", 0.dp, chatSpacing)
+                assertEquals("export index $index", 0.dp, exportItemTopSpacing(hasRenderedBlock = true, item = item))
+            } else if (index > 0) {
+                assertEquals(if (firstInNode) 12.dp else 4.dp, chatSpacing)
+            }
+        }
+    }
+
+    @Test
+    fun `streaming new block transitions previous slice from LAST to MIDDLE and updates bubble shapes`() {
+        val reply = UIMessage.assistant("").copy(stopReason = AssistantStopReason.RUNNING, committedPartCount = 0)
+        val node = MessageNode.of(reply)
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node))
+        val history = ContextHistory(conversation)
+        val parser = MarkdownStreamParser()
+        fun stream(text: String, previous: TimelineProjection? = null): TimelineProjection {
+            val preview = TurnPreview(conversation.id, 1, "turn", node.id, 0, reply.copy(parts = listOf(UIMessagePart.Text(text))))
+            return TimelineProjection.project(
+                ConversationDisplay(conversation, preview), history, cache, previous = previous, streamParser = parser,
+            )
+        }
+
+        val step1 = stream("intro")
+        val step1Slices = step1.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(listOf(BubbleSegment.SINGLE), step1Slices.map { it.bubbleSegment })
+
+        val step2 = stream("intro\n\n```kt\nval x = 1\n```", previous = step1)
+        val step2Slices = step2.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.LAST), step2Slices.map { it.bubbleSegment })
+        assertEquals(1, step2.visualBubbles(node.id).size)
+
+        val step3 = stream("intro\n\n```kt\nval x = 1\n```\n\nafter", previous = step2)
+        val step3Slices = step3.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.MIDDLE, BubbleSegment.LAST), step3Slices.map { it.bubbleSegment })
+        // Previous LAST slice must not be stale-reused with its old LAST segment.
+        assertNotSame(step2Slices[1], step3Slices[1])
+        assertSame(step2Slices[0], step3Slices[0])
+        assertEquals(1, step3.visualBubbles(node.id).size)
+
+        assertEquals(
+            RoundedCornerShape(topStart = BubbleTailCorner, topEnd = BubbleCorner, bottomEnd = 0.dp, bottomStart = 0.dp),
+            bubbleShape(MessageRole.ASSISTANT, BubbleSegment.FIRST),
+        )
+        assertSame(RectangleShape, bubbleShape(MessageRole.ASSISTANT, BubbleSegment.MIDDLE))
+        assertEquals(
+            RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomEnd = BubbleCorner, bottomStart = BubbleCorner),
+            bubbleShape(MessageRole.ASSISTANT, BubbleSegment.LAST),
+        )
     }
 }

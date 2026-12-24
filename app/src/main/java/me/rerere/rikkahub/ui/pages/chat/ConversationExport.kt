@@ -790,15 +790,20 @@ private fun ExportedChatMessage(
     }
     Column(
         modifier = Modifier.widthIn(max = 486.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
     ) {
         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+            var hasRenderedBlock = false
             for (index in range) {
+                val item = projection.items[index]
+                if (item is TimelineItem.Header || item is TimelineItem.Footer) continue
+                val topSpacing = exportItemTopSpacing(hasRenderedBlock = hasRenderedBlock, item = item)
+                hasRenderedBlock = true
                 TimelineBlock(
-                    item = projection.items[index],
+                    item = item,
                     message = message,
                     documents = documents,
+                    modifier = if (topSpacing > 0.dp) Modifier.padding(top = topSpacing) else Modifier,
                     thinking = { block ->
                         ChainOfThought(steps = block.steps, collapsedVisibleCount = block.steps.size) { step ->
                             when (step) {
@@ -829,6 +834,15 @@ private fun ExportedChatMessage(
             }
         }
     }
+}
+
+internal fun exportItemTopSpacing(
+    hasRenderedBlock: Boolean,
+    item: TimelineItem,
+): androidx.compose.ui.unit.Dp = when {
+    !hasRenderedBlock -> 0.dp
+    item.continuesBubbleFromPrevious -> 0.dp
+    else -> 8.dp
 }
 
 @Composable

@@ -5,13 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +29,7 @@ import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Remove01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.utils.formatBytes
+import me.rerere.ui.components.RikkaConfirmDialog
 
 /**
  * 「裁剪历史」确认弹窗：显示折叠较早工具/搜索大输出后可节省多少体积，并允许保留最近若干条消息。
@@ -60,100 +59,87 @@ fun TrimHistoryDialog(
     }
     val freedBytes = remember(targets) { targets.sumOf { it.savedBytes } }
 
-    AlertDialog(
-        onDismissRequest = { if (!isLoading) onDismiss() },
-        title = { Text(stringResource(R.string.chat_trim_history)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (isLoading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        ContainedLoadingIndicator()
-                        Text(stringResource(R.string.chat_trim_history))
-                    }
-                } else {
+    RikkaConfirmDialog(
+        show = true,
+        title = stringResource(R.string.chat_trim_history),
+        confirmText = stringResource(if (isLoading) R.string.cancel else R.string.chat_trim_history_confirm),
+        dismissText = if (isLoading) null else stringResource(R.string.cancel),
+        confirmEnabled = isLoading || targets.isNotEmpty(),
+        onConfirm = {
+            if (isLoading) {
+                currentJob?.cancel()
+                currentJob = null
+            } else {
+                currentJob = onConfirm(keepRecentMessages)
+            }
+        },
+        onDismiss = { if (!isLoading) onDismiss() },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ContainedLoadingIndicator()
+                    Text(stringResource(R.string.chat_trim_history))
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.chat_trim_history_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = stringResource(R.string.chat_trim_history_desc),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = stats.activeBytes.formatBytes(),
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                     )
+                    Text(
+                        text = if (targets.isNotEmpty()) {
+                            stringResource(
+                                R.string.chat_trim_history_preview,
+                                targets.size,
+                                freedBytes.formatBytes(),
+                            )
+                        } else {
+                            stringResource(R.string.chat_trim_history_nothing)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = stats.activeBytes.formatBytes(),
-                            style = MaterialTheme.typography.titleMedium,
+                            text = stringResource(R.string.chat_compact_attachments_keep, keepRecentMessages),
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = if (targets.isNotEmpty()) {
-                                stringResource(
-                                    R.string.chat_trim_history_preview,
-                                    targets.size,
-                                    freedBytes.formatBytes(),
-                                )
-                            } else {
-                                stringResource(R.string.chat_trim_history_nothing)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                        FilledTonalIconButton(
+                            onClick = { keepRecentMessages-- },
+                            enabled = keepRecentMessages > 0,
                         ) {
-                            Text(
-                                text = stringResource(R.string.chat_compact_attachments_keep, keepRecentMessages),
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            FilledTonalIconButton(
-                                onClick = { keepRecentMessages-- },
-                                enabled = keepRecentMessages > 0,
-                            ) {
-                                Icon(HugeIcons.Remove01, contentDescription = "Decrease")
-                            }
-                            Text(
-                                text = keepRecentMessages.toString(),
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.widthIn(min = 40.dp),
-                            )
-                            FilledTonalIconButton(onClick = { keepRecentMessages++ }) {
-                                Icon(HugeIcons.Add01, contentDescription = "Increase")
-                            }
+                            Icon(HugeIcons.Remove01, contentDescription = stringResource(R.string.compress_context_decrease))
+                        }
+                        Text(
+                            text = keepRecentMessages.toString(),
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 40.dp),
+                        )
+                        FilledTonalIconButton(onClick = { keepRecentMessages++ }) {
+                            Icon(HugeIcons.Add01, contentDescription = stringResource(R.string.compress_context_increase))
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (isLoading) {
-                TextButton(onClick = {
-                    currentJob?.cancel()
-                    currentJob = null
-                }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            } else {
-                TextButton(
-                    enabled = targets.isNotEmpty(),
-                    onClick = { currentJob = onConfirm(keepRecentMessages) },
-                ) {
-                    Text(stringResource(R.string.chat_trim_history_confirm))
-                }
-            }
-        },
-        dismissButton = {
-            if (!isLoading) {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        },
-    )
+        }
+    }
 }
 
 private const val DEFAULT_KEEP_RECENT_MESSAGES = 4

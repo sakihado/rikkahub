@@ -2,7 +2,7 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[03 Project 空间与导航合流](phase-03-project-space-and-navigation.md) · 下游：[05 配置页与预设页收口](phase-05-settings-modernization.md)
 
-**当前状态：待开工。** 在 `Project × Assistant` 模型与扁平时间线均已定型的基础上，本阶段拆解职责严重膨胀的 `ChatPage.kt`（940 行）、`ChatInput.kt`（930 行）与名不副实的 `FilesPicker.kt`（849 行），并收敛 Agent 思考与工具卡片的信息密度。
+**当前状态：已完成（本地门禁全绿，真机验收并入节点 B）。** 在 `Project × Assistant` 模型与扁平时间线均已定型的基础上，本阶段拆解职责严重膨胀的 `ChatPage.kt`（940 行）、`ChatInput.kt`（930 行）与名不副实的 `FilesPicker.kt`（849 行），收敛 Agent 思考与工具卡片的信息密度，并一并修复扁平时间线分段气泡的视觉连续性回归。
 
 ## 1. 范围与源码入口
 
@@ -32,13 +32,17 @@
 ## 3. 刚性验收门禁
 
 - **结构与静态门禁**：
-  - [ ] `ChatPage.kt` 物理行数 `<= 500` 行；`ChatInput.kt` 主文件 `<= 450` 行；新 `ChatControlSheet.kt` 主文件 `<= 450` 行。
-  - [ ] 旧 `FilesPicker.kt` 已物理删除或清退（`rg '\bFilesPicker\b' app/src/main` 匹配数为 `0`）。
+  - [x] `ChatPage.kt` 物理行数 `<= 500` 行；`ChatInput.kt` 主文件 `<= 450` 行；新 `ChatControlSheet.kt` 主文件 `<= 450` 行。
+  - [x] 旧 `FilesPicker.kt` 已物理删除或清退（`rg '\bFilesPicker\b' app/src/main` 匹配数为 `0`）。
 - **定量单测与本地集成门禁**：
-  - [ ] **`ChatSendControllerTest`**：纯 JVM 覆盖普通发送、长按仅追加（`answer = false`）、历史编辑、空输入拦截、无模型拦截、ACP 含图片/文件拦截、ACP `needsReset` 空闲拦截与生成中取消分支。
-  - [ ] `ChatInputStateTest`、`VoiceSessionControllerTest` 等既有单测及无过滤 `./tools/fast-check.sh pre-push`（触及字符串加 `resources`）全绿。
+  - [x] **`ChatSendControllerTest`**：纯 JVM 覆盖普通发送、长按仅追加（`answer = false`）、历史编辑、空输入拦截、无模型拦截、ACP 含图片/文件拦截、ACP `needsReset` 空闲拦截与生成中取消分支。
+  - [x] `ChatInputStateTest`、`VoiceSessionControllerTest` 等既有单测及无过滤 `./tools/fast-check.sh pre-push`（触及字符串加 `resources`）全绿。
 - **里程碑真机验收**：默认并入 **节点 B** 合验（若维护者需提前体验新侧栏 + 新输入区，可在本阶段末次提交标 `[apk]` 提前跑一次体验包）。
 
 ### 最新交接
 
-- 待开工：待 Phase 03 空间与导航合流完成后推进。
+- 状态：Phase 04 代码与门禁已完成，真机验收并入节点 B；下一阶段推进 [Phase 05 · 高复杂度配置页与预设页收口](phase-05-settings-modernization.md)。
+- 编排与输入拆解：抽出纯 Kotlin `ChatSendController`（统一发送、长按仅追加、历史编辑、生成中取消与 ACP 校验）及 `ChatTopBar.kt`，`ChatPage.kt` 降至 493 行；`ChatInput.kt`（198 行）拆分为 `ChatStatusStrip`、`ChatComposerField`、`ChatComposerBar`（含独立 `rememberAsrDictationHandle`）。
+- 控制中心与触达清扫：物理删除 `FilesPicker.kt`（`rg '\bFilesPicker\b' app/src/main` 为 0），重组为四分区单层导航 `ChatControlSheet.kt`（335 行，子分区/工作区/CWD 全部面板内联切换，消除二级 Sheet 套娃）；触达弹窗统一收口 `RikkaConfirmDialog`。
+- 过程卡片减负与时间线气泡连续性修复：`ChainOfThought` 与 `ChatMessageTools` 改用无描边底色阶差与紧凑进度行，仅 `isPending` 步骤自动高亮展开；新增 `BubbleSegment`（`SINGLE/FIRST/MIDDLE/LAST`）解耦虚拟化切块与视觉气泡边界，同步覆盖 `ChatList` 与 `ConversationExport` 长图导出并兼容 `bubbleOpacity`。
+- 门禁：通过 `resources`、`:app:compileGithubDebugAndroidTestKotlin`、`ChatSendControllerTest`（11 例）、`TimelineProjectionTest` 视觉气泡回归测试及无过滤 `./tools/fast-check.sh pre-push`。
