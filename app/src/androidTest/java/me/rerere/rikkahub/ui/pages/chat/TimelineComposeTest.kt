@@ -10,10 +10,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.click
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -176,24 +176,44 @@ class TimelineComposeTest {
         fun toolbarId() = compose.onNodeWithContentDescription(context.getString(R.string.download))
             .fetchSemanticsNode().id
         val original = toolbarId()
-        val distance = compose.runOnIdle {
-            val layout = list.layoutInfo
-            val table = layout.visibleItemsInfo.single { it.contentType == TimelineContentType.TABLE }
-            (table.offset + table.size - layout.viewportStartOffset + 8).toFloat()
-        }
-        // Use small incremental deltas so the real lazy layout can update the retention window.
-        fun move(delta: Float) {
+        val initial = compose.runOnIdle { list.layoutInfo }
+        val table = initial.visibleItemsInfo.single { it.contentType == TimelineContentType.TABLE }
+        val originalOffset = table.offset
+        val spacing = initial.mainAxisItemSpacing
+        val viewport = initial.viewportEndOffset - initial.viewportStartOffset
+        // The lazy layout includes trailing spacing in the visibility calculation. Travel a
+        // short distance past that boundary, not a fixed number of physical pixels.
+        val overshoot = viewport / 10
+        val distance = (originalOffset + table.size + spacing - initial.viewportStartOffset + overshoot).toFloat()
+        assertTrue(table.size + spacing + overshoot < viewport * 0.75f)
+        fun move(delta: Float): Float {
+            var consumed = 0f
             repeat(8) {
-                compose.runOnIdle { list.dispatchRawDelta(delta / 8f) }
+                val step = compose.runOnIdle { list.dispatchRawDelta(delta / 8f) }
+                assertTrue("step=$step requested=${delta / 8f}", step * delta > 0f)
+                consumed += step
                 compose.waitForIdle()
             }
+            assertEquals(delta, consumed, 1f)
+            return consumed
         }
-        move(distance)
+        val consumed = move(distance)
         compose.runOnIdle {
-            assertTrue(list.layoutInfo.visibleItemsInfo.none { it.contentType == TimelineContentType.TABLE })
+            val layout = list.layoutInfo
+            val visible = layout.visibleItemsInfo
+            val details = "consumed=$consumed spacing=$spacing start=${layout.viewportStartOffset} " +
+                visible.joinToString { "${it.index}:${it.offset}+${it.size}" }
+            assertTrue(details, visible.none { it.contentType == TimelineContentType.TABLE })
+            val tail = visible.single { it.index == table.index + 1 }
+            val gap = layout.viewportStartOffset - tail.offset
+            assertTrue(details, gap in 1..(viewport / 2))
         }
-        move(-distance)
-        assertEquals(original, toolbarId())
+        move(-consumed)
+        compose.runOnIdle {
+            val returned = list.layoutInfo.visibleItemsInfo.single { it.key == table.key }
+            assertEquals(originalOffset, returned.offset)
+        }
+        assertEquals("reverse scroll recreated the toolbar", original, toolbarId())
     }
 
     @Test
