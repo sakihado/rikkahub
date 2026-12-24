@@ -20,7 +20,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -29,7 +28,6 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -58,6 +56,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.CardGroupValue
 import me.rerere.rikkahub.ui.components.ui.ItemAction
 import me.rerere.rikkahub.ui.components.ui.ItemActionMenu
 import me.rerere.rikkahub.ui.components.ui.PagerTab
@@ -170,40 +169,29 @@ private fun MemorySettingsTab(
     var showTimeReminderIntervalDialog by remember(assistant.id) { mutableStateOf(false) }
     var timeReminderIntervalInput by remember(assistant.id) { mutableStateOf("") }
 
-    if (showTimeReminderIntervalDialog) {
-        val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
-        AlertDialog(
-            onDismissRequest = { showTimeReminderIntervalDialog = false },
-            title = { Text(stringResource(R.string.assistant_page_time_reminder_interval)) },
-            text = {
-                TextField(
-                    value = timeReminderIntervalInput,
-                    onValueChange = { timeReminderIntervalInput = it },
-                    label = { Text(stringResource(R.string.assistant_page_time_reminder_interval_label)) },
-                    supportingText = { Text(stringResource(R.string.assistant_page_time_reminder_interval_hint)) },
-                    isError = interval == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = interval != null,
-                    onClick = {
-                        interval?.let {
-                            onUpdateAssistant(assistant.copy(timeReminderIntervalMinutes = it))
-                        }
-                        showTimeReminderIntervalDialog = false
-                    },
-                ) {
-                    Text(stringResource(R.string.assistant_page_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimeReminderIntervalDialog = false }) {
-                    Text(stringResource(R.string.assistant_page_cancel))
-                }
-            },
+    val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
+    RikkaConfirmDialog(
+        show = showTimeReminderIntervalDialog,
+        title = stringResource(R.string.assistant_page_time_reminder_interval),
+        confirmText = stringResource(R.string.assistant_page_save),
+        dismissText = stringResource(R.string.assistant_page_cancel),
+        confirmEnabled = interval != null,
+        onConfirm = {
+            interval?.let {
+                onUpdateAssistant(assistant.copy(timeReminderIntervalMinutes = it))
+            }
+            showTimeReminderIntervalDialog = false
+        },
+        onDismiss = { showTimeReminderIntervalDialog = false },
+    ) {
+        TextField(
+            value = timeReminderIntervalInput,
+            onValueChange = { timeReminderIntervalInput = it },
+            label = { Text(stringResource(R.string.assistant_page_time_reminder_interval_label)) },
+            supportingText = { Text(stringResource(R.string.assistant_page_time_reminder_interval_hint)) },
+            isError = interval == null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
     }
 
@@ -285,13 +273,11 @@ private fun MemorySettingsTab(
                     headlineContent = { Text(stringResource(R.string.assistant_page_time_reminder_interval)) },
                     supportingContent = { Text(stringResource(R.string.assistant_page_time_reminder_interval_desc)) },
                     trailingContent = {
-                        Text(
+                        CardGroupValue(
                             text = stringResource(
                                 R.string.assistant_page_time_reminder_interval_value,
                                 assistant.timeReminderIntervalMinutes
                             ),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
                         )
                     },
                     onClick = {

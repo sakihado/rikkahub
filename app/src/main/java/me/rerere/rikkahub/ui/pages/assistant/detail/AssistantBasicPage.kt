@@ -44,6 +44,7 @@ import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.CardGroupValue
 import me.rerere.rikkahub.ui.components.ui.TagsInput
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.components.ui.switchItem
@@ -180,7 +181,7 @@ internal fun AssistantBasicContent(
                 )
             }
             formItem(
-                headlineContent = { Text(stringResource(R.string.assistant_page_workspace)) },
+                headlineContent = { Text(stringResource(R.string.assistant_page_default_workspace)) },
                 supportingContent = { Text(stringResource(R.string.assistant_page_workspace_desc)) },
             ) {
                 val selectedWorkspace = workspaces.find { it.id == assistant.workspaceId?.toString() }
@@ -408,13 +409,11 @@ internal fun AssistantBasicContent(
                     headlineContent = { Text(stringResource(R.string.assistant_page_background_opacity)) },
                     supportingContent = { Text(stringResource(R.string.assistant_page_background_opacity_desc)) },
                     trailingContent = {
-                        Text(
+                        CardGroupValue(
                             text = stringResource(
                                 R.string.assistant_page_background_opacity_value,
                                 (backgroundOpacity * 100).roundToInt()
                             ),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
                         )
                     },
                 ) {

@@ -388,4 +388,99 @@ class TimelineProjectionTest {
             bubbleShape(MessageRole.ASSISTANT, BubbleSegment.LAST),
         )
     }
+
+    @Test
+    fun `whitespace-only text parts between tools neither break tool chains nor emit empty bubbles in chat or export`() {
+        val toolA = UIMessagePart.Tool("t1", "workspace_shell", "{}")
+        val toolB = UIMessagePart.Tool("t2", "workspace_read_file", "{}")
+        for (blank in listOf("", "   ", "\n", "\n\n", "\t", " \n\t\r\n ")) {
+            val reply = UIMessage.assistant("").copy(
+                parts = listOf(toolA, UIMessagePart.Text(blank), pending, UIMessagePart.Text(blank), toolB),
+            )
+            val node = MessageNode.of(reply)
+            val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node))
+            val display = ConversationDisplay(conversation, null)
+            val history = ContextHistory(conversation)
+
+            val chat = TimelineProjection.project(display, history, cache)
+            assertEquals(listOf(HEADER, THINKING, FOOTER), chat.items.map { it.contentType })
+            assertTrue(chat.visualBubbles(node.id).isEmpty())
+            val thinking = chat.items[1] as TimelineItem.Thinking
+            // Original part indices (0, 2, 4) are preserved for tool approval, ask_user drafts, and history trimming.
+            assertEquals(listOf(0, 2, 4), thinking.steps.map { it.index })
+            assertSame(pending, (thinking.steps[1] as ThinkingStep.ToolStep).tool)
+
+            val export = TimelineProjection.project(
+                display, history, cache,
+                TimelineProjectionConfig(includeNotices = false, includeReasoning = false, selectedMessages = setOf(reply.id)),
+            )
+            assertEquals(listOf(HEADER, THINKING, FOOTER), export.items.map { it.contentType })
+            assertEquals(listOf(0, 2, 4), (export.items[1] as TimelineItem.Thinking).steps.map { it.index })
+            assertTrue(export.visualBubbles(node.id).isEmpty())
+        }
+
+        // Non-blank progress text between tools must still separate the two tool groups and preserve indentation.
+        // Note: 4 leading spaces in CommonMark is an indented code block (`CODE`), followed by a paragraph (`MARKDOWN`),
+        // which also verifies that Markdown's significant leading whitespace was NOT trimmed.
+        val progressText = "    step summary\nnext line"
+        val withProgress = UIMessage.assistant("").copy(
+            parts = listOf(toolA, UIMessagePart.Text(progressText), toolB),
+        )
+        val progressNode = MessageNode.of(withProgress)
+        val progressConv = Conversation.ofId(Uuid.random(), messages = listOf(progressNode))
+        val progressProj = TimelineProjection.project(
+            ConversationDisplay(progressConv, null), ContextHistory(progressConv), cache,
+        )
+        assertEquals(listOf(HEADER, THINKING, CODE, MARKDOWN, THINKING, FOOTER), progressProj.items.map { it.contentType })
+        assertEquals(listOf(0), (progressProj.items[1] as TimelineItem.Thinking).steps.map { it.index })
+        val progressSlices = progressProj.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.LAST), progressSlices.map { it.bubbleSegment })
+        assertEquals(1, progressSlices.first().partIndex)
+        assertEquals(progressText, progressProj.document(progressSlices.first(), cache).source)
+        assertEquals(1, progressProj.visualBubbles(progressNode.id).size)
+        assertEquals(listOf(2), (progressProj.items[4] as TimelineItem.Thinking).steps.map { it.index })
+    }
+
+    @Test
+    fun `streaming leading newlines emit no empty bubble and recover cleanly once real content arrives`() {
+        val toolA = UIMessagePart.Tool("t1", "workspace_shell", "{}", output = listOf(UIMessagePart.Text("ok")))
+        val base = UIMessage.assistant("").copy(
+            parts = listOf(toolA),
+            committedPartCount = 1,
+            stopReason = AssistantStopReason.RUNNING,
+        )
+        val node = MessageNode.of(base)
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node))
+        val history = ContextHistory(conversation)
+        val parser = MarkdownStreamParser()
+        fun stream(parts: List<UIMessagePart>, previous: TimelineProjection? = null): TimelineProjection {
+            val preview = TurnPreview(conversation.id, 1, "turn", node.id, 0, base.copy(parts = parts))
+            return TimelineProjection.project(
+                ConversationDisplay(conversation, preview), history, cache, previous = previous, streamParser = parser,
+            )
+        }
+
+        // Message just started with only whitespace before any tool or visible token: keeps Header/Footer loading slot, zero Markdown bubbles.
+        val emptyStart = stream(listOf(UIMessagePart.Text("\n\n")))
+        assertEquals(listOf(HEADER, FOOTER), emptyStart.items.map { it.contentType })
+        assertTrue(emptyStart.visualBubbles(node.id).isEmpty())
+
+        // Streaming whitespace after a tool call: tool chain stays intact, no empty Markdown bubble.
+        val afterToolBlank = stream(listOf(toolA, UIMessagePart.Text("\n\n")), previous = emptyStart)
+        assertEquals(listOf(HEADER, THINKING, FOOTER), afterToolBlank.items.map { it.contentType })
+        assertTrue(afterToolBlank.visualBubbles(node.id).isEmpty())
+
+        // Once real content arrives on the streaming tail, normal Markdown rendering and source preservation resume.
+        val withAnswer = stream(listOf(toolA, UIMessagePart.Text("\n\nHello\n\n```kt\n  val indented = 1\n```")), previous = afterToolBlank)
+        assertEquals(listOf(HEADER, THINKING, MARKDOWN, CODE, FOOTER), withAnswer.items.map { it.contentType })
+        val slices = withAnswer.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(listOf(BubbleSegment.FIRST, BubbleSegment.LAST), slices.map { it.bubbleSegment })
+        assertEquals(1, slices.first().partIndex)
+        assertEquals(1, withAnswer.visualBubbles(node.id).size)
+
+        // Zero-block Markdown document (e.g. blank lines around HTML comment) produces no ghost Markdown item.
+        val commentOnly = stream(listOf(toolA, UIMessagePart.Text("<!-- comment -->")), previous = withAnswer)
+        assertEquals(listOf(HEADER, THINKING, FOOTER), commentOnly.items.map { it.contentType })
+        assertTrue(commentOnly.visualBubbles(node.id).isEmpty())
+    }
 }

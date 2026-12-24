@@ -495,6 +495,7 @@ private fun buildMarkdownExport(
         message.parts.forEach { part ->
             when (part) {
                 is UIMessagePart.Text -> {
+                    if (part.text.isBlank()) return@forEach
                     val text = if (mediaCarrier == MediaCarrier.Placeholder) {
                         part.text.stripInlineMediaData(IMAGE_PLACEHOLDER)
                     } else {

@@ -4,15 +4,16 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.ui.components.RikkaConfirmDialog
 import org.koin.compose.koinInject
 
 @Composable
@@ -81,24 +83,46 @@ fun BackgroundPicker(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilledTonalButton(
-                onClick = {
-                    showPickOption = true
-                },
-            ) {
-                Icon(
-                    imageVector = HugeIcons.Image02,
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize),
-                )
-                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(
-                    text = if (background != null) {
-                        stringResource(R.string.assistant_page_change_background)
-                    } else {
-                        stringResource(R.string.assistant_page_select_background)
-                    }
-                )
+            Box {
+                FilledTonalButton(
+                    onClick = {
+                        showPickOption = true
+                    },
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Image02,
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                    )
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text(
+                        text = if (background != null) {
+                            stringResource(R.string.assistant_page_change_background)
+                        } else {
+                            stringResource(R.string.assistant_page_select_background)
+                        }
+                    )
+                }
+                DropdownMenu(
+                    expanded = showPickOption,
+                    onDismissRequest = { showPickOption = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.assistant_page_select_from_gallery)) },
+                        onClick = {
+                            showPickOption = false
+                            imagePickerLauncher.launch("image/*")
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.assistant_page_enter_image_url)) },
+                        onClick = {
+                            showPickOption = false
+                            urlInput = ""
+                            showUrlInput = true
+                        },
+                    )
+                }
             }
             if (background != null) {
                 TextButton(
@@ -112,101 +136,27 @@ fun BackgroundPicker(
         }
     }
 
-    if (showPickOption) {
-        AlertDialog(
-            onDismissRequest = {
-                showPickOption = false
-            },
-            title = {
-                Text(stringResource(R.string.assistant_page_select_background))
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            showPickOption = false
-                            imagePickerLauncher.launch("image/*")
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.assistant_page_select_from_gallery))
-                    }
-                    Button(
-                        onClick = {
-                            showPickOption = false
-                            urlInput = ""
-                            showUrlInput = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.assistant_page_enter_image_url))
-                    }
-                    if (background != null) {
-                        Button(
-                            onClick = {
-                                showPickOption = false
-                                onUpdate(null)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.assistant_page_remove_background))
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showPickOption = false
-                    }
-                ) {
-                    Text(stringResource(R.string.assistant_page_cancel))
-                }
-            }
-        )
-    }
-
-    if (showUrlInput) {
-        AlertDialog(
-            onDismissRequest = {
+    RikkaConfirmDialog(
+        show = showUrlInput,
+        title = stringResource(R.string.assistant_page_enter_image_url),
+        confirmText = stringResource(R.string.assistant_page_confirm),
+        dismissText = stringResource(R.string.assistant_page_cancel),
+        confirmEnabled = urlInput.isNotBlank(),
+        onConfirm = {
+            if (urlInput.isNotBlank()) {
+                onUpdate(urlInput.trim())
                 showUrlInput = false
-            },
-            title = {
-                Text(stringResource(R.string.assistant_page_enter_image_url))
-            },
-            text = {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text(stringResource(R.string.assistant_page_image_url)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("https://example.com/image.jpg") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (urlInput.isNotBlank()) {
-                            onUpdate(urlInput.trim())
-                            showUrlInput = false
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.assistant_page_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showUrlInput = false
-                    }
-                ) {
-                    Text(stringResource(R.string.assistant_page_cancel))
-                }
             }
+        },
+        onDismiss = { showUrlInput = false },
+    ) {
+        OutlinedTextField(
+            value = urlInput,
+            onValueChange = { urlInput = it },
+            label = { Text(stringResource(R.string.assistant_page_image_url)) },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("https://example.com/image.jpg") },
+            singleLine = true
         )
     }
 }
