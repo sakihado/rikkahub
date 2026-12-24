@@ -311,6 +311,7 @@ internal fun ContextMaintenanceSection(
     chatModel: Model?,
     attachmentStats: RequestAttachmentStats,
     onOpenOverview: (() -> Unit)?,
+    onOpenContextPolicy: () -> Unit,
     onOpenCompress: () -> Unit,
     onOpenCompactAttachments: () -> Unit,
     onOpenTrimHistory: () -> Unit,
@@ -360,6 +361,14 @@ internal fun ContextMaintenanceSection(
             },
         ) {
             Text(stringResource(R.string.chat_control_token_overview))
+        }
+
+        item(
+            onClick = onOpenContextPolicy,
+            leadingContent = { Icon(HugeIcons.Settings02, contentDescription = null) },
+            trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
+        ) {
+            Text(stringResource(R.string.auto_trim_title))
         }
 
         item(

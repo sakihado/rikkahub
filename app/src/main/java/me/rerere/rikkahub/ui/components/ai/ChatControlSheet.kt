@@ -77,6 +77,7 @@ internal fun ChatControlSheet(
     mcpManager: McpManager,
     attachmentPickerActions: ChatAttachmentPickerActions,
     onStartVoiceMode: (() -> Unit)?,
+    onOpenContextPolicy: () -> Unit,
     onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
     onCompactAttachments: (keepRecentMessages: Int) -> Job,
     onTrimHistory: (keepRecentMessages: Int) -> Job,
@@ -284,6 +285,7 @@ internal fun ChatControlSheet(
                                 it.open(ContextPage.Overview)
                             }
                         },
+                        onOpenContextPolicy = onOpenContextPolicy,
                         onOpenCompress = { showCompressDialog = true },
                         onOpenCompactAttachments = { showCompactDialog = true },
                         onOpenTrimHistory = { showTrimDialog = true },

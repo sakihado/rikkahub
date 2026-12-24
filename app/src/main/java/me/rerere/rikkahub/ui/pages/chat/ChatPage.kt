@@ -52,6 +52,7 @@ import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
 import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
 import me.rerere.rikkahub.ui.components.ai.ChatControlSheet
 import me.rerere.rikkahub.ui.components.ai.ChatInput
+import me.rerere.rikkahub.ui.components.ai.ContextPolicyPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
@@ -223,6 +224,7 @@ private fun ChatPageContent(
     var showDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
     val hazeState = rememberHazeState()
     var showControlSheet by remember { mutableStateOf(false) }
+    var showContextPolicy by remember(conversation.id) { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
         inputState = inputState,
         setting = setting,
@@ -447,6 +449,14 @@ private fun ChatPageContent(
                 text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
             )
 
+            if (showContextPolicy) {
+                ContextPolicyPicker(
+                    config = conversation.contextState.policy,
+                    onDismissRequest = { showContextPolicy = false },
+                    onUpdateConfig = vm::updateContextPolicy,
+                )
+            }
+
             if (showControlSheet) {
                 ChatControlSheet(
                     conversation = conversation,
@@ -466,6 +476,10 @@ private fun ChatPageContent(
                             onStartVoiceMode()
                         }
                     } else null,
+                    onOpenContextPolicy = {
+                        showControlSheet = false
+                        showContextPolicy = true
+                    },
                     onCompressContext = vm::handleCompressContext,
                     onCompactAttachments = vm::handleCompactAttachments,
                     onTrimHistory = vm::handleTrimHistory,
