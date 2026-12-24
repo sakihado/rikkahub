@@ -138,11 +138,21 @@ jobs:
         timeout-minutes: 30
         run: |
           set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK is required}}"
+          tools="$sdk/cmdline-tools/latest/bin"
+          if [[ ! -x "$tools/sdkmanager" ]]; then
+            tools=$(dirname "$(printf '%s\n' "$sdk"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)")
+          fi
+          export ANDROID_HOME="$sdk" PATH="$tools:$sdk/platform-tools:$PATH"
+          command -v sdkmanager avdmanager adb
           image='system-images;android-35;google_apis;x86_64'
-          sdkmanager 'emulator' "$image"
-          echo no | avdmanager create avd --name timeline --package "$image" --device pixel_6
+          sdkmanager --sdk_root="$sdk" 'emulator' "$image"
+          avdmanager create avd --name timeline --package "$image" --device pixel_6 <<< no
           # Scope KVM device access to the current user on this disposable hosted runner.
-          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          if [[ ! -w /dev/kvm ]]; then
+            if ! command -v setfacl >/dev/null; then sudo apt-get install -y acl; fi
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
           "$ANDROID_HOME/emulator/emulator" -avd timeline -port 5554 -no-window -no-audio \
             -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/timeline.log" 2>&1 &
           emulator_pid=$!
@@ -152,6 +162,7 @@ jobs:
             tail -n 40 "$RUNNER_TEMP/timeline.log"; exit 1;
           }
           ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
+            -Pandroid.injected.build.abi=x86_64 \
             -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.ui.pages.chat.TimelineComposeTest
           python3 - <<'PY'
           from pathlib import Path

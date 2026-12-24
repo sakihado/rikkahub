@@ -175,6 +175,35 @@ class TimelineProjectionTest {
     }
 
     @Test
+    fun `two mounted documents beyond the handoff limit share their own parents on reverse scroll`() {
+        var parses = 0
+        val docs = MarkdownDocumentCache(parser = { raw, _ -> parses++; parseMarkdown(raw) })
+        val warm = docs.get("history")
+        val prefix = "x".repeat(MarkdownDocumentCache.MAX_ACTIVE_CHARACTERS + 1)
+        val nodes = listOf("a", "b").map { id ->
+            val body = List(8) { "$id-$it\n\n$table" }.joinToString("\n\n")
+            MessageNode.of(UIMessage.assistant("$id$prefix\n\n$body\n\n$code\n\nend"))
+        }
+        val conversation = Conversation.ofId(Uuid.random(), messages = nodes)
+        val result = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), docs)
+        val rows = nodes.map { node ->
+            result.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == node.id }
+        }
+        val mounted = rows.map { result.document(it.first(), docs) }
+        val afterMount = parses
+        for (index in rows.first().indices.toList() + rows.first().indices.reversed()) {
+            for (items in rows) assertTrue(result.document(items[index], docs).blocks.isNotEmpty())
+        }
+        assertEquals(afterMount, parses)
+        assertSame(warm, docs.get("history"))
+        assertEquals(7, docs.retainedCharacterWeight)
+        // Keep the first slice of each document live, exactly as two adjacent mounted rows do.
+        mounted.forEachIndexed { index, slice ->
+            assertSame(slice.blocks.first(), result.document(rows[index].first(), docs).blocks.first())
+        }
+    }
+
+    @Test
     fun `committed image export is a filtered selection not the live overlay`() {
         val a = MessageNode.of(UIMessage.user("not selected"))
         val answer = UIMessage.assistant("").copy(parts = listOf(notice, reasoning, UIMessagePart.Text(table), chart))
