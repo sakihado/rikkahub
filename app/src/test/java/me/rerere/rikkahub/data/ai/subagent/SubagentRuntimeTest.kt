@@ -39,11 +39,16 @@ import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.ai.context.conversationHandoff
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Project
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.search.SearchServiceOptions
@@ -314,6 +319,84 @@ class SubagentRuntimeTest {
         assertTrue(bound.gate(explore) is Requirement.Reject)
         assertNull(bind())
         assertEquals(2, requests)
+    }
+
+    @Test
+    fun `rebuilt approval follows the conversation snapshot not its folder or live project defaults`() = runBlocking {
+        val assistant = Assistant(
+            id = parent.assistantId, chatModelId = model.id, streamOutput = false,
+            localTools = listOf(LocalToolOption.Subagents()),
+        )
+        val settings = Settings(assistants = listOf(assistant), providers = listOf(setting.copy(models = listOf(model))))
+        val project = Project(
+            name = "private folder", workspaceId = Uuid.random(), defaultAssistantId = assistant.id,
+            systemPrompt = "private project instructions",
+        )
+        val original = settings.newConversation(parent.id, null, project)
+            .copy(workspaceHostAccess = true).bindConfig(settings)
+        var live = original
+        var childRequests = 0
+        suspend fun rebuild() = checkNotNull(bindDelegation(
+            settings = settings, conversation = live, parentTools = emptyList(),
+            loadWorkspace = { error("no file grants") }, openFiles = { _, _ -> error("no file grants") },
+            live = { settings to live },
+        ) {
+            Script { messages, params ->
+                childRequests++
+                assertTrue(params.tools.isEmpty())
+                assertEquals(model.id, params.model.id)
+                assertFalse(messages.toString().contains("private"))
+                assertFalse(messages.toString().contains(project.workspaceId.toString()))
+                reply(text("reviewed"))
+            }
+        })
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(model))
+        }
+        val input = listOf(UIMessage.system("private project instructions"), UIMessage.user("private parent history"))
+        val provider = Script { messages, _ ->
+            if (messages.last().role == MessageRole.USER) reply(tool("delegate_task", Json.encodeToString(review)))
+            else reply(text("done"))
+        }
+        val initial = rebuild()
+        val request = AgentRequest(provider, setting, input, listOf(initial), stream = false)
+        val waiting = runAgent(request, hooks).filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("tool")), waiting.reason)
+        assertFalse(Json.encodeToString(waiting.message).contains("private project instructions"))
+        val pending = original.copy(messageNodes = listOf(waiting.message.toMessageNode()))
+        val approved = checkNotNull(pending.withToolApproval("tool", ToolApprovalState.Approved))
+        suspend fun resume(next: Conversation): UIMessage {
+            live = next
+            val resumed = request.copy(messages = input + next.currentMessages.single(), tools = listOf(rebuild()))
+            return runAgent(resumed, hooks).filterIsInstance<AgentEvent.Finished>().single().message
+        }
+        val config = checkNotNull(approved.config)
+        val pendingFork = checkNotNull(pending.fork(waiting.message.id, emptySet()) { error("no attachments") })
+        for (changed in listOf(
+            approved.copy(config = config.copy(projectPrompt = "changed")),
+            approved.copy(config = config.copy(workspaceId = Uuid.random())),
+            approved.copy(workspaceHostAccess = false).bindConfig(settings),
+            checkNotNull(approved.fork(waiting.message.id, emptySet()) { error("no attachments") }),
+            checkNotNull(pendingFork.withToolApproval("tool", ToolApprovalState.Approved)),
+        )) {
+            val rejected = resume(changed).getTools().single()
+            assertTrue(rejected.approvalState is ToolApprovalState.Denied)
+            assertNull(rejected.delegation?.runId)
+            assertEquals(0, childRequests)
+        }
+        val moved = approved.copy(folderId = Uuid.random())
+        val completed = resume(moved)
+        val result = checkNotNull(completed.getTools().single().subagentResult(completed.id))
+        assertEquals("completed", result.status)
+        val saved = moved.copy(messageNodes = listOf(completed.toMessageNode()))
+        val fork = checkNotNull(saved.fork(completed.id, emptySet()) { error("no attachments") })
+        val receipt = checkNotNull(fork.currentMessages.single().subagentTask(0))
+        assertEquals(result, receipt.result)
+        assertFalse(receipt.canStop)
+        val handoff = fork.conversationHandoff().toString()
+        assertTrue(handoff.contains(result.runId.toString()) && handoff.contains("reviewed"))
+        assertFalse(handoff.contains("private project instructions"))
+        assertEquals(1, childRequests)
     }
 
     @Test

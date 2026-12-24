@@ -104,7 +104,7 @@ class ChatToolFactory(
         workspaceCwd: String? = null,
         workspaceHostAccess: Boolean = false,
         workspaceBindingIsCurrent: () -> Boolean = { true },
-        currentHandoff: (() -> JsonObject)? = null,
+        currentHandoff: (suspend () -> JsonObject)? = null,
         currentMessages: () -> List<UIMessage>,
     ): List<Tool> {
         val workspaceTools = createWorkspaceToolsIfReady(

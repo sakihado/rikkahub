@@ -6,7 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -28,6 +27,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
@@ -43,10 +43,10 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.workspace.WorkspaceShellStatus
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -73,15 +73,15 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
  */
 class ChatTurnContext internal constructor(
     val settings: Settings,
-    val assistant: Assistant,
     internal val target: LocalExecutionTarget,
     val conversationId: Uuid,
     val capabilities: ProviderCapabilities,
     internal val compiler: PromptCompiler?,
-    val workspaceCwd: String?,
-    val workspaceHostAccess: Boolean,
+    internal val scope: LocalTurnScope,
+    internal val bindingIsCurrent: () -> Boolean,
     val tools: List<Tool>,
 ) {
+    val assistant get() = scope.assistant
     val model get() = target.model
     val providerSetting get() = target.setting
 }
@@ -104,26 +104,28 @@ class ChatRequestFactory(
         settings: Settings,
         conversation: Conversation,
         forCompression: Boolean = false,
-        workspaceBindingIsCurrent: () -> Boolean = { true },
-        liveDelegation: (() -> Pair<Settings, Conversation>)? = null,
-        currentHandoff: (() -> JsonObject)? = null,
-        currentMessages: () -> List<UIMessage> = { conversation.currentMessages },
+        live: () -> Pair<Settings, Conversation> = { settings to conversation },
+        regenerateNodeId: Uuid? = null,
+        replyId: () -> Uuid? = { null },
+        allowDelegation: Boolean = false,
     ): ChatTurnContext {
-        // 模型、思考级别、搜索、工具等以会话上固定的配置为准
-        val assistant = settings.getAssistantOf(conversation)
+        val scope = LocalTurnScope(settings, conversation)
+        val assistant = scope.assistant
+        val bindingIsCurrent = { live().let { (latest, current) -> scope.isCurrent(latest, current) } }
         val target = settings.localTarget(conversation, assistant.streamOutput)
             ?: throw IllegalStateException("No local chat model or provider available")
         val model = target.model
         val capabilities = ProviderCapabilities.resolve(target.setting, model)
         return ChatTurnContext(
             settings = settings,
-            assistant = assistant,
+            scope = scope,
+            bindingIsCurrent = bindingIsCurrent,
             target = target,
             conversationId = conversation.id,
             capabilities = capabilities,
             compiler = if (forCompression) null else PromptCompiler(
                 prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
-                    .resolve(assistant, conversation.customSystemPrompt, conversation.config?.projectPrompt),
+                    .resolve(assistant, conversation.customSystemPrompt, scope.projectPrompt),
                 memory = if (assistant.enableMemory) buildMemoryPrompt(memoryRepository.getFiles(assistant.memoryId)) else null,
                 reminderMinutes = assistant.timeReminderIntervalMinutes.takeIf { assistant.enableTimeReminder },
                 attachments = TurnAttachments(
@@ -132,32 +134,36 @@ class ChatRequestFactory(
                     ocr = ImageOcr(settings, providerManager, usageRecorder)::read,
                 ),
             ),
-            workspaceCwd = conversation.workspaceCwd,
-            workspaceHostAccess = conversation.workspaceHostAccess,
             tools = if (forCompression) emptyList() else chatToolFactory.createTools(
-                currentMessages = { conversation.contextState.modelHistory(currentMessages()) },
-                currentHandoff = currentHandoff,
+                currentMessages = { scope.history(live, regenerateNodeId, replyId()) },
+                currentHandoff = {
+                    scope.handoff(live, regenerateNodeId, replyId) { id, host ->
+                        workspaceRepository.getById(id.toString())
+                            ?.takeIf { it.id == id.toString() && it.shellStatus == WorkspaceShellStatus.READY.name }
+                            ?.let { workspaceRepository.layoutOf(it, host && !it.isSsh()) }
+                    }
+                },
                 settings = settings,
                 assistant = assistant,
                 capabilities = capabilities,
                 conversationId = conversation.id,
-                workspaceCwd = conversation.workspaceCwd,
-                workspaceHostAccess = conversation.workspaceHostAccess,
-                workspaceBindingIsCurrent = workspaceBindingIsCurrent,
+                workspaceCwd = scope.cwd,
+                workspaceHostAccess = scope.hostAccess,
+                workspaceBindingIsCurrent = bindingIsCurrent,
             ).let { tools ->
-                val delegate = liveDelegation?.let { live ->
+                val delegate = if (allowDelegation) {
                     bindDelegation(
                         settings, conversation, tools,
                         loadWorkspace = workspaceRepository::getById,
-                        openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, conversation.workspaceCwd, current) },
-                        live = live,
+                        openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
+                        live = live, scope = scope,
                     ) { setting ->
                         usageRecorder.wrap(
                             providerManager.getProviderByType(setting),
                             UsageTag(UsageSource.SUBAGENT, assistant.id, conversation.id),
                         )
                     }
-                }
+                } else null
                 if (delegate == null) tools else tools + delegate
             },
         )
@@ -199,11 +205,16 @@ class ChatRequestFactory(
         val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
             Log.i(TAG, "prepareStep: ${turn.model.id}")
             val snapshot = turn.assistant.workspaceId?.let { id ->
-                environments.capture(workspaceRepository, id.toString(), turn.workspaceCwd, turn.workspaceHostAccess)
+                check(turn.bindingIsCurrent()) { "Workspace binding changed" }
+                environments.capture(workspaceRepository, id.toString(), turn.scope.cwd, turn.scope.hostAccess)
             }
+            check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             try {
                 prepareContext(history) { projection ->
                     compiler.compile(projection, params, snapshot) { processingStatus.value = it }.measure(turn.providerSetting)
+                }.also {
+                    // Attachment processing and context maintenance can suspend after the snapshot was read.
+                    check(turn.bindingIsCurrent()) { "Conversation environment changed" }
                 }
             } finally {
                 processingStatus.value = null

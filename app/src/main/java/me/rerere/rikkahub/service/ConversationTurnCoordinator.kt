@@ -29,8 +29,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
-import me.rerere.rikkahub.data.ai.context.ContextHistory
-import me.rerere.rikkahub.data.ai.context.conversationHandoff
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
@@ -41,7 +39,6 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
-import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.updateMessageById
@@ -503,30 +500,13 @@ internal class ConversationTurnCoordinator(
             if (external != null) return@prepare external
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
             val loadedSettings = checkNotNull(settings)
-            val boundWorkspace = loadedSettings.getAssistantOf(conversation).workspaceId
             val turn = requestFactory.createContext(
                 loadedSettings, conversation,
-                workspaceBindingIsCurrent = {
-                    val current = session.committed.value
-                    settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
-                        (!conversation.workspaceHostAccess || current.workspaceHostAccess)
-                },
-                currentHandoff = {
-                    val latest = session.committed.value
-                    val sameWorkspace = boundWorkspace != null &&
-                        settingsStore.settingsFlow.value.getAssistantOf(latest).workspaceId == boundWorkspace
-                    latest.conversationHandoff(
-                        regenerateNodeId, session.replyMessageId.value,
-                        includeCwd = sameWorkspace && (!conversation.workspaceHostAccess || latest.workspaceHostAccess),
-                        excludedAtStart = conversation.contextState.excludedMessages,
-                    )
-                },
-                liveDelegation = if (debugRequestId != null) null else {
-                    { settingsStore.settingsFlow.value to session.committed.value }
-                },
-            ) {
-                ContextHistory.recall(session.committed.value, regenerateNodeId, session.replyMessageId.value)
-            }
+                live = { settingsStore.settingsFlow.value to session.committed.value },
+                regenerateNodeId = regenerateNodeId,
+                replyId = { session.replyMessageId.value },
+                allowDelegation = debugRequestId == null,
+            )
             val maintenance = SessionContext(
                 session, turn, requestFactory, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->

@@ -16,7 +16,7 @@ import me.rerere.rikkahub.utils.JsonInstantPretty
 
 fun createConversationHistoryTool(
     reader: ConversationHistoryReader,
-    handoff: (() -> JsonObject)? = null,
+    handoff: (suspend () -> JsonObject)? = null,
 ): Tool = Tool(
     name = "conversation_history",
     description = """

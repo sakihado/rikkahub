@@ -1,0 +1,170 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.SystemPromptVariables
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.subagent.childTarget
+import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Project
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.model.withAssistantUpdate
+import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.workspace.WorkspaceLayout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.uuid.Uuid
+
+class LocalTurnScopeTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val original = Model("original")
+    private val next = Model("next")
+    private val preset = Assistant(
+        workspaceId = Uuid.random(), chatModelId = original.id, systemPrompt = "base",
+        localTools = listOf(LocalToolOption.Subagents()), allowConversationSystemPrompt = true,
+    )
+    private val other = Assistant(chatModelId = next.id)
+    private val settings = Settings(
+        assistants = listOf(other, preset), assistantId = other.id,
+        providers = listOf(ProviderSetting.OpenAI(models = listOf(original, next))),
+    )
+    private val project = Project(
+        name = "private project", defaultAssistantId = preset.id, workspaceId = Uuid.random(),
+        systemPrompt = "private rule {{char}}",
+    )
+    private val goal = UIMessage.user("initial goal")
+    private val answer = UIMessage.assistant("first answer")
+    private val future = UIMessage.user("future question")
+    private val chat = settings.newConversation(Uuid.random(), null, project).copy(
+        customSystemPrompt = "custom", workspaceCwd = "/workspace/src",
+        messageNodes = listOf(goal, answer, future).map { it.toMessageNode() },
+    )
+    private val layout = WorkspaceLayout("/workspace", listOf("/workspace"), unavailableRoots = listOf("/sdcard"))
+
+    @Test
+    fun `membership changes and preset edits do not rebind a project conversation or its fork`() = runTest {
+        val scope = LocalTurnScope(settings, chat)
+        val changed = settings.copy(assistants = listOf(other, preset.copy(workspaceId = Uuid.random(), chatModelId = next.id)))
+        val destination = project.copy(id = Uuid.random(), workspaceId = Uuid.random(), systemPrompt = "other project")
+        val moved = chat.copy(folderId = destination.id).bindConfig(changed)
+        assertTrue(scope.isCurrent(changed, moved))
+        assertTrue(scope.isCurrent(changed, moved.copy(folderId = null)))
+        val fork = checkNotNull(moved.fork(answer.id, emptySet()) { error("no attachments") })
+        assertFalse(scope.isCurrent(changed, fork))
+        assertEquals(moved.config, fork.config)
+        assertEquals(destination.id, fork.folderId)
+        assertEquals(other.id, changed.assistantId)
+        val forkScope = LocalTurnScope(changed, fork)
+        assertEquals(preset.id, forkScope.assistant.id)
+        assertEquals(project.workspaceId, forkScope.assistant.workspaceId)
+        assertEquals(original.id, changed.localTarget(fork, true)?.model?.id)
+        assertEquals(original.id, changed.childTarget(fork)?.model?.id)
+        val variables = SystemPromptVariables("role", "m", "date", "en", "UTC", "phone", "os", "user")
+        assertEquals("custom\n\nprivate rule role", variables.resolve(forkScope.assistant, fork.customSystemPrompt, forkScope.projectPrompt))
+        val snapshot = forkScope.handoff({ changed to fork }, null, { null }) { id, host ->
+            assertEquals(project.workspaceId, id)
+            assertFalse(host)
+            layout
+        }.toString()
+        assertTrue(snapshot.contains("initial goal") && snapshot.contains("first answer") && snapshot.contains("/workspace/src"))
+        for (s in listOf("future question", "private rule", "custom", "other project", project.name, destination.id.toString())) {
+            assertFalse(snapshot.contains(s))
+        }
+        assertFalse(Json.encodeToString(fork.toDto()).contains("private rule"))
+        assertEquals(3, chat.messageNodes.size)
+        val fresh = changed.newConversation(Uuid.random(), null, destination)
+        assertEquals(destination.workspaceId, fresh.config?.workspaceId)
+        assertEquals(next.id, changed.localTarget(fresh, true)?.model?.id)
+        assertNotEquals(fork.config?.projectPrompt, fresh.config?.projectPrompt)
+    }
+
+    @Test
+    fun `history tool consults latest branch after layout lookup without restoring either exclusion`() = runTest {
+        val initial = chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(goal.id)))
+        var live = initial
+        val scope = LocalTurnScope(settings, initial)
+        val node = chat.messageNodes[1].id
+        var reply: Uuid? = null
+        fun latest() = settings to live
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), chat.id) {
+            scope.history(::latest, node, reply)
+        }
+        val tool = createConversationHistoryTool(reader) {
+            scope.handoff(::latest, node, { reply }) { _, _ ->
+                yield()
+                live = chat
+                reply = answer.id
+                layout
+            }
+        }
+        val result = (tool.execute(JsonObject(mapOf("action" to JsonPrimitive("handoff")))).single() as UIMessagePart.Text).text
+        assertTrue(result.contains("first answer"))
+        assertFalse(result.contains("future question") || result.contains("initial goal"))
+        assertEquals(listOf(answer.id), scope.history(::latest, node, reply).map { it.id })
+        live = chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(answer.id)))
+        assertTrue(scope.history(::latest, node, reply).isEmpty())
+        assertFalse(scope.handoff(::latest, node, { reply }) { _, _ -> layout }.toString().contains("first answer"))
+        assertTrue(temp.root.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `changed environment or host revocation during suspended lookup rejects stale access`() = runTest {
+        val granted = chat.copy(workspaceHostAccess = true).bindConfig(settings)
+        val scope = LocalTurnScope(settings, granted)
+        val rebound = granted.withAssistantUpdate(settings.getAssistantOf(granted).copy(workspaceId = Uuid.random()), settings)
+        assertNull(rebound.workspaceCwd)
+        assertFalse(rebound.workspaceHostAccess)
+        assertEquals(project.systemPrompt, rebound.config?.projectPrompt)
+        for (replacement in listOf(
+            chat, rebound, granted.copy(id = Uuid.random()), granted.copy(assistantId = other.id),
+            granted.copy(workspaceCwd = "/workspace/new"), granted.copy(config = granted.config?.copy(projectPrompt = "updated")),
+        )) {
+            var live = granted
+            val error = runCatching {
+                scope.handoff({ settings to live }, null, { null }) { _, _ -> yield(); live = replacement; layout }
+            }.exceptionOrNull()
+            assertTrue(error is IllegalStateException)
+            assertFalse(scope.isCurrent(settings, replacement))
+            assertTrue(runCatching { scope.history({ settings to live }, null, null) }.isFailure)
+        }
+    }
+
+    @Test
+    fun `unavailable and hidden directories are not exported or treated as file access`() = runTest {
+        suspend fun export(source: Conversation, visible: WorkspaceLayout?) = LocalTurnScope(settings, source)
+            .handoff({ settings to source }, null, { null }) { _, _ -> visible }.toString()
+        assertFalse(export(chat, null).contains("/workspace/src"))
+        for (path in listOf("/sdcard/private", "/workspace/../sdcard/secret", "relative", "/../escape", "/workspace/a\nb")) {
+            assertFalse(export(chat.copy(workspaceCwd = path), layout).contains("\"cwd\""))
+        }
+        val plain = settings.newConversation(Uuid.random(), null, null)
+        assertNull(plain.config)
+        val scope = LocalTurnScope(settings, plain)
+        assertTrue(scope.isCurrent(settings, plain.bindConfig(settings)))
+        assertFalse(scope.handoff({ settings to plain }, null, { null }) { _, _ -> error("no workspace") }
+            .toString().contains("\"kind\":\"project\""))
+    }
+}

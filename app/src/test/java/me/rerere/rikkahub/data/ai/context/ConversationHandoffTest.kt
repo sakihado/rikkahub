@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.TrimmedOutput
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.workspace.WorkspaceLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -101,7 +102,8 @@ class ConversationHandoffTest {
         val snapshot = chat.conversationHandoff().toString()
         assertFalse(snapshot.contains("private") || snapshot.contains("/workspace/dir"))
         for (expected in listOf("brief", "settled", "plan.md")) assertTrue(snapshot.contains(expected))
-        assertTrue(chat.conversationHandoff(includeCwd = true).toString().contains("/workspace/dir"))
+        val layout = WorkspaceLayout("/workspace", listOf("/workspace"))
+        assertTrue(chat.conversationHandoff(workspaceLayout = layout).toString().contains("/workspace/dir"))
         assertEquals(4, mixed.parts.size)
     }
 

@@ -9,6 +9,7 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
@@ -40,7 +41,12 @@ private fun Settings.childSearch() = searchServices.getOrNull(searchServiceSelec
 }
 
 /** Keep endpoint and local paths out of persisted messages. No headers, API keys or account tokens. */
-internal fun LocalExecutionTarget.bindingId(conversation: Conversation, workspace: WorkspaceEntity?, search: SearchServiceOptions?): String {
+internal fun LocalExecutionTarget.bindingId(
+    conversation: Conversation,
+    workspace: WorkspaceEntity?,
+    search: SearchServiceOptions?,
+    boundWorkspace: kotlin.uuid.Uuid? = conversation.config?.workspaceId,
+): String {
     val endpoint = setting as? ProviderSetting.ApiKey
     val path = (setting as? ProviderSetting.OpenAI)?.let { if (it.useResponseApi) it.responsesPath else it.chatCompletionsPath }
     val route = when (setting) {
@@ -50,12 +56,18 @@ internal fun LocalExecutionTarget.bindingId(conversation: Conversation, workspac
         is ProviderSetting.ChatGPT -> "chatgpt"
         is ProviderSetting.Grok -> "grok"
     }
-    val fields = listOf(
+    val fields = mutableListOf(
         "delegate-v1", conversation.id.toString(), conversation.assistantId.toString(), model.id.toString(),
         model.modelId, setting.id.toString(), route, endpoint?.baseUrl, path, workspace?.id, workspace?.root,
         workspace?.createdAt?.toString(), workspace?.storageMounts, workspace?.toolApprovals,
         conversation.workspaceCwd, search?.id?.toString(),
     )
+    // Membership is not authority. Bind the creation snapshot, even when the worker has no file tools.
+    // Appending conditionally keeps ordinary pre-Project approvals compatible.
+    conversation.config?.projectPrompt?.let { fields.add("project:$it") }
+    if (workspace == null) boundWorkspace?.let { fields.add("workspace:$it") }
+    // The approval may survive a turn rebuild. This is a binding, not a grant to the worker.
+    if (conversation.workspaceHostAccess) fields.add("host-enabled")
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(fields).toByteArray()).toHexString()
 }
 
@@ -67,24 +79,24 @@ internal suspend fun bindDelegation(
     loadWorkspace: suspend (String) -> WorkspaceEntity?,
     openFiles: (WorkspaceEntity, () -> Boolean) -> ChildFiles,
     live: () -> Pair<Settings, Conversation>,
+    scope: LocalTurnScope = LocalTurnScope(settings, conversation),
     provider: (ProviderSetting) -> Provider<ProviderSetting>,
 ): Tool? {
     val target = settings.childTarget(conversation) ?: return null
-    val assistant = settings.getAssistantOf(conversation)
+    val assistant = scope.assistant
     val canCall = ModelAbility.TOOL in target.model.abilities
     val names = parentTools.filter { it.isReadOnly }.mapTo(mutableSetOf()) { it.name }
     val fileAccess = canCall && names.containsAll(listOf("workspace_read_file", "workspace_list_files", "workspace_search"))
     val workspace = if (fileAccess) assistant.workspaceId?.let { loadWorkspace(it.toString()) }?.takeIf {
-        it.type == WorkspaceType.LOCAL.name && it.shellStatus == WorkspaceShellStatus.READY.name
+        it.id == assistant.workspaceId.toString() && it.type == WorkspaceType.LOCAL.name &&
+            it.shellStatus == WorkspaceShellStatus.READY.name
     } else null
     val search = if (canCall && assistant.enableWebSearch && "search_web" in names) settings.childSearch() else null
-    val binding = target.bindingId(conversation, workspace, search)
+    val binding = target.bindingId(conversation, workspace, search, assistant.workspaceId)
     fun current(): Boolean {
         val (latest, active) = live()
-        if (active.id != conversation.id || active.assistantId != assistant.id || active.config?.acp != null) return false
-        val now = latest.getAssistantOf(active)
-        if (now.workspaceId != assistant.workspaceId || active.workspaceCwd != conversation.workspaceCwd) return false
-        if (search != null && (!now.enableWebSearch || latest.childSearch() != search)) return false
+        if (!scope.isCurrent(latest, active)) return false
+        if (search != null && (!latest.getAssistantOf(active).enableWebSearch || latest.childSearch() != search)) return false
         return latest.childTarget(active) == target
     }
     val files = workspace?.let { openFiles(it, ::current) }
