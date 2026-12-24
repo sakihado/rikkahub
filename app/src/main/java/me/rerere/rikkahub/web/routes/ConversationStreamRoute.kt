@@ -16,13 +16,11 @@ import me.rerere.rikkahub.web.dto.toDto
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
-internal fun Route.conversationStreamRoute(observe: (Uuid, Boolean) -> Flow<ConversationStreamState>) {
+internal fun Route.conversationStreamRoute(observe: (Uuid) -> Flow<ConversationStreamState>) {
     sse("/{id}/stream") {
         val id = call.parameters["id"]?.let { Uuid.parseOrNull(it) } ?: return@sse
         heartbeat { period = 1.seconds }
-        // Only opening a conversation selects its assistant; reconnects are passive.
-        val selectAssistant = call.request.queryParameters["reconnect"] != "true"
-        observe(id, selectAssistant).conversationEvents().collect { send(data = it.json, event = it.event) }
+        observe(id).conversationEvents().collect { send(data = it.json, event = it.event) }
     }
 }
 

@@ -14,14 +14,17 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.Project
 
 // ========== Request DTOs ==========
 
 @Serializable
 data class SendMessageRequest(
     val parts: List<UIMessagePart>,
-    // 新会话首条消息归入的文件夹；已存在的会话忽略
+    // Used only on creation, never when sending to existing history.
+    val assistantId: String? = null,
     val folderId: String? = null,
 )
 
@@ -51,11 +54,6 @@ data class ForkConversationRequest(
 @Serializable
 data class SelectMessageNodeRequest(
     val selectIndex: Int
-)
-
-@Serializable
-data class MoveConversationRequest(
-    val assistantId: String
 )
 
 @Serializable
@@ -163,7 +161,7 @@ data class ConversationListDto(
 @Serializable
 data class FolderDto(
     val id: String,
-    val assistantId: String,
+    val defaultAssistantId: String?,
     val name: String,
     val sortIndex: Int,
     val createAt: Long,
@@ -336,19 +334,17 @@ internal data class NodeCommitEvent(
 @Serializable
 data class ConversationListInvalidateEvent(
     val type: String = "invalidate",
-    val assistantId: String,
     val timestamp: Long
 )
 
 @Serializable
 data class FolderListEvent(
-    val assistantId: String,
     val folders: List<FolderDto>,
 )
 
 // ========== Conversion Extensions ==========
 
-fun Conversation.toListDto(isGenerating: Boolean = false) = ConversationListDto(
+fun ConversationSummary.toListDto(isGenerating: Boolean = false) = ConversationListDto(
     id = id.toString(),
     assistantId = assistantId.toString(),
     title = title,
@@ -359,9 +355,10 @@ fun Conversation.toListDto(isGenerating: Boolean = false) = ConversationListDto(
     isGenerating = isGenerating
 )
 
-fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
+// Directory metadata is public to the Web client; private project instructions are not.
+fun Project.toDto() = FolderDto(
     id = id.toString(),
-    assistantId = assistantId.toString(),
+    defaultAssistantId = defaultAssistantId?.toString(),
     name = name,
     sortIndex = sortIndex,
     createAt = createAt.toEpochMilli(),
@@ -397,7 +394,7 @@ internal fun Conversation.webView(
         chatSuggestions = chatSuggestions,
         isPinned = isPinned,
         customSystemPrompt = customSystemPrompt,
-        config = config,
+        config = config?.copy(projectPrompt = null),
         workspaceCwd = workspaceCwd,
         folderId = folderId?.toString(),
         createAt = createAt.toEpochMilli(),

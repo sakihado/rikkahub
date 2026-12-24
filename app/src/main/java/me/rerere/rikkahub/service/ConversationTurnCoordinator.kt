@@ -513,7 +513,9 @@ internal class ConversationTurnCoordinator(
                 session, turn, requestFactory, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
-                        val source = turn.assistant.systemPromptSource(conversation.customSystemPrompt)
+                        val source = turn.assistant.systemPromptSource(
+                            conversation.customSystemPrompt, conversation.config?.projectPrompt,
+                        )
                         val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
                         diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded))
                         diagnostics.recordProjectedStep(conversationId, turnToken, step.toSanitizedProjectedJson(turnToken))

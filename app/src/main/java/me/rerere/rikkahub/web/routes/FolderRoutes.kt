@@ -9,40 +9,33 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.coroutines.flow.first
-import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.repository.FolderRepository
-import me.rerere.rikkahub.service.ConversationFacade
+import me.rerere.rikkahub.data.model.Project
+import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.ConflictException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.rikkahub.web.dto.CreateFolderRequest
 import me.rerere.rikkahub.web.dto.RenameFolderRequest
 import me.rerere.rikkahub.web.dto.toDto
+import kotlin.uuid.Uuid
 
-fun Route.folderRoutes(
-    chatService: ConversationFacade,
-    folderRepo: FolderRepository,
-    settingsStore: SettingsStore,
+/** Keep the existing /folders endpoints. They now operate on the global project directory. */
+internal fun Route.folderRoutes(
+    projectRepo: ProjectRepository,
+    hasGenerating: (Uuid) -> Boolean,
+    deleteProject: suspend (Uuid) -> Unit,
 ) {
     route("/folders") {
-        // GET /api/folders - List folders of current assistant
         get {
-            val settings = settingsStore.awaitLoaded()
-            val folders = folderRepo.getFoldersOfAssistant(settings.assistantId).first()
-            call.respond(folders.map { it.toDto() })
+            call.respond(projectRepo.projects.first().map { it.toDto() })
         }
 
-        // POST /api/folders - Create a folder under current assistant
         post {
-            val request = call.receive<CreateFolderRequest>()
-            val name = request.name.trim()
-            if (name.isEmpty()) {
-                throw BadRequestException("Folder name must not be blank")
-            }
-
-            val settings = settingsStore.awaitLoaded()
-            val folder = folderRepo.createFolder(settings.assistantId, name)
-            call.respond(HttpStatusCode.Created, folder.toDto())
+            val name = call.receive<CreateFolderRequest>().name.trim()
+            if (name.isEmpty()) throw BadRequestException("Folder name must not be blank")
+            val project = Project(name = name)
+            projectRepo.create(project)
+            call.respond(HttpStatusCode.Created, project.toDto())
         }
 
         // POST /api/folders/{id}/rename - Rename a folder
@@ -54,22 +47,21 @@ fun Route.folderRoutes(
                 throw BadRequestException("Folder name must not be blank")
             }
 
-            folderRepo.getFolderById(uuid) ?: throw NotFoundException("Folder not found")
-            folderRepo.renameFolder(uuid, name)
+            if (!projectRepo.rename(uuid, name)) throw NotFoundException("Folder not found")
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
         // DELETE /api/folders/{id} - Delete a folder (conversations are kept, just unfiled)
         delete("/{id}") {
             val uuid = call.parameters["id"].toUuid("folder id")
-            folderRepo.getFolderById(uuid) ?: throw NotFoundException("Folder not found")
+            projectRepo.getById(uuid) ?: throw NotFoundException("Folder not found")
 
             // Refuse to delete while a conversation inside is still generating
-            if (chatService.hasGeneratingConversationInFolder(uuid)) {
+            if (hasGenerating(uuid)) {
                 throw ConflictException("Folder has a generating conversation")
             }
 
-            chatService.deleteFolder(uuid)
+            deleteProject(uuid)
             call.respond(HttpStatusCode.NoContent)
         }
     }

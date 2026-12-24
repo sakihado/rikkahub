@@ -13,7 +13,7 @@ import kotlin.uuid.Uuid
 /**
  * 会话开始后固定在会话上的配置。
  *
- * 新会话没有这份配置，聊天页里的切换直接改助手；会话落库时从助手拍一份快照，
+ * 空间内新建会话时立即拍快照；普通草稿仍跟随助手，首次落库时固定，
  * 之后的切换只影响当前会话，别处的改动不会打乱它的上下文和缓存。
  * 模式注入和 Lorebook 同样随会话固定，沿用 [Conversation.modeInjectionIds] 与 [Conversation.lorebookIds]。
  */
@@ -29,6 +29,7 @@ data class ConversationConfig(
     /** 当前会话是否开启本地工作区的宿主机只读存储 (/sdcard) 与只读状态探针 (host-sh)，默认关闭 */
     val workspaceHostAccess: Boolean = false,
     val acp: AcpConfig? = null,
+    val projectPrompt: String? = null,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
@@ -78,6 +79,7 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
                 },
                 workspaceHostAccess = effectiveHostAccess,
                 acp = config.acp,
+                projectPrompt = config.projectPrompt,
             ),
             modeInjectionIds = updated.modeInjectionIds,
             lorebookIds = updated.lorebookIds,

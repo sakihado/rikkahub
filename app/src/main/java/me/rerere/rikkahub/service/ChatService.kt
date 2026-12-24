@@ -49,7 +49,7 @@ import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.withGoogleThoughtSignaturesIgnored
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -68,7 +68,7 @@ class ChatService(
     private val metaGenerator: ConversationMetaGenerator,
     val mcpManager: McpManager,
     filesManager: FilesManager,
-    folderRepository: FolderRepository,
+    private val projectRepository: ProjectRepository,
     private val backgroundShellManager: BackgroundShellManager,
     // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; omit upstream ChatDraftStore.
     chatDraftManager: ChatDraftManager,
@@ -165,7 +165,7 @@ class ChatService(
     private val metadataController = ConversationMetadataController(
         settingsStore = settingsStore,
         conversationRepo = conversationRepo,
-        folderRepository = folderRepository,
+        projectRepository = projectRepository,
         hostPrivilegeManager = hostPrivilegeManager,
         sessionManager = sessionManager,
         withLoadedSession = { id, createIfMissing, block ->
@@ -250,11 +250,8 @@ class ChatService(
     override fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         sessionManager.observeDisplay(conversationId)
 
-    override fun observeStream(conversationId: Uuid, selectAssistant: Boolean) =
-        sessionManager.observeStream(conversationId, errors) { session ->
-            ensureInitialized(session)
-            if (selectAssistant) settingsStore.selectAssistant(session.committed.value.assistantId)
-        }
+    override fun observeStream(conversationId: Uuid) =
+        sessionManager.observeStream(conversationId, errors, ::ensureInitialized)
 
     override suspend fun getConversation(conversationId: Uuid): Conversation? =
         sessionManager.get(conversationId)?.takeIf { it.isInitialized }?.committed?.value
@@ -412,10 +409,8 @@ class ChatService(
     override fun isConversationPersisted(conversationId: Uuid): Boolean =
         sessionManager.snapshot().firstOrNull { it.id == conversationId }?.existsInDatabase ?: true
 
-    override suspend fun initialize(conversationId: Uuid, assistantId: Uuid?) {
-        withLoadedSession(conversationId, newConversationAssistantId = assistantId) { session ->
-            settingsStore.selectAssistant(session.committed.value.assistantId)
-        }
+    override suspend fun initialize(conversationId: Uuid, assistantId: Uuid?, projectId: Uuid?) {
+        withLoadedSession(conversationId, newConversationAssistantId = assistantId, projectId = projectId) {}
     }
 
     private suspend fun ensureInitialized(session: ConversationSession) {
@@ -429,13 +424,22 @@ class ChatService(
         conversationId: Uuid,
         createIfMissing: Boolean = true,
         newConversationAssistantId: Uuid? = null,
+        projectId: Uuid? = null,
         block: suspend (ConversationSession) -> T,
     ): T = sessionManager.withSession(conversationId) { session ->
         session.initialize(
             load = { conversationStore.loadConversation(conversationId) },
             create = {
                 if (!createIfMissing) throw NotFoundException("Conversation not found")
-                conversationStore.newConversation(conversationId, newConversationAssistantId)
+                // Only an actual creation consumes defaults. Reopening history and SSE are read-only.
+                val project = projectId?.let { projectRepository.getById(it) }
+                val draft = conversationStore.newConversation(conversationId, newConversationAssistantId, project)
+                if (newConversationAssistantId == draft.assistantId &&
+                    settingsStore.settingsFlow.value.assistantId != draft.assistantId
+                ) {
+                    settingsStore.selectAssistant(draft.assistantId)
+                }
+                draft
             },
         )
         block(session).also { if (!session.isGenerating) refreshDiagnostics(session) }
@@ -656,14 +660,8 @@ class ChatService(
     override suspend fun toggleConversationPinned(conversationId: Uuid) =
         metadataController.toggleConversationPinned(conversationId)
 
-    override suspend fun moveConversationToAssistant(conversationId: Uuid, assistantId: Uuid) =
-        metadataController.moveConversationToAssistant(conversationId, assistantId)
-
     override suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) =
         metadataController.moveConversationToFolder(conversationId, folderId)
-
-    override suspend fun updateDraftConversationFolder(conversationId: Uuid, folderId: Uuid?) =
-        metadataController.updateDraftConversationFolder(conversationId, folderId)
 
     override fun hasGeneratingConversationInFolder(folderId: Uuid): Boolean =
         metadataController.hasGeneratingConversationInFolder(folderId)

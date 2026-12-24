@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,7 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.paging.compose.collectAsLazyPagingItems
+import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BubbleChat
 import me.rerere.hugeicons.stroke.LookTop
@@ -59,9 +60,12 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.pages.chat.ConversationDirectory
+import me.rerere.rikkahub.ui.pages.chat.directoryViewModel
+import me.rerere.rikkahub.ui.pages.chat.newDirectoryChat
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.plus
-import org.koin.androidx.compose.koinViewModel
+import kotlin.uuid.Uuid
 
 private enum class HomeTab(@StringRes val labelRes: Int, val icon: ImageVector) {
     Conversations(R.string.home_page_tab_conversations, HugeIcons.BubbleChat),
@@ -72,14 +76,15 @@ private enum class HomeTab(@StringRes val labelRes: Int, val icon: ImageVector) 
 private val ToolbarClearance = 96.dp
 
 @Composable
-fun HomePage(vm: HomeVM = koinViewModel()) {
+fun HomePage() {
+    val vm = directoryViewModel()
+    val scope = rememberCoroutineScope()
     val navController = LocalNavController.current
     val settings = LocalSettings.current
     var tab by rememberSaveable { mutableStateOf(HomeTab.Conversations) }
-    var showAssistantPicker by rememberSaveable { mutableStateOf(false) }
     val generatingIds by vm.generatingIds.collectAsStateWithLifecycle()
     // 宽屏并排时高亮右侧正在显示的会话
-    val selectedId = if (isHomeTwoPane()) navController.currentChat?.id else null
+    val selectedId = if (isHomeTwoPane()) navController.currentChat?.id?.let(Uuid::parse) else null
 
     // 每个 tab 各自记住滚动位置
     val conversationListState = rememberLazyListState()
@@ -118,17 +123,20 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
                 label = "home_tab",
             ) { current ->
                 when (current) {
-                    HomeTab.Conversations -> ConversationsTab(
-                        conversations = vm.conversations.collectAsLazyPagingItems(),
-                        generatingIds = generatingIds,
-                        selectedId = selectedId,
+                    HomeTab.Conversations -> ConversationDirectory(
+                        vm = vm,
                         settings = settings,
+                        selectedId = selectedId,
                         listState = conversationListState,
-                        contentPadding = contentPadding,
-                        onClick = { navigateToChatPage(navController, chatId = it.id) },
-                        onTogglePinned = vm::togglePinned,
-                        onRegenerateTitle = vm::regenerateTitle,
-                        onDelete = vm::deleteConversation,
+                        modifier = Modifier.fillMaxSize().padding(innerPadding),
+                        contentPadding = PaddingValues(bottom = ToolbarClearance),
+                        onClick = { if (it != selectedId) navigateToChatPage(navController, chatId = it) },
+                        onDelete = { id ->
+                            scope.launch {
+                                vm.deleteConversation(id).join()
+                                if (navController.currentChat?.id == id.toString()) navController.popBackStack()
+                            }
+                        },
                     )
 
                     HomeTab.Assistants -> AssistantsTab(
@@ -136,7 +144,7 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
                         gridState = assistantGridState,
                         contentPadding = contentPadding,
                         onStartChat = { assistant ->
-                            navigateToChatPage(navController, assistantId = assistant.id)
+                            navController.newDirectoryChat(vm.browser.filter.value, assistant.id)
                         },
                         onEdit = { assistant ->
                             navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
@@ -149,31 +157,12 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
                 selected = tab,
                 generatingCount = generatingIds.size,
                 onSelect = { tab = it },
-                // 会话不按助手区分，新建前先选助手；只有一个助手时不用选
-                onNewChat = {
-                    val only = settings.assistants.singleOrNull()
-                    if (only != null) {
-                        navigateToChatPage(navController, assistantId = only.id)
-                    } else {
-                        showAssistantPicker = true
-                    }
-                },
+                onNewChat = { navController.newDirectoryChat(vm.browser.filter.value) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = innerPadding.calculateBottomPadding() + FloatingToolbarDefaults.ScreenOffset),
             )
         }
-    }
-
-    if (showAssistantPicker) {
-        NewChatAssistantSheet(
-            settings = settings,
-            onSelect = { assistant ->
-                showAssistantPicker = false
-                navigateToChatPage(navController, assistantId = assistant.id)
-            },
-            onDismiss = { showAssistantPicker = false },
-        )
     }
 }
 

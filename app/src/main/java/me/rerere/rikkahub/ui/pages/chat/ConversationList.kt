@@ -1,36 +1,26 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Folder01
-import me.rerere.hugeicons.stroke.Forward02
-import me.rerere.hugeicons.stroke.Pin
-import me.rerere.hugeicons.stroke.PinOff
-import me.rerere.hugeicons.stroke.Refresh01
-import me.rerere.hugeicons.stroke.Delete01
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,34 +29,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import android.content.Context
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
 import androidx.paging.PagingData
-import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import androidx.paging.insertSeparators
 import androidx.paging.map
-import androidx.paging.compose.itemKey
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.Folder01
+import me.rerere.hugeicons.stroke.Pin
+import me.rerere.hugeicons.stroke.PinOff
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.ui.theme.extendColors
-import me.rerere.rikkahub.utils.mirrorForRtl
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.ConversationSummary
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.utils.toLocalString
+import me.rerere.ui.components.RikkaConfirmDialog
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import kotlin.uuid.Uuid
 
-/**
- * Represents different types of items in the conversation list
- */
 sealed class ConversationListItem {
     data class DateHeader(
         val date: LocalDate,
@@ -75,12 +78,12 @@ sealed class ConversationListItem {
     ) : ConversationListItem()
     data object PinnedHeader : ConversationListItem()
     data class Item(
-        val conversation: Conversation
+        val conversation: ConversationSummary
     ) : ConversationListItem()
 }
 
 /** 会话在列表里归入哪一天：按创建时间排序时以创建日期分组，否则以更新日期分组 */
-fun Conversation.sortDate(sortOrder: ConversationSortOrder): LocalDate {
+fun ConversationSummary.sortDate(sortOrder: ConversationSortOrder): LocalDate {
     val instant = when (sortOrder) {
         ConversationSortOrder.UPDATE_TIME -> updateAt
         ConversationSortOrder.CREATE_TIME -> createAt
@@ -99,7 +102,7 @@ fun Context.conversationDateLabel(date: LocalDate): String {
 }
 
 /** 给按「置顶优先、再按时间」排好序的会话插入置顶标题和日期分组标题 */
-fun PagingData<Conversation>.withConversationHeaders(
+fun PagingData<ConversationSummary>.withConversationHeaders(
     sortOrder: ConversationSortOrder,
     dateLabel: (LocalDate) -> String,
 ): PagingData<ConversationListItem> = map { ConversationListItem.Item(it) }
@@ -129,311 +132,333 @@ fun PagingData<Conversation>.withConversationHeaders(
     }
 
 @Composable
-fun ColumnScope.ConversationList(
-    current: Conversation,
-    conversations: LazyPagingItems<ConversationListItem>,
-    conversationJobs: Collection<Uuid>,
+internal fun ConversationDirectory(
+    vm: ChatDrawerVM,
+    settings: Settings,
+    selectedId: Uuid?,
     listState: LazyListState,
+    onClick: (Uuid) -> Unit,
+    onDelete: (Uuid) -> Unit,
     modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(),
     header: (@Composable () -> Unit)? = null,
-    onClick: (Conversation) -> Unit = {},
-    onDelete: (Conversation) -> Unit = {},
-    onRegenerateTitle: (Conversation) -> Unit = {},
-    onPin: (Conversation) -> Unit = {},
-    onMoveToAssistant: (Conversation) -> Unit = {},
-    onMoveToFolder: (Conversation) -> Unit = {}
+    compact: Boolean = false,
 ) {
-    var hasScrolledToCurrent by remember(current.id) { mutableStateOf(false) }
-    // 列表顶部若放了 header，会话项在 LazyColumn 中的位置要往后挪一位
-    val headerCount = if (header != null) 1 else 0
-
-    LaunchedEffect(current.id, conversations.itemCount, hasScrolledToCurrent) {
-        if (hasScrolledToCurrent) return@LaunchedEffect
-        val itemIndex = conversations.itemSnapshotList.items.indexOfFirst {
-            (it as? ConversationListItem.Item)?.conversation?.id == current.id
-        }
-        if (itemIndex >= 0) {
-            val currentIndex = itemIndex + headerCount
-            val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == currentIndex }
-            if (!isVisible) {
-                listState.scrollToItem(currentIndex)
-            }
-            hasScrolledToCurrent = true
+    val filter by vm.browser.filter.collectAsStateWithLifecycle()
+    val projects by vm.projects.collectAsStateWithLifecycle()
+    val generatingIds by vm.generatingIds.collectAsStateWithLifecycle()
+    val conversations = vm.conversations.collectAsLazyPagingItems()
+    val order = settings.displaySetting.conversationSortOrder
+    var previousScope by remember(listState) { mutableStateOf(filter to order) }
+    LaunchedEffect(filter, order) {
+        if (previousScope != (filter to order)) {
+            previousScope = filter to order
+            listState.scrollToItem(0)
         }
     }
-
-    LazyColumn(
-        state = listState,
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (header != null) {
-            item(key = "header", contentType = "header") {
-                header()
+    var pendingDelete by remember { mutableStateOf<Uuid?>(null) }
+    var moving by remember { mutableStateOf<Pair<Uuid, Uuid?>?>(null) }
+    val controls: @Composable () -> Unit = {
+        DirectoryFilters(vm, filter, projects, settings)
+    }
+    Column(modifier) {
+        if (header == null) controls()
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = contentPadding,
+        ) {
+            // On short screens let the whole header scroll instead of starving the list.
+            if (header != null) {
+                item(key = "directory_header", contentType = "header") {
+                    Column {
+                        header()
+                        controls()
+                    }
+                }
             }
-        }
-
-        if (conversations.itemCount == 0) {
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
+            if (conversations.itemCount == 0 && conversations.loadState.refresh is LoadState.NotLoading) {
+                item(key = "empty", contentType = "empty") {
                     Text(
-                        text = stringResource(id = R.string.chat_page_no_conversations),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(16.dp)
+                        stringResource(R.string.chat_page_no_conversations),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
             }
-        }
+            items(
+                count = conversations.itemCount,
+                key = conversations.itemKey { item ->
+                    when (item) {
+                        is ConversationListItem.DateHeader -> "date_${item.sortOrder}_${item.date}"
+                        is ConversationListItem.PinnedHeader -> "pinned_header"
+                        is ConversationListItem.Item -> item.conversation.id.toString()
+                    }
+                },
+                contentType = conversations.itemContentType { it::class },
+            ) { index ->
+                when (val item = conversations[index]) {
+                    is ConversationListItem.PinnedHeader -> GroupHeader(
+                        label = stringResource(R.string.pinned_chats),
+                        icon = HugeIcons.Pin,
+                        first = index == 0,
+                        modifier = Modifier.animateItem(),
+                    )
 
-        items(
-            count = conversations.itemCount,
-            key = conversations.itemKey { item ->
-                when (item) {
-                    // key 带上排序方式，避免切换排序后列表锚定到另一种排序下的同日期分组而发生跳动
-                    is ConversationListItem.DateHeader -> "date_${item.sortOrder}_${item.date}"
-                    is ConversationListItem.PinnedHeader -> "pinned_header"
-                    is ConversationListItem.Item -> item.conversation.id.toString()
-                }
-            }
-        ) { index ->
-            when (val item = conversations[index]) {
-                is ConversationListItem.DateHeader -> {
-                    DateHeaderItem(
+                    is ConversationListItem.DateHeader -> GroupHeader(
                         label = item.label,
-                        modifier = Modifier.animateItem()
+                        first = index == 0,
+                        modifier = Modifier.animateItem(),
                     )
-                }
 
-                is ConversationListItem.PinnedHeader -> {
-                    PinnedHeader(
-                        modifier = Modifier.animateItem()
-                    )
-                }
+                    is ConversationListItem.Item -> {
+                        ConversationRow(
+                            conversation = item.conversation,
+                            settings = settings,
+                            generating = item.conversation.id in generatingIds,
+                            selected = item.conversation.id == selectedId,
+                            compact = compact,
+                            onClick = { onClick(item.conversation.id) },
+                            onTogglePinned = { vm.togglePinned(item.conversation.id) },
+                            onRegenerateTitle = { vm.regenerateTitle(item.conversation.id) },
+                            onMove = { moving = item.conversation.id to item.conversation.folderId },
+                            onDelete = { pendingDelete = item.conversation.id },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
 
-                is ConversationListItem.Item -> {
-                    ConversationItem(
-                        conversation = item.conversation,
-                        selected = item.conversation.id == current.id,
-                        loading = item.conversation.id in conversationJobs,
-                        onClick = onClick,
-                        onDelete = onDelete,
-                        onRegenerateTitle = onRegenerateTitle,
-                        onPin = onPin,
-                        onMoveToAssistant = onMoveToAssistant,
-                        onMoveToFolder = onMoveToFolder,
-                        modifier = Modifier.animateItem()
-                    )
-                }
-
-                null -> {
-                    // Placeholder for loading state
+                    null -> Unit
                 }
             }
         }
+    }
+    moving?.let { (id, source) ->
+        ProjectMoveDialog(
+            initialId = source,
+            projects = projects,
+            onMove = { target ->
+                vm.move(id, target)
+                moving = null
+            },
+            onDismiss = { moving = null },
+        )
+    }
+    pendingDelete?.let { id ->
+        RikkaConfirmDialog(
+            show = true,
+            title = stringResource(R.string.confirm_delete),
+            confirmText = stringResource(R.string.delete),
+            dismissText = stringResource(R.string.cancel),
+            onConfirm = {
+                pendingDelete = null
+                onDelete(id)
+            },
+            onDismiss = { pendingDelete = null },
+        ) { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) }
     }
 }
 
 @Composable
-private fun DateHeaderItem(
+private fun GroupHeader(
     label: String,
-    modifier: Modifier = Modifier
+    first: Boolean,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = modifier.padding(start = 16.dp, top = if (first) 4.dp else 16.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
-private fun PinnedHeader(
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = HugeIcons.Pin,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-        Spacer(Modifier.size(8.dp))
-        Text(
-            text = stringResource(R.string.pinned_chats),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-    }
-}
-
-@Composable
-private fun ConversationItem(
-    conversation: Conversation,
+private fun ConversationRow(
+    conversation: ConversationSummary,
+    compact: Boolean,
+    settings: Settings,
+    generating: Boolean,
     selected: Boolean,
-    loading: Boolean,
+    onClick: () -> Unit,
+    onTogglePinned: () -> Unit,
+    onRegenerateTitle: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    onDelete: (Conversation) -> Unit = {},
-    onRegenerateTitle: (Conversation) -> Unit = {},
-    onPin: (Conversation) -> Unit = {},
-    onMoveToAssistant: (Conversation) -> Unit = {},
-    onMoveToFolder: (Conversation) -> Unit = {},
-    onClick: (Conversation) -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val focusManager = LocalFocusManager.current
-    val backgroundColor = if (selected) {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
-    } else {
-        Color.Transparent
-    }
-    var showDropdownMenu by remember {
-        mutableStateOf(false)
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(50f))
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = LocalIndication.current,
-                onClick = { onClick(conversation) },
-                onLongClick = {
-                    // Also clear chat input focus when the drawer is permanently visible.
-                    focusManager.clearFocus(force = true)
-                    showDropdownMenu = true
+    val focus = LocalFocusManager.current
+    var showMenu by remember(conversation.id) { mutableStateOf(false) }
+    val assistant = settings.getAssistantById(conversation.assistantId)
+    val assistantName = assistant?.name?.ifBlank { null }
+        ?: stringResource(R.string.assistant_page_default_assistant)
+
+    Box(modifier = modifier) {
+        ListItem(
+            selected = selected,
+            onClick = onClick,
+            onLongClick = {
+                focus.clearFocus(force = true)
+                showMenu = true
+            },
+            colors = ListItemDefaults.colors(
+                containerColor = Color.Transparent,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ),
+            leadingContent = {
+                // 正在回复时头像会变成旋转的饼干形状
+                UIAvatar(
+                    name = assistantName,
+                    value = assistant?.avatar ?: Avatar.Dummy,
+                    loading = generating,
+                    // 头像自己会吃掉点击，转发给整行
+                    onClick = onClick,
+                    modifier = Modifier.size(if (compact) 32.dp else 48.dp),
+                )
+            },
+            supportingContent = {
+                // 「助手名: 最后一条消息」；正在回复时消息换成提示，还没有消息时只显示助手名
+                val nameColor = MaterialTheme.colorScheme.onSurface
+                val generatingColor = MaterialTheme.colorScheme.primary
+                val replyingText = stringResource(R.string.home_page_replying)
+                val text = remember(assistantName, conversation.preview, generating, replyingText, nameColor, generatingColor) {
+                    buildAnnotatedString {
+                        val message = if (generating) replyingText else conversation.preview
+                        if (message.isEmpty()) {
+                            append(assistantName)
+                            return@buildAnnotatedString
+                        }
+                        withStyle(SpanStyle(color = nameColor, fontWeight = FontWeight.Medium)) {
+                            append(assistantName)
+                            append(": ")
+                        }
+                        if (generating) {
+                            withStyle(SpanStyle(color = generatingColor)) { append(message) }
+                        } else {
+                            append(message)
+                        }
+                    }
                 }
-            )
-            .background(backgroundColor),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = text,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingContent = if (compact) null else ({
+                Text(
+                    // 和分组依据保持一致：按创建时间排序时显示创建时间
+                    text = when (settings.displaySetting.conversationSortOrder) {
+                        ConversationSortOrder.CREATE_TIME -> conversation.createAt
+                        ConversationSortOrder.UPDATE_TIME -> conversation.updateAt
+                    }.toConversationTime(conversation.isPinned),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }),
         ) {
             Text(
-                text = conversation.title.ifBlank { stringResource(id = R.string.chat_page_new_message) },
+                text = conversation.title.ifBlank { stringResource(R.string.chat_page_new_message) },
+                style = if (compact) MaterialTheme.typography.titleSmallEmphasized
+                    else MaterialTheme.typography.titleMediumEmphasized,
+                // 正在回复的会话加粗，相当于 IM 里的未读
+                fontWeight = if (generating) FontWeight.Bold else FontWeight.Normal,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.weight(1f))
-
-            // 置顶图标
-            AnimatedVisibility(conversation.isPinned) {
-                Icon(
-                    imageVector = HugeIcons.Pin,
-                    contentDescription = stringResource(R.string.conversation_list_pinned),
-                    modifier = Modifier.size(12.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            AnimatedVisibility(loading) {
-                val generatingLabel = stringResource(R.string.conversation_list_generating)
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.extendColors.green6)
-                        .size(4.dp)
-                        .semantics {
-                            contentDescription = generatingLabel
-                        }
-                )
-            }
-            DropdownMenu(
-                expanded = showDropdownMenu,
-                onDismissRequest = { showDropdownMenu = false },
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (conversation.isPinned) stringResource(R.string.unpin_chat) else stringResource(R.string.pin_chat)
-                        )
-                    },
-                    onClick = {
-                        onPin(conversation)
-                        showDropdownMenu = false
-                    },
-                    leadingIcon = {
-                        Icon(
-                            if (conversation.isPinned) HugeIcons.PinOff else HugeIcons.Pin,
-                            null
-                        )
-                    }
-                )
-
-                DropdownMenuItem(
-                    text = {
-                        Text(stringResource(id = R.string.chat_page_regenerate_title))
-                    },
-                    onClick = {
-                        onRegenerateTitle(conversation)
-                        showDropdownMenu = false
-                    },
-                    leadingIcon = {
-                        Icon(HugeIcons.Refresh01, null)
-                    }
-                )
-
-                DropdownMenuItem(
-                    text = {
-                        Text(stringResource(R.string.chat_page_move_to_assistant))
-                    },
-                    onClick = {
-                        onMoveToAssistant(conversation)
-                        showDropdownMenu = false
-                    },
-                    leadingIcon = {
-                        Icon(HugeIcons.Forward02, null, modifier = Modifier.mirrorForRtl())
-                    }
-                )
-
-                DropdownMenuItem(
-                    text = {
-                        Text(stringResource(R.string.chat_page_move_to_folder))
-                    },
-                    onClick = {
-                        onMoveToFolder(conversation)
-                        showDropdownMenu = false
-                    },
-                    leadingIcon = {
-                        Icon(HugeIcons.Folder01, null)
-                    }
-                )
-
-                DropdownMenuItem(
-                    text = {
-                        Text(stringResource(id = R.string.chat_page_delete))
-                    },
-                    onClick = {
-                        onDelete(conversation)
-                        showDropdownMenu = false
-                    },
-                    leadingIcon = {
-                        Icon(HugeIcons.Delete01, null)
-                    }
-                )
-            }
         }
+
+        ConversationMenu(
+            expanded = showMenu,
+            pinned = conversation.isPinned,
+            onDismiss = { showMenu = false },
+            onTogglePinned = onTogglePinned,
+            onRegenerateTitle = onRegenerateTitle,
+            onMove = onMove,
+            onDelete = onDelete,
+        )
+    }
+}
+
+@Composable
+private fun ConversationMenu(
+    expanded: Boolean,
+    pinned: Boolean,
+    onDismiss: () -> Unit,
+    onTogglePinned: () -> Unit,
+    onRegenerateTitle: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
+            DropdownMenuItem(
+                text = { Text(stringResource(if (pinned) R.string.unpin_chat else R.string.pin_chat)) },
+                leadingIcon = { Icon(if (pinned) HugeIcons.PinOff else HugeIcons.Pin, null) },
+                shape = MenuDefaults.itemShape(index = 0, count = 3).shape,
+                onClick = {
+                    onDismiss()
+                    onTogglePinned()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_page_regenerate_title)) },
+                leadingIcon = { Icon(HugeIcons.Refresh01, null) },
+                shape = MenuDefaults.itemShape(index = 1, count = 3).shape,
+                onClick = {
+                    onDismiss()
+                    onRegenerateTitle()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_page_move_to_folder)) },
+                leadingIcon = { Icon(HugeIcons.Folder01, null) },
+                shape = MenuDefaults.itemShape(index = 2, count = 3).shape,
+                onClick = {
+                    onDismiss()
+                    onMove()
+                },
+            )
+        }
+        Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+        DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 2)) {
+            val errorColor = MaterialTheme.colorScheme.error
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_page_delete)) },
+                leadingIcon = { Icon(HugeIcons.Delete01, null) },
+                shape = MenuDefaults.itemShape(index = 0, count = 1).shape,
+                colors = MenuDefaults.itemColors(textColor = errorColor, leadingIconColor = errorColor),
+                onClick = {
+                    onDismiss()
+                    onDelete()
+                },
+            )
+        }
+    }
+}
+
+// 日期分组里日期已经在标题上了，行尾只显示时间；置顶分组不按日期分，不是今天的显示日期
+private fun Instant.toConversationTime(pinned: Boolean): String {
+    val dateTime = atZone(ZoneId.systemDefault())
+    val date = dateTime.toLocalDate()
+    val today = LocalDate.now()
+    return if (pinned && date != today) {
+        date.toLocalString(includeYear = date.year != today.year)
+    } else {
+        DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).format(dateTime)
     }
 }

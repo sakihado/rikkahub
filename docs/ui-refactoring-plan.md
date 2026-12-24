@@ -2,7 +2,7 @@
 
 **独立主线**：`sakihado/rikkahub` · `main`　**编制基线**：`82d85366`　**首读文件**：本文
 
-> **当前入口 → [Phase 03 · Project 空间模型与会话导航合流](ui-refactoring/phase-03-project-space-and-navigation.md)**（待开工）。[Phase 02](ui-refactoring/phase-02-timeline-and-markdown-pipeline.md#最新交接) 已由维护者签收，节点 A 未逐项验证部分获本次豁免。执行基座契约见 [后端重构总纲](architecture-refactoring-plan.md)；真机量化与交互验收见 [前端运行时验收手册](ui-refactoring/acceptance-ui.md)。
+> **当前入口 → [Phase 04 · 聊天页编排、输入区与控制面板重组](ui-refactoring/phase-04-chat-composer-and-panels.md)**（待开工）。[Phase 03](ui-refactoring/phase-03-project-space-and-navigation.md#最新交接) 已通过本地门禁，真机验收并入节点 B。[Phase 02](ui-refactoring/phase-02-timeline-and-markdown-pipeline.md#最新交接) 已由维护者签收，节点 A 未逐项验证部分获本次豁免。执行基座契约见 [后端重构总纲](architecture-refactoring-plan.md)；真机量化与交互验收见 [前端运行时验收手册](ui-refactoring/acceptance-ui.md)。
 
 本文、五份直通施工单（01–05）与 [前端运行时验收手册](ui-refactoring/acceptance-ui.md) 构成唯一有效的前端重构方案。**单次会话开工只读本文、当前施工单与相关真实源码**，到达里程碑节点时再读验收手册指定卡片。
 
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | [01 · 设计底座与单阶段表格引擎](ui-refactoring/phase-01-table-and-design-primitives.md) | 单次子组合表格布局引擎（兼顾 Markdown 与 `ChartTable`）、`RenderDiagnostics` 对齐、清退重复 `Switch` 与裸图标按钮 | 免打包（并入节点 A） | 已完成 |
 | [02 · 展示投影、文档缓存与扁平时间线](ui-refactoring/phase-02-timeline-and-markdown-pipeline.md) | `TimelineProjection`、有界 `MarkdownDocument` 缓存、扁平 `ChatList` + 双侧缓存窗口、`TimelineIndexMap`、`ChatUiInteractionState`、长图导出合流 | **节点 A**（`E2E-UI-PERF-001` + `E2E-UI-TIMELINE-001`） | 已完成（维护者签收） |
-| [03 · Project 空间模型与会话导航合流](ui-refactoring/phase-03-project-space-and-navigation.md) | Room `38 → 39` 全局 `Project`（可绑默认工作区/项目 Prompt/预设）、Web 目录接口同步、侧栏浏览态与活跃聊天解耦、`ChatDrawer` 与 `imMode` 导航合流 | 免打包（并入节点 B） | 待开工 |
+| [03 · Project 空间模型与会话导航合流](ui-refactoring/phase-03-project-space-and-navigation.md) | Room `38 → 39` 全局 `Project`（可绑默认工作区/项目 Prompt/预设）、Web 目录接口同步、侧栏浏览态与活跃聊天解耦、`ChatDrawer` 与 `imMode` 导航合流 | 免打包（并入节点 B） | 已完成（真机待节点 B） |
 | [04 · 聊天页编排、输入区与控制面板重组](ui-refactoring/phase-04-chat-composer-and-panels.md) | `ChatSendController` 统一发送决策、`ChatInput` 三段拆解、`FilesPicker` 重组为四分区 `ChatControlSheet`、思考与工具卡片视觉减负 | 免打包（并入节点 B，可按需提前打体验包） | 待开工 |
 | [05 · 高复杂度配置页与预设页收口](ui-refactoring/phase-05-settings-modernization.md) | 助手页对齐纯 Agent Preset 定位；按 `CardGroup` 拆解四大超千行配置页（供应商 / TTS / 工作区 / 搜索）至各主文件 `<= 600` 行 | **节点 B**（`E2E-UI-PROJECT-001` + `E2E-UI-PANEL-001`） | 待开工 |
 

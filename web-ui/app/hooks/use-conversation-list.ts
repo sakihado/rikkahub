@@ -10,21 +10,11 @@ import type {
 } from "~/types";
 
 export interface UseConversationListOptions {
-  currentAssistantId: string | null;
-  routeId?: string | null;
-  autoSelectFirst?: boolean;
   pageSize?: number;
   maxRefreshLimit?: number;
-  /**
-   * Folder filter: `null` = unfiled (default "chats" view), a folder id = that folder.
-   * Passed to the backend as `folderId` ("none" for unfiled).
-   */
+  /** null = all, "none" = unfiled, otherwise a project UUID. */
   folderId?: string | null;
-}
-
-// Backend expects "none" for the unfiled view; a folder uuid otherwise.
-function toFolderQueryValue(folderId: string | null): string {
-  return folderId === null ? "none" : folderId;
+  assistantId?: string | null;
 }
 
 interface ConversationSummaryUpdate {
@@ -38,8 +28,6 @@ interface ConversationSummaryUpdate {
 
 export interface UseConversationListResult {
   conversations: ConversationListDto[];
-  activeId: string | null;
-  setActiveId: React.Dispatch<React.SetStateAction<string | null>>;
   loading: boolean;
   error: string | null;
   hasMore: boolean;
@@ -49,25 +37,26 @@ export interface UseConversationListResult {
 }
 
 export function useConversationList({
-  currentAssistantId,
-  routeId = null,
-  autoSelectFirst = true,
   pageSize = 30,
   maxRefreshLimit = 100,
   folderId = null,
+  assistantId = null,
 }: UseConversationListOptions): UseConversationListResult {
   const [conversations, setConversations] = React.useState<ConversationListDto[]>([]);
-  const [activeId, setActiveId] = React.useState<string | null>(routeId ?? null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [hasMore, setHasMore] = React.useState(false);
   const [refreshToken, setRefreshToken] = React.useState(0);
   const nextOffsetRef = React.useRef<number | null>(0);
-  const currentAssistantIdRef = React.useRef<string | null>(currentAssistantId);
-  const folderIdRef = React.useRef<string | null>(folderId);
+  const filters = React.useMemo(
+    () => ({
+      ...(folderId ? { folderId } : {}),
+      ...(assistantId ? { assistantId } : {}),
+    }),
+    [folderId, assistantId],
+  );
   const conversationsRef = React.useRef<ConversationListDto[]>([]);
-  const previousAssistantIdRef = React.useRef<string | null>(null);
-  const previousFolderIdRef = React.useRef<string | null>(folderId);
+  const previousFilters = React.useRef(filters);
   const refreshTimerRef = React.useRef<number | null>(null);
   const listRequestEpochRef = React.useRef(0);
 
@@ -135,14 +124,6 @@ export function useConversationList({
   );
 
   React.useEffect(() => {
-    currentAssistantIdRef.current = currentAssistantId;
-  }, [currentAssistantId]);
-
-  React.useEffect(() => {
-    folderIdRef.current = folderId;
-  }, [folderId]);
-
-  React.useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
 
@@ -158,20 +139,14 @@ export function useConversationList({
   React.useEffect(() => {
     return subscribeToEvent<ConversationListInvalidateEventDto>(
       EVENT_CONVERSATION_LIST_INVALIDATE,
-      (data) => {
-        if (data.assistantId !== currentAssistantIdRef.current) return;
-        scheduleListRefresh();
-      },
+      scheduleListRefresh,
     );
   }, [scheduleListRefresh]);
 
   React.useEffect(() => {
     let active = true;
-    const assistantChanged = previousAssistantIdRef.current !== currentAssistantId;
-    previousAssistantIdRef.current = currentAssistantId;
-    const folderChanged = previousFolderIdRef.current !== folderId;
-    previousFolderIdRef.current = folderId;
-    const scopeChanged = assistantChanged || folderChanged;
+    const scopeChanged = previousFilters.current !== filters;
+    previousFilters.current = filters;
 
     const loadedCount = scopeChanged ? 0 : conversationsRef.current.length;
     const limit = Math.min(Math.max(pageSize, loadedCount), maxRefreshLimit);
@@ -188,7 +163,7 @@ export function useConversationList({
 
     api
       .get<PagedResult<ConversationListDto>>("conversations/paged", {
-        searchParams: { offset: 0, limit, folderId: toFolderQueryValue(folderId) },
+        searchParams: { offset: 0, limit, ...filters },
       })
       .then((data) => {
         if (!active || requestEpoch !== listRequestEpochRef.current) return;
@@ -200,18 +175,6 @@ export function useConversationList({
         }
         nextOffsetRef.current = data.nextOffset ?? null;
         setHasMore(data.hasMore);
-
-        if (routeId) {
-          setActiveId(routeId);
-          return;
-        }
-
-        setActiveId((current) => {
-          if (current && data.items.some((item) => item.id === current)) {
-            return current;
-          }
-          return autoSelectFirst ? (data.items[0]?.id ?? null) : null;
-        });
       })
       .catch((err: Error) => {
         if (!active || requestEpoch !== listRequestEpochRef.current) return;
@@ -225,17 +188,7 @@ export function useConversationList({
     return () => {
       active = false;
     };
-  }, [
-    autoSelectFirst,
-    currentAssistantId,
-    folderId,
-    maxRefreshLimit,
-    pageSize,
-    refreshConversations,
-    refreshToken,
-    routeId,
-    sortConversations,
-  ]);
+  }, [filters, maxRefreshLimit, pageSize, refreshConversations, refreshToken, sortConversations]);
 
   const loadMore = React.useCallback(() => {
     const offset = nextOffsetRef.current;
@@ -248,7 +201,7 @@ export function useConversationList({
         searchParams: {
           offset,
           limit: pageSize,
-          folderId: toFolderQueryValue(folderIdRef.current),
+          ...filters,
         },
       })
       .then((data) => {
@@ -262,22 +215,10 @@ export function useConversationList({
         if (requestEpoch !== listRequestEpochRef.current) return;
         setHasMore(false);
       });
-  }, [mergeConversations, pageSize]);
-
-  React.useEffect(() => {
-    if (!routeId) return;
-    setActiveId(routeId);
-  }, [routeId]);
-
-  React.useEffect(() => {
-    if (routeId || autoSelectFirst) return;
-    setActiveId(null);
-  }, [autoSelectFirst, routeId]);
+  }, [filters, mergeConversations, pageSize]);
 
   return {
     conversations,
-    activeId,
-    setActiveId,
     loading,
     error,
     hasMore,

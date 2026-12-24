@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
@@ -12,20 +14,20 @@ import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import kotlin.uuid.Uuid
 
 /**
  * Column-level conversation metadata, configuration, and folder synchronization operations.
  *
- * All mutations go through [ConversationSession.updateMetadata] or [ConversationSession.updateDraft]
+ * Active sessions are synchronized through [ConversationSession.updateMetadata]
  * on `committed`, ensuring streaming `preview` overlays are never flushed into persistent rows.
  */
 internal class ConversationMetadataController(
     private val settingsStore: SettingsStore,
     private val conversationRepo: ConversationRepository,
-    private val folderRepository: FolderRepository,
+    private val projectRepository: ProjectRepository,
     private val hostPrivilegeManager: HostPrivilegeManager?,
     private val sessionManager: ConversationSessionManager,
     private val withLoadedSession: suspend (Uuid, Boolean, suspend (ConversationSession) -> Unit) -> Unit,
@@ -159,18 +161,14 @@ internal class ConversationMetadataController(
         )
     }
 
-    suspend fun moveConversationToAssistant(conversationId: Uuid, assistantId: Uuid) {
-        updateExistingMetadata(
-            conversationId = conversationId,
-            transform = { it.copy(assistantId = assistantId, folderId = null) },
-            persist = { conversationRepo.updateConversationAssistant(conversationId, it.assistantId) },
-        )
-    }
+    // A move must not race another client removing its target project.
+    private val membershipMutex = Mutex()
 
-    suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) {
+    suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) = membershipMutex.withLock {
+        if (folderId != null && projectRepository.getById(folderId) == null) return@withLock
         if (sessionManager.get(conversationId) == null) {
             conversationRepo.updateConversationFolderId(conversationId, folderId)
-            if (sessionManager.get(conversationId) == null) return
+            if (sessionManager.get(conversationId) == null) return@withLock
         }
         updateExistingMetadata(
             conversationId = conversationId,
@@ -179,20 +177,10 @@ internal class ConversationMetadataController(
         )
     }
 
-    suspend fun updateDraftConversationFolder(conversationId: Uuid, folderId: Uuid?) {
-        val folder = folderId?.let { folderRepository.getFolderById(it) }
-        withLoadedSession(conversationId, true) { session ->
-            session.updateDraft { latest ->
-                val target = folder?.takeIf { it.assistantId == latest.assistantId }?.id
-                if (latest.folderId == target) latest else latest.copy(folderId = target)
-            }
-        }
-    }
-
     fun hasGeneratingConversationInFolder(folderId: Uuid): Boolean =
         sessionManager.snapshot().any { it.isGenerating && it.committed.value.folderId == folderId }
 
-    suspend fun deleteFolder(folderId: Uuid) {
+    suspend fun deleteFolder(folderId: Uuid) = membershipMutex.withLock {
         sessionManager.snapshot()
             .filter { it.isInitialized && it.committed.value.folderId == folderId }
             .forEach { session ->
@@ -201,7 +189,7 @@ internal class ConversationMetadataController(
                     persist = {},
                 )
             }
-        folderRepository.deleteFolder(folderId)
+        projectRepository.delete(folderId)
     }
 
     suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean) {

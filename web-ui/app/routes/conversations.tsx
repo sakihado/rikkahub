@@ -22,7 +22,7 @@ import { TypingIndicator } from "~/components/ui/typing-indicator";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "~/components/ui/sidebar";
 import { useIsMobile } from "~/hooks/use-mobile";
 import { toConversationSummaryUpdate, useConversationList } from "~/hooks/use-conversation-list";
-import { useCurrentAssistant } from "~/hooks/use-current-assistant";
+import { ChatPresetContext, useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useFolders } from "~/hooks/use-folders";
 import { useCurrentModel } from "~/hooks/use-current-model";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
@@ -334,6 +334,7 @@ function useDraftInputController({
   homeDraftId,
   setHomeDraftId,
   folderId,
+  assistantId,
   navigate,
   refreshList,
 }: {
@@ -341,6 +342,7 @@ function useDraftInputController({
   isHomeRoute: boolean;
   homeDraftId: string;
   folderId: string | null;
+  assistantId: string | null;
   setHomeDraftId: React.Dispatch<React.SetStateAction<string>>;
   navigate: ReturnType<typeof useNavigate>;
   refreshList: () => void;
@@ -401,6 +403,7 @@ function useDraftInputController({
     await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
       parts,
       folderId,
+      assistantId,
     });
     clearDraft(draftKey);
 
@@ -411,6 +414,7 @@ function useDraftInputController({
     clearDraft,
     draftKey,
     folderId,
+    assistantId,
     getSubmitParts,
     navigate,
     refreshList,
@@ -625,7 +629,7 @@ function ConversationsPageInner() {
   const isMobile = useIsMobile();
   const { panel, closePanel } = useWorkbench();
 
-  const { settings, assistants, currentAssistantId, currentAssistant } = useCurrentAssistant();
+  const { settings, assistants, currentAssistant } = useCurrentAssistant();
   const {
     folders,
     selectedFolderId,
@@ -634,11 +638,17 @@ function ConversationsPageInner() {
     renameFolder,
     deleteFolder,
     moveConversationToFolder,
-  } = useFolders(currentAssistantId);
+  } = useFolders();
+  const activeId = routeId ?? null;
+  const project = folders.find((item) => item.id === selectedFolderId);
+  const [selectedPreset, setSelectedPreset] = React.useState<string | null>(null);
+  const preset = assistants.find((item) => item.id === selectedPreset);
+  const draftPreset =
+    preset ??
+    assistants.find((item) => item.id === project?.defaultAssistantId) ??
+    currentAssistant;
   const {
     conversations,
-    activeId,
-    setActiveId,
     loading,
     error,
     hasMore,
@@ -646,10 +656,8 @@ function ConversationsPageInner() {
     refreshList,
     updateConversationSummary,
   } = useConversationList({
-    currentAssistantId,
-    routeId,
-    autoSelectFirst: !isHomeRoute,
     folderId: selectedFolderId,
+    assistantId: preset?.id ?? null,
   });
 
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
@@ -657,7 +665,10 @@ function ConversationsPageInner() {
 
   const { detail, detailLoading, detailError, selectedNodeMessages, resetDetail } =
     useConversationDetail(activeId, updateConversationSummary);
-  const { currentModel, currentProvider } = useCurrentModel(detail);
+  const chatPreset = activeId
+    ? (assistants.find((item) => item.id === detail?.assistantId) ?? currentAssistant)
+    : draftPreset;
+  const { currentModel, currentProvider } = useCurrentModel(detail, chatPreset?.id);
 
   const {
     draftKey,
@@ -675,12 +686,13 @@ function ConversationsPageInner() {
     isHomeRoute,
     homeDraftId,
     setHomeDraftId,
-    folderId: selectedFolderId,
+    folderId: project?.id ?? null,
+    assistantId: preset?.id ?? null,
     navigate,
     refreshList,
   });
 
-  const activeConversation = conversations.find((item) => item.id === activeId);
+  const activeConversation = detail ?? conversations.find((item) => item.id === activeId);
   const chatSuggestions = detail?.chatSuggestions ?? EMPTY_SUGGESTIONS;
 
   React.useEffect(() => {
@@ -697,30 +709,16 @@ function ConversationsPageInner() {
 
   const handleSelect = React.useCallback(
     (id: string) => {
-      setActiveId(id);
       if (routeId !== id) {
         navigate(`/c/${id}`);
       }
     },
-    [navigate, routeId, setActiveId],
+    [navigate, routeId],
   );
 
   React.useEffect(() => {
     setEditingSession(null);
   }, [activeId]);
-
-  const handleAssistantChange = React.useCallback(
-    async (assistantId: string) => {
-      await api.post<{ status: string }>("settings/assistant", { assistantId });
-      setActiveId(null);
-      resetDetail();
-      if (routeId) {
-        navigate("/", { replace: true });
-      }
-      refreshList();
-    },
-    [navigate, refreshList, resetDetail, routeId, setActiveId],
-  );
 
   const handleToolApproval = React.useCallback(
     async (toolCallId: string, approved: boolean, reason: string, answer?: string) => {
@@ -772,11 +770,10 @@ function ConversationsPageInner() {
           messageId,
         },
       );
-      setActiveId(response.conversationId);
       navigate(`/c/${response.conversationId}`);
       refreshList();
     },
-    [activeId, navigate, refreshList, setActiveId],
+    [activeId, navigate, refreshList],
   );
 
   const handleStartEdit = React.useCallback(
@@ -849,22 +846,6 @@ function ConversationsPageInner() {
     [refreshList],
   );
 
-  const handleMoveConversation = React.useCallback(
-    async (conversationId: string, assistantId: string) => {
-      await api.post<{ status: string }>(`conversations/${conversationId}/move`, { assistantId });
-      if (conversationId === activeId) {
-        setActiveId(null);
-        resetDetail();
-        setHomeDraftId(createHomeDraftId());
-        if (routeId === conversationId) {
-          navigate("/", { replace: true });
-        }
-      }
-      refreshList();
-    },
-    [activeId, navigate, refreshList, resetDetail, routeId, setActiveId],
-  );
-
   const handleUpdateConversationTitle = React.useCallback(
     async (conversationId: string, title: string) => {
       await api.post<{ status: string }>(`conversations/${conversationId}/title`, { title });
@@ -879,7 +860,6 @@ function ConversationsPageInner() {
         parseJson: (raw) => (raw ? JSON.parse(raw) : {}),
       });
       if (conversationId === activeId) {
-        setActiveId(null);
         resetDetail();
         setHomeDraftId(createHomeDraftId());
         if (routeId === conversationId) {
@@ -888,14 +868,7 @@ function ConversationsPageInner() {
       }
       refreshList();
     },
-    [activeId, navigate, refreshList, resetDetail, routeId, setActiveId],
-  );
-
-  const handleSelectFolder = React.useCallback(
-    (folderId: string | null) => {
-      setSelectedFolderId(folderId);
-    },
-    [setSelectedFolderId],
+    [activeId, navigate, refreshList, resetDetail, routeId],
   );
 
   const handleCreateFolder = React.useCallback(
@@ -930,14 +903,13 @@ function ConversationsPageInner() {
 
   const handleCreateConversation = React.useCallback(() => {
     closePanel();
-    setActiveId(null);
     resetDetail();
     setHomeDraftId(createHomeDraftId());
 
     if (routeId) {
       navigate("/");
     }
-  }, [closePanel, navigate, resetDetail, routeId, setActiveId]);
+  }, [closePanel, navigate, resetDetail, routeId]);
 
   const handleStop = React.useCallback(async () => {
     if (!activeId) return;
@@ -1029,7 +1001,9 @@ function ConversationsPageInner() {
   );
   const chatContent = (
     <ContextHost key={detail?.id} conversation={detail}>
-      {chatPanel}
+      <ChatPresetContext.Provider value={chatPreset?.id ?? null}>
+        {chatPanel}
+      </ChatPresetContext.Provider>
     </ContextHost>
   );
 
@@ -1047,20 +1021,18 @@ function ConversationsPageInner() {
         }
         userAvatar={settings?.displaySetting.userAvatar}
         assistants={assistants}
-        assistantTags={settings?.assistantTags ?? []}
-        currentAssistantId={currentAssistantId}
+        presetFilter={preset?.id ?? null}
         onSelect={handleSelect}
-        onAssistantChange={handleAssistantChange}
+        onPresetFilter={setSelectedPreset}
         onPin={handleTogglePinConversation}
         onRegenerateTitle={handleRegenerateConversationTitle}
-        onMoveToAssistant={handleMoveConversation}
         onUpdateTitle={handleUpdateConversationTitle}
         onDelete={handleDeleteConversation}
         onCreateConversation={handleCreateConversation}
         webAuthEnabled={settings?.webServerJwtEnabled === true}
         folders={folders}
         selectedFolderId={selectedFolderId}
-        onSelectFolder={handleSelectFolder}
+        onSelectFolder={setSelectedFolderId}
         onCreateFolder={handleCreateFolder}
         onRenameFolder={handleRenameFolder}
         onDeleteFolder={handleDeleteFolder}
@@ -1077,7 +1049,7 @@ function ConversationsPageInner() {
             </div>
             {currentModel && currentProvider ? (
               <div className="truncate text-xs text-muted-foreground/80">
-                {`${getAssistantDisplayName(currentAssistant?.name)} / ${getModelDisplayName(currentModel.displayName, currentModel.modelId)} (${currentProvider.name})`}
+                {`${getAssistantDisplayName(chatPreset?.name)} / ${getModelDisplayName(currentModel.displayName, currentModel.modelId)} (${currentProvider.name})`}
               </div>
             ) : null}
           </div>

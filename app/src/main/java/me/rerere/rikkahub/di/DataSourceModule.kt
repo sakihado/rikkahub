@@ -82,7 +82,7 @@ fun dataSourceModule(loadedStore: SettingsStore) = module {
     }
 
     single {
-        get<AppDatabase>().folderDao()
+        get<AppDatabase>().projectDao()
     }
 
     single {

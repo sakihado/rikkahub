@@ -398,6 +398,7 @@ class RouteActivity : ComponentActivity() {
                                     files = key.files.map { it.toUri() },
                                     nodeId = key.nodeId?.let { Uuid.parse(it) },
                                     assistantId = key.assistantId?.let { Uuid.parse(it) },
+                                    projectId = key.projectId?.let { Uuid.parse(it) },
                                 )
                             }
 
@@ -709,8 +710,9 @@ sealed interface Screen : NavKey {
         val text: String? = null,
         val files: List<String> = emptyList(),
         val nodeId: String? = null,
-        // 会话还不存在时用哪个助手新建；为空则用当前助手，会话已存在时忽略
+        // Explicit creation intent only; ignored for an existing conversation.
         val assistantId: String? = null,
+        val projectId: String? = null,
     ) : Screen
 
     @Serializable

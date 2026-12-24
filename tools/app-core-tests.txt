@@ -1,6 +1,7 @@
 # Fast, platform-independent app regressions shared by local checks and CI.
 # Do not add device/root/process-tree-dependent tests here; those belong in CI.
 me.rerere.rikkahub.data.model.Conversation*Test
+me.rerere.rikkahub.data.db.migrations.Migration_38_39_Test
 me.rerere.rikkahub.data.repository.ConversationNodeWritesTest
 me.rerere.rikkahub.data.repository.ConversationIndexRecoveryTest
 me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
@@ -45,7 +46,9 @@ me.rerere.rikkahub.ui.components.richtext.MarkdownTableMathRegressionTest
 me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCacheTest
 me.rerere.rikkahub.ui.pages.chat.TimelineProjectionTest
 me.rerere.rikkahub.ui.pages.chat.TimelineIndexMapTest
+me.rerere.rikkahub.ui.pages.chat.ConversationBrowserTest
 me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
 me.rerere.rikkahub.web.WebSettingsTest
+me.rerere.rikkahub.web.ProjectRoutesTest
 me.rerere.rikkahub.web.ConversationStreamTest
