@@ -11,12 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Run tests only, or package after tests pass
+        description: Verify, exercise the timeline on an emulator, or package after tests pass
         type: choice
         required: true
         default: verify
         options:
           - verify
+          - compose
           - release
           - both
   push:
@@ -45,7 +46,7 @@ jobs:
     outputs:
       lane: *lane
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.mode == 'compose' && 55 || 30 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -130,6 +131,68 @@ jobs:
           args+=(--tests "me.rerere.rikkahub.phoneuse.*")
           args+=(--tests "me.rerere.rikkahub.data.ai.tools.PhoneUseToolTest")
           ./gradlew "${args[@]}" --build-cache --no-daemon --console=plain
+
+      # Optional manual run. This never targets a developer device or produces a release artifact.
+      - name: Exercise production ChatList on a disposable Android emulator
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'compose'
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK is required}}"
+          tools="$sdk/cmdline-tools/latest/bin"
+          if [[ ! -x "$tools/sdkmanager" ]]; then
+            tools=$(dirname "$(printf '%s\n' "$sdk"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)")
+          fi
+          export ANDROID_HOME="$sdk" PATH="$tools:$sdk/platform-tools:$PATH"
+          command -v sdkmanager avdmanager adb
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --sdk_root="$sdk" 'emulator' "$image"
+          avdmanager create avd --name timeline --package "$image" --device pixel_6 <<< no
+          # Scope KVM device access to the current user on this disposable hosted runner.
+          if [[ ! -w /dev/kvm ]]; then
+            if ! command -v setfacl >/dev/null; then sudo apt-get install -y acl; fi
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          "$ANDROID_HOME/emulator/emulator" -avd timeline -port 5554 -no-window -no-audio \
+            -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/timeline.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          export ANDROID_SERIAL=emulator-5554
+          timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 2; done' || {
+            tail -n 40 "$RUNNER_TEMP/timeline.log"; exit 1;
+          }
+          ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
+            -Pandroid.injected.build.abi=x86_64 \
+            -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.ui.pages.chat.TimelineComposeTest
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          root = Path('app/build/outputs/androidTest-results/connected')
+          cases = [case for f in root.rglob('TEST-*.xml') for case in ET.parse(f).iter('testcase')
+                   if case.get('classname', '').endswith('.TimelineComposeTest')]
+          for case in cases:
+              print(case.get('name'), case.get('time'))
+          expected = {
+              'assistantTablesHaveDistinctMeasuredLazyKeysAndLogicalSelection',
+              'shortReverseScrollRetainsTheMeasuredTableToolbar',
+              'branchButtonWaitsForTheNewFirstItemInsteadOfKeepingTheOldFooterPosition',
+              'pendingEditorRecoversAfterLeavingTheCacheWindow',
+              'cumulativeTranslationNeverEvictsHistory',
+          }
+          if not expected.issubset({case.get('name') for case in cases}) or any(
+              case.find(tag) is not None for case in cases for tag in ('skipped', 'failure', 'error')
+          ):
+              raise SystemExit('Missing, skipped or failed timeline instrumentation')
+          PY
+
+      - name: Upload Compose reports
+        if: always() && inputs.mode == 'compose'
+        uses: actions/upload-artifact@v4
+        with:
+          name: timeline-compose-reports
+          path: app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload unit test reports
         if: always()

@@ -158,4 +158,66 @@ class TimelineProjectionTest {
         assertEquals(1..1, split.indexMap.nodeRange(user.id))
         assertEquals(9, split.items.count { it.nodeId == long.id && it is TimelineItem.Markdown })
     }
+
+    @Test
+    fun `eight tables in an oversized assistant part parse once across all slices and reverse scroll`() {
+        val text = List(8) { "x".repeat(33000) + "\n\n$table" }.joinToString("\n\n") + "\n\n$code\n\nend"
+        var count = 0
+        val cache = MarkdownDocumentCache(parser = { raw, _ -> count++; parseMarkdown(raw) })
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.assistant(text))))
+        val result = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), cache)
+        assertEquals(20, result.items.size)
+        val slices = result.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(8, slices.count { it.contentType == TABLE })
+        for (slice in slices + slices.reversed()) assertEquals(1, result.document(slice, cache).blocks.size)
+        assertEquals(1, count)
+        assertEquals(0, cache.retainedCharacterWeight)
+    }
+
+    @Test
+    fun `two mounted documents beyond the handoff limit share their own parents on reverse scroll`() {
+        var parses = 0
+        val docs = MarkdownDocumentCache(parser = { raw, _ -> parses++; parseMarkdown(raw) })
+        val warm = docs.get("history")
+        val prefix = "x".repeat(MarkdownDocumentCache.MAX_ACTIVE_CHARACTERS + 1)
+        val nodes = listOf("a", "b").map { id ->
+            val body = List(8) { "$id-$it\n\n$table" }.joinToString("\n\n")
+            MessageNode.of(UIMessage.assistant("$id$prefix\n\n$body\n\n$code\n\nend"))
+        }
+        val conversation = Conversation.ofId(Uuid.random(), messages = nodes)
+        val result = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), docs)
+        val rows = nodes.map { node ->
+            result.items.filterIsInstance<TimelineItem.Markdown>().filter { it.nodeId == node.id }
+        }
+        val mounted = rows.map { result.document(it.first(), docs) }
+        val afterMount = parses
+        for (index in rows.first().indices.toList() + rows.first().indices.reversed()) {
+            for (items in rows) assertTrue(result.document(items[index], docs).blocks.isNotEmpty())
+        }
+        assertEquals(afterMount, parses)
+        assertSame(warm, docs.get("history"))
+        assertEquals(7, docs.retainedCharacterWeight)
+        // Keep the first slice of each document live, exactly as two adjacent mounted rows do.
+        mounted.forEachIndexed { index, slice ->
+            assertSame(slice.blocks.first(), result.document(rows[index].first(), docs).blocks.first())
+        }
+    }
+
+    @Test
+    fun `committed image export is a filtered selection not the live overlay`() {
+        val a = MessageNode.of(UIMessage.user("not selected"))
+        val answer = UIMessage.assistant("").copy(parts = listOf(notice, reasoning, UIMessagePart.Text(table), chart))
+        val b = MessageNode.of(answer)
+        val c = Conversation.ofId(Uuid.random(), messages = listOf(a, b))
+        val config = TimelineProjectionConfig(includeNotices = false, includeReasoning = false, selectedMessages = setOf(answer.id))
+        val export = TimelineProjection.project(ConversationDisplay(c, null), ContextHistory(c), cache, config)
+        assertEquals(listOf(HEADER, TABLE, CHART, FOOTER), export.items.map { it.contentType })
+        assertEquals(listOf(b.id), export.indexMap.nodeIds)
+        val live = TurnPreview(c.id, 1, "turn", b.id, 0, answer.copy(parts = listOf(UIMessagePart.Text("pending"))))
+        val overlay = TimelineProjection.project(ConversationDisplay(c, live), ContextHistory(c), cache)
+        assertTrue(overlay.isPreview(overlay.items.last()))
+        assertFalse(overlay.matchesCommitted(answer))
+        assertTrue(export.matchesCommitted(answer))
+        assertEquals(2, (export.items[1] as TimelineItem.Markdown).partIndex)
+    }
 }

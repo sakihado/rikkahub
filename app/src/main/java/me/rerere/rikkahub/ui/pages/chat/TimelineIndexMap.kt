@@ -4,7 +4,7 @@ import kotlin.uuid.Uuid
 
 /** 仅索引当前选中的分支。列表末尾的系统提示、加载占位和滚到底部哨兵不属于任何消息。 */
 internal class TimelineIndexMap(private val items: List<TimelineItem>) {
-    private val nodes = HashMap<Uuid, IntRange>()
+    private val nodes = LinkedHashMap<Uuid, IntRange>()
     private val messages = HashMap<Uuid, IntRange>()
 
     init {
@@ -19,6 +19,23 @@ internal class TimelineIndexMap(private val items: List<TimelineItem>) {
             first = end
         }
     }
+
+    val nodeIds = nodes.keys.toList()
+    private val positions = nodeIds.withIndex().associate { it.value to it.index }
+    val itemCount get() = items.size
+    val lastItem get() = items.lastIndex
+    fun nodePosition(id: Uuid) = positions[id]
+    fun first(id: Uuid): Int? = nodes[id]?.first
+    fun previous(index: Int): Int? {
+        val current = nodeIdAt(index) ?: return nodeIds.lastOrNull()?.let(::first)
+        val previous = nodeIdAt(nodes.getValue(current).first - 1) ?: current
+        return first(previous)
+    }
+    fun next(index: Int): Int? {
+        val current = nodeIdAt(index) ?: return null
+        return nodeIdAt(nodes.getValue(current).last + 1)?.let(::first)
+    }
+    fun through(nodeId: Uuid): List<Uuid> = positions[nodeId]?.let { nodeIds.take(it + 1) }.orEmpty()
 
     fun nodeRange(nodeId: Uuid): IntRange? = nodes[nodeId]
     fun messageRange(messageId: Uuid): IntRange? = messages[messageId]

@@ -5,6 +5,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.bettertext.markdown.MarkdownBlock
 import me.rerere.bettertext.markdown.MarkdownDocument
+import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.MarkdownStreamParser
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
@@ -13,6 +14,7 @@ import me.rerere.rikkahub.ui.components.message.MessagePartBlock
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
 import me.rerere.rikkahub.ui.components.message.groupMessageParts
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
+import java.lang.ref.WeakReference
 import kotlin.uuid.Uuid
 
 internal data class TimelineProjectionConfig(
@@ -20,6 +22,7 @@ internal data class TimelineProjectionConfig(
     val chainOfThoughtStyle: ChainOfThoughtStyle = ChainOfThoughtStyle.CARD,
     val includeReasoning: Boolean = true,
     val includeNotices: Boolean = true,
+    val selectedMessages: Set<Uuid>? = null,
 )
 
 internal enum class TimelineContentType {
@@ -62,29 +65,38 @@ internal sealed class TimelineItem(
         type: TimelineContentType,
         val streaming: Boolean,
         val previewBlocks: List<MarkdownBlock>?,
+        val oversized: ActiveDocument? = null,
     ) : TimelineItem(node, id, "markdown:$partIndex:${blocks?.first ?: 0}", type)
+}
+
+/** Only mounted slices keep the parent alive. No history of strongly held over-budget ASTs. */
+internal class ActiveDocument(document: MarkdownDocument) {
+    private var reference = WeakReference(document)
+
+    @Synchronized
+    fun resolve(source: String, cache: MarkdownDocumentCache): MarkdownDocument =
+        reference.get() ?: cache.timeline(source).also { reference = WeakReference(it) }
 }
 
 /** Read-only projection. [previous] is an optional sharing hint, never the source of a new turn. */
 internal class TimelineProjection private constructor(
     val items: List<TimelineItem>,
     private val messages: Map<Uuid, UIMessage>,
+    private val sources: Map<Uuid, UIMessage>,
     private val config: TimelineProjectionConfig,
     private val previewId: Uuid?,
 ) {
     val indexMap = TimelineIndexMap(items)
 
     fun message(item: TimelineItem): UIMessage = messages.getValue(item.messageId)
+    fun matchesCommitted(message: UIMessage) = sources[message.id] == message
+    fun isPreview(item: TimelineItem): Boolean = item.messageId == previewId
 
-    /** Resolve references against the entire text part, then render only this cluster of top-level blocks. */
-    fun document(item: TimelineItem.Markdown, cache: MarkdownDocumentCache): MarkdownDocument {
-        val source = (message(item).parts[item.partIndex] as UIMessagePart.Text).text
-        item.previewBlocks?.let { return MarkdownDocument(source, it) }
-        val document = cache.get(source)
-        val range = item.blocks ?: return document
-        if (range == document.blocks.indices) return document
-        return document.copy(blocks = document.blocks.subList(range.first, range.last + 1))
-    }
+    fun source(item: TimelineItem.Markdown): String =
+        (message(item).parts[item.partIndex] as UIMessagePart.Text).text
+
+    fun document(item: TimelineItem.Markdown, cache: MarkdownDocumentCache): MarkdownDocument =
+        item.document(source(item), cache)
 
     companion object {
         /** Pass the page's parser across ticks of one live reply. No parser or previous projection is retained. */
@@ -98,11 +110,14 @@ internal class TimelineProjection private constructor(
         ): TimelineProjection {
             val prior = previous?.takeIf { it.config == config }
             val messages = mutableMapOf<Uuid, UIMessage>()
+            val sources = mutableMapOf<Uuid, UIMessage>()
             val preview = display.preview
             val items = buildList<TimelineItem> {
                 for (node in display.nodes) {
+                    if (config.selectedMessages?.contains(node.currentMessage.id) == false) continue
                     val message = history.display(node.currentMessage)
                     val id = message.id
+                    sources[id] = node.currentMessage
                     val live = preview?.nodeId == node.id && preview.messageId == id
                     val oldRange = prior?.indexMap?.nodeRange(node.id)
                     val old = if (oldRange != null && prior.items[oldRange.first].messageId == id) prior.messages[id] else null
@@ -115,7 +130,8 @@ internal class TimelineProjection private constructor(
                     val body = projectBody(node.id, message, live, config, markdownCache, streamParser)
                     if (body.isEmpty() && (!config.includeNotices || !config.includeReasoning)) continue
                     messages[id] = message
-                    val compact = body.singleOrNull() is TimelineItem.Markdown && message.annotations.isEmpty()
+                    val compact = (body.singleOrNull() is TimelineItem.Markdown && message.annotations.isEmpty()) ||
+                        (message.role == MessageRole.USER && message.isNoticeOnly)
                     val start = size
                     if (!compact) add(TimelineItem.Header(node.id, id))
                     addAll(body)
@@ -128,7 +144,7 @@ internal class TimelineProjection private constructor(
                     }
                 }
             }
-            return TimelineProjection(items, messages, config, preview?.messageId)
+            return TimelineProjection(items, messages, sources, config, preview?.messageId)
         }
     }
 }
@@ -202,27 +218,70 @@ private fun MutableList<TimelineItem>.addMarkdown(
         add(TimelineItem.Markdown(node, message.id, partIndex, null, TimelineContentType.MARKDOWN, false, null))
         return
     }
-    val doc = if (tail) cache.parseStreaming(text, streamParser) else cache.get(text)
+    val doc = if (tail) cache.parseStreaming(text, streamParser) else cache.timeline(text)
+    val oversized = if (!tail && cache.overBudget(text)) ActiveDocument(doc) else null
     val blocks = doc.blocks
     val limit = if (config.splitAssistantParagraphs) 1 else PARAGRAPHS_PER_CLUSTER
+    val formulaEnds = if ("$$" in text) blocks.splitFormulaEnds() else emptyMap()
     var start = 0
     do {
         val type = blocks.getOrNull(start).timelineType()
-        var end = (start + 1).coerceAtMost(blocks.size)
+        var end = formulaEnds[start] ?: (start + 1).coerceAtMost(blocks.size)
         if (type == TimelineContentType.MARKDOWN) {
-            while (end < blocks.size && end - start < limit && blocks[end].timelineType() == type) end++
+            while (end < blocks.size && end - start < limit && blocks[end].timelineType() == type) {
+                end = formulaEnds[end] ?: end + 1
+            }
         }
         add(TimelineItem.Markdown(
             node, message.id, partIndex, start until end, type,
             streaming = tail && end == blocks.size,
             previewBlocks = if (tail) blocks.subList(start, end).toList() else null,
+            oversized = oversized,
         ))
         start = end
     } while (start < blocks.size)
+}
+
+// Blank lines inside a display formula can leave the two standalone delimiters in separate
+// text paragraphs. Preserve the parser's nodes, but never start another lazy row between them.
+private fun List<MarkdownBlock>.splitFormulaEnds(): Map<Int, Int> = buildMap {
+    var open = -1
+    this@splitFormulaEnds.forEachIndexed { index, block ->
+        if (block !is MarkdownBlock.Paragraph) {
+            open = -1
+            return@forEachIndexed
+        }
+        val first = (block.content.firstOrNull() as? MarkdownInline.Text)?.text
+        val last = (block.content.lastOrNull() as? MarkdownInline.Text)?.text
+        if (open >= 0 && (last == "$$" || last?.endsWith("\n$$") == true)) {
+            put(open, index + 1)
+            open = -1
+        } else if (first == "$$" || first?.startsWith("$$\n") == true) {
+            open = index
+        }
+    }
 }
 
 private fun MarkdownBlock?.timelineType() = when (this) {
     is MarkdownBlock.Table -> TimelineContentType.TABLE
     is MarkdownBlock.CodeBlock -> TimelineContentType.CODE
     else -> TimelineContentType.MARKDOWN
+}
+
+/** Keep document-wide references intact, even when this cell contains only one table. */
+internal fun TimelineItem.Markdown.document(source: String, cache: MarkdownDocumentCache): MarkdownDocument {
+    previewBlocks?.let { return MarkdownDocument(source, it) }
+    val parent = oversized?.resolve(source, cache) ?: cache.timeline(source)
+    val range = blocks ?: return parent
+    if (range == parent.blocks.indices) return parent
+    val slice = parent.blocks.subList(range.first, range.last + 1)
+    return parent.copy(blocks = if (oversized == null) slice else MountedBlocks(parent, slice))
+}
+
+private class MountedBlocks(
+    @Suppress("unused") private val parent: MarkdownDocument,
+    private val slice: List<MarkdownBlock>,
+) : AbstractList<MarkdownBlock>() {
+    override val size get() = slice.size
+    override fun get(index: Int) = slice[index]
 }

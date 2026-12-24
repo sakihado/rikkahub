@@ -78,7 +78,7 @@ The wrapper checks staged and unstaged whitespace with `git diff --check`. This 
 
 ## What CI checks
 
-The branch APK workflow runs the wrapper's Python regression tests, frontend typecheck and SSE tests, all AI and workspace JVM tests, the shared core App groups, and additional host/phone tests. APK building/upload depends on the test job passing. JUnit reports are retained even on failure. This workflow does not claim full Android Lint, emulator/UI coverage, every App test, or live provider API coverage.
+The branch APK workflow runs the wrapper's Python regression tests, frontend typecheck and SSE tests, all AI and workspace JVM tests, the shared core App groups, and additional host/phone tests. APK building/upload depends on the test job passing. JUnit reports are retained even on failure. Ordinary pushes do not claim full Android Lint, emulator/UI coverage, every App test, or live provider API coverage.
 
 Local PRoot process-tree/signal behavior differs from the CI host; the documented host-process cancellation test can fail locally. Keep those environment-sensitive tests out of the default local core group, but do not silently waive them in CI.
 
@@ -108,6 +108,11 @@ based on this workflow do not auto-run. Legacy branches retain their own definit
 To build an already pushed commit at the branch tip, check for an existing run first, then if needed use
 `gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=release`.
 Manual mode overrides commit markers; `verify` is the default. No empty commits or duplicate requests.
+
+Manual `mode=compose` runs the same checks, then runs `TimelineComposeTest` on a disposable API 35
+emulator, not a developer phone. Verify the five named tests in `timeline-compose-reports`; compilation,
+a missing XML report or a skipped test is not a runtime pass. This mode produces no delivery APK and
+never substitutes for the two node A device checks. Do not start a download watcher for it.
 
 Confirm the exact head SHA, mode and URL via
 `gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "$(git rev-parse HEAD)" --json databaseId,headSha,event,displayTitle,status,url`.

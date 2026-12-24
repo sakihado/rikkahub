@@ -74,4 +74,25 @@ class TimelineIndexMapTest {
         assertEquals(TimelineIndexMap.Anchor(0, 4), projected.indexMap.anchor(branch.id))
         assertEquals(0, empty.messageNodes.size)
     }
+
+    @Test
+    fun `navigation and range selection count logical nodes not table or footer rows`() {
+        val map = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), cache).indexMap
+        for (index in 1..5) {
+            assertEquals(0, map.previous(index))
+            assertEquals(6, map.next(index))
+        }
+        assertEquals(7, map.previous(map.itemCount))
+        assertNull(map.next(8))
+        val selection = ChatSelectionState()
+        selection.start(map.through(branch.id))
+        assertEquals(listOf(question.id, branch.id), selection.selectedItems.toList())
+        selection.toggle(map.nodeIdAt(4)!!)
+        assertEquals(listOf(question.id), selection.selectedItems.toList())
+        selection.startAll()
+        selection.reconcile(map.nodeIds)
+        assertEquals(4, selection.selectedItems.distinct().size)
+        selection.reconcile(map.nodeIds - branch.id)
+        assertEquals(listOf(question.id, followUp.id, end.id), selection.selectedItems.toList())
+    }
 }

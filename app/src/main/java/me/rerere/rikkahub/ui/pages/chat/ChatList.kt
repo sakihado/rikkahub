@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import me.rerere.ui.diagnostics.RenderPart
-import me.rerere.ui.diagnostics.renderMeasure
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,16 +16,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import me.rerere.rikkahub.service.DebugCardDecision
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -46,17 +48,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.canContinueFromBreakpoint
@@ -66,30 +73,33 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
 import me.rerere.rikkahub.service.ChatError
-import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.service.ConversationDisplay
+import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.components.message.ChatUiInteractionState
 import me.rerere.rikkahub.ui.components.message.DebugCardExposure
-import me.rerere.rikkahub.ui.components.message.LocalContextControls
 import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
+import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.utils.plus
-import me.rerere.ui.components.ListSelectableItem
+import me.rerere.ui.diagnostics.RenderPart
+import me.rerere.ui.diagnostics.renderMeasure
 import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 
-private const val TAG = "ChatList"
 private const val LoadingIndicatorKey = "LoadingIndicator"
 private const val ScrollBottomKey = "ScrollBottomKey"
 
 @Composable
-fun ChatList(
+internal fun ChatList(
     innerPadding: PaddingValues,
-    conversation: Conversation,
-    displayNodes: List<MessageNode> = conversation.messageNodes,
+    display: ConversationDisplay,
+    initialNodeId: Uuid? = null,
+    initialized: Boolean = true,
+    onInitialized: () -> Unit = {},
     state: LazyListState,
     previewListState: LazyListState,
     selectionState: ChatSelectionState,
@@ -115,7 +125,6 @@ fun ChatList(
     onClickSuggestion: (String) -> Unit = {},
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
-    onJumpToMessage: (Int) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onDebugSendApproval: ((DebugCardDecision) -> Unit)? = null,
@@ -123,6 +132,21 @@ fun ChatList(
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
 ) {
+    val conversation = display.committed
+    val documents = remember(conversation.id) { MarkdownDocumentCache() }
+    val projection = rememberTimeline(display, documents, settings.timelineConfig()) ?: return
+    val indexMap = projection.indexMap
+    LaunchedEffect(state, initialNodeId, indexMap.nodeIds.isNotEmpty()) {
+        if (!initialized && indexMap.itemCount != 0) {
+            val target = initialNodeId?.let(indexMap::first)
+            if (target != null) state.requestScrollToItem(target)
+            else if (!scrollAnchor.scrollPending) {
+                val count = snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > indexMap.lastItem }
+                state.requestScrollToItem(count - 1)
+            }
+            onInitialized()
+        }
+    }
     val previewProgress = rememberPreviewSwipeProgress(previewMode)
     val scope = rememberCoroutineScope()
     val currentPreviewMode by rememberUpdatedState(previewMode)
@@ -159,12 +183,13 @@ fun ChatList(
                     alpha = if (showNormal) 1f - p * 0.4f else 0f
                 },
         ) {
-            val documents = remember(conversation.id) { MarkdownDocumentCache() }
             CompositionLocalProvider(LocalMarkdownDocumentCache provides documents) {
                 ChatListNormal(
                     innerPadding = innerPadding,
                     conversation = conversation,
-                    displayNodes = displayNodes,
+                    projection = projection,
+                    previewId = display.preview?.messageId,
+                    documents = documents,
                     state = state,
                     scrollAnchor = scrollAnchor,
                     loading = loading,
@@ -214,7 +239,12 @@ fun ChatList(
                     listState = previewListState,
                     settings = settings,
                     hazeState = hazeState,
-                    onJumpToMessage = onJumpToMessage,
+                    indexMap = indexMap,
+                    onJumpToMessage = { id ->
+                        scrollAnchor.pinned = false
+                        indexMap.first(id)?.let { state.requestScrollToItem(it) }
+                        onPreviewModeChange(false)
+                    },
                 )
             }
         }
@@ -240,11 +270,14 @@ internal fun Modifier.topFadingEdge(height: Dp): Modifier = this
         }
     }
 
+@OptIn(FlowPreview::class)
 @Composable
 private fun ChatListNormal(
     innerPadding: PaddingValues,
     conversation: Conversation,
-    displayNodes: List<MessageNode>,
+    projection: TimelineProjection,
+    previewId: Uuid?,
+    documents: MarkdownDocumentCache,
     state: LazyListState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
@@ -277,7 +310,7 @@ private fun ChatListNormal(
     val scope = rememberCoroutineScope()
     val loadingState by rememberUpdatedState(loading)
     var isRecentScroll by remember(state) { mutableStateOf(false) }
-    val displayLastIndex by rememberUpdatedState(displayNodes.lastIndex)
+    val indexMap = projection.indexMap
     val density = LocalDensity.current
     val activity = LocalActivity.current as? me.rerere.rikkahub.RouteActivity
     // 监听器只注册一次，设置和内边距要实时读：首次组合时设置可能还是 Settings.dummy()
@@ -307,11 +340,10 @@ private fun ChatListNormal(
 
     fun List<LazyListItemInfo>.isAtBottom(): Boolean {
         val lastItem = lastOrNull() ?: return false
-        val inputBarHeight = with(density) { innerPadding.calculateBottomPadding().toPx() }
+        val inputBarHeight = with(density) { currentInnerPadding.calculateBottomPadding().toPx() }
         val lastPos = lastItem.offset + lastItem.size
         val inputPos = (state.layoutInfo.viewportEndOffset - inputBarHeight.roundToInt())
-        // println("lastPos = $lastPos, inputPos = $inputPos  | ${lastPos <= inputPos - 8}")
-        return lastPos <= inputPos - 8
+        return lastItem.key == ScrollBottomKey && lastPos <= inputPos
     }
 
     // 聊天选择
@@ -324,7 +356,8 @@ private fun ChatListNormal(
     // 发送后用户消息置顶，最后一条消息把下面不够一屏的部分用空白补上
     val lastNodeMinHeight = scrollAnchor.rememberLastNodeMinHeight(
         listState = state,
-        nodes = displayNodes,
+        nodes = conversation.messageNodes,
+        indexMap = indexMap,
         bottomKey = ScrollBottomKey,
     )
 
@@ -341,11 +374,40 @@ private fun ChatListNormal(
             .flatMap { it.models }
             .associateBy { it.id }
     }
-    val history = LocalContextControls.current?.history ?: remember(conversation) { ContextHistory(conversation) }
-    val lastMessageIndex = displayNodes.lastIndex
+    val committed = remember(conversation.messageNodes) { conversation.messageNodes.associateBy { it.id } }
+    val selectable = remember(indexMap.nodeIds, committed, previewId) {
+        indexMap.nodeIds.filter { id -> committed[id]?.let { it.currentMessage.id != previewId } == true }
+    }
+    LaunchedEffect(selectionState, selectable, selectionState.selectAllRequested) {
+        if (selectable.isNotEmpty() || !selectionState.selectAllRequested) selectionState.reconcile(selectable)
+    }
+    // A selection request is asynchronous. Resolve the selected message in the *new* projection,
+    // not the old footer index (which can now belong to a completely different turn).
+    var branchTarget by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
+    val targetIndex = branchTarget?.let(indexMap::messageRange)?.first
+    LaunchedEffect(branchTarget, targetIndex) {
+        if (targetIndex != null) {
+            scrollAnchor.pinned = false
+            state.requestScrollToItem(targetIndex)
+            branchTarget = null
+        }
+    }
     val interactions = remember(conversation.id) { ChatUiInteractionState() }
-    val latestNodes by rememberUpdatedState(displayNodes)
-    LaunchedEffect(interactions, conversation.messageNodes) { interactions.retain(latestNodes) }
+    LaunchedEffect(interactions, conversation.messageNodes, previewId) {
+        interactions.retain(conversation.messageNodes, previewId)
+    }
+    val haptic = LocalHapticFeedback.current
+    val latestProjection by rememberUpdatedState(projection)
+    if (previewId != null && settings.displaySetting.enableMessageGenerationHapticEffect) {
+        LaunchedEffect(previewId) {
+            snapshotFlow { latestProjection }.debounce(50L).collect { timeline ->
+                val range = timeline.indexMap.messageRange(previewId) ?: return@collect
+                if (state.layoutInfo.visibleItemsInfo.any { it.index in range }) {
+                    haptic.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -353,12 +415,13 @@ private fun ChatListNormal(
     ) {
         // 停在底部时跟随输出；有置顶的用户消息时回复在它下面展开，不跟随
         LaunchedEffect(state) {
-            snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
-                if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null) {
-                    if (visibleItemsInfo.isAtBottom()) {
-                        state.requestScrollToItem(displayLastIndex + 10)
-                    }
-                }
+            var following = false
+            snapshotFlow { state.layoutInfo to state.isScrollInProgress }.collect { (layout, scrolling) ->
+                if (scrolling || scrollAnchor.nodeId != null) following = false
+                else if (layout.visibleItemsInfo.isAtBottom()) following = true
+                else if (following && loadingState && layout.totalItemsCount > 0) {
+                    state.requestScrollToItem(layout.totalItemsCount - 1)
+                } else following = false
             }
         }
 
@@ -375,144 +438,154 @@ private fun ChatListNormal(
         }
 
         ChatFontProvider(displaySetting = settings.displaySetting) {
-            LazyColumn(
-                state = state,
-                // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面
-                contentPadding = PaddingValues(16.dp) + PaddingValues(
-                    top = innerPadding.calculateTopPadding(),
-                    bottom = 32.dp + innerPadding.calculateBottomPadding(),
-                ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
-                    .hazeSource(state = hazeState),
-            ) {
-            itemsIndexed(
-                items = displayNodes,
-                key = { index, item -> item.id },
-            ) { index, node ->
-                Column(
-                    modifier = (if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier)
-                        .renderMeasure(
-                            RenderPart.MESSAGE, node.currentMessage.parts.size, index,
-                            streaming = node !== conversation.messageNodes.getOrNull(index),
-                            list = state,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            SelectableContent {
+                LazyColumn(
+                    state = state,
+                    cacheWindow = TimelineCacheWindow,
+                    // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面
+                    contentPadding = PaddingValues(16.dp) + PaddingValues(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = 32.dp + innerPadding.calculateBottomPadding(),
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
+                        .hazeSource(state = hazeState),
                 ) {
-                    ListSelectableItem(
-                        key = node.id,
-                        modifier = if (node.id == scrollAnchor.nodeId) Modifier.chatAnchorMessage(scrollAnchor) else Modifier,
-                        onSelectChange = {
-                            if (!selectedItems.contains(node.id)) {
-                                selectedItems.add(node.id)
-                            } else {
-                                selectedItems.remove(node.id)
+                    itemsIndexed(
+                        items = projection.items,
+                        key = { _, item -> item.key },
+                        contentType = { _, item -> item.contentType },
+                    ) { index, item ->
+                        val range = checkNotNull(indexMap.nodeRange(item.nodeId))
+                        val first = index == range.first
+                        val last = index == range.last
+                        val lastMessage = range.last == indexMap.lastItem
+                        val message = projection.message(item)
+                        val streaming = projection.isPreview(item)
+                        // An older frame can still be mounted while the worker catches up with a switch,
+                        // edit or preview. Never let that row act on a different committed message.
+                        val stored = committed[item.nodeId]?.takeIf {
+                            !streaming && previewId != item.messageId && it.currentMessage.id == item.messageId &&
+                                projection.matchesCommitted(it.currentMessage)
+                        }
+                        val selectableRow = selectionState.selecting && stored != null
+                        val selected = selectableRow && item.nodeId in selectedItems
+                        Column(
+                            modifier = (if (index == indexMap.lastItem) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier)
+                                .renderMeasure(RenderPart.MESSAGE, message.parts.size, index, streaming, state)
+                                .then(if (first && index > 0) Modifier.padding(top = 8.dp) else Modifier),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().then(
+                                        if (first && item.nodeId == scrollAnchor.nodeId) Modifier.chatAnchorMessage(scrollAnchor)
+                                        else Modifier,
+                                    ),
+                                ) {
+                                    if (selectableRow) {
+                                        Box(Modifier.width(48.dp)) {
+                                            if (first) Checkbox(checked = selected, onCheckedChange = null)
+                                        }
+                                    }
+                                    val exposure = remember(state, item.key, onDebugSendCardShown) {
+                                        onDebugSendCardShown?.let { report ->
+                                            DebugCardExposure(
+                                                itemVisible = { state.layoutInfo.visibleItemsInfo.any { it.key == item.key } },
+                                                report = report,
+                                            )
+                                        }
+                                    }
+                                    ChatMessage(
+                                        item = item,
+                                        first = first,
+                                        last = last,
+                                        documents = documents,
+                                        interactions = interactions.message(item.messageId),
+                                        message = message,
+                                        actionNode = stored,
+                                        model = message.modelId?.let(modelById::get) ?: message.snapshotModel(),
+                                        assistant = assistant,
+                                        loading = streaming || loading && !compressing && lastMessage,
+                                        onContinue = if (stored != null && !loading && !compressing && lastMessage &&
+                                            stored.currentMessage.canContinueFromBreakpoint()) {
+                                            { onContinue(item.messageId) }
+                                        } else null,
+                                        onRegenerate = { stored?.currentMessage?.let(onRegenerate) },
+                                        onEdit = { stored?.currentMessage?.let(onEdit) },
+                                        onFork = { stored?.currentMessage?.let(onForkMessage) },
+                                        onDelete = { stored?.currentMessage?.let(onDelete) },
+                                        onShare = {
+                                            if (stored != null) selectionState.start(indexMap.through(item.nodeId).filter { it in selectable })
+                                        },
+                                        onUpdate = { selected ->
+                                            if (stored != null) {
+                                                branchTarget = selected.currentMessage.id
+                                                onUpdateMessage(selected)
+                                            }
+                                        },
+                                        onRestoreAttachment = onRestoreAttachment?.takeIf { stored != null }?.let { restore ->
+                                            { partIndex -> restore(item.messageId, partIndex) }
+                                        },
+                                        onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored
+                                            ?.takeIf { !loading && stored != null }?.let { callback ->
+                                                { ignored -> callback(item.messageId, ignored) }
+                                            },
+                                        isFavorite = stored?.isFavorite == true,
+                                        onToggleFavorite = stored?.let { original -> onToggleFavorite?.let { toggle -> { toggle(original) } } },
+                                        onTranslate = onTranslate.takeIf { stored != null },
+                                        onClearTranslation = { if (stored != null) onClearTranslation(it) },
+                                        onToolApproval = onToolApproval.takeIf { stored != null },
+                                        onToolAnswer = onToolAnswer.takeIf { stored != null },
+                                        onDebugSendApproval = onDebugSendApproval.takeIf { stored != null },
+                                        exposure = exposure.takeIf { stored != null },
+                                        lastMessage = lastMessage,
+                                    )
+                                }
+                                if (selectableRow) {
+                                    // Consume taps above the row, including links and edit actions. Each
+                                    // fragment toggles the logical node; only its first row draws a check.
+                                    Box(
+                                        Modifier.matchParentSize()
+                                            .background(if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f) else Color.Transparent)
+                                            .toggleable(selected, role = Role.Checkbox) { selectionState.toggle(item.nodeId) },
+                                    )
+                                }
                             }
-                        },
-                        selectedKeys = selectedItems,
-                        enabled = selectionState.selecting,
-                    ) {
-                        // Only the message renderer sees the overlay. Search, context, exports and
-                        // mutations use committed nodes, even for regeneration in the middle of a chat.
-                        val stored = conversation.messageNodes.getOrNull(index)
-                        val streaming = node !== stored
-                        val display = history.display(node.currentMessage)
-                        val itemKey = node.id
-                        val exposure = remember(state, itemKey, onDebugSendCardShown) {
-                            onDebugSendCardShown?.let { report ->
-                                DebugCardExposure(
-                                    itemVisible = { state.layoutInfo.visibleItemsInfo.any { it.key == itemKey } },
-                                    report = report,
-                                )
+                            if (loading && index == indexMap.lastItem) {
+                                ChatLoadingIndicator(processingStatus, Modifier.align(Alignment.CenterHorizontally))
                             }
                         }
-                        ChatMessage(
-                            interactions = interactions.message(display.id),
-                            message = display,
-                            actionNode = stored.takeUnless { streaming },
-                            model = node.currentMessage.modelId?.let(modelById::get)
-                                ?: node.currentMessage.snapshotModel(),
-                            assistant = assistant,
-                            loading = streaming || loading && !compressing && index == lastMessageIndex,
-                            streaming = streaming && node.currentMessage !== stored?.currentMessage,
-                            onContinue = if (!streaming && !loading && !compressing && index == lastMessageIndex && node.currentMessage.canContinueFromBreakpoint()) {
-                                { onContinue(node.currentMessage.id) }
-                            } else null,
-                            onRegenerate = {
-                                if (!streaming) onRegenerate(node.currentMessage)
-                            },
-                            onEdit = {
-                                if (!streaming) onEdit(node.currentMessage)
-                            },
-                            onFork = {
-                                if (!streaming) onForkMessage(node.currentMessage)
-                            },
-                            onDelete = {
-                                if (!streaming) onDelete(node.currentMessage)
-                            },
-                            onShare = {
-                                if (!streaming) selectionState.start(conversation.messageNodes.take(index + 1).map { it.id })
-                            },
-                            onUpdate = {
-                                if (!streaming) onUpdateMessage(it)
-                            },
-                            onRestoreAttachment = onRestoreAttachment?.takeUnless { streaming }?.let { callback ->
-                                { partIndex -> callback(node.currentMessage.id, partIndex) }
-                            },
-                            onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored
-                                ?.takeUnless { loading || streaming }?.let { callback ->
-                                    { ignored -> callback(node.currentMessage.id, ignored) }
-                                },
-                            isFavorite = node.isFavorite,
-                            onToggleFavorite = stored?.let { original ->
-                                onToggleFavorite?.let { toggle -> { toggle(original) } }
-                            },
-                            onTranslate = onTranslate.takeUnless { streaming },
-                            onClearTranslation = { if (!streaming) onClearTranslation(it) },
-                            onToolApproval = onToolApproval.takeUnless { streaming },
-                            onToolAnswer = onToolAnswer.takeUnless { streaming },
-                            onDebugSendApproval = onDebugSendApproval.takeUnless { streaming },
-                            exposure = exposure.takeUnless { streaming },
-                            lastMessage = index == lastMessageIndex,
-                        )
                     }
-                    // 加载行放在最后一条消息的 item 里，置顶补的空白才会在它下面，而不是把它挤到输入框上面
-                    if (loading && index == lastMessageIndex) {
-                        ChatLoadingIndicator(
-                            processingStatus = processingStatus,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
+
+                    if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
+                        item(key = "ConversationSystemPrompt") {
+                            ConversationSystemPromptButton(
+                                customSystemPrompt = conversation.customSystemPrompt,
+                                onSystemPromptChange = onConversationSystemPromptChange,
+                            )
+                        }
+                    }
+
+                    // 还没有消息时没有地方放加载行，单独占一项
+                    if (loading && projection.items.isEmpty()) {
+                        item(LoadingIndicatorKey) {
+                            ChatLoadingIndicator(processingStatus = processingStatus)
+                        }
+                    }
+
+                    // 为了能正确滚动到这
+                    item(ScrollBottomKey) {
+                        Spacer(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
                         )
                     }
                 }
-            }
-
-            if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
-                item(key = "ConversationSystemPrompt") {
-                    ConversationSystemPromptButton(
-                        customSystemPrompt = conversation.customSystemPrompt,
-                        onSystemPromptChange = onConversationSystemPromptChange,
-                    )
-                }
-            }
-
-            // 还没有消息时没有地方放加载行，单独占一项
-            if (loading && conversation.messageNodes.isEmpty()) {
-                item(LoadingIndicatorKey) {
-                    ChatLoadingIndicator(processingStatus = processingStatus)
-                }
-            }
-
-            // 为了能正确滚动到这
-            item(ScrollBottomKey) {
-                Spacer(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                )
-            }
             }
         }
 
@@ -538,7 +611,7 @@ private fun ChatListNormal(
             // 完成选择
             ChatSelectionToolbar(
                 state = selectionState,
-                allIds = conversation.messageNodes.map { it.id },
+                allIds = selectable,
                 onConfirm = {
                     selectionState.selecting = false
                     if (conversation.messageNodes.any { it.id in selectedItems }) {
@@ -569,7 +642,8 @@ private fun ChatListNormal(
                 show = isRecentScroll && !state.isScrollInProgress && settings.displaySetting.showMessageJumper && !captureProgress,
                 onLeft = settings.displaySetting.messageJumperOnLeft,
                 scope = scope,
-                state = state
+                state = state,
+                indexMap = indexMap,
             )
 
             // Suggestion

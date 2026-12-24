@@ -6,6 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MarkdownDocumentCacheTest {
     @Test
@@ -97,5 +100,47 @@ class MarkdownDocumentCacheTest {
     @Test(expected = IllegalArgumentException::class)
     fun `negative character budget is rejected`() {
         MarkdownDocumentCache(maxCharacterWeight = -1)
+    }
+
+    @Test
+    fun `an unrelated hit completes while a cold background parse is blocked`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        val cache = MarkdownDocumentCache(parser = { text, _ ->
+            if (text == "slow") {
+                entered.countDown()
+                check(release.await(8, TimeUnit.SECONDS))
+            }
+            parseMarkdown(text)
+        })
+        try {
+            val warm = cache.get("warm")
+            val slow = pool.submit<Any> { cache.timeline("slow") }
+            check(entered.await(3, TimeUnit.SECONDS))
+            assertSame(warm, pool.submit<Any> { cache.get("warm") }.get(2, TimeUnit.SECONDS))
+            cache.clear()
+            release.countDown()
+            slow.get(3, TimeUnit.SECONDS)
+            assertEquals(0, cache.size)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `oversize handoff is a single slot separate from normal history and parser options`() {
+        val cache = MarkdownDocumentCache(4)
+        val warm = cache.get("warm")
+        val first = cache.timeline("first")
+        assertSame(first, cache.timeline("first"))
+        assertNotSame(first, cache.get("first", false))
+        cache.timeline("second")
+        assertNotSame(first, cache.timeline("first"))
+        assertSame(warm, cache.get("warm"))
+        assertEquals(4, cache.retainedCharacterWeight)
+        cache.clear()
+        assertNotSame(first, cache.timeline("first"))
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -35,13 +34,31 @@ class ChatSelectionState {
     var selecting by mutableStateOf(false)
     val selectedItems = mutableStateListOf<Uuid>()
 
+    internal var selectAllRequested by mutableStateOf(false)
+        private set
+
+    fun startAll() {
+        selectAllRequested = true
+        selecting = true
+    }
+
+    internal fun reconcile(ids: List<Uuid>) {
+        if (selectAllRequested) start(ids) else selectedItems.retainAll(ids.toSet())
+    }
+
+    internal fun toggle(nodeId: Uuid) {
+        if (!selectedItems.remove(nodeId)) selectedItems.add(nodeId)
+    }
+
     fun start(ids: List<Uuid>) {
+        selectAllRequested = false
         selectedItems.clear()
         selectedItems.addAll(ids)
         selecting = true
     }
 
     fun cancel() {
+        selectAllRequested = false
         selecting = false
         selectedItems.clear()
     }
@@ -58,9 +75,6 @@ class ChatSelectionState {
         }
     }
 }
-
-@Composable
-fun rememberChatSelectionState(): ChatSelectionState = remember { ChatSelectionState() }
 
 /**
  * 多选时浮在底部的工具栏：取消、全选/取消全选、确认。
