@@ -27,10 +27,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.ai.TranslationLanguages
 import me.rerere.rikkahub.ui.components.ai.translationLanguageName
+import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.ui.components.CompactIconButton
@@ -170,14 +172,15 @@ internal fun CollapsibleTranslationText(
                         )
                     }
                 } else {
-                    // Show normal translation content
-                    MarkdownBlock(
-                        content = content,
-                        onClickCitation = onClickCitation,
-                        modifier = Modifier
-                            .padding(12.dp)
-                            .animateContentSize()
-                    )
+                    // TranslationHandler publishes cumulative text without a terminal flag. Do not
+                    // guess completion from the chat job or a timeout; isolate even the final value.
+                    CompositionLocalProvider(LocalMarkdownDocumentCache provides null) {
+                        MarkdownBlock(
+                            content = content,
+                            onClickCitation = onClickCitation,
+                            modifier = Modifier.padding(12.dp).animateContentSize(),
+                        )
+                    }
                 }
             }
         }

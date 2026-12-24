@@ -114,7 +114,7 @@ private fun MessageNode.isAnchorable(): Boolean {
 
 /**
  * 处理置顶滚动，返回最后一条消息应有的最小高度（px），用 [Modifier.chatAnchorMinHeight] 加到最后一条消息上。
- * 消息节点要是列表最前面的 item（下标一一对应），[bottomKey] 是列表最后的占位 item。
+ * 锚点与补白落在投影的首、末块，[bottomKey] 是列表最后的占位 item。
  *
  * 空白放在最后一条消息里而不是单独的占位里：这个高度按上一帧的布局算，比内容慢一帧。
  * 放在单独的占位里时，回复哪怕缩 1px（流式 Markdown 藏起没写完的语法、思考卡片折叠），
@@ -125,48 +125,56 @@ private fun MessageNode.isAnchorable(): Boolean {
 internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     listState: LazyListState,
     nodes: List<MessageNode>,
+    indexMap: TimelineIndexMap,
     bottomKey: Any,
 ): IntState {
-    val minHeight = remember { mutableIntStateOf(0) }
-    val currentNodes by rememberUpdatedState(nodes)
-    val anchorIndex by remember {
-        derivedStateOf { nodeId?.let { id -> currentNodes.indexOfFirst { it.id == id } } ?: -1 }
+    val minHeight = remember(this) { mutableIntStateOf(0) }
+    val currentMap by rememberUpdatedState(indexMap)
+    val anchorIndex by remember(this) {
+        derivedStateOf { nodeId?.let(currentMap::anchor)?.firstItem ?: -1 }
     }
-    val lastNodeIndex by remember { derivedStateOf { currentNodes.lastIndex } }
+    val lastNodeIndex by remember(this) {
+        derivedStateOf { nodeId?.let(currentMap::anchor)?.paddingItem ?: -1 }
+    }
     val peekPx = with(LocalDensity.current) { AnchorPeekHeight.roundToPx() }
     val currentPeekPx by rememberUpdatedState(peekPx)
     // 锚点 item 停在顶部时的滚动偏移：消息超过露出高度的部分滚到上面去
     fun anchorOffset() = (anchorMessageHeight - currentPeekPx).coerceAtLeast(0)
 
-    LaunchedEffect(nodes) { onMessagesChanged(nodes) }
+    LaunchedEffect(this, nodes, indexMap.nodeIds) {
+        // The background projection can lag a commit. Do not consume the send until it has a row.
+        val latest = nodes.lastOrNull { it.isAnchorable() }
+        if (latest != null && indexMap.nodeRange(latest.id) != null) onMessagesChanged(nodes)
+    }
 
     // 用户自己滚动（拖动、跳转按钮、音量键）后就不再把锚点按回顶部
-    LaunchedEffect(listState) {
+    LaunchedEffect(this, listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             if (scrolling && !selfScrolling) pinned = false
         }
     }
 
-    LaunchedEffect(scrollRequest) {
+    LaunchedEffect(this, scrollRequest) {
         if (scrollRequest == 0) return@LaunchedEffect
         try {
             // 等新消息排进列表、空白按新锚点算好，不然内容不够长滚不到顶
             withFrameNanos {}
             withFrameNanos {}
             if (followReply) {
-                listState.requestScrollToItem(currentNodes.lastIndex + 10)
+                listState.requestScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
                 return@LaunchedEffect
             }
-            val index = anchorIndex
-            if (index < 0) return@LaunchedEffect
+            val id = nodeId ?: return@LaunchedEffect
+            val index = currentMap.first(id) ?: return@LaunchedEffect
             selfScrolling = true
             try {
                 listState.animateScrollToItem(index, anchorOffset())
                 // 锚点原本不在屏幕上时还没量到高度，滚到以后再按量出来的高度补一段
                 withFrameNanos {}
                 val offset = anchorOffset()
-                if (listState.firstVisibleItemIndex != index || listState.firstVisibleItemScrollOffset != offset) {
-                    listState.animateScrollToItem(index, offset)
+                val updated = currentMap.first(id) ?: return@LaunchedEffect
+                if (listState.firstVisibleItemIndex != updated || listState.firstVisibleItemScrollOffset != offset) {
+                    listState.animateScrollToItem(updated, offset)
                 }
             } finally {
                 selfScrolling = false
@@ -178,13 +186,14 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
         }
     }
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(this, listState) {
         snapshotFlow { AnchorLayout(listState.layoutInfo, anchorIndex, lastNodeIndex, anchorOffset()) }.collect { layout ->
             val (info, index, lastIndex, offset) = layout
             if (index < 0 || lastIndex < index) {
                 minHeight.intValue = 0
                 return@collect
             }
+            if (info.totalItemsCount <= lastIndex) return@collect
             val height = info.lastNodeMinHeight(index, lastIndex, bottomKey, offset) ?: return@collect
             minHeight.intValue = height
             // 回复以外的内容变短（生成结束去掉加载行等）时列表会往回滚让末尾贴底，锚点被挤下去，这里按回原位。
@@ -235,7 +244,7 @@ private fun LazyListLayoutInfo.lastNodeMinHeight(
     if (anchorIndex > items.last().index) return neededHeight
     // 锚点滚到视口上面，或者最后一条消息在视口下面，量不到；这时下面的内容本来就超过一屏
     val anchorItem = items.firstOrNull { it.index == anchorIndex } ?: return null
-    val lastItem = items.firstOrNull { it.index == lastNodeIndex } ?: return null
+    val lastItem = items.firstOrNull { it.index == lastNodeIndex } ?: return 0
     val bottomItem = items.lastOrNull { it.key == bottomKey }
     // 除最后一条消息以外，锚点到末尾的内容高度；不含最后一条消息自己，所以和它补了多少空白无关
     val otherHeight = if (bottomItem != null) {

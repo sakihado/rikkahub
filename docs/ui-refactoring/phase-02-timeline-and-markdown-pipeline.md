@@ -2,12 +2,12 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[01 设计底座与表格引擎](phase-01-table-and-design-primitives.md) · 下游：[03 Project 空间与导航合流](phase-03-project-space-and-navigation.md)
 
-**当前状态：进行中，首批为展示投影与文档缓存。** 本阶段彻底重构聊天消息的渲染管线：建立纯 Kotlin 展示投影层与页面级有界 `MarkdownDocument` 缓存，将 `ChatList` 从“一条完整 `MessageNode` 一个巨型列表项”升级为块级扁平时间线，并在 **节点 A** 完成性能与交互真机合验。
+**当前状态：进行中，已接入扁平时间线，节点 A 待验。** 本阶段彻底重构聊天消息的渲染管线：建立纯 Kotlin 展示投影层与页面级有界 `MarkdownDocument` 缓存，将 `ChatList` 从“一条完整 `MessageNode` 一个巨型列表项”升级为块级扁平时间线，并在 **节点 A** 完成性能与交互真机合验。
 
 ## 1. 范围与源码入口
 
-- 时间线与滚动控制：`app/src/main/java/me/rerere/rikkahub/ui/pages/chat/{ChatList,ChatScrollAnchor,ChatListOverlays,ChatListPreview,ChatSelection,ConversationExport,ChatPage}.kt`。
-- 消息与富文本管线：`app/src/main/java/me/rerere/rikkahub/ui/components/message/{ChatMessage,ChatMessageCot,ChatMessageTools,ChatMessageReasoning,MarkdownParagraphs,ContextControls}.kt`、`ui/components/richtext/{Markdown,MaterialMarkdown,SelectableContent}.kt`。
+- 时间线与滚动控制：`app/src/main/java/me/rerere/rikkahub/ui/pages/chat/{ChatTimeline,TimelineProjection,TimelineIndexMap,ChatList,ChatScrollAnchor,ChatListOverlays,ChatListPreview,ChatSelection,ConversationExport,ChatPage}.kt`。
+- 消息与富文本管线：`app/src/main/java/me/rerere/rikkahub/ui/components/message/{ChatMessage,ChatMessageCot,ChatMessageTools,ChatMessageReasoning,MessagePartBlock,ChatUiInteractionState,ContextControls}.kt`、`ui/components/richtext/{Markdown,MaterialMarkdown,SelectableContent}.kt`。
 - 上游只读数据源：`service/{TurnPreview,ChatDiagnostics}.kt`、`data/ai/context/ContextHistory.kt`、BetterText `MarkdownDocument` / `MarkdownStreamParser`。
 
 ## 2. 核心设计契约（MUST）
@@ -20,17 +20,17 @@
    - 直接对接 BetterText 的 `Markdown(document: MarkdownDocument, ...)` 渲染入口，打破“组件离屏即丢弃 AST、重入即在主线程同步重解析整段字符串”的耦合。
    - 对已提交（非流式）文本块，以内容与解析参数为键存入会话页面级有界 LRU 缓存（按总字符数封顶，例如 256K UTF-16 字符，随页面销毁自动释放）；流式生成中的末尾文本块单独走增量 `MarkdownStreamParser`，绝不污染或反复挤占历史块缓存。
 3. **双侧缓存窗口与 `TimelineIndexMap` 精确导航**：
-   - 为聊天 `LazyListState` 显式配置带前后保留区的 `LazyLayoutCacheWindow`（替代默认的 `behind = 0` 动态窗口），消除短距离反向回滑时的频繁销毁与冷测量尖峰。
+   - 为聊天 `LazyColumn` 显式配置带前后保留区的 `LazyLayoutCacheWindow`（替代默认的 `behind = 0` 动态窗口），消除短距离反向回滑时的频繁销毁与冷测量尖峰。
    - 所有按消息定位的行为——进入会话初始滚动、发送新消息置顶锚点（`ChatScrollAnchor`）、上下条跳转（`MessageJumper`）、对话地图（`ChatListPreview`）点击跳转、多选（`ChatSelection`）——全部经 `TimelineIndexMap`（`nodeId / messageId ↔ 首尾 itemIndex`）换算；跨块正文选择保持合理的 `SelectableContent` 体验。
 4. **页面级瞬态交互态（`ChatUiInteractionState`）与真实视口曝光**：
-   - `ask_user` 未提交的草稿答案、用户手动展开/收起的思考链与工具详情开关统一保存在页面级 `ChatUiInteractionState`（按 `messageId / toolCallId` 索引），列表项离屏回收再滚回时状态 100% 保留。
+   - `ask_user` 未提交的草稿答案、用户手动展开/收起的思考链与工具详情开关统一保存在页面级 `ChatUiInteractionState`（按 `messageId / 原始 partIndex / toolCallId` 索引），列表项离屏回收再滚回时状态 100% 保留。
    - 调试发送审批卡的 `onDebugSendCardShown` 必须绑定真实可见视口（`layoutInfo.visibleItemsInfo` 命中该项），严禁在 `LazyLayout` 离屏预组合/预测量阶段提前触发。
 
 ## 3. 刚性验收门禁
 
 - **结构与静态门禁**：
-  - [ ] `ChatPage.kt`、`ChatScrollAnchor.kt`、`ChatListOverlays.kt`、`ChatListPreview.kt` 中零直接拿 `messageNodes.indexOf*` 结果裸调 `chatListState.*scrollToItem` 的残留（统一走 `TimelineIndexMap`）。
-  - [ ] `ChatMessageTools.kt` 与 `ChainOfThought` 调用链中，`ask_user` 输入态与步骤展开态零无键局部 `remember { mutableState... }` 残留；`ConversationExport.kt` 删除重复的 `MessagePartBlock` 手工分发树。
+  - [x] `ChatPage.kt`、`ChatScrollAnchor.kt`、`ChatListOverlays.kt`、`ChatListPreview.kt` 中零直接拿 `messageNodes.indexOf*` 结果裸调 `chatListState.*scrollToItem` 的残留（统一走 `TimelineIndexMap`）。
+  - [x] `ChatMessageTools.kt` 与 `ChainOfThought` 调用链中，`ask_user` 输入态与步骤展开态零无键局部 `remember { mutableState... }` 残留；`ConversationExport.kt` 删除重复的 `MessagePartBlock` 手工分发树。
 - **定量单测与本地集成门禁**：
   - [x] **`TimelineProjectionTest`**：覆盖含多思考步、待审工具（强制露出）、8 张表格、代码块与流式尾部的复合消息；断言块序列、`key`、`contentType` 确定，且流式末尾追加文本时前序已封口块的投影对象与缓存命中保持稳定。
   - [x] **`TimelineIndexMapTest`**：断言多消息拆块与分支切换（`selectIndex` 变更）后，任意 `nodeId` 的首项/末项索引、锚点补白高度目标项与反查所属消息均精确无偏移。
@@ -40,10 +40,8 @@
 
 ### 最新交接
 
-- Phase 02 进行中，首批交付 `TimelineProjection`、`TimelineIndexMap`、文档缓存与页面交互态。列表仍按节点挂载，未到节点 A。
-- `project(display, history, cache, config, previous, streamParser)` 只投影选中分支；与聊天共用 `MessagePartBlock.kt` 的原始 part 索引、图表和待审露出规则。操作栏只接收 committed 节点。
-- `ChatList` 按会话持有 256K UTF-16 LRU，`MaterialMarkdown` 走文档入口；流式尾部独立解析。扁平化时用 `projection.document(item, cache)` 取块，勿重复解析整段；首投影放后台，续帧传上一帧和同一回复的解析器。
-- `ChatUiInteractionState` 按消息/工具隔离草稿和展开态；调试审批须列表键命中且控件可见。切列表时把 `DebugCardExposure` 的 `itemKey` 从节点 ID 改为思考块复合键。
-- 新增 4 组 18 项回归已纳入 `tools/app-core-tests.txt`；无过滤 `./tools/fast-check.sh pre-push` 通过（AI 343、App 484，零失败、零跳过）。
-- 下一批同步切扁平 `ChatList`、双侧窗口、`TimelineIndexMap` 导航/锚点/多选、跨块选择与长图导出同源；清掉裸消息下标滚动和导出分发树后再勾静态门禁。
-- 阶段收口再打包跑节点 A 两项真机合验，不跨入 Phase 03。
+- Phase 02 已接入生产 `ChatList` 与长图同源 `TimelineBlock`；会话后台串行投影、双侧各 0.75 屏、共享选择容器；导航、锚点、分支与多选统一经 `TimelineIndexMap`。
+- 历史 LRU 256K UTF-16，超额文档独立单槽上限 1M，更大由在挂片段共享；解析在页锁外。译文无终态信号，不入历史缓存。工具交互键含消息、原始 part 位置和调用 ID。
+- 反例：20 项超额文档往返解析 1 次；同消息重复/空 ID、跨段公式、锁竞争和导出过滤回归通过。静态、资源、无过滤 `pre-push` 通过（AI 343 + App 502，零失败、零跳过）。
+- `TimelineComposeTest` 五项已编译；另查同 SHA 手动 `compose` 运行的 XML，不能用 JVM、编译或预取下标冒充实际运行。
+- 节点 A 未签收：安装候选包后核实 SHA 和 Run ID，按 `acceptance-ui.md` 独立跑 USER 基线及同文 ASSISTANT 分块回滑、锚点、跨块复制、工具草稿和长图。未授权或无有效窗口不可签收，不进入 Phase 03。

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import me.rerere.bettertext.markdown.MarkdownBlock
+import me.rerere.bettertext.markdown.MarkdownDocument
 import me.rerere.bettertext.markdown.MarkdownComponents
 import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.MarkdownInlineContent
@@ -78,10 +79,11 @@ fun MaterialMarkdown(
     components: MarkdownComponents = MaterialMarkdownDefaults.components,
     softBreakAsLineBreak: Boolean = true,
     streaming: Boolean = false,
+    document: MarkdownDocument? = null,
     onLinkClick: ((url: String) -> Unit)? = null,
 ) {
     val cache = LocalMarkdownDocumentCache.current
-    val document = if (!streaming && cache != null) {
+    val resolvedDocument = document ?: if (!streaming && cache != null) {
         remember(cache, content, softBreakAsLineBreak) { cache.get(content, softBreakAsLineBreak) }
     } else {
         // 保留 BetterText 自带的增量解析与后台更新，半截语法不进入历史 LRU。
@@ -92,7 +94,7 @@ fun MaterialMarkdown(
     // 插槽里的组件（代码块、表格工具栏等）用 Material 的 Text，让它们也拿到正文样式
     ProvideTextStyle(resolved) {
         BetterMarkdown(
-            document = document,
+            document = resolvedDocument,
             modifier = modifier,
             style = resolved,
             theme = theme,

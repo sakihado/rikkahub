@@ -158,4 +158,37 @@ class TimelineProjectionTest {
         assertEquals(1..1, split.indexMap.nodeRange(user.id))
         assertEquals(9, split.items.count { it.nodeId == long.id && it is TimelineItem.Markdown })
     }
+
+    @Test
+    fun `eight tables in an oversized assistant part parse once across all slices and reverse scroll`() {
+        val text = List(8) { "x".repeat(33000) + "\n\n$table" }.joinToString("\n\n") + "\n\n$code\n\nend"
+        var count = 0
+        val cache = MarkdownDocumentCache(parser = { raw, _ -> count++; parseMarkdown(raw) })
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.assistant(text))))
+        val result = TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation), cache)
+        assertEquals(20, result.items.size)
+        val slices = result.items.filterIsInstance<TimelineItem.Markdown>()
+        assertEquals(8, slices.count { it.contentType == TABLE })
+        for (slice in slices + slices.reversed()) assertEquals(1, result.document(slice, cache).blocks.size)
+        assertEquals(1, count)
+        assertEquals(0, cache.retainedCharacterWeight)
+    }
+
+    @Test
+    fun `committed image export is a filtered selection not the live overlay`() {
+        val a = MessageNode.of(UIMessage.user("not selected"))
+        val answer = UIMessage.assistant("").copy(parts = listOf(notice, reasoning, UIMessagePart.Text(table), chart))
+        val b = MessageNode.of(answer)
+        val c = Conversation.ofId(Uuid.random(), messages = listOf(a, b))
+        val config = TimelineProjectionConfig(includeNotices = false, includeReasoning = false, selectedMessages = setOf(answer.id))
+        val export = TimelineProjection.project(ConversationDisplay(c, null), ContextHistory(c), cache, config)
+        assertEquals(listOf(HEADER, TABLE, CHART, FOOTER), export.items.map { it.contentType })
+        assertEquals(listOf(b.id), export.indexMap.nodeIds)
+        val live = TurnPreview(c.id, 1, "turn", b.id, 0, answer.copy(parts = listOf(UIMessagePart.Text("pending"))))
+        val overlay = TimelineProjection.project(ConversationDisplay(c, live), ContextHistory(c), cache)
+        assertTrue(overlay.isPreview(overlay.items.last()))
+        assertFalse(overlay.matchesCommitted(answer))
+        assertTrue(export.matchesCommitted(answer))
+        assertEquals(2, (export.items[1] as TimelineItem.Markdown).partIndex)
+    }
 }

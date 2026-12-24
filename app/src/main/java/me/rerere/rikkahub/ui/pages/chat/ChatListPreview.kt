@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -137,7 +136,8 @@ internal fun ChatListPreview(
     listState: LazyListState,
     settings: Settings,
     hazeState: HazeState,
-    onJumpToMessage: (Int) -> Unit,
+    indexMap: TimelineIndexMap,
+    onJumpToMessage: (Uuid) -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
@@ -163,7 +163,10 @@ internal fun ChatListPreview(
     }
 
     // 打开时的阅读位置；概览期间聊天列表不动，记一次就够
-    val currentIndex = remember { chatListState.firstVisibleItemIndex }
+    val currentNode = remember(chatListState) {
+        indexMap.nodeIdAt(chatListState.firstVisibleItemIndex) ?: indexMap.nodeIds.lastOrNull()
+    }
+    val currentIndex = currentNode?.let(indexMap::nodePosition) ?: -1
     // listState 由外部持有（顶栏胶囊要读它），每次打开都重新定位：停在当前轮的前一轮，让上面露出一点上下文。
     // 要等卡片算出来、列表里有内容之后才能滚
     val loaded = loadedRounds != null
@@ -225,7 +228,7 @@ internal fun ChatListPreview(
                     assistant = assistant,
                     model = reply?.let { it.modelId?.let(modelById::get) ?: it.snapshotModel() },
                     isCurrent = currentIndex in round.firstIndex..round.lastIndex,
-                    onClick = { onJumpToMessage(round.firstIndex) },
+                    onClick = { onJumpToMessage(round.id) },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -327,12 +330,11 @@ private fun PreviewRoundCard(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainer,
-        border = if (isCurrent) BorderStroke(1.5.dp, colors.primary) else null,
+        color = if (isCurrent) colors.secondaryContainer else colors.surfaceContainer,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 用户消息：一行
             val user = round.user

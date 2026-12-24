@@ -4,8 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import me.rerere.rikkahub.data.model.MessageNode
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
@@ -17,22 +17,25 @@ internal class ChatUiInteractionState {
     fun message(id: Uuid): Message = messages.getOrPut(id) { Message() }
 
     // Keep unselected branches, but release drafts when their message leaves the conversation.
-    fun retain(nodes: List<MessageNode>) {
+    fun retain(nodes: List<MessageNode>, previewId: Uuid? = null) {
         if (messages.isEmpty()) return
-        val ids = buildSet { for (node in nodes) for (message in node.messages) add(message.id) }
+        val ids = buildSet {
+            if (previewId != null) add(previewId)
+            for (node in nodes) for (message in node.messages) add(message.id)
+        }
         messages.keys.retainAll(ids)
     }
 
     class Message {
         private val groups = mutableMapOf<Int, Toggle>()
         private val notices = mutableMapOf<Int, Toggle>()
-        private val tools = mutableMapOf<String, Tool>()
+        private val tools = mutableMapOf<Pair<Int, String>, Tool>()
         private val thoughts = mutableMapOf<Pair<Int, Instant>, Reasoning>()
         var translationCollapsed by mutableStateOf(false)
 
         fun group(firstPart: Int) = groups.getOrPut(firstPart) { Toggle() }
         fun notice(part: Int) = notices.getOrPut(part) { Toggle() }
-        fun tool(callId: String) = tools.getOrPut(callId) { Tool() }
+        fun tool(partIndex: Int, callId: String) = tools.getOrPut(partIndex to callId) { Tool() }
         fun reasoning(part: Int, created: Instant) = thoughts.getOrPut(part to created) { Reasoning() }
     }
 

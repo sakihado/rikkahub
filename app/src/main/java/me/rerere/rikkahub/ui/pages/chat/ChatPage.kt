@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenuGroup
@@ -33,7 +32,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.adaptive.currentWindowDpSize
@@ -186,19 +184,6 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val inputState = vm.inputState
 
     val chatListState = rememberLazyListState()
-    LaunchedEffect(nodeId, conversation.messageNodes.size) {
-        if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
-            if (nodeId != null) {
-                val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
-                if (index >= 0) {
-                    chatListState.scrollToItem(index)
-                }
-            } else {
-                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
-            }
-            vm.chatListInitialized = true
-        }
-    }
 
     when {
         // IM 模式下聊天页是从 Home 推进来的二级页面，不带抽屉；宽屏时它在首页右侧，不需要返回按钮
@@ -214,6 +199,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                 navController = navController,
                 vm = vm,
                 chatListState = chatListState,
+                initialNodeId = nodeId,
                 assistant = assistant,
                 currentChatModel = currentChatModel,
                 bigScreen = isHomeTwoPane(),
@@ -246,6 +232,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     navController = navController,
                     vm = vm,
                     chatListState = chatListState,
+                    initialNodeId = nodeId,
                     assistant = assistant,
                     currentChatModel = currentChatModel,
                     bigScreen = true,
@@ -282,6 +269,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     navController = navController,
                     vm = vm,
                     chatListState = chatListState,
+                    initialNodeId = nodeId,
                     assistant = assistant,
                     currentChatModel = currentChatModel,
                     bigScreen = false,
@@ -311,6 +299,7 @@ private fun ChatPageContent(
     navController: Navigator,
     vm: ChatVM,
     chatListState: LazyListState,
+    initialNodeId: Uuid?,
     assistant: Assistant,
     currentChatModel: Model?,
     errors: List<ChatError>,
@@ -325,7 +314,7 @@ private fun ChatPageContent(
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
     val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val selectionState = rememberChatSelectionState()
+    val selectionState = remember(conversation.id) { ChatSelectionState() }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
     var showFilesSheet by remember { mutableStateOf(false) }
@@ -352,7 +341,7 @@ private fun ChatPageContent(
     // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
     // 概览页有自己的列表，切过去后跟着它判断
     val previewListState = rememberLazyListState()
-    val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
+    val chatScrollAnchor = remember(conversation.id, setting.displaySetting.chatScrollMode) {
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
     }
     val listScrolledUnderTopBar by remember(chatListState, previewListState) {
@@ -395,7 +384,7 @@ private fun ChatPageContent(
                     onExport = {
                         // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
                         previewMode = false
-                        selectionState.start(conversation.messageNodes.map { it.id })
+                        selectionState.startAll()
                     },
                     onDelete = {
                         showDeleteConfirm = true
@@ -502,8 +491,10 @@ private fun ChatPageContent(
             val display by vm.display.collectAsStateWithLifecycle(initialValue = ConversationDisplay(conversation, null))
             ChatList(
                 innerPadding = innerPadding,
-                conversation = display.committed,
-                displayNodes = remember(display) { display.nodes },
+                display = display,
+                initialNodeId = initialNodeId,
+                initialized = vm.chatListInitialized,
+                onInitialized = { vm.chatListInitialized = true },
                 state = chatListState,
                 previewListState = previewListState,
                 selectionState = selectionState,
@@ -558,12 +549,6 @@ private fun ChatPageContent(
                 },
                 onClearTranslation = { message ->
                     vm.clearTranslationField(message.id)
-                },
-                onJumpToMessage = { index ->
-                    previewMode = false
-                    scope.launch {
-                        chatListState.requestScrollToItem(index)
-                    }
                 },
                 onToolApproval = { toolCallId, approved, reason ->
                     vm.handleToolApproval(toolCallId, approved, reason)
@@ -812,40 +797,21 @@ private fun TopBar(
         },
     )
     titleState.EditStateContent { title, onUpdate ->
-        AlertDialog(
-            onDismissRequest = {
-                titleState.dismiss()
-            },
-            title = {
-                Text(stringResource(R.string.chat_page_edit_title))
-            },
-            text = {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = onUpdate,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        titleState.confirm()
-                    }
-                ) {
-                    Text(stringResource(R.string.chat_page_save))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        titleState.dismiss()
-                    }
-                ) {
-                    Text(stringResource(R.string.chat_page_cancel))
-                }
-            }
-        )
+        RikkaConfirmDialog(
+            show = true,
+            title = stringResource(R.string.chat_page_edit_title),
+            confirmText = stringResource(R.string.chat_page_save),
+            dismissText = stringResource(R.string.chat_page_cancel),
+            onConfirm = { titleState.confirm() },
+            onDismiss = { titleState.dismiss() },
+        ) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = onUpdate,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+        }
     }
 }
 

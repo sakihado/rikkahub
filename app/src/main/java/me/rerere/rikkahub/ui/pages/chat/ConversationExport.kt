@@ -6,65 +6,45 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LoadingIndicator
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.graphics.vector.ImageVector
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.cancellation.CancellationException
-import me.rerere.hugeicons.stroke.Download04
-import me.rerere.hugeicons.stroke.Share04
-import me.rerere.rikkahub.ui.components.ui.CardGroup
-import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
-import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
-import me.rerere.rikkahub.ui.components.ui.switchItem
-import java.io.File
-import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Book02
-import me.rerere.hugeicons.stroke.Book04
-import me.rerere.hugeicons.stroke.Earth
-import me.rerere.hugeicons.stroke.File02
-import me.rerere.hugeicons.stroke.Image02
-import me.rerere.hugeicons.stroke.Search01
-import me.rerere.hugeicons.stroke.Wrench01
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -74,53 +54,70 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import androidx.compose.runtime.mutableStateListOf
 import androidx.navigation3.runtime.NavKey
-import me.rerere.rikkahub.ui.context.Navigator
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
-import me.rerere.ui.toast.ToastType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.datetime.toJavaLocalDateTime
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.ai.util.encodeBase64
 import me.rerere.common.android.appTempFolder
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Book02
+import me.rerere.hugeicons.stroke.Book04
+import me.rerere.hugeicons.stroke.Download04
+import me.rerere.hugeicons.stroke.Earth
+import me.rerere.hugeicons.stroke.File02
+import me.rerere.hugeicons.stroke.Image02
+import me.rerere.hugeicons.stroke.Search01
+import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.ui.components.message.MessagePartBlock
-import me.rerere.rikkahub.ui.components.message.ThinkingStep
+import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.ui.components.message.ChatMessageServerToolStep
-import me.rerere.rikkahub.ui.components.message.groupMessageParts
+import me.rerere.rikkahub.ui.components.message.ThinkingStep
+import me.rerere.rikkahub.ui.components.message.TimelineBlock
 import me.rerere.rikkahub.ui.components.message.tools.memoryToolTitle
+import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
+import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
+import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
-import me.rerere.ui.toast.rememberToasterState
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
-import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.JsonInstantPretty
+import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.utils.toLocalString
-import me.rerere.ui.charts.ChartCard
-import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.components.BitmapComposer
+import me.rerere.ui.toast.ToastType
+import me.rerere.ui.toast.rememberToasterState
+import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDateTime
-import kotlinx.datetime.toJavaLocalDateTime
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 
@@ -266,7 +263,7 @@ fun ChatExportSheet(
             ) {
                 Text(
                     text = stringResource(id = R.string.chat_page_export_format),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLargeEmphasized,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
 
@@ -619,6 +616,19 @@ private suspend fun writeImageExport(
     settings: Settings,
     options: ExportOptions = ExportOptions()
 ): File {
+    val documents = MarkdownDocumentCache()
+    val projection = withContext(Dispatchers.Default) {
+        TimelineProjection.project(
+            display = ConversationDisplay(conversation, null),
+            history = ContextHistory(conversation),
+            markdownCache = documents,
+            config = settings.timelineConfig().copy(
+                includeReasoning = options.includeReasoning,
+                includeNotices = false,
+                selectedMessages = messages.mapTo(mutableSetOf()) { it.id },
+            ),
+        )
+    }
     val composer = BitmapComposer(scope)
     val activity = context.getActivity() ?: error("Failed to get activity")
 
@@ -627,10 +637,11 @@ private suspend fun writeImageExport(
         width = 540.dp,
         screenDensity = density,
         content = {
-            CompositionLocalProvider(LocalSettings provides settings) {
+            CompositionLocalProvider(LocalSettings provides settings, LocalMarkdownDocumentCache provides documents) {
                 ExportedChatImage(
                     conversation = conversation,
-                    messages = messages,
+                    projection = projection,
+                    documents = documents,
                     options = options
                 )
             }
@@ -662,7 +673,8 @@ data class ExportOptions(
 @Composable
 private fun ExportedChatImage(
     conversation: Conversation,
-    messages: List<UIMessage>,
+    projection: TimelineProjection,
+    documents: MarkdownDocumentCache,
     options: ExportOptions = ExportOptions()
 ) {
     val navBackStack = remember { mutableStateListOf<NavKey>() }
@@ -691,7 +703,7 @@ private fun ExportedChatImage(
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = conversation.title,
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleLargeEmphasized,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                             )
                             Text(
@@ -710,11 +722,15 @@ private fun ExportedChatImage(
                     }
 
                     // Messages
-                    messages.forEachIndexed { index, message ->
+                    for (nodeId in projection.indexMap.nodeIds) {
+                        val range = checkNotNull(projection.indexMap.nodeRange(nodeId))
+                        val previous = projection.items.getOrNull(range.first - 1)
                         ExportedChatMessage(
-                            message = message,
+                            projection = projection,
+                            documents = documents,
+                            range = range,
                             options = options,
-                            prevMessage = messages.getOrNull(index - 1)
+                            prevMessage = previous?.let(projection::message),
                         )
                     }
 
@@ -735,17 +751,13 @@ private fun ExportedChatImage(
 @Suppress("DEPRECATION")
 @Composable
 private fun ExportedChatMessage(
-    message: UIMessage,
-    prevMessage: UIMessage? = null,
-    options: ExportOptions = ExportOptions()
+    projection: TimelineProjection,
+    documents: MarkdownDocumentCache,
+    range: IntRange,
+    prevMessage: UIMessage?,
+    options: ExportOptions,
 ) {
-    // 通知是发给模型的运行时事件，不导出
-    val parts = remember(message.parts, options.includeReasoning) {
-        message.parts.filterNot {
-            it is UIMessagePart.Notice || (!options.includeReasoning && it is UIMessagePart.Reasoning)
-        }
-    }
-    if (parts.isEmptyUIMessage()) return
+    val message = projection.message(projection.items[range.first])
     val context = LocalContext.current
     val settings = LocalSettings.current
     val model = message.modelId?.let { settings.findModelById(it) } ?: message.snapshotModel()
@@ -756,114 +768,6 @@ private fun ExportedChatMessage(
         model?.displayName?.isNotBlank() == true -> model.displayName
         else -> "AI"
     }
-    val groupedParts = remember(parts) { parts.groupMessageParts() }
-    val messageContent: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .widthIn(max = (540 * 0.9).dp)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
-        ) {
-            groupedParts.forEach { block ->
-                when (block) {
-                    is MessagePartBlock.ThinkingBlock -> {
-                        if (block.steps.isNotEmpty()) {
-                            ChainOfThought(
-                                steps = block.steps,
-                                collapsedVisibleCount = block.steps.size
-                            ) { step ->
-                                when (step) {
-                                    is ThinkingStep.ReasoningStep -> {
-                                        ExportedReasoningStep(
-                                            reasoning = step.reasoning,
-                                            expanded = options.expandReasoning
-                                        )
-                                    }
-
-                                    is ThinkingStep.ToolStep -> {
-                                        ExportedToolStep(
-                                            tool = step.tool
-                                        )
-                                    }
-
-                                    is ThinkingStep.ServerToolStep -> {
-                                        ChatMessageServerToolStep(tool = step.tool)
-                                    }
-
-                                    // 导出前已经去掉了通知
-                                    is ThinkingStep.NoticeStep -> {}
-                                }
-                            }
-                        }
-                    }
-
-                    is MessagePartBlock.ChartBlock -> {
-                        val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }
-                        spec?.let { ChartCard(spec = it) }
-                    }
-
-                    is MessagePartBlock.ContentBlock -> {
-                        when (val part = block.part) {
-                            is UIMessagePart.Text -> {
-                                if (part.text.isNotBlank()) {
-                                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
-                                        if (message.role == MessageRole.USER) {
-                                            Card(
-                                                shape = MaterialTheme.shapes.medium,
-                                            ) {
-                                                MarkdownBlock(
-                                                    content = part.text,
-                                                    modifier = Modifier.padding(8.dp)
-                                                )
-                                            }
-                                        } else {
-                                            if (settings.displaySetting.showAssistantBubble) {
-                                                Card(
-                                                    shape = MaterialTheme.shapes.medium,
-                                                    colors = CardDefaults.cardColors(
-                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                    )
-                                                ) {
-                                                    MarkdownBlock(
-                                                        content = part.text,
-                                                        modifier = Modifier.padding(8.dp)
-                                                    )
-                                                }
-                                            } else {
-                                                MarkdownBlock(
-                                                    content = part.text,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            is UIMessagePart.Image -> {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(part.url)
-                                        .allowHardware(false)
-                                        .crossfade(false)
-                                        .build(),
-                                    contentDescription = "Image",
-                                    modifier = Modifier
-                                        .sizeIn(maxHeight = 300.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                )
-                            }
-
-                            else -> {
-                                // Other parts are not rendered in image export for now
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if (showModelIcon) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -879,12 +783,52 @@ private fun ExportedChatMessage(
 
             Text(
                 text = iconLabel,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMediumEmphasized,
                 modifier = Modifier.padding(top = 8.dp)
             )
         }
     }
-    messageContent()
+    Column(
+        modifier = Modifier.widthIn(max = 486.dp).fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
+    ) {
+        ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+            for (index in range) {
+                TimelineBlock(
+                    item = projection.items[index],
+                    message = message,
+                    documents = documents,
+                    thinking = { block ->
+                        ChainOfThought(steps = block.steps, collapsedVisibleCount = block.steps.size) { step ->
+                            when (step) {
+                                is ThinkingStep.ReasoningStep -> ExportedReasoningStep(step.reasoning, options.expandReasoning)
+                                is ThinkingStep.ToolStep -> ExportedToolStep(step.tool)
+                                is ThinkingStep.ServerToolStep -> ChatMessageServerToolStep(tool = step.tool)
+                                is ThinkingStep.NoticeStep -> Unit
+                            }
+                        }
+                    },
+                    attachment = { block ->
+                        when (val part = block.part) {
+                            is UIMessagePart.Image -> AsyncImage(
+                                model = ImageRequest.Builder(context).data(part.url).allowHardware(false).crossfade(false).build(),
+                                contentDescription = null,
+                                modifier = Modifier.sizeIn(maxHeight = 300.dp).clip(MaterialTheme.shapes.medium),
+                            )
+                            is UIMessagePart.Document -> Text(part.fileName)
+                            is UIMessagePart.Audio -> Text(stringResource(R.string.audio))
+                            is UIMessagePart.Video -> Text(stringResource(R.string.video))
+                            else -> Unit
+                        }
+                    },
+                    translation = { text ->
+                        CompositionLocalProvider(LocalMarkdownDocumentCache provides null) { MarkdownBlock(text) }
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -910,7 +854,7 @@ private fun ChainOfThoughtScope.ExportedReasoningStep(
         label = {
             Text(
                 text = stringResource(R.string.deep_thinking),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.secondary
             )
         },
@@ -972,7 +916,7 @@ private fun ChainOfThoughtScope.ExportedToolStep(
         label = {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.secondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

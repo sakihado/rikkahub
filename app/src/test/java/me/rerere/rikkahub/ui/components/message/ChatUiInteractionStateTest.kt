@@ -28,27 +28,27 @@ class ChatUiInteractionStateTest {
         val first = page.message(a.id)
         first.group(0).expanded = true
         first.notice(2).expanded = true
-        val tool = first.tool("shared")
+        val tool = first.tool(1, "shared")
         tool.answers["q"] = "draft"
         tool.multiAnswers["m"] = setOf("a", "b")
         tool.showResult = true
         tool.expanded = true
         page.retain(listOf(node.copy(selectIndex = 1)))
-        assertTrue(page.message(b.id).tool("shared").answers.isEmpty())
+        assertTrue(page.message(b.id).tool(1, "shared").answers.isEmpty())
         assertFalse(page.message(b.id).group(0).expanded)
         assertFalse(first.group(1).expanded)
-        assertFalse(first.tool("other").showResult)
+        assertFalse(first.tool(1, "other").showResult)
         page.retain(listOf(node))
         val returned = page.message(a.id)
-        assertSame(tool, returned.tool("shared"))
-        assertEquals("draft", returned.tool("shared").answers["q"])
-        assertEquals(setOf("a", "b"), returned.tool("shared").multiAnswers["m"])
+        assertSame(tool, returned.tool(1, "shared"))
+        assertEquals("draft", returned.tool(1, "shared").answers["q"])
+        assertEquals(setOf("a", "b"), returned.tool(1, "shared").multiAnswers["m"])
         assertTrue(returned.group(0).expanded && returned.notice(2).expanded)
-        assertTrue(returned.tool("shared").showResult && returned.tool("shared").expanded == true)
+        assertTrue(returned.tool(1, "shared").showResult && returned.tool(1, "shared").expanded == true)
         page.retain(listOf(MessageNode.of(b)))
         assertNotSame(first, page.message(a.id))
-        assertTrue(page.message(a.id).tool("shared").answers.isEmpty())
-        assertTrue(ChatUiInteractionState().message(a.id).tool("shared").answers.isEmpty())
+        assertTrue(page.message(a.id).tool(1, "shared").answers.isEmpty())
+        assertTrue(ChatUiInteractionState().message(a.id).tool(1, "shared").answers.isEmpty())
     }
 
     @Test
@@ -88,5 +88,24 @@ class ChatUiInteractionStateTest {
         Snapshot.withMutableSnapshot { controls.value = true }
         withTimeout(2000) { job.join() }
         assertEquals(listOf("ask"), shown)
+    }
+
+    @Test
+    fun `reused or missing call id cannot inherit a prior step of the same message`() {
+        for (id in listOf("reused", "")) {
+            val state = ChatUiInteractionState.Message()
+            val completed = state.tool(2, id)
+            completed.answers["q"] = "old answer"
+            completed.multiAnswers["q"] = setOf("old")
+            completed.expanded = false
+            completed.showResult = true
+            val pending = state.tool(6, id)
+            assertTrue(pending.answers.isEmpty() && pending.multiAnswers.isEmpty())
+            assertTrue(pending.expanded == null && !pending.showResult)
+            pending.answers["q"] = "new draft"
+            assertSame(pending, state.tool(6, id))
+            assertEquals("old answer", state.tool(2, id).answers["q"])
+            assertNotSame(pending, state.tool(6, "new-id"))
+        }
     }
 }

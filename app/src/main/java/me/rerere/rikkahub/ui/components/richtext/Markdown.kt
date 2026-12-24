@@ -66,6 +66,7 @@ import me.rerere.ui.components.CompactIconButton
 import me.rerere.bettertext.latex.LatexInline
 import me.rerere.bettertext.markdown.InlineDecoration
 import me.rerere.bettertext.markdown.MarkdownBlock
+import me.rerere.bettertext.markdown.MarkdownDocument
 import me.rerere.bettertext.markdown.MarkdownComponents
 import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.plainText
@@ -142,6 +143,7 @@ fun MarkdownBlock(
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     streaming: Boolean = false,
+    document: MarkdownDocument? = null,
     onClickCitation: (String) -> Unit = {}
 ) {
     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
@@ -207,6 +209,7 @@ fun MarkdownBlock(
     }
 
     MaterialMarkdown(
+        document = document,
         content = content,
         modifier = modifier.renderMeasure(RenderPart.MARKDOWN, content.length, streaming = streaming)
             .padding(horizontal = 4.dp),
