@@ -26,6 +26,8 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.ConversationFilter
+import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.ai.context.readContext
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.computePreview
@@ -106,175 +108,38 @@ class ConversationRepository(
             conversationEntityToConversation(entity, emptyList())
         }
 
-    fun getConversationsOfAssistant(assistantId: Uuid): Flow<List<Conversation>> {
-        return conversationDAO
-            .getConversationsOfAssistant(assistantId.toString())
-            .map { flow ->
-                flow.map { entity ->
-                    // 列表视图不需要完整的 nodes，使用空列表
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
+    suspend fun getIdsOfAssistant(assistantId: Uuid): List<Uuid> =
+        conversationDAO.getIdsOfAssistant(assistantId.toString()).map(Uuid::parse)
 
     suspend fun getTitlesOfAssistant(assistantId: Uuid): Set<String> =
         conversationDAO.getTitlesOfAssistant(assistantId.toString()).toSet()
 
-    fun getConversationsOfAssistantPaging(assistantId: Uuid): Flow<PagingData<Conversation>> = Pager(
-        config = PagingConfig(
-            pageSize = PAGE_SIZE,
-            initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
-        ),
-        pagingSourceFactory = { conversationDAO.getConversationsOfAssistantPaging(assistantId.toString()) }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
+    fun observeDirectory(): Flow<List<ConversationSummary>> = conversationDAO.observeDirectory()
+        .map { rows -> rows.map { it.toSummary() } }
 
-    /** 不分助手、不分文件夹的全部会话，IM 模式的会话列表用 */
-    fun getAllConversationsPaging(
-        sortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
-    ): Flow<PagingData<Conversation>> = Pager(
+    fun directoryPaging(
+        filter: ConversationFilter,
+        sortOrder: ConversationSortOrder,
+    ): Flow<PagingData<ConversationSummary>> = Pager(
         config = PagingConfig(
             pageSize = PAGE_SIZE,
             initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
+            enablePlaceholders = false,
         ),
         pagingSourceFactory = {
-            conversationDAO.getAllPaging(sortByCreateTime = sortOrder == ConversationSortOrder.CREATE_TIME)
-        }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
-
-    fun getUnfiledConversationsOfAssistantPaging(
-        assistantId: Uuid,
-        sortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
-    ): Flow<PagingData<Conversation>> = Pager(
-        config = PagingConfig(
-            pageSize = PAGE_SIZE,
-            initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
-        ),
-        pagingSourceFactory = {
-            conversationDAO.getUnfiledConversationsOfAssistantPaging(
-                assistantId = assistantId.toString(),
-                sortByCreateTime = sortOrder == ConversationSortOrder.CREATE_TIME,
+            conversationDAO.directoryPaging(
+                filter.folderKey, filter.assistantId?.toString(), "", sortOrder == ConversationSortOrder.CREATE_TIME,
             )
-        }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
+        },
+    ).flow.map { page -> page.map { it.toSummary() } }
 
-    fun getConversationsOfFolderPaging(
-        folderId: Uuid,
-        sortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
-    ): Flow<PagingData<Conversation>> = Pager(
-        config = PagingConfig(
-            pageSize = PAGE_SIZE,
-            initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
-        ),
-        pagingSourceFactory = {
-            conversationDAO.getConversationsOfFolderPaging(
-                folderId = folderId.toString(),
-                sortByCreateTime = sortOrder == ConversationSortOrder.CREATE_TIME,
-            )
-        }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
-
-    suspend fun getConversationsOfAssistantPage(
-        assistantId: Uuid,
-        offset: Int,
-        limit: Int,
-    ): ConversationPageResult {
-        val pagingSource = conversationDAO.getConversationsOfAssistantPaging(assistantId.toString())
-        return try {
-            when (
-                val result = pagingSource.load(
-                    PagingSource.LoadParams.Refresh(
-                        key = if (offset == 0) null else offset,
-                        loadSize = limit,
-                        placeholdersEnabled = false
-                    )
-                )
-            ) {
-                is PagingSource.LoadResult.Page -> ConversationPageResult(
-                    items = result.data.map { entity ->
-                        conversationSummaryToConversation(entity)
-                    },
-                    nextOffset = result.nextKey
-                )
-
-                is PagingSource.LoadResult.Error -> throw result.throwable
-                is PagingSource.LoadResult.Invalid -> ConversationPageResult(emptyList(), null)
-            }
-        } finally {
-            pagingSource.invalidate()
-        }
-    }
-
-    suspend fun searchConversationsOfAssistantPage(
-        assistantId: Uuid,
-        titleKeyword: String,
-        offset: Int,
-        limit: Int,
-    ): ConversationPageResult {
-        val pagingSource = conversationDAO.searchConversationsOfAssistantPaging(
-            assistantId = assistantId.toString(),
-            searchText = titleKeyword
-        )
-        return try {
-            when (
-                val result = pagingSource.load(
-                    PagingSource.LoadParams.Refresh(
-                        key = if (offset == 0) null else offset,
-                        loadSize = limit,
-                        placeholdersEnabled = false
-                    )
-                )
-            ) {
-                is PagingSource.LoadResult.Page -> ConversationPageResult(
-                    items = result.data.map { entity ->
-                        conversationSummaryToConversation(entity)
-                    },
-                    nextOffset = result.nextKey
-                )
-
-                is PagingSource.LoadResult.Error -> throw result.throwable
-                is PagingSource.LoadResult.Invalid -> ConversationPageResult(emptyList(), null)
-            }
-        } finally {
-            pagingSource.invalidate()
-        }
-    }
-
-    suspend fun getUnfiledConversationsOfAssistantPage(
-        assistantId: Uuid,
+    suspend fun directoryPage(
+        filter: ConversationFilter,
+        query: String,
         offset: Int,
         limit: Int,
     ): ConversationPageResult = loadConversationPage(
-        conversationDAO.getUnfiledConversationsOfAssistantPaging(assistantId.toString(), sortByCreateTime = false),
-        offset,
-        limit,
-    )
-
-    suspend fun getConversationsOfFolderPage(
-        folderId: Uuid,
-        offset: Int,
-        limit: Int,
-    ): ConversationPageResult = loadConversationPage(
-        conversationDAO.getConversationsOfFolderPaging(folderId.toString(), sortByCreateTime = false),
+        conversationDAO.directoryPaging(filter.folderKey, filter.assistantId?.toString(), query, false),
         offset,
         limit,
     )
@@ -295,9 +160,7 @@ class ConversationRepository(
                 )
             ) {
                 is PagingSource.LoadResult.Page -> ConversationPageResult(
-                    items = result.data.map { entity ->
-                        conversationSummaryToConversation(entity)
-                    },
+                    items = result.data.map { it.toSummary() },
                     nextOffset = result.nextKey
                 )
 
@@ -309,59 +172,6 @@ class ConversationRepository(
         }
     }
 
-    fun searchConversations(titleKeyword: String): Flow<List<Conversation>> {
-        return conversationDAO
-            .searchConversations(titleKeyword)
-            .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
-
-    fun searchConversationsPaging(titleKeyword: String): Flow<PagingData<Conversation>> = Pager(
-        config = PagingConfig(
-            pageSize = PAGE_SIZE,
-            initialLoadSize = INITIAL_LOAD_SIZE,
-            enablePlaceholders = false
-        ),
-        pagingSourceFactory = { conversationDAO.searchConversationsPaging(titleKeyword) }
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            conversationSummaryToConversation(entity)
-        }
-    }
-
-    fun searchConversationsOfAssistant(assistantId: Uuid, titleKeyword: String): Flow<List<Conversation>> {
-        return conversationDAO
-            .searchConversationsOfAssistant(assistantId.toString(), titleKeyword)
-            .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
-
-    fun searchConversationsOfAssistantPaging(assistantId: Uuid, titleKeyword: String): Flow<PagingData<Conversation>> =
-        Pager(
-            config = PagingConfig(
-                pageSize = PAGE_SIZE,
-                initialLoadSize = INITIAL_LOAD_SIZE,
-                enablePlaceholders = false
-            ),
-            pagingSourceFactory = {
-                conversationDAO.searchConversationsOfAssistantPaging(
-                    assistantId.toString(),
-                    titleKeyword
-                )
-            }
-        ).flow.map { pagingData ->
-            pagingData.map { entity ->
-                conversationSummaryToConversation(entity)
-            }
-        }
-
-    // Passive reads (including Web and tools) must not drain a running turn's checkpoint.
     suspend fun getConversationById(uuid: Uuid): Conversation? {
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
@@ -543,25 +353,11 @@ class ConversationRepository(
         )
     }
 
-    fun getPinnedConversations(): Flow<List<Conversation>> {
-        return conversationDAO
-            .getPinnedConversations()
-            .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity, emptyList())
-                }
-            }
-    }
-
     suspend fun updatePinStatus(conversationId: Uuid, isPinned: Boolean) {
         conversationDAO.updatePinStatus(
             id = conversationId.toString(),
             isPinned = isPinned,
         )
-    }
-
-    suspend fun updateConversationAssistant(conversationId: Uuid, assistantId: Uuid) {
-        conversationDAO.updateAssistantId(conversationId.toString(), assistantId.toString())
     }
 
     /**
@@ -603,19 +399,16 @@ class ConversationRepository(
         )
     }
 
-    private fun conversationSummaryToConversation(entity: LightConversationEntity): Conversation {
-        return Conversation(
-            id = Uuid.parse(entity.id),
-            assistantId = Uuid.parse(entity.assistantId),
-            title = entity.title,
-            isPinned = entity.isPinned,
-            createAt = Instant.ofEpochMilli(entity.createAt),
-            updateAt = Instant.ofEpochMilli(entity.updateAt),
-            messageNodes = emptyList(),
-            folderId = entity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
-            preview = entity.preview,
-        )
-    }
+    private fun LightConversationEntity.toSummary() = ConversationSummary(
+        id = Uuid.parse(id),
+        assistantId = Uuid.parse(assistantId),
+        title = title,
+        isPinned = isPinned,
+        createAt = Instant.ofEpochMilli(createAt),
+        updateAt = Instant.ofEpochMilli(updateAt),
+        folderId = folderId.takeIf { it.isNotEmpty() }?.let(Uuid::parse),
+        preview = preview,
+    )
 
     private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> =
         database.withTransaction { loadMessageNodesInTransaction(conversationId) }
@@ -651,7 +444,7 @@ data class LightConversationEntity(
 )
 
 data class ConversationPageResult(
-    val items: List<Conversation>,
+    val items: List<ConversationSummary>,
     val nextOffset: Int?,
 )
 

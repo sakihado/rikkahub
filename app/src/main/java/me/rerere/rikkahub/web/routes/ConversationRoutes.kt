@@ -16,19 +16,20 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.rikkahub.web.dto.EditMessageRequest
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.ConversationFilter
+import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
 import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
 import me.rerere.rikkahub.web.dto.ForkConversationResponse
-import me.rerere.rikkahub.web.dto.MoveConversationRequest
 import me.rerere.rikkahub.web.dto.MoveConversationToFolderRequest
 import me.rerere.rikkahub.web.dto.PagedResult
 import me.rerere.rikkahub.web.dto.RegenerateRequest
@@ -45,16 +46,15 @@ import kotlin.uuid.Uuid
 fun Route.conversationRoutes(
     chatService: ConversationFacade,
     conversationRepo: ConversationRepository,
-    folderRepo: FolderRepository,
+    projectRepo: ProjectRepository,
     settingsStore: SettingsStore
 ) {
     route("/conversations") {
-        // GET /api/conversations - List conversations of current assistant
+        // GET /api/conversations - Global directory
         get {
-            val settings = settingsStore.awaitLoaded()
             val generationJobs = chatService.getConversationJobs().first()
             val conversations = conversationRepo
-                .getConversationsOfAssistant(settings.assistantId)
+                .observeDirectory()
                 .first()
                 .map { conversation ->
                     conversation.toListDto(isGenerating = generationJobs[conversation.id] != null)
@@ -65,7 +65,6 @@ fun Route.conversationRoutes(
         // GET /api/conversations/paged?offset=0&limit=20&query=foo&folderId=none|<uuid>
         // folderId: absent = all conversations, "none" = unfiled only, <uuid> = that folder
         get("/paged") {
-            val settings = settingsStore.awaitLoaded()
             val offset = call.request.queryParameters["offset"]?.toIntOrNull() ?: 0
             val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
             val query = call.request.queryParameters["query"]?.trim().orEmpty()
@@ -78,34 +77,12 @@ fun Route.conversationRoutes(
                 throw BadRequestException("limit must be in 1..100")
             }
 
-            val page = when {
-                // Search ignores folder filter (searches across all conversations of the assistant)
-                query.isNotBlank() -> conversationRepo.searchConversationsOfAssistantPage(
-                    assistantId = settings.assistantId,
-                    titleKeyword = query,
-                    offset = offset,
-                    limit = limit
-                )
-
-                folderParam == null -> conversationRepo.getConversationsOfAssistantPage(
-                    assistantId = settings.assistantId,
-                    offset = offset,
-                    limit = limit
-                )
-
-                folderParam.isEmpty() || folderParam == "none" ->
-                    conversationRepo.getUnfiledConversationsOfAssistantPage(
-                        assistantId = settings.assistantId,
-                        offset = offset,
-                        limit = limit
-                    )
-
-                else -> conversationRepo.getConversationsOfFolderPage(
-                    folderId = folderParam.toUuid("folderId"),
-                    offset = offset,
-                    limit = limit
-                )
-            }
+            val page = conversationRepo.directoryPage(
+                filter = directoryFilter(folderParam, call.request.queryParameters["assistantId"]),
+                query = query,
+                offset = offset,
+                limit = limit,
+            )
             val generationJobs = chatService.getConversationJobs().first()
 
             call.respond(
@@ -220,38 +197,16 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.OK, chatService.observeCommitted(uuid).first().toDto(isGenerating))
         }
 
-        // POST /api/conversations/{id}/move - Move conversation to another assistant
-        post("/{id}/move") {
-            val uuid = call.parameters["id"].toUuid("conversation id")
-            val request = call.receive<MoveConversationRequest>()
-            val targetAssistantId = request.assistantId.toUuid("assistant id")
-
-            val settings = settingsStore.awaitLoaded()
-            if (settings.assistants.none { it.id == targetAssistantId }) {
-                throw BadRequestException("Assistant not found")
-            }
-
-            chatService.moveConversationToAssistant(uuid, targetAssistantId)
-            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
-        }
-
         // POST /api/conversations/{id}/folder - Move conversation to a folder (null = unfiled)
         post("/{id}/folder") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val request = call.receive<MoveConversationToFolderRequest>()
 
-            val conversation = conversationRepo.getConversationById(uuid)
-                ?: throw NotFoundException("Conversation not found")
-
+            conversationRepo.requireConversation(uuid)
             val targetFolderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
-            if (targetFolderId != null) {
-                val folder = folderRepo.getFolderById(targetFolderId)
-                    ?: throw NotFoundException("Folder not found")
-                if (folder.assistantId != conversation.assistantId) {
-                    throw BadRequestException("Folder belongs to another assistant")
-                }
+            if (targetFolderId != null && projectRepo.getById(targetFolderId) == null) {
+                throw NotFoundException("Folder not found")
             }
-
             chatService.moveConversationToFolder(uuid, targetFolderId)
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
@@ -263,8 +218,7 @@ fun Route.conversationRoutes(
             if (request.parts.any { it is UIMessagePart.Tool }) throw BadRequestException("Tool calls are not user input")
             val folderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
 
-            chatService.initializeConversation(uuid)
-            if (folderId != null) chatService.updateDraftConversationFolder(uuid, folderId)
+            chatService.initializeConversation(uuid, request.assistantId?.toUuid("assistant id"), folderId)
             chatService.submit(uuid, ConversationAction.Send(request.parts))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
@@ -390,6 +344,15 @@ fun Route.conversationRoutes(
         conversationStreamRoute(chatService::observeStream)
     }
 }
+
+internal fun directoryFilter(folder: String?, assistant: String?) = ConversationFilter(
+    scope = when (folder) {
+        null -> ProjectScope.All
+        "", "none" -> ProjectScope.Unfiled
+        else -> ProjectScope.InProject(folder.toUuid("folderId"))
+    },
+    assistantId = assistant?.toUuid("assistantId"),
+)
 
 private suspend fun ConversationRepository.requireConversation(id: Uuid) {
     if (!existsConversationById(id)) throw NotFoundException("Conversation not found")

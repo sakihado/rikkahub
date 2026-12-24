@@ -3,7 +3,6 @@ package me.rerere.rikkahub.ui.pages.chat
 import android.net.Uri
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.adaptive.currentWindowDpSize
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -50,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -111,7 +109,14 @@ import org.koin.core.parameter.parametersOf
 import kotlin.uuid.Uuid
 
 @Composable
-fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, assistantId: Uuid? = null) {
+fun ChatPage(
+    id: Uuid,
+    text: String?,
+    files: List<Uri>,
+    nodeId: Uuid? = null,
+    assistantId: Uuid? = null,
+    projectId: Uuid? = null,
+) {
     val vm: ChatVM = koinViewModel(
         parameters = {
             // [FORK-MERGE-POLICY: DRAFTS] Forward assistantId + share init payloads through ChatVMArgs.
@@ -119,6 +124,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                 ChatVMArgs(
                     id = id.toString(),
                     assistantId = assistantId?.toString(),
+                    projectId = projectId?.toString(),
                     initText = text,
                     initFiles = files,
                 )
@@ -138,15 +144,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val permission by vm.acpPermission.collectAsStateWithLifecycle()
     permission?.let { AcpPermissionDialog(it, vm::decideAcp, vm::stopGeneration) }
 
-    // 新会话发出第一条消息前，跟随抽屉当前选中的文件夹（#2133）
-    val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
-    val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
-    // IM 模式没有抽屉，新会话不归入任何文件夹
     val imMode = navController.isImMode
-    LaunchedEffect(selectedFolderId, imMode) {
-        vm.updateDraftFolder(if (imMode) null else selectedFolderId)
-    }
-
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -167,7 +165,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         }
     }
 
-    val windowAdaptiveInfo = currentWindowDpSize()
+    val windowAdaptiveInfo = LocalWindowInfo.current.containerDpSize
     val isBigScreen =
         windowAdaptiveInfo.width > windowAdaptiveInfo.height && windowAdaptiveInfo.width >= 1100.dp
 
@@ -315,7 +313,8 @@ private fun ChatPageContent(
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
     val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val selectionState = remember(conversation.id) { ChatSelectionState() }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val directory = directoryViewModel()
+    var showDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
     val hazeState = rememberHazeState()
     var showFilesSheet by remember { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
@@ -361,7 +360,7 @@ private fun ChatPageContent(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
-        AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
+        AssistantBackground(assistant = assistant, modifier = Modifier.hazeSource(hazeState))
         Scaffold(
             topBar = {
                 TopBar(
@@ -375,7 +374,7 @@ private fun ChatPageContent(
                     hazeState = hazeState,
                     showCapsuleBackground = listScrolledUnderTopBar,
                     onNewChat = {
-                        navigateToChatPage(navController)
+                        navController.newDirectoryChat(directory.browser.filter.value)
                     },
                     onShowOverview = {
                         selectionState.selecting = false
@@ -577,7 +576,7 @@ private fun ChatPageContent(
                 scope.launch {
                     vm.deleteConversation(conversation).join()
                     // IM 模式删完回到会话列表，经典模式开一个新会话
-                    if (imMode) navController.popBackStack() else navigateToChatPage(navController)
+                    if (imMode) navController.popBackStack() else navController.newDirectoryChat(directory.browser.filter.value)
                 }
             },
             onDismiss = { showDeleteConfirm = false },

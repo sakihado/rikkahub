@@ -10,11 +10,15 @@ export interface UseCurrentAssistantResult {
   currentAssistant: AssistantProfile | null;
 }
 
+// Scope input controls to the chat preset without changing the new-chat default.
+export const ChatPresetContext = React.createContext<string | null>(null);
+
 export function useCurrentAssistant(): UseCurrentAssistantResult {
+  const chatPreset = React.useContext(ChatPresetContext);
   const settings = useSettingsStore((state) => state.settings);
 
   const assistants = settings?.assistants ?? [];
-  const currentAssistantId = settings?.assistantId ?? null;
+  const currentAssistantId = chatPreset ?? settings?.assistantId ?? null;
 
   const currentAssistant = React.useMemo(() => {
     if (assistants.length === 0) {

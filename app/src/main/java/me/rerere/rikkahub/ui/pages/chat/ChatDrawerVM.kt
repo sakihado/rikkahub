@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,140 +12,145 @@ import androidx.paging.cachedIn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
-import me.rerere.rikkahub.data.model.Folder
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ConversationFilter
+import me.rerere.rikkahub.data.model.ConversationSummary
+import me.rerere.rikkahub.data.model.Project
+import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.ProjectRepository
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ConversationFacade
+import me.rerere.rikkahub.ui.context.Navigator
+import me.rerere.rikkahub.utils.navigateToChatPage
+import org.koin.androidx.compose.koinViewModel
+import java.time.LocalDate
 import kotlin.uuid.Uuid
 
+/** Browsing has no reference to the active chat, navigator, or settings writer. */
+internal class ConversationBrowser {
+    private val selection = MutableStateFlow(ConversationFilter())
+    val filter = selection.asStateFlow()
+
+    fun pages(
+        settings: Flow<Settings>,
+        query: (ConversationFilter, ConversationSortOrder) -> Flow<PagingData<ConversationSummary>>,
+        dateLabel: (LocalDate) -> String,
+    ): Flow<PagingData<ConversationListItem>> {
+        val sortOrder = settings.map { it.displaySetting.conversationSortOrder }.distinctUntilChanged()
+        return combine(filter, sortOrder, ::Pair).flatMapLatest { (scope, order) ->
+            query(scope, order).map { page -> page.withConversationHeaders(order, dateLabel) }
+        }
+    }
+
+    fun select(scope: ProjectScope) = selection.update { it.copy(scope = scope) }
+
+    fun selectPreset(id: Uuid?) = selection.update { it.copy(assistantId = id) }
+
+    fun reconcileProjects(projects: List<Project>) = selection.update { filter ->
+        if (filter.projectId != null && projects.none { it.id == filter.projectId }) {
+            filter.copy(scope = ProjectScope.All)
+        } else filter
+    }
+
+    fun reconcilePresets(ids: Set<Uuid>) = selection.update { filter ->
+        if (filter.assistantId != null && filter.assistantId !in ids) filter.copy(assistantId = null) else filter
+    }
+}
+
+@Composable
+internal fun directoryViewModel(): ChatDrawerVM =
+    koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
+
+internal fun Navigator.newDirectoryChat(filter: ConversationFilter, assistantId: Uuid? = filter.assistantId) {
+    navigateToChatPage(this, assistantId = assistantId, projectId = filter.projectId)
+}
+
 class ChatDrawerVM(
-    private val context: Application,
+    context: Application,
     private val settingsStore: SettingsStore,
     conversationRepo: ConversationRepository,
-    private val folderRepo: FolderRepository,
+    private val projectRepo: ProjectRepository,
     private val chatService: ConversationFacade,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val savedStateHandle: SavedStateHandle,
+    workspaceRepo: WorkspaceRepository,
 ) : ViewModel() {
+    internal val browser = ConversationBrowser()
+    private val subscribed = SharingStarted.WhileSubscribed(5000)
+    val projects = projectRepo.projects.onEach(browser::reconcileProjects)
+        .stateIn(viewModelScope, subscribed, emptyList())
+    val workspaces = workspaceRepo.listFlow().map { rows -> rows.associate { Uuid.parse(it.id) to it.name } }
+        .stateIn(viewModelScope, subscribed, emptyMap())
+    val generatingIds = chatService.getConversationJobs().map { it.keys }
+        .stateIn(viewModelScope, subscribed, emptySet())
 
-    private val assistantIdFlow = settingsStore.settingsFlow
-        .map { it.assistantId }
-        .distinctUntilChanged()
+    val conversations = browser.pages(
+        settingsStore.settingsFlow, conversationRepo::directoryPaging, context::conversationDateLabel,
+    ).cachedIn(viewModelScope)
 
-    private val sortOrderFlow = settingsStore.settingsFlow
-        .map { it.displaySetting.conversationSortOrder }
-        .distinctUntilChanged()
-
-    // 当前选中的文件夹筛选，null 表示「未归类」视图
-    private val _selectedFolderId = MutableStateFlow<Uuid?>(null)
-    val selectedFolderId: StateFlow<Uuid?> = _selectedFolderId.asStateFlow()
-
-    // 当前助手的文件夹列表（Room Flow，增删改自动刷新）
-    val folders: StateFlow<List<Folder>> = assistantIdFlow
-        .flatMapLatest { folderRepo.getFoldersOfAssistant(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    // 当前助手的记忆库是否正在后台整理；没开记忆的助手即使共用的全局记忆库在整理也不显示
-    val memoryDreaming: StateFlow<Boolean> = settingsStore.settingsFlow
-        .map { settings -> settings.getCurrentAssistant().takeIf { it.enableMemory }?.memoryId }
-        .distinctUntilChanged()
-        .flatMapLatest { memoryId ->
-            if (memoryId == null) flowOf(false) else memoryConsolidationScheduler.statusOf(memoryId).map { it.running }
+    init {
+        viewModelScope.launch {
+            settingsStore.settingsFlow.map { settings -> settings.assistants.map { it.id }.toSet() }
+                .distinctUntilChanged().collect(browser::reconcilePresets)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    }
 
-    val conversations: Flow<PagingData<ConversationListItem>> =
-        combine(assistantIdFlow, _selectedFolderId, sortOrderFlow) { assistantId, folderId, sortOrder ->
-            Triple(assistantId, folderId, sortOrder)
-        }
-            .flatMapLatest { (assistantId, folderId, sortOrder) ->
-                val paging = if (folderId == null) {
-                    conversationRepo.getUnfiledConversationsOfAssistantPaging(assistantId, sortOrder)
-                } else {
-                    conversationRepo.getConversationsOfFolderPaging(folderId, sortOrder)
-                }
-                paging.map { pagingData ->
-                    pagingData.withConversationHeaders(sortOrder) { context.conversationDateLabel(it) }
-                }
-            }
-            .cachedIn(viewModelScope)
+    fun memoryDreaming(assistant: Assistant) = memoryConsolidationScheduler.statusOf(assistant.memoryId)
+        .map { it.running }
 
     val scrollIndex: Int get() = savedStateHandle["scrollIndex"] ?: 0
     val scrollOffset: Int get() = savedStateHandle["scrollOffset"] ?: 0
-
-    init {
-        // 助手切换时重置文件夹筛选，回到「聊天」视图，
-        // 避免继续显示上一个助手文件夹内的会话（文件夹是助手内分组）
-        viewModelScope.launch {
-            assistantIdFlow.collect {
-                _selectedFolderId.value = null
-            }
-        }
-    }
 
     fun saveScrollPosition(index: Int, offset: Int) {
         savedStateHandle["scrollIndex"] = index
         savedStateHandle["scrollOffset"] = offset
     }
 
-    fun selectFolder(folderId: Uuid?) {
-        _selectedFolderId.value = folderId
-    }
-
-    fun createFolder(name: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
+    fun sortBy(order: ConversationSortOrder) {
         viewModelScope.launch {
-            val assistantId = assistantIdFlow.first()
-            folderRepo.createFolder(assistantId, trimmed)
+            settingsStore.update { it.copy(displaySetting = it.displaySetting.copy(conversationSortOrder = order)) }
         }
     }
 
-    fun renameFolder(folderId: Uuid, name: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
+    fun saveProject(project: Project, create: Boolean) {
+        if (project.name.isBlank()) return
         viewModelScope.launch {
-            folderRepo.renameFolder(folderId, trimmed)
+            if (create) projectRepo.create(project) else projectRepo.update(project)
         }
     }
 
-    /**
-     * 删除文件夹。若文件夹内有正在生成回复的会话，拒绝删除并返回 false（UI 层据此提示用户）。
-     */
-    fun deleteFolder(folderId: Uuid): Boolean {
-        if (chatService.hasGeneratingConversationInFolder(folderId)) {
-            return false
-        }
-        viewModelScope.launch {
-            // 经 ChatService 删除：会同步清空活跃 session 内存态的 folderId，避免整对象保存写回已删文件夹
-            chatService.deleteFolder(folderId)
-            if (_selectedFolderId.value == folderId) {
-                _selectedFolderId.value = null
-            }
-        }
+    fun deleteProject(id: Uuid): Boolean {
+        if (chatService.hasGeneratingConversationInFolder(id)) return false
+        viewModelScope.launch { chatService.deleteFolder(id) }
         return true
     }
 
-    fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) {
-        viewModelScope.launch {
-            // 经 ChatService 移动：活跃会话会先同步内存态，避免后续整对象保存覆盖 folder_id
-            chatService.moveConversationToFolder(conversationId, folderId)
-        }
+    fun move(id: Uuid, projectId: Uuid?) {
+        viewModelScope.launch { chatService.moveConversationToFolder(id, projectId) }
     }
+
+    fun togglePinned(id: Uuid) {
+        viewModelScope.launch { chatService.toggleConversationPinned(id) }
+    }
+
+    fun regenerateTitle(id: Uuid) {
+        viewModelScope.launch { chatService.generateTitle(id, force = true) }
+    }
+
+    fun deleteConversation(id: Uuid) = viewModelScope.launch { chatService.deleteConversation(id) }
 }

@@ -202,7 +202,7 @@ val appModule = module {
             metaGenerator = get(),
             mcpManager = get(),
             filesManager = get(),
-            folderRepository = get(),
+            projectRepository = get(),
             backgroundShellManager = get(),
             // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; drop upstream ChatDraftStore.
             chatDraftManager = get(),
@@ -232,7 +232,7 @@ val appModule = module {
             appScope = get(),
             chatService = get(),
             conversationRepo = get(),
-            folderRepo = get(),
+            projectRepo = get(),
             settingsStore = get(),
             filesManager = get()
         )

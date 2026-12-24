@@ -547,6 +547,7 @@ dependencies {
 
     // tests
     testImplementation(libs.junit)
+    testRuntimeOnly(libs.sqlite.jdbc)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

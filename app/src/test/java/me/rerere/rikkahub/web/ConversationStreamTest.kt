@@ -254,8 +254,7 @@ class ConversationStreamTest {
             install(SSE)
             routing {
                 route("/api/conversations") {
-                    conversationStreamRoute { id, selectAssistant ->
-                        check(!selectAssistant)
+                    conversationStreamRoute { id ->
                         check(id == source.id)
                         manager.stream().onCompletion { disconnected.complete(Unit) }
                     }

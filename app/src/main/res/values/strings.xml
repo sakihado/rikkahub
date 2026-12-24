@@ -262,7 +262,6 @@
   <string name="chat_page_history">Chat History</string>
   <string name="chat_page_menu_ai_translator">AI Translator</string>
   <string name="chat_page_message_count">%d messages</string>
-  <string name="chat_page_move_to_assistant">Move to Assistant</string>
   <string name="chat_page_new_chat">New Chat</string>
   <string name="chat_page_diagnostic_target">Conversation diagnostics</string>
   <string name="chat_page_diagnostic_target_title">Diagnostic targets</string>
@@ -1211,17 +1210,17 @@
   <string name="log_page_record_requests_desc">Capture request headers, bodies, and response metadata</string>
   <string name="chat_message_tool_recent_chats">View recent chats</string>
   <string name="chat_message_tool_conversation_search">Search history: %1$s</string>
-  <string name="chat_page_move_to_folder">Move to Folder</string>
-  <string name="chat_page_remove_from_folder">Remove from Folder</string>
-  <string name="chat_page_create_folder">New Folder</string>
-  <string name="chat_page_folder_name">Folder name</string>
-  <string name="chat_page_rename_folder">Rename Folder</string>
-  <string name="chat_page_delete_folder">Delete Folder</string>
+  <string name="chat_page_move_to_folder">Move to project</string>
+  <string name="chat_page_remove_from_folder">Remove from project</string>
+  <string name="chat_page_create_folder">New project</string>
+  <string name="chat_page_folder_name">Project name</string>
+  <string name="chat_page_rename_folder">Edit project</string>
+  <string name="chat_page_delete_folder">Delete project</string>
   <string name="chat_page_rename">Rename</string>
-  <string name="chat_page_folder_default">Chat</string>
-  <string name="chat_page_folder_add">New</string>
-  <string name="chat_page_delete_folder_confirm">Delete folder "%1$s"? Conversations inside will not be deleted, only removed from the folder.</string>
-  <string name="chat_page_delete_folder_generating">Some conversations in this folder are still generating. Please stop them before deleting.</string>
+  <string name="chat_page_folder_default">Unfiled</string>
+  <string name="chat_page_folder_add">New project</string>
+  <string name="chat_page_delete_folder_confirm">Delete project “%1$s”? Its chats and workspaces will be kept.</string>
+  <string name="chat_page_delete_folder_generating">Stop active replies in this project before deleting it.</string>
   <string name="backup_page_import_overwrite_confirm">Importing a backup will overwrite app data. Continue?</string>
   <string name="setting_provider_page_test_non_streaming">Non-streaming</string>
   <string name="setting_provider_page_test_streaming">Streaming</string>
@@ -1961,4 +1960,10 @@
   <string name="assistant_page_local_tools_subagent_title">Delegate read-only tasks</string>
   <string name="assistant_page_local_tools_subagent_desc">Approve each task before sending it and any authorized file contents to the selected model. Extra model calls may incur charges.</string>
   <string name="assistant_page_subagent_model">Subagent model (defaults to the conversation model)</string>
+  <string name="chat_page_project_all">All chats</string>
+  <string name="chat_page_project_all_presets">All presets</string>
+  <string name="chat_page_project_prompt">Additional project instructions</string>
+  <string name="chat_page_project_defaults_hint">Defaults apply only to new chats in this project.</string>
+  <string name="chat_page_project_follow_preset">Use preset workspace</string>
+  <string name="chat_page_project_last_used">Last used preset</string>
 </resources>

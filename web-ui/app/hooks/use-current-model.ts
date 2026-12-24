@@ -10,11 +10,16 @@ export interface UseCurrentModelResult {
 }
 
 /** 会话开始后用会话上固定的模型，否则用助手当前的模型 */
-export function useCurrentModel(conversation?: ConversationDto | null): UseCurrentModelResult {
+export function useCurrentModel(
+  conversation?: ConversationDto | null,
+  draftAssistantId?: string | null,
+): UseCurrentModelResult {
   const { settings, currentAssistant } = useCurrentAssistant();
 
   const conversationModelId = conversation?.config?.chatModelId ?? null;
-  const assistantModelId = currentAssistant?.chatModelId ?? settings?.chatModelId ?? null;
+  const presetId = conversation?.assistantId ?? draftAssistantId;
+  const preset = settings?.assistants.find((item) => item.id === presetId) ?? currentAssistant;
+  const assistantModelId = preset?.chatModelId ?? settings?.chatModelId ?? null;
 
   return React.useMemo(() => {
     if (settings) {

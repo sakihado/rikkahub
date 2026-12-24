@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import me.rerere.ai.core.TokenUsage
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
-import me.rerere.rikkahub.data.db.dao.FolderDAO
+import me.rerere.rikkahub.data.db.dao.ProjectDAO
 import me.rerere.rikkahub.data.db.dao.ManagedFileDAO
 import me.rerere.rikkahub.data.db.dao.MediaCreationDAO
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
@@ -19,7 +19,7 @@ import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
-import me.rerere.rikkahub.data.db.entity.FolderEntity
+import me.rerere.rikkahub.data.db.entity.ProjectEntity
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.db.entity.MediaCreationNodeEntity
 import me.rerere.rikkahub.data.db.entity.MediaCreationRecordEntity
@@ -49,14 +49,14 @@ import me.rerere.rikkahub.utils.JsonInstant
         ManagedFileEntity::class,
         FavoriteEntity::class,
         WorkspaceEntity::class,
-        FolderEntity::class,
+        ProjectEntity::class,
         MediaCreationSessionEntity::class,
         MediaCreationNodeEntity::class,
         MediaCreationRecordEntity::class,
         TranslationHistoryEntity::class,
         UsageRecordEntity::class,
     ],
-    version = 38,
+    version = 39,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -104,7 +104,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun workspaceDao(): WorkspaceDAO
 
-    abstract fun folderDao(): FolderDAO
+    abstract fun projectDao(): ProjectDAO
 
     abstract fun mediaCreationDao(): MediaCreationDAO
 

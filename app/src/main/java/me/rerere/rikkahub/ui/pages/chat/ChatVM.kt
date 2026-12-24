@@ -69,6 +69,7 @@ private const val TAG = "ChatVM"
 data class ChatVMArgs(
     val id: String,
     val assistantId: String? = null,
+    val projectId: String? = null,
     val initText: String? = null,
     val initFiles: List<Uri> = emptyList(),
 )
@@ -86,8 +87,8 @@ class ChatVM(
     private val conversationRepository: ConversationRepository,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(args.id)
-    // 会话还不存在时用这个助手新建，为空则用当前助手（兼容上游 IM 模式选助手新建会话）
-    private val assistantId: String? = args.assistantId
+    private val assistantId = args.assistantId?.let(Uuid::parse)
+    private val projectId = args.projectId?.let(Uuid::parse)
     private val initText: String? = args.initText
     private val initFiles: List<Uri> = args.initFiles
     private val draftOwnerId: Uuid = Uuid.random()
@@ -138,10 +139,6 @@ class ChatVM(
         chatService
             .getProcessingStatusFlow(_conversationId)
 
-    val conversationJobs = chatService
-        .getConversationJobs()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-
     init {
         // 添加对话引用
         chatService.addConversationReference(_conversationId)
@@ -152,7 +149,7 @@ class ChatVM(
             withContext(Dispatchers.IO) {
                 chatDraftManager.ensureLoaded()
             }
-            chatService.initializeConversation(_conversationId, assistantId?.let { Uuid.parse(it) })
+            chatService.initializeConversation(_conversationId, assistantId, projectId)
             if (conversationDeleted) return@launch
 
             if (chatService.isConversationStarted(_conversationId)) {
@@ -390,11 +387,6 @@ class ChatVM(
         }
     }
 
-    // 新会话开始前归入抽屉里选中的文件夹
-    suspend fun updateDraftFolder(folderId: Uuid?) {
-        chatService.updateDraftConversationFolder(_conversationId, folderId)
-    }
-
     // 设置聊天模型
     fun setChatModel(model: Model) {
         viewModelScope.launch {
@@ -585,29 +577,8 @@ class ChatVM(
         }
     }
 
-    fun updatePinnedStatus(conversation: Conversation) {
-        viewModelScope.launch {
-            chatService.toggleConversationPinned(conversation.id)
-        }
-    }
-
-    fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
-        viewModelScope.launch {
-            chatService.moveConversationToAssistant(conversation.id, targetAssistantId)
-            if (conversation.id == _conversationId) {
-                settingsStore.selectAssistant(targetAssistantId)
-            }
-        }
-    }
-
     fun translateMessage(message: UIMessage, targetLanguage: Locale) {
         chatService.translateMessage(_conversationId, message, targetLanguage)
-    }
-
-    fun generateTitle(conversation: Conversation, force: Boolean = false) {
-        viewModelScope.launch {
-            chatService.generateTitle(conversation.id, force)
-        }
     }
 
     fun clearTranslationField(messageId: Uuid) {

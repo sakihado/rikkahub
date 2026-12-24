@@ -16,22 +16,18 @@ export interface UseFoldersResult {
   moveConversationToFolder: (conversationId: string, folderId: string | null) => Promise<void>;
 }
 
-/**
- * Folder management for the current assistant. Folders are an assistant-scoped
- * grouping; switching assistant resets both the list and the selected folder.
- *
- * @see app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatDrawerVM.kt
- */
-export function useFolders(currentAssistantId: string | null): UseFoldersResult {
+/** A preset change never changes the project being browsed. */
+export function useFolders(): UseFoldersResult {
   const [folders, setFolders] = React.useState<FolderDto[]>([]);
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
   const requestEpochRef = React.useRef(0);
-  const currentAssistantIdRef = React.useRef<string | null>(currentAssistantId);
-
-  React.useEffect(() => {
-    currentAssistantIdRef.current = currentAssistantId;
-  }, [currentAssistantId]);
+  const applyFolders = React.useCallback((data: FolderDto[]) => {
+    setFolders(data);
+    setSelectedFolderId((id) =>
+      id === "none" || data.some((project) => project.id === id) ? id : null,
+    );
+  }, []);
 
   const refreshFolders = React.useCallback(async () => {
     const epoch = ++requestEpochRef.current;
@@ -39,27 +35,23 @@ export function useFolders(currentAssistantId: string | null): UseFoldersResult 
     try {
       const data = await api.get<FolderDto[]>("folders");
       if (epoch !== requestEpochRef.current) return;
-      setFolders(data);
+      applyFolders(data);
     } finally {
       if (epoch === requestEpochRef.current) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [applyFolders]);
 
-  // Reset selection and reload folders whenever the assistant changes.
   React.useEffect(() => {
-    setSelectedFolderId(null);
     void refreshFolders();
-  }, [currentAssistantId, refreshFolders]);
-
-  // Live folder updates for the current assistant (create/rename/delete from any client).
-  React.useEffect(() => {
     return subscribeToEvent<FolderListEventDto>(EVENT_FOLDERS, (data) => {
-      if (data.assistantId !== currentAssistantIdRef.current) return;
-      setFolders(data.folders);
+      // Never let a delayed GET overwrite a newer SSE snapshot.
+      ++requestEpochRef.current;
+      setLoading(false);
+      applyFolders(data.folders);
     });
-  }, []);
+  }, [applyFolders, refreshFolders]);
 
   const createFolder = React.useCallback(
     async (name: string) => {

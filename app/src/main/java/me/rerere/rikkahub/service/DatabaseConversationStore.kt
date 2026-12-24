@@ -5,16 +5,15 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.fillModelSnapshots
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.localFileUrls
@@ -208,15 +207,11 @@ internal class DatabaseConversationStore(
         }
     }
 
-    suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation {
-        val settings = settingsStore.awaitLoaded()
-        val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
-        return Conversation.ofId(
-            id = conversationId,
-            assistantId = assistant.id,
-            newConversation = true,
-        ).updateCurrentMessages(assistant.presetMessages)
-    }
+    suspend fun newConversation(
+        conversationId: Uuid,
+        assistantId: Uuid? = null,
+        project: Project? = null,
+    ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project)
 
     suspend fun loadConversation(conversationId: Uuid): Conversation? {
         val conversation = conversationRepo.getConversationById(conversationId) ?: return null
@@ -331,7 +326,7 @@ internal class DatabaseConversationStore(
         assistantId: Uuid,
         onRevokeDiagnostics: (Uuid) -> Unit,
     ) {
-        val persisted = conversationRepo.getConversationsOfAssistant(assistantId).first().map { it.id }
+        val persisted = conversationRepo.getIdsOfAssistant(assistantId)
         val loaded = sessionLookup().snapshot()
             .filter { it.isInitialized && it.committed.value.assistantId == assistantId }
             .map { it.id }

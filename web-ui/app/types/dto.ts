@@ -16,12 +16,12 @@ export interface ConversationListDto {
 }
 
 /**
- * Folder (conversation grouping within an assistant)
+ * Global project directory (legacy /folders path)
  * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - FolderDto
  */
 export interface FolderDto {
   id: string;
-  assistantId: string;
+  defaultAssistantId?: string | null;
   name: string;
   sortIndex: number;
   createAt: number;
@@ -32,7 +32,6 @@ export interface FolderDto {
  * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - FolderListEvent
  */
 export interface FolderListEventDto {
-  assistantId: string;
   folders: FolderDto[];
 }
 
@@ -56,7 +55,6 @@ export interface UploadFilesResponseDto {
 
 export interface ConversationListInvalidateEventDto {
   type: "invalidate";
-  assistantId: string;
   timestamp: number;
 }
 

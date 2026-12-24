@@ -20,7 +20,7 @@ import io.ktor.server.routing.routing
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ErrorResponse
@@ -49,7 +49,7 @@ private const val WEB_AUTH_PROVIDER = "auth-jwt"
  * Example usage:
  * ```
  * startWebServer(port = 8080) {
- *     configureWebApi(context, chatService, conversationRepo, settingsStore, filesManager)
+ *     configureWebApi(context, chatService, conversationRepo, projectRepo, settingsStore, filesManager)
  * }
  * ```
  */
@@ -57,7 +57,7 @@ fun Application.configureWebApi(
     context: Context,
     chatService: ConversationFacade,
     conversationRepo: ConversationRepository,
-    folderRepo: FolderRepository,
+    projectRepo: ProjectRepository,
     settingsStore: SettingsStore,
     filesManager: FilesManager
 ) {
@@ -137,17 +137,17 @@ fun Application.configureWebApi(
 
             if (jwtEnabled) {
                 authenticate(WEB_AUTH_PROVIDER) {
-                    conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
-                    folderRoutes(chatService, folderRepo, settingsStore)
-                    eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore)
+                    conversationRoutes(chatService, conversationRepo, projectRepo, settingsStore)
+                    folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
+                    eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                     settingsRoutes(settingsStore)
                     filesRoutes(filesManager, context)
                     assetsRoutes(context)
                 }
             } else {
-                conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
-                folderRoutes(chatService, folderRepo, settingsStore)
-                eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore)
+                conversationRoutes(chatService, conversationRepo, projectRepo, settingsStore)
+                folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
+                eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                 settingsRoutes(settingsStore)
                 filesRoutes(filesManager, context)
                 assetsRoutes(context)

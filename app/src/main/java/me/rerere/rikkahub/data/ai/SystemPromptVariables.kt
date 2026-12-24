@@ -31,8 +31,8 @@ internal class SystemPromptVariables(
         "user" to user.ifBlank { "user" },
     )
 
-    fun resolve(assistant: Assistant, conversationPrompt: String?): String {
-        val source = assistant.systemPromptSource(conversationPrompt)
+    fun resolve(assistant: Assistant, conversationPrompt: String?, projectPrompt: String? = null): String {
+        val source = assistant.systemPromptSource(conversationPrompt, projectPrompt)
         return TOKEN.replace(source) { match -> values[match.groupValues[1]] ?: match.value }
     }
 
@@ -56,5 +56,8 @@ internal class SystemPromptVariables(
     }
 }
 
-internal fun Assistant.systemPromptSource(conversationPrompt: String?): String =
-    conversationPrompt?.takeIf { allowConversationSystemPrompt && it.isNotBlank() } ?: systemPrompt
+internal fun Assistant.systemPromptSource(conversationPrompt: String?, projectPrompt: String? = null): String {
+    val base = conversationPrompt?.takeIf { allowConversationSystemPrompt && it.isNotBlank() } ?: systemPrompt
+    if (projectPrompt.isNullOrBlank()) return base
+    return if (base.isBlank()) projectPrompt else "$base\n\n$projectPrompt"
+}

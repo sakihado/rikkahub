@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.ui.pages.history
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,8 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -27,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +48,13 @@ import me.rerere.hugeicons.stroke.Pin
 import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.plus
 import me.rerere.rikkahub.utils.toLocalDateTime
@@ -66,14 +66,13 @@ import kotlin.uuid.Uuid
 @Composable
 fun HistoryPage(vm: HistoryVM = koinViewModel()) {
     val navController = LocalNavController.current
-    var showDeleteAllDialog by remember { mutableStateOf(false) }
     var showDeleteSelectedDialog by remember { mutableStateOf(false) }
     // null 表示不在多选状态
     var selectedIds by remember { mutableStateOf<Set<Uuid>?>(null) }
 
     val conversations by vm.conversations.collectAsStateWithLifecycle()
 
-    // 列表变了（删除、切换助手）就去掉已经不在列表里的选中项
+    // Keep only IDs still present; never add new rows to a pending deletion.
     LaunchedEffect(conversations) {
         val existing = conversations.mapTo(HashSet()) { it.id }
         selectedIds = selectedIds?.filterTo(HashSet()) { it in existing }
@@ -121,14 +120,14 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                showDeleteAllDialog = true
-                            }
-                        ) {
+                    } else {
+                        val allSelected = selectedIds?.size == conversations.size
+                        IconButton(onClick = {
+                            selectedIds = if (allSelected) emptySet() else conversations.mapTo(mutableSetOf()) { it.id }
+                        }) {
                             Icon(
-                                HugeIcons.Delete01,
-                                contentDescription = stringResource(R.string.history_page_delete_all)
+                                HugeIcons.CheckList,
+                                stringResource(if (allSelected) R.string.chat_page_deselect_all else R.string.chat_page_select_all),
                             )
                         }
                     }
@@ -150,7 +149,7 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
             contentPadding = contentPadding + PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(conversations, key = { it.id }) { conversation ->
+            items(conversations, key = { it.id.toString() }, contentType = { "history" }) { conversation ->
                 val selected = selectedIds
                 ConversationItem(
                     conversation = conversation,
@@ -192,31 +191,6 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
     ) {
         Text(stringResource(R.string.history_page_delete_selected_text, selectedIds?.size ?: 0))
     }
-
-    if (showDeleteAllDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllDialog = false },
-            title = { Text(stringResource(R.string.history_page_delete_all_conversations)) },
-            text = { Text(stringResource(R.string.history_page_delete_all_confirmation)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        vm.deleteAllConversations()
-                        showDeleteAllDialog = false
-                    }
-                ) {
-                    Text(stringResource(R.string.history_page_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteAllDialog = false }
-                ) {
-                    Text(stringResource(R.string.history_page_cancel))
-                }
-            }
-        )
-    }
 }
 
 /** 多选时的底部操作栏：退出多选，删除选中的对话。 */
@@ -234,7 +208,6 @@ private fun HistorySelectionBar(
             .fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.largeIncreased,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Row(
             modifier = Modifier.padding(8.dp),
@@ -271,17 +244,17 @@ private fun HistorySelectionBar(
  */
 @Composable
 private fun ConversationItem(
-    conversation: Conversation,
+    conversation: ConversationSummary,
     selected: Boolean?,
     modifier: Modifier = Modifier,
     onTogglePin: () -> Unit = {},
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(25)
+    val assistant = LocalSettings.current.getAssistantById(conversation.assistantId)
+    val shape = MaterialTheme.shapes.large
     Surface(
-        tonalElevation = 2.dp,
-        color = if (selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        color = if (selected == true) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         shape = shape,
         modifier = modifier
             .clip(shape)
@@ -293,6 +266,14 @@ private fun ConversationItem(
     ) {
         ListItem(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = {
+                UIAvatar(
+                    name = assistant?.name.orEmpty().ifBlank { stringResource(R.string.assistant_page_default_assistant) },
+                    value = assistant?.avatar ?: Avatar.Dummy,
+                    modifier = Modifier.size(32.dp),
+                    onClick = onClick,
+                )
+            },
             headlineContent = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -311,7 +292,7 @@ private fun ConversationItem(
                             .trim(),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                     )
                 }
             },

@@ -48,15 +48,15 @@ interface ConversationFacade {
     fun addConversationReference(conversationId: Uuid)
     fun removeConversationReference(conversationId: Uuid)
 
-    suspend fun initialize(conversationId: Uuid, assistantId: Uuid? = null)
-    suspend fun initializeConversation(conversationId: Uuid, assistantId: Uuid? = null) =
-        initialize(conversationId, assistantId)
+    suspend fun initialize(conversationId: Uuid, assistantId: Uuid? = null, projectId: Uuid? = null)
+    suspend fun initializeConversation(conversationId: Uuid, assistantId: Uuid? = null, projectId: Uuid? = null) =
+        initialize(conversationId, assistantId, projectId)
 
     fun observeCommitted(conversationId: Uuid): StateFlow<Conversation>
     fun observePreview(conversationId: Uuid): StateFlow<TurnPreview?>
     fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay>
     /** Cold, reference-scoped observation of acknowledged revisions and disposable previews. */
-    fun observeStream(conversationId: Uuid, selectAssistant: Boolean): Flow<ConversationStreamState>
+    fun observeStream(conversationId: Uuid): Flow<ConversationStreamState>
     suspend fun getConversation(conversationId: Uuid): Conversation?
 
     fun isConversationStarted(conversationId: Uuid): Boolean
@@ -98,9 +98,7 @@ interface ConversationFacade {
     suspend fun updateWorkspaceHostAccess(conversationId: Uuid, enabled: Boolean)
 
     suspend fun toggleConversationPinned(conversationId: Uuid)
-    suspend fun moveConversationToAssistant(conversationId: Uuid, assistantId: Uuid)
     suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?)
-    suspend fun updateDraftConversationFolder(conversationId: Uuid, folderId: Uuid?)
     fun hasGeneratingConversationInFolder(folderId: Uuid): Boolean
     suspend fun deleteFolder(folderId: Uuid)
 

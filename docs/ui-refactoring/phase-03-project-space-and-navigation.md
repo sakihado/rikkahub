@@ -2,12 +2,12 @@
 
 [返回总纲](../ui-refactoring-plan.md) · 前置：[02 展示投影与扁平时间线](phase-02-timeline-and-markdown-pipeline.md) · 下游：[04 聊天页编排与输入面板](phase-04-chat-composer-and-panels.md)
 
-**当前状态：待开工。** 本阶段把 `Assistant` 从“硬隔离账号容器 + 记忆/工作区作用域 + 角色模板”的三重冲突身份中彻底解放出来：**将旧助手私有文件夹升级为全局跨助手的 `Project`（空间），让 `Assistant` 回归纯粹的 Agent 角色与工具预设，并合并分裂的 `ChatDrawer` 与 `imMode` 首页导航**。
+本阶段把 `Assistant` 从“硬隔离账号容器 + 记忆/工作区作用域 + 角色模板”的三重冲突身份中彻底解放出来：**将旧助手私有文件夹升级为全局跨助手的 `Project`（空间），让 `Assistant` 回归纯粹的 Agent 角色与工具预设，并合并分裂的 `ChatDrawer` 与 `imMode` 首页导航**。
 
 ## 1. 范围与源码入口
 
-- 数据模型与 Room 迁移：`app/src/main/java/me/rerere/rikkahub/data/db/{AppDatabase.kt,entity/FolderEntity.kt,dao/FolderDAO.kt}`、`app/schemas/me.rerere.rikkahub.data.db.AppDatabase/`、`data/model/{Folder,Conversation,ConversationConfig,Assistant}.kt`、`data/repository/{FolderRepository,ConversationRepository}.kt`、`service/{ConversationMetadataController,ConversationFacade}.kt`。
-- 原生导航与侧栏/首页：`RouteActivity.kt`、`ui/pages/chat/{ChatDrawer,ChatDrawerVM,ConversationList}.kt`、`ui/pages/home/*`、`ui/components/ai/AssistantPicker.kt`。
+- 数据模型与 Room 迁移：`app/src/main/java/me/rerere/rikkahub/data/db/{AppDatabase.kt,entity/ProjectEntity.kt,dao/ProjectDAO.kt,migrations/Migration_38_39.kt}`、`app/schemas/me.rerere.rikkahub.data.db.AppDatabase/`、`data/model/{Project,ConversationDirectory,Conversation,ConversationConfig,Assistant}.kt`、`data/repository/{ProjectRepository,ConversationRepository}.kt`、`service/{ConversationMetadataController,ConversationFacade}.kt`。
+- 原生导航与侧栏/首页：`RouteActivity.kt`、`ui/pages/chat/{ChatDrawer,ChatDrawerVM,ConversationList,ProjectControls}.kt`、`ui/pages/home/*`、`ui/pages/history/{HistoryVM,HistoryPage}.kt`。
 - Web 同步适配：`web/routes/{FolderRoutes,EventsRoutes,ConversationRoutes}.kt`、`web/dto/WebDto.kt`、`web-ui/app/hooks/use-folders.ts`。
 
 ## 2. 核心设计契约（MUST）
@@ -30,14 +30,20 @@
 ## 3. 刚性验收门禁
 
 - **结构与静态门禁**：
-  - [ ] `app/schemas/me.rerere.rikkahub.data.db.AppDatabase/39.json` 已提交且 `1.json`..`38.json` 零篡改。
-  - [ ] 重构后的侧栏主文件 `ChatDrawer.kt` 物理行数 `<= 450` 行（原 1,047 行）；旧 `moveConversationToAssistant` UI 弹窗与抽屉底栏 `AssistantPicker` 套娃弹窗清退（`rg 'moveConversationToAssistant' app/src/main` 为 `0`）。
+  - [x] `app/schemas/me.rerere.rikkahub.data.db.AppDatabase/39.json` 已提交且 `1.json`..`38.json` 零篡改。
+  - [x] 重构后的侧栏主文件 `ChatDrawer.kt` 物理行数 `<= 450` 行（原 1,047 行）；旧 `moveConversationToAssistant` UI 弹窗与抽屉底栏 `AssistantPicker` 套娃弹窗清退（`rg 'moveConversationToAssistant' app/src/main` 为 `0`）。
 - **定量单测与本地集成门禁**：
-  - [ ] **SQLite `38 → 39` 迁移单测**：在 v38 库内预置多助手会话、带 `workspaceId` 的 `ConversationConfig` 与旧私有文件夹，迁移至 v39 后断言：所有会话正文、`assistantId`、`workspaceId` 100% 原样可读，`folderId` 安全归空，新建全局 `Project` 可混放不同 `assistantId` 的会话。
-  - [ ] **空间新建快照与筛选隔离单测**：断言在绑定了 `workspaceId` 与 `defaultAssistantId` 的 `Project` 内新建会话时，`ConversationConfig` 准确继承空间工作区；断言更新侧栏筛选状态不触发当前活跃会话变更或全局设置写盘风暴。
-  - [ ] 无过滤 `./tools/fast-check.sh pre-push --with-web`（若改字符串加 `./tools/fast-check.sh resources`）全绿。
+  - [x] **SQLite `38 → 39` 迁移单测**：在 v38 库内预置多助手会话、带 `workspaceId` 的 `ConversationConfig` 与旧私有文件夹，迁移至 v39 后断言：所有会话正文、`assistantId`、`workspaceId` 100% 原样可读，`folderId` 安全归空，新建全局 `Project` 可混放不同 `assistantId` 的会话。
+  - [x] **空间新建快照与筛选隔离单测**：断言在绑定了 `workspaceId` 与 `defaultAssistantId` 的 `Project` 内新建会话时，`ConversationConfig` 准确继承空间工作区；断言更新侧栏筛选状态不触发当前活跃会话变更或全局设置写盘风暴。
+  - [x] 无过滤 `./tools/fast-check.sh pre-push --with-web`（若改字符串加 `./tools/fast-check.sh resources`）全绿。
 - **里程碑真机验收**：本阶段免独立打包，并入 **节点 B** 跑 [E2E-UI-PROJECT-001](acceptance-ui.md#e2e-ui-project-001) 验证覆盖安装数据保留、PRoot 连通与侧栏秒切。
 
 ### 最新交接
 
-- 待开工：在 Phase 02 节点 A 通过后启动；先落 Room `38 → 39` 迁移、`Project` 仓库与 Web 路由测试，再合流侧栏与首页导航。
+- Phase 03 本地门禁通过，按 `verify` 交付；未打包、未做真机验收，未启动 Phase 04。
+- Room 38 → 39 只重建 `conversation_folder` 并清空旧 `folder_id`；旧私有目录不保留，历史会话原预设、消息树、工作区与 cwd 不变。保留 `/folders` 和 `folderId` 线格式。
+- 新建预设优先级：显式选择 → 空间默认 → 最近使用；空间工作区优先，补充提示词独立快照并追加。移动或移出只改归属，不重绑环境。
+- 经典抽屉与 IM 首页共用 `ConversationDirectory` / `ChatDrawerVM`；Web 同步双轴筛选。筛选不改活跃聊天，打开历史与 SSE 重连不写默认预设。
+- `ChatDrawer.kt` 179 行，旧搬家符号 0；历史 schema 38/38 原样。真实 SQLite、快照、100 轮筛选和 Ktor HTTP/SSE 已纳入默认检查组。
+- `resources`、无过滤 `pre-push --with-web` 通过（App 509、AI 343、Web 5，零失败、零跳过）。
+- 下一会话按总纲入口继续；节点 B 仍须执行 `E2E-UI-PROJECT-001`，验证覆盖升级、PRoot 连通和流式聊天中切换筛选。
