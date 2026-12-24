@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.conversationHandoff
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
@@ -509,6 +510,16 @@ internal class ConversationTurnCoordinator(
                     val current = session.committed.value
                     settingsStore.settingsFlow.value.getAssistantOf(current).workspaceId == boundWorkspace &&
                         (!conversation.workspaceHostAccess || current.workspaceHostAccess)
+                },
+                currentHandoff = {
+                    val latest = session.committed.value
+                    val sameWorkspace = boundWorkspace != null &&
+                        settingsStore.settingsFlow.value.getAssistantOf(latest).workspaceId == boundWorkspace
+                    latest.conversationHandoff(
+                        regenerateNodeId, session.replyMessageId.value,
+                        includeCwd = sameWorkspace && (!conversation.workspaceHostAccess || latest.workspaceHostAccess),
+                        excludedAtStart = conversation.contextState.excludedMessages,
+                    )
                 },
                 liveDelegation = if (debugRequestId != null) null else {
                     { settingsStore.settingsFlow.value to session.committed.value }

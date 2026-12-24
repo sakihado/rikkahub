@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -40,11 +41,9 @@ import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
 import me.rerere.rikkahub.data.ai.transformers.renderBook
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.getAssistantOf
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
@@ -75,15 +74,17 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
 class ChatTurnContext internal constructor(
     val settings: Settings,
     val assistant: Assistant,
-    val model: Model,
-    val providerSetting: ProviderSetting,
+    internal val target: LocalExecutionTarget,
     val conversationId: Uuid,
     val capabilities: ProviderCapabilities,
     internal val compiler: PromptCompiler?,
     val workspaceCwd: String?,
     val workspaceHostAccess: Boolean,
     val tools: List<Tool>,
-)
+) {
+    val model get() = target.model
+    val providerSetting get() = target.setting
+}
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
 class ChatRequestFactory(
@@ -105,19 +106,19 @@ class ChatRequestFactory(
         forCompression: Boolean = false,
         workspaceBindingIsCurrent: () -> Boolean = { true },
         liveDelegation: (() -> Pair<Settings, Conversation>)? = null,
+        currentHandoff: (() -> JsonObject)? = null,
         currentMessages: () -> List<UIMessage> = { conversation.currentMessages },
     ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
         val assistant = settings.getAssistantOf(conversation)
-        val model = settings.getChatModelOf(conversation)
-            ?: throw IllegalStateException("No chat model selected")
-        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
-        val capabilities = ProviderCapabilities.resolve(provider, model)
+        val target = settings.localTarget(conversation, assistant.streamOutput)
+            ?: throw IllegalStateException("No local chat model or provider available")
+        val model = target.model
+        val capabilities = ProviderCapabilities.resolve(target.setting, model)
         return ChatTurnContext(
             settings = settings,
             assistant = assistant,
-            model = model,
-            providerSetting = provider,
+            target = target,
             conversationId = conversation.id,
             capabilities = capabilities,
             compiler = if (forCompression) null else PromptCompiler(
@@ -135,6 +136,7 @@ class ChatRequestFactory(
             workspaceHostAccess = conversation.workspaceHostAccess,
             tools = if (forCompression) emptyList() else chatToolFactory.createTools(
                 currentMessages = { conversation.contextState.modelHistory(currentMessages()) },
+                currentHandoff = currentHandoff,
                 settings = settings,
                 assistant = assistant,
                 capabilities = capabilities,
@@ -189,7 +191,7 @@ class ChatRequestFactory(
             providerSetting = turn.providerSetting,
             messages = messages,
             tools = executorTools,
-            stream = turn.assistant.streamOutput,
+            stream = turn.target.stream,
             retry = turn.settings.retryPolicy(),
         )
         val params = chatParams(turn, executorTools)
@@ -248,7 +250,7 @@ class ChatRequestFactory(
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-            ).generateCompression(turn.providerSetting, prepared.step, turn.assistant.streamOutput)
+            ).generateCompression(turn.providerSetting, prepared.step, turn.target.stream)
         }
         if (isIncompleteHandoff(result.finishReason)) {
             throw me.rerere.rikkahub.data.ai.context.ContextStateException(

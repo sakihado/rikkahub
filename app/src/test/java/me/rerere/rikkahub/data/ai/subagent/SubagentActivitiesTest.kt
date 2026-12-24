@@ -21,6 +21,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.service.ConversationSessionManager
@@ -72,7 +73,7 @@ class SubagentActivitiesTest {
                     reply(UIMessagePart.Text("sibling answer"))
                 }
             }
-            val delegate = SubagentRuntime(ChildTarget(Model("child"), setting, false), child, ChildAccess(files) { true })
+            val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true })
                 .delegateTool("test")
             var requests = 0
             fun task(name: String) = UIMessagePart.Tool(name, "delegate_task", Json.encodeToString(DelegateTask(name, "$name task")))

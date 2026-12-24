@@ -8,31 +8,31 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.getAssistantOf
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.search.SearchServiceOptions
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceType
 
 /** Resolve only user settings. A missing explicit target must not silently send data elsewhere. */
-internal fun Settings.childTarget(conversation: Conversation): ChildTarget? {
+internal fun Settings.childTarget(conversation: Conversation): LocalExecutionTarget? {
     if (conversation.config?.acp != null) return null
     val assistant = getAssistantOf(conversation)
     if (assistant.id != conversation.assistantId) return null
     val option = assistant.localTools.filterIsInstance<LocalToolOption.Subagents>().singleOrNull() ?: return null
-    val model = (if (option.modelId == null) getChatModelOf(conversation) else findModelById(option.modelId)) ?: return null
+    val target = localTarget(conversation, assistant.streamOutput, option.modelId) ?: return null
+    val model = target.model
     if (model.type != ModelType.CHAT || model.modelId.isBlank() || Modality.TEXT !in model.outputModalities) return null
     if (model.findProvider(providers, checkOverwrite = false)?.enabled != true) return null
-    val provider = model.findProvider(providers)?.takeIf { it.enabled } ?: return null
-    return ChildTarget(model, provider, assistant.streamOutput)
+    return target.takeIf { it.setting.enabled }
 }
 
 private fun Settings.childSearch() = searchServices.getOrNull(searchServiceSelected)?.takeIf {
@@ -40,7 +40,7 @@ private fun Settings.childSearch() = searchServices.getOrNull(searchServiceSelec
 }
 
 /** Keep endpoint and local paths out of persisted messages. No headers, API keys or account tokens. */
-internal fun ChildTarget.bindingId(conversation: Conversation, workspace: WorkspaceEntity?, search: SearchServiceOptions?): String {
+internal fun LocalExecutionTarget.bindingId(conversation: Conversation, workspace: WorkspaceEntity?, search: SearchServiceOptions?): String {
     val endpoint = setting as? ProviderSetting.ApiKey
     val path = (setting as? ProviderSetting.OpenAI)?.let { if (it.useResponseApi) it.responsesPath else it.chatCompletionsPath }
     val route = when (setting) {

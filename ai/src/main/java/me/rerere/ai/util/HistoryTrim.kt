@@ -61,6 +61,7 @@ fun UIMessagePart.isHistoryTrimmed(): Boolean =
  * 这类步骤的占位文本不能提示模型“重新调用工具读取”，否则模型为了确认输出会把命令再跑一遍。
  */
 private val SIDE_EFFECT_TOOL_NAMES = setOf(
+    "delegate_task", // starts another billed model run even when every child tool is read-only
     "workspace_shell",
     "workspace_shell_kill",
     "workspace_write_file",

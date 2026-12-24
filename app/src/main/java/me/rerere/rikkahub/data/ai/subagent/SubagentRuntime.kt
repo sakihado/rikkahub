@@ -27,7 +27,6 @@ import me.rerere.ai.core.merge
 import me.rerere.ai.core.sum
 import me.rerere.ai.core.typedTool
 import me.rerere.ai.provider.Modality
-import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -37,18 +36,13 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.isIncompleteHandoff
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import kotlin.time.Clock
 import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
-
-internal data class ChildTarget(
-    val model: Model,
-    val setting: ProviderSetting,
-    val stream: Boolean,
-)
 
 // The shared budget is partitioned up front: each durable start (including retries) consumes
 // one slice. Unused capacity is not reissued after approval, cancellation or process death.
@@ -81,7 +75,7 @@ internal data class SubagentResult(
 )
 
 internal class SubagentRuntime(
-    private val target: ChildTarget,
+    private val target: LocalExecutionTarget,
     private val provider: Provider<ProviderSetting>,
     private val access: ChildAccess,
     private val limits: RunLimits = RunLimits(),

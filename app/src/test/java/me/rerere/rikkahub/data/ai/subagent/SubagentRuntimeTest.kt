@@ -34,6 +34,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
@@ -82,7 +83,7 @@ class SubagentRuntimeTest {
         modelId = "child", abilities = listOf(ModelAbility.TOOL), tools = setOf(BuiltInTools.Search),
         customBodies = listOf(CustomBody("tools", Json.parseToJsonElement("[1]"))),
     )
-    private val target = ChildTarget(model, setting, false)
+    private val target = LocalExecutionTarget(model, setting, false)
     private val review = DelegateTask("review", "review this")
     private val explore = DelegateTask("explore", "inspect", "/workspace/src")
     private val parent = Conversation(assistantId = Uuid.random(), messageNodes = emptyList())
@@ -104,7 +105,7 @@ class SubagentRuntimeTest {
         task: DelegateTask = review,
         access: ChildAccess = ChildAccess(files()) { true },
         limits: RunLimits = RunLimits(),
-        child: ChildTarget = target,
+        child: LocalExecutionTarget = target,
         delegate: Tool? = null,
         script: Provider<ProviderSetting> = Script { _, _ -> error("Unexpected request") },
     ): SubagentResult {
