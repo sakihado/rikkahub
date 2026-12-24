@@ -144,7 +144,12 @@ internal class AgentLoop(
                 val policy = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.delegation else null
                 val call = if (policy == null) part.copy(delegation = null) else part.copy(
                     // Neither a provider nor an imported tool result can issue approval or assign a run identity.
-                    delegation = DelegationStamp(policy.binding(finished.id, part)), approvalState = ToolApprovalState.Auto,
+                    delegation = DelegationStamp(
+                        scope = policy.binding(finished.id, part),
+                        modelLabel = policy.modelLabel,
+                        workspaceRef = policy.workspaceRef,
+                    ),
+                    approvalState = ToolApprovalState.Auto,
                     output = emptyList(), outcomeUnknown = false, startedAt = null, finishedAt = null,
                 )
                 call.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts

@@ -56,12 +56,6 @@ internal class ChildAccess(
         else -> null
     }
 
-    private fun directory(task: DelegateTask) = when (task.profile) {
-        "explore" -> task.path ?: ROOT
-        "review" -> task.path
-        else -> null
-    }?.trimEnd('/')
-
     fun instructions(task: DelegateTask): String = buildString {
         appendLine(when (task.profile) {
             "explore" -> "Map the relevant implementation and cite exact files and lines."
@@ -146,7 +140,13 @@ private fun validPath(path: String) = try {
     false
 }
 
-private fun within(path: String, root: String) = validPath(path) && (path == root || path.startsWith("$root/"))
+internal fun directory(task: DelegateTask): String? = when (task.profile) {
+    "explore" -> task.path ?: ROOT
+    "review" -> task.path
+    else -> null
+}?.takeIf(::validPath)?.trimEnd('/')
+
+internal fun within(path: String, root: String) = validPath(path) && (path == root || path.startsWith("$root/"))
 
 @Serializable
 internal data class Evidence(val location: String, val line: Int? = null) {

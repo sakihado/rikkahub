@@ -80,7 +80,7 @@ internal class SubagentRuntime(
     private val access: ChildAccess,
     private val limits: RunLimits = RunLimits(),
 ) {
-    fun delegateTool(scope: String): Tool = typedTool(
+    fun delegateTool(scope: String, workspaceRef: String? = null): Tool = typedTool(
         name = "delegate_task",
         description = "Delegate one independent, read-only task to ${target.model.modelId.take(100)}. " +
             "Requires user approval and additional model calls. Only the supplied task is shared, not chat history. " +
@@ -101,7 +101,7 @@ internal class SubagentRuntime(
         val run = checkNotNull(currentCoroutineContext()[DelegatedRun]) { "Delegation requires a durable start" }
         val result = Child(run, task, currentCoroutineContext()[SubagentActivities]).execute()
         listOf(UIMessagePart.Text(Json.encodeToString(result)))
-    }.copy(delegation = DelegationPolicy(scope, limits.starts))
+    }.copy(delegation = DelegationPolicy(scope, limits.starts, target.displayLabel(), workspaceRef))
 
     /** No mutable counters, streams, messages or tool outputs are shared between siblings. */
     private inner class Child(

@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.DelegationStamp
+import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -46,6 +48,39 @@ class TimelineProjectionTest {
     private val server = UIMessagePart.ServerTool("search", "search_web", status = ServerToolStatus.COMPLETED)
     private val table = "| key | value |\n| --- | --- |\n| a | b |"
     private val code = "```kt\nval n = 42\n\n// $table\n```"
+
+    @Test
+    fun `non-tail delegation remains visible by original part in both styles and only its row updates`() {
+        val delegate = UIMessagePart.Tool(
+            "reused", "delegate_task", "{}", approvalState = ToolApprovalState.Approved,
+            outcomeUnknown = true, delegation = DelegationStamp("binding", 1, Uuid.random()),
+        )
+        val mirror = delegate.copy(owner = ToolExecutionOwner.SUBAGENT)
+        val other = delegate.copy(delegation = DelegationStamp("sibling", 1, Uuid.random()))
+        val message = UIMessage.assistant("").copy(parts = listOf(
+            reasoning, delegate, other, notice, mirror, delegate.copy(delegation = null), server,
+        ))
+        val node = MessageNode.of(message)
+        for (style in ChainOfThoughtStyle.entries) {
+            fun project(current: UIMessage, previous: TimelineProjection? = null): TimelineProjection {
+                val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node.copy(messages = listOf(current))))
+                return TimelineProjection.project(ConversationDisplay(conversation, null), ContextHistory(conversation),
+                    cache, TimelineProjectionConfig(chainOfThoughtStyle = style), previous)
+            }
+            val first = project(message)
+            val rows = first.items.filterIsInstance<TimelineItem.Thinking>()
+            assertEquals(listOf(listOf(0), listOf(1), listOf(2), listOf(3, 4, 5, 6)), rows.map { row -> row.steps.map { it.index } })
+            assertEquals(listOf(1, 1), rows.slice(1..2).map { it.collapsedVisibleCount })
+            val changed = delegate.copy(outcomeUnknown = false, output = listOf(UIMessagePart.Text("result")))
+            val next = project(message.copy(parts = message.parts.toMutableList().apply { set(1, changed) }), first)
+            val updates = next.items.filterIsInstance<TimelineItem.Thinking>()
+            assertEquals(first.items.map { it.key }, next.items.map { it.key })
+            assertNotSame(rows[1], updates[1])
+            assertSame(rows[2], updates[2])
+            assertSame(rows[3], updates[3])
+            assertEquals(changed, (updates[1].steps.single() as ThinkingStep.ToolStep).tool)
+        }
+    }
 
     @Test
     fun `one streaming part with eight tables preserves sealed item identity and approval visibility`() {

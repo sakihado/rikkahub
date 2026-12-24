@@ -11,7 +11,17 @@ import kotlin.uuid.Uuid
 
 /** Locally assigned at generation/start checkpoints. Attempts survive approval, Stop and process recovery. */
 @Serializable
-data class DelegationStamp(val scope: String, val starts: Int = 0, val runId: Uuid? = null)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+data class DelegationStamp(
+    val scope: String,
+    val starts: Int = 0,
+    val runId: Uuid? = null,
+    // Display hints only. Never use imported history as authorization or to select a model.
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val modelLabel: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val workspaceRef: String? = null,
+)
 
 @Serializable
 sealed class ToolApprovalState {

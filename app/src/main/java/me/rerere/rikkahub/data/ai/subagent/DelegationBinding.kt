@@ -36,6 +36,15 @@ internal fun Settings.childTarget(conversation: Conversation): LocalExecutionTar
     return target.takeIf { it.setting.enabled }
 }
 
+internal fun LocalExecutionTarget.displayLabel(): String = listOf(setting.name.bounded(72), model.modelId.bounded(128))
+    .filter { it.isNotBlank() }.joinToString(" · ")
+
+/** A historical citation must not silently follow a rebind, root replacement or new mount. */
+internal fun WorkspaceEntity.sourceRef(): String {
+    val identity = listOf(id, type, createdAt.toString(), root, storageMounts)
+    return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(identity).toByteArray()).toHexString()
+}
+
 private fun Settings.childSearch() = searchServices.getOrNull(searchServiceSelected)?.takeIf {
     it is SearchServiceOptions.BingLocalOptions || it is SearchServiceOptions.TavilyOptions
 }
@@ -102,7 +111,7 @@ internal suspend fun bindDelegation(
     val files = workspace?.let { openFiles(it, ::current) }
     val searchTool = search?.let { parentTools.singleOrNull { it.name == "search_web" && it.isReadOnly && it.delegation == null } }
     val access = ChildAccess(files, searchTool, ::current)
-    return SubagentRuntime(target, provider(target.setting), access).delegateTool(binding)
+    return SubagentRuntime(target, provider(target.setting), access).delegateTool(binding, workspace?.sourceRef())
 }
 
 internal fun WorkspaceRepository.childFiles(expected: WorkspaceEntity, cwd: String?, current: () -> Boolean) = ChildFiles(

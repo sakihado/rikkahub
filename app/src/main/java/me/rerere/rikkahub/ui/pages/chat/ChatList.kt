@@ -77,6 +77,8 @@ import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.components.message.ChatUiInteractionState
+import me.rerere.rikkahub.ui.components.message.LocalSubagentControls
+import me.rerere.rikkahub.ui.components.message.SubagentControls
 import me.rerere.rikkahub.ui.components.message.DebugCardExposure
 import me.rerere.rikkahub.ui.components.richtext.LocalMarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
@@ -131,6 +133,7 @@ internal fun ChatList(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    subagentControls: SubagentControls? = null,
 ) {
     val conversation = display.committed
     val documents = remember(conversation.id) { MarkdownDocumentCache() }
@@ -183,7 +186,10 @@ internal fun ChatList(
                     alpha = if (showNormal) 1f - p * 0.4f else 0f
                 },
         ) {
-            CompositionLocalProvider(LocalMarkdownDocumentCache provides documents) {
+            CompositionLocalProvider(
+                LocalMarkdownDocumentCache provides documents,
+                LocalSubagentControls provides subagentControls,
+            ) {
                 ChatListNormal(
                     innerPadding = innerPadding,
                     conversation = conversation,

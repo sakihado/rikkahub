@@ -231,6 +231,7 @@ internal fun ChatControlSheet(
                         onStartVoiceMode = onStartVoiceMode,
                     )
                     ModelAndToolsSection(
+                        conversation = conversation,
                         assistant = assistant,
                         chatModel = chatModel,
                         settings = settings,

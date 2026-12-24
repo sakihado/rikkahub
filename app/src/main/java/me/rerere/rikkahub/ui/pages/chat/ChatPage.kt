@@ -421,6 +421,7 @@ private fun ChatPageContent(
                     onTranslate = vm::translateMessage,
                     onClearTranslation = { message -> vm.clearTranslationField(message.id) },
                     onToolApproval = vm::handleToolApproval,
+                    subagentControls = vm.subagentControls,
                     onToolAnswer = vm::handleToolAnswer,
                     onDebugSendApproval = vm::handleDebugSendApproval,
                     onDebugSendCardShown = vm::handleDebugSendCardShown,

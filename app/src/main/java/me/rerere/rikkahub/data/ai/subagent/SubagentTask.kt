@@ -22,6 +22,8 @@ internal data class SubagentTask(
     val status: TaskStatus,
     val result: SubagentResult? = null,
     val activity: RunActivity? = null,
+    val modelLabel: String? = null,
+    val workspaceRef: String? = null,
 ) {
     val canStop get() = status == TaskStatus.RUNNING && activity?.canStop == true
 }
@@ -34,7 +36,8 @@ internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): 
     if (role != MessageRole.ASSISTANT || index !in 0 until (committedPartCount ?: parts.size)) return null
     val call = parts.getOrNull(index) as? UIMessagePart.Tool ?: return null
     if (!call.isLocallyOwned || call.toolName != "delegate_task") return null
-    val runId = (call.delegation ?: return null).runId
+    val stamp = call.delegation ?: return null
+    val runId = stamp.runId
     val request = call.input.takeIf { it.length <= MAX_TOOL_OUTPUT_CHARS }?.let {
         runCatching { taskJson.decodeFromString<DelegateTask>(it) }.getOrNull()
     }?.takeIf { it.task.length <= 4096 && it.profile.length <= 32 && (it.path?.length ?: 0) <= 1024 }
@@ -67,7 +70,11 @@ internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): 
             }
         }
     }
-    return SubagentTask(id, runId, request, status, result, live)
+    return SubagentTask(
+        id, runId, request, status, result, live,
+        modelLabel = stamp.modelLabel?.takeIf { it.isNotBlank() && it.length <= 204 },
+        workspaceRef = stamp.workspaceRef?.takeIf { it.length == 64 },
+    )
 }
 
 internal fun UIMessagePart.Tool.subagentResult(parentId: Uuid): SubagentResult? {

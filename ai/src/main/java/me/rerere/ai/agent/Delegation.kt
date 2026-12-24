@@ -11,7 +11,12 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.uuid.Uuid
 
 /** Only a trusted local tool can opt in. [scope] is an opaque binding, never a prompt or credential. */
-data class DelegationPolicy(val scope: String, val maxStartsPerReply: Int) {
+data class DelegationPolicy(
+    val scope: String,
+    val maxStartsPerReply: Int,
+    val modelLabel: String? = null,
+    val workspaceRef: String? = null,
+) {
     init {
         require(scope.isNotBlank() && maxStartsPerReply > 0)
     }
