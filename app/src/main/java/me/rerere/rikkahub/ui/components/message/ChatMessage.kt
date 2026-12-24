@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -51,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.fastAll
@@ -79,6 +81,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
+import me.rerere.rikkahub.ui.components.richtext.rememberMarkdownBlockSpacing
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.components.ui.FaviconRow
@@ -86,6 +89,7 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalWorkspaceId
 import me.rerere.rikkahub.ui.modifier.shimmer
+import me.rerere.rikkahub.ui.pages.chat.BubbleSegment
 import me.rerere.rikkahub.ui.pages.chat.TimelineItem
 import me.rerere.rikkahub.ui.pages.chat.document
 import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
@@ -392,7 +396,7 @@ private fun ChatMessageBlock(
                     { ThinkingStepsSummary(steps = block.steps, loading = loading) }
                 },
                 cardColors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = settings.displaySetting.bubbleOpacity),
                 ),
             ) { step ->
                 when (step) {
@@ -535,6 +539,7 @@ internal fun TimelineBlock(
     item: TimelineItem,
     message: UIMessage,
     documents: MarkdownDocumentCache,
+    modifier: Modifier = Modifier,
     thinking: @Composable (TimelineItem.Thinking) -> Unit,
     attachment: @Composable (TimelineItem.Attachment) -> Unit,
     translation: @Composable (String) -> Unit,
@@ -543,17 +548,27 @@ internal fun TimelineBlock(
 ) {
     when (item) {
         is TimelineItem.Header, is TimelineItem.Footer -> Unit
-        is TimelineItem.Thinking -> thinking(item)
-        is TimelineItem.Attachment -> attachment(item)
-        is TimelineItem.Translation -> translation(item.text)
+        is TimelineItem.Thinking -> Box(modifier) { thinking(item) }
+        is TimelineItem.Attachment -> Box(modifier) { attachment(item) }
+        is TimelineItem.Translation -> Box(modifier) { translation(item.text) }
         is TimelineItem.Chart -> {
             val spec = remember(item.tool.input) { ChartSpec.fromJson(item.tool.inputAsJson()) }
-            spec?.let { ChartCard(spec = it) }
+            spec?.let { Box(modifier) { ChartCard(spec = it) } }
         }
         is TimelineItem.Markdown -> {
             val settings = LocalSettings.current.displaySetting
             val source = (message.parts[item.partIndex] as UIMessagePart.Text).text
             val document = remember(item, source, documents) { item.document(source, documents) }
+            val segment = item.bubbleSegment
+            val blockSpacing = rememberMarkdownBlockSpacing()
+            val extraHeadingTop = if (
+                segment.continuesFromPrevious &&
+                document.blocks.firstOrNull() is me.rerere.bettertext.markdown.MarkdownBlock.Heading
+            ) {
+                blockSpacing / 2
+            } else {
+                0.dp
+            }
             val body = @Composable {
                 MarkdownBlock(
                     content = source,
@@ -566,16 +581,32 @@ internal fun TimelineBlock(
                 message.role == MessageRole.USER -> ChatMessageBubble(
                     role = message.role,
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = settings.bubbleOpacity),
+                    segment = segment,
+                    interSliceSpacing = blockSpacing,
+                    extraTopSpacing = extraHeadingTop,
                     onClick = onUserMessageClick,
-                    modifier = Modifier.padding(start = 24.dp),
+                    modifier = modifier.padding(start = 24.dp),
                     content = body,
                 )
                 settings.showAssistantBubble -> ChatMessageBubble(
                     role = message.role,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.bubbleOpacity),
+                    segment = segment,
+                    interSliceSpacing = blockSpacing,
+                    extraTopSpacing = extraHeadingTop,
+                    modifier = modifier,
                     content = body,
                 )
-                else -> body()
+                else -> Box(
+                    modifier = modifier
+                        .then(if (segment != BubbleSegment.SINGLE) Modifier.fillMaxWidth() else Modifier)
+                        .padding(
+                            top = extraHeadingTop,
+                            bottom = if (segment.continuesIntoNext) blockSpacing else 0.dp,
+                        ),
+                ) {
+                    body()
+                }
             }
         }
     }
@@ -615,33 +646,63 @@ private fun AttachmentOmission(
     }
 }
 
-private val BubbleCorner = 24.dp
-private val BubbleTailCorner = 6.dp
+internal val BubbleCorner = 24.dp
+internal val BubbleTailCorner = 6.dp
 private val BubblePressedCorner = 12.dp
 
+internal fun bubbleShape(
+    role: MessageRole,
+    segment: BubbleSegment,
+    corner: Dp = BubbleCorner,
+): Shape {
+    if (segment == BubbleSegment.MIDDLE) return RectangleShape
+    val topStart = when {
+        !segment.isBubbleStart -> 0.dp
+        role == MessageRole.USER -> corner
+        else -> BubbleTailCorner
+    }
+    val topEnd = when {
+        !segment.isBubbleStart -> 0.dp
+        role == MessageRole.USER -> BubbleTailCorner
+        else -> corner
+    }
+    val bottomStart = if (segment.isBubbleEnd) corner else 0.dp
+    val bottomEnd = if (segment.isBubbleEnd) corner else 0.dp
+    return RoundedCornerShape(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomEnd = bottomEnd,
+        bottomStart = bottomStart,
+    )
+}
+
 /**
- * 消息气泡：大圆角，靠头像一侧的顶角收紧；可点击时按下其余圆角也跟着收紧
+ * 消息气泡：大圆角，靠头像一侧的顶角收紧；可点击时按下其余圆角也跟着收紧。
+ * 多切片连续气泡（[BubbleSegment.FIRST] / [BubbleSegment.MIDDLE] / [BubbleSegment.LAST]）
+ * 仅在整体首尾保留对应圆角与 10dp 外沿内边距，组内等宽无缝衔接并保留正常 Markdown 块间距。
  */
 @Composable
 private fun ChatMessageBubble(
     role: MessageRole,
     color: Color,
     modifier: Modifier = Modifier,
+    segment: BubbleSegment = BubbleSegment.SINGLE,
+    interSliceSpacing: Dp = 0.dp,
+    extraTopSpacing: Dp = 0.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressProgress by animatePressProgress(interactionSource)
     val corner = lerp(BubbleCorner, BubblePressedCorner, pressProgress)
-    val shape = if (role == MessageRole.USER) {
-        RoundedCornerShape(topStart = corner, topEnd = BubbleTailCorner, bottomEnd = corner, bottomStart = corner)
-    } else {
-        RoundedCornerShape(topStart = BubbleTailCorner, topEnd = corner, bottomEnd = corner, bottomStart = corner)
-    }
+    val shape = bubbleShape(role = role, segment = segment, corner = corner)
     val contentColor = contentColorFor(color)
+    val topPadding = (if (segment.isBubbleStart) 10.dp else 0.dp) + extraTopSpacing
+    val bottomPadding = if (segment.isBubbleEnd) 10.dp else interSliceSpacing
     Box(
         modifier = modifier
-            .clipDrawing(shape)
+            .then(if (segment != BubbleSegment.SINGLE) Modifier.fillMaxWidth() else Modifier)
+            .then(if (shape === RectangleShape) Modifier else Modifier.clipDrawing(shape))
             .background(color)
             .then(
                 if (onClick != null) {
@@ -651,7 +712,7 @@ private fun ChatMessageBubble(
                 },
             )
             // MarkdownBlock 自带 4dp 的水平内边距
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(start = 10.dp, end = 10.dp, top = topPadding, bottom = bottomPadding),
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
     }

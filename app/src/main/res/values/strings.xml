@@ -1966,4 +1966,25 @@
   <string name="chat_page_project_defaults_hint">Defaults apply only to new chats in this project.</string>
   <string name="chat_page_project_follow_preset">Use preset workspace</string>
   <string name="chat_page_project_last_used">Last used preset</string>
+  <string name="chat_send_select_model_first">Please select a model first</string>
+  <string name="chat_send_acp_text_only">ACP supports plain-text messages only</string>
+  <string name="chat_send_acp_needs_reset">Start a new remote session in Work Environment; local history is kept</string>
+  <string name="chat_acp_status_needs_reset">ACP · Reset remote session</string>
+  <string name="chat_acp_status_active">ACP · External Agent</string>
+  <string name="chat_control_section_add_content">Add content</string>
+  <string name="chat_control_section_model_tools">Model &amp; tools</string>
+  <string name="chat_control_section_environment">Work environment</string>
+  <string name="chat_control_section_context">Context maintenance</string>
+  <string name="chat_control_skills_and_quick_messages">Skills &amp; quick messages</string>
+  <string name="chat_control_local_tools_active">%1$d enabled</string>
+  <string name="chat_control_workspace_from_project">%1$s · From project %2$s</string>
+  <string name="chat_control_workspace_session_override">%1$s · Session override</string>
+  <string name="chat_control_token_overview">Token &amp; payload overview</string>
+  <string name="chat_control_token_overview_auto_on">Auto maintenance on</string>
+  <string name="chat_control_token_overview_auto_off">Auto maintenance off</string>
+  <string name="chat_control_acp_title">External Agent · ACP</string>
+  <string name="chat_control_acp_unavailable">Unavailable · Requires a ready local workspace without host storage access</string>
+  <string name="chat_control_acp_off">Off · Affects this chat only</string>
+  <string name="chat_control_acp_needs_reset">Remote session reset required</string>
+  <string name="chat_control_acp_enabled">Enabled · /usr/local/bin/rikka-acp</string>
 </resources>

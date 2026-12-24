@@ -267,4 +267,54 @@ class TimelineComposeTest {
             assertSame(original, cache.get("history"))
         }
     }
+
+    @Test
+    fun assistantBubbleSlicesTouchWithoutExternalGapsWhenParagraphSplitIsOff() {
+        val bubbleSettings = settings.copy(
+            displaySetting = settings.displaySetting.copy(
+                showAssistantBubble = true,
+                splitAssistantBubbleByParagraph = false,
+            ),
+        )
+        val node = MessageNode.of(UIMessage.assistant("intro\n\n```kt\nval n = 1\n```\n\noutro"))
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node))
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalSettings provides bubbleSettings,
+                LocalNavController provides remember { Navigator(mutableListOf()) },
+                LocalToaster provides rememberToasterState(),
+                LocalTTSState provides rememberCustomTtsState(),
+            ) {
+                RikkahubTheme {
+                    Box(Modifier.size(340.dp, 400.dp)) {
+                        list = rememberLazyListState()
+                        ChatList(
+                            innerPadding = PaddingValues(0.dp),
+                            display = ConversationDisplay(conversation, null),
+                            initialized = true,
+                            state = list,
+                            previewListState = rememberLazyListState(),
+                            selectionState = selection,
+                            scrollAnchor = remember { ChatScrollAnchorState() },
+                            loading = false,
+                            previewMode = false,
+                            onPreviewModeChange = {},
+                            settings = bubbleSettings,
+                            hazeState = rememberHazeState(),
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitUntil(30_000) { ::list.isInitialized && list.layoutInfo.totalItemsCount > 3 }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            val slices = list.layoutInfo.visibleItemsInfo.filter {
+                it.contentType == TimelineContentType.MARKDOWN || it.contentType == TimelineContentType.CODE
+            }
+            assertEquals(3, slices.size)
+            assertEquals(slices[0].offset + slices[0].size, slices[1].offset)
+            assertEquals(slices[1].offset + slices[1].size, slices[2].offset)
+        }
+    }
 }

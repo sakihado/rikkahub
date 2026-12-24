@@ -52,6 +52,7 @@ me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCacheTest
 me.rerere.rikkahub.ui.pages.chat.TimelineProjectionTest
 me.rerere.rikkahub.ui.pages.chat.TimelineIndexMapTest
 me.rerere.rikkahub.ui.pages.chat.ConversationBrowserTest
+me.rerere.rikkahub.ui.pages.chat.ChatSendControllerTest
 me.rerere.rikkahub.ui.floating.FloatingChatUiStateTest
 me.rerere.rikkahub.ui.hooks.ChatInputStateTest
 me.rerere.rikkahub.web.WebSettingsTest

@@ -29,6 +29,30 @@ internal enum class TimelineContentType {
     HEADER, THINKING, MARKDOWN, TABLE, CODE, CHART, IMAGE, VIDEO, AUDIO, DOCUMENT, TRANSLATION, FOOTER,
 }
 
+/**
+ * Visual bubble role of a [TimelineItem.Markdown] slice, decoupled from lazy virtualization slices.
+ * Multi-slice bubbles keep outer corners/padding only at [FIRST] and [LAST], with flat full-width
+ * joins and standard Markdown block spacing across [FIRST] -> [MIDDLE] -> [LAST].
+ */
+internal enum class BubbleSegment {
+    SINGLE,
+    FIRST,
+    MIDDLE,
+    LAST;
+
+    val isBubbleStart: Boolean
+        get() = this == SINGLE || this == FIRST
+
+    val isBubbleEnd: Boolean
+        get() = this == SINGLE || this == LAST
+
+    val continuesFromPrevious: Boolean
+        get() = this == MIDDLE || this == LAST
+
+    val continuesIntoNext: Boolean
+        get() = this == FIRST || this == MIDDLE
+}
+
 /** Stable keys are independent of list position, preview length and the number of sibling blocks. */
 internal sealed class TimelineItem(
     val nodeId: Uuid,
@@ -37,6 +61,8 @@ internal sealed class TimelineItem(
     val contentType: TimelineContentType,
 ) {
     val key = "$nodeId/$messageId/$blockId"
+    val continuesBubbleFromPrevious: Boolean
+        get() = this is Markdown && bubbleSegment.continuesFromPrevious
 
     class Header(node: Uuid, id: Uuid) : TimelineItem(node, id, "header", TimelineContentType.HEADER)
     class Footer(node: Uuid, id: Uuid) : TimelineItem(node, id, "footer", TimelineContentType.FOOTER)
@@ -66,6 +92,7 @@ internal sealed class TimelineItem(
         val streaming: Boolean,
         val previewBlocks: List<MarkdownBlock>?,
         val oversized: ActiveDocument? = null,
+        val bubbleSegment: BubbleSegment = BubbleSegment.SINGLE,
     ) : TimelineItem(node, id, "markdown:$partIndex:${blocks?.first ?: 0}", type)
 }
 
@@ -97,6 +124,42 @@ internal class TimelineProjection private constructor(
 
     fun document(item: TimelineItem.Markdown, cache: MarkdownDocumentCache): MarkdownDocument =
         item.document(source(item), cache)
+
+    /**
+     * Groups rendered [TimelineItem.Markdown] slices into visual bubbles in timeline order.
+     * Non-markdown items (thinking, charts, attachments, translations, headers/footers) and
+     * distinct messages/parts break visual continuity.
+     */
+    fun visualBubbles(nodeId: Uuid? = null): List<List<TimelineItem.Markdown>> {
+        val result = mutableListOf<MutableList<TimelineItem.Markdown>>()
+        var open: MutableList<TimelineItem.Markdown>? = null
+        for (item in items) {
+            if (nodeId != null && item.nodeId != nodeId) {
+                open = null
+                continue
+            }
+            if (item !is TimelineItem.Markdown) {
+                open = null
+                continue
+            }
+            val current = open
+            if (item.continuesBubbleFromPrevious && current != null &&
+                current.last().nodeId == item.nodeId &&
+                current.last().messageId == item.messageId &&
+                current.last().partIndex == item.partIndex
+            ) {
+                current.add(item)
+            } else {
+                val group = mutableListOf(item)
+                result.add(group)
+                open = group
+            }
+            if (item.bubbleSegment.isBubbleEnd) {
+                open = null
+            }
+        }
+        return result
+    }
 
     companion object {
         /** Pass the page's parser across ticks of one live reply. No parser or previous projection is retained. */
@@ -158,6 +221,7 @@ private fun TimelineItem.reusableFor(next: TimelineItem, old: UIMessage, current
         is TimelineItem.Attachment -> next is TimelineItem.Attachment && part == next.part
         is TimelineItem.Translation -> next is TimelineItem.Translation && text == next.text
         is TimelineItem.Markdown -> next is TimelineItem.Markdown && blocks == next.blocks &&
+            bubbleSegment == next.bubbleSegment &&
             streaming == next.streaming && previewBlocks == next.previewBlocks &&
             (previewBlocks != null || old.parts[partIndex] == current.parts[partIndex])
     }
@@ -232,11 +296,19 @@ private fun MutableList<TimelineItem>.addMarkdown(
                 end = formulaEnds[end] ?: end + 1
             }
         }
+        val bubbleSegment = when {
+            config.splitAssistantParagraphs && message.role == MessageRole.ASSISTANT -> BubbleSegment.SINGLE
+            start == 0 && end >= blocks.size -> BubbleSegment.SINGLE
+            start == 0 -> BubbleSegment.FIRST
+            end >= blocks.size -> BubbleSegment.LAST
+            else -> BubbleSegment.MIDDLE
+        }
         add(TimelineItem.Markdown(
             node, message.id, partIndex, start until end, type,
             streaming = tail && end == blocks.size,
             previewBlocks = if (tail) blocks.subList(start, end).toList() else null,
             oversized = oversized,
+            bubbleSegment = bubbleSegment,
         ))
         start = end
     } while (start < blocks.size)

@@ -10,9 +10,10 @@ fun RikkaConfirmDialog(
     show: Boolean,
     title: String,
     confirmText: String,
-    dismissText: String,
+    dismissText: String?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    confirmEnabled: Boolean = true,
     text: @Composable () -> Unit,
 ) {
     if (!show) {
@@ -24,13 +25,15 @@ fun RikkaConfirmDialog(
         title = { Text(title) },
         text = text,
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(onClick = onConfirm, enabled = confirmEnabled) {
                 Text(confirmText)
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(dismissText)
+        dismissButton = dismissText?.let {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text(it)
+                }
             }
         }
     )

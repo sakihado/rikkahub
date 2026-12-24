@@ -4,6 +4,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import me.rerere.rikkahub.ui.components.message.ContextLinks
+import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.switchItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +39,6 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.rikkahub.R
-import androidx.compose.material3.Switch
 import me.rerere.ui.components.ToggleSurface
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -118,27 +119,34 @@ fun ContextPolicyPicker(
                 },
             )
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.auto_trim_title), Modifier.weight(1f))
-                Switch(checked = config.enabled, onCheckedChange = { onUpdateConfig(config.copy(enabled = it)) })
-            }
-            if (config.enabled) {
-                TrimSlider(
-                    title = stringResource(R.string.auto_trim_context),
-                    desc = stringResource(R.string.auto_trim_context_desc),
-                    ticks = contextKTicks,
-                    index = contextIndex,
-                    label = { stringResource(R.string.auto_trim_context_value, it) },
-                    onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
+            CardGroup {
+                switchItem(
+                    checked = config.enabled,
+                    onCheckedChange = { onUpdateConfig(config.copy(enabled = it)) },
+                    headlineContent = { Text(stringResource(R.string.auto_trim_title)) },
                 )
-                TrimSlider(
-                    title = stringResource(R.string.auto_trim_keep_steps),
-                    desc = stringResource(R.string.auto_trim_keep_steps_desc),
-                    ticks = keepStepsTicks,
-                    index = keepIndex,
-                    label = { stringResource(R.string.auto_trim_keep_steps_value, it) },
-                    onSelect = { onUpdateConfig(config.copy(keepRecentAgentSteps = it)) },
-                )
+                if (config.enabled) {
+                    formItem {
+                        TrimSlider(
+                            title = stringResource(R.string.auto_trim_context),
+                            desc = stringResource(R.string.auto_trim_context_desc),
+                            ticks = contextKTicks,
+                            index = contextIndex,
+                            label = { stringResource(R.string.auto_trim_context_value, it) },
+                            onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
+                        )
+                    }
+                    formItem {
+                        TrimSlider(
+                            title = stringResource(R.string.auto_trim_keep_steps),
+                            desc = stringResource(R.string.auto_trim_keep_steps_desc),
+                            ticks = keepStepsTicks,
+                            index = keepIndex,
+                            label = { stringResource(R.string.auto_trim_keep_steps_value, it) },
+                            onSelect = { onUpdateConfig(config.copy(keepRecentAgentSteps = it)) },
+                        )
+                    }
+                }
             }
             ContextLinks(onDismissRequest)
         }
@@ -177,12 +185,12 @@ private fun TrimSlider(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmallEmphasized,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = label(selectedTick),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.primary,
             )
         }

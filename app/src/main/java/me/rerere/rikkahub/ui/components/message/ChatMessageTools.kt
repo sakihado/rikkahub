@@ -110,7 +110,7 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(
                 DotLoading(size = 10.dp)
             } else {
                 Icon(
-                    imageVector = if (failed && style == ChainOfThoughtStyle.TEXT) HugeIcons.AlertCircle else HugeIcons.Tools,
+                    imageVector = if (failed) HugeIcons.AlertCircle else HugeIcons.Tools,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = stepIconTint(failed = failed),
@@ -232,11 +232,11 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     }
 
     var showDenyDialog by remember(interaction, tool.isPending) { mutableStateOf(false) }
-    // 文本样式的步骤内容默认收起
-    val expanded = interaction.expanded ?: (style == ChainOfThoughtStyle.CARD)
     val isPending = tool.isPending
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     val isTrimmed = tool.isHistoryTrimmed()
+    // 默认仅对待审批步骤展开，常规已完成步骤保持紧凑单行进度轨迹，点击行看详情或点按展开
+    val expanded = interaction.expanded ?: isPending
     // 执行出错（含被拒绝）时输出是带 error 字段的 JSON，见 AgentLoop 的 errorOutput
     val remoteStatus = if (tool.owner == me.rerere.ai.ui.ToolExecutionOwner.ACP_REMOTE_AGENT) {
         (tool.metadata?.get("status") as? JsonPrimitive)?.contentOrNull
@@ -256,6 +256,7 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         expanded = expanded,
         onExpandedChange = { interaction.expanded = it },
         contentVisible = expanded || alwaysShowContent,
+        highlighted = isPending,
         icon = {
             if (loading) {
                 DotLoading(
@@ -263,7 +264,7 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
                 )
             } else {
                 Icon(
-                    imageVector = if (failed && style == ChainOfThoughtStyle.TEXT) {
+                    imageVector = if (failed) {
                         HugeIcons.AlertCircle
                     } else {
                         renderer.icon(context)
@@ -522,6 +523,7 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
         expanded = expanded,
         onExpandedChange = { interaction.expanded = it },
         contentVisible = interactive || expanded,
+        highlighted = interactive,
         icon = {
             if (loading && !pending) DotLoading(size = 10.dp) else Icon(
                 if (failed) HugeIcons.AlertCircle else HugeIcons.Tools, null, Modifier.size(16.dp), tint = stepIconTint(failed = failed),
@@ -611,12 +613,13 @@ private fun ChainOfThoughtScope.AskUserToolStep(
 
     val firstQuestion = questions.firstOrNull()?.question ?: "..."
 
-    // 等待回答时必须展开，否则看不到问题和输入框
-    val expanded = interaction.expanded ?: (isPending || style == ChainOfThoughtStyle.CARD)
+    // 仅等待回答时自动展开并高亮，已回答后收起为紧凑步骤行，按需点击展开回看
+    val expanded = interaction.expanded ?: isPending
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { interaction.expanded = it },
+        highlighted = isPending,
         icon = {
             if (loading) {
                 DotLoading(size = 10.dp)
