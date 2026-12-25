@@ -47,6 +47,10 @@ object ApprovalGate {
             return LocalCall(call)
         }
         val definition = lookup(call.toolName)
+        if (definition != null && definition.executionScope != call.executionScope) {
+            val reason = "Tool authorization changed. Request the tool again."
+            return LocalCall(call.copy(approvalState = ToolApprovalState.Denied(reason)), rejection = Requirement.Reject(reason))
+        }
         val args = call.inputAsJson()
         val policy = definition?.approvalPolicy?.invoke(args)
             ?: if (state == ToolApprovalState.Auto && definition?.needsApproval?.invoke(args) == true) {

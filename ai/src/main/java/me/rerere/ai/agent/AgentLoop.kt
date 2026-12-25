@@ -152,7 +152,8 @@ internal class AgentLoop(
                     approvalState = ToolApprovalState.Auto,
                     output = emptyList(), outcomeUnknown = false, startedAt = null, finishedAt = null,
                 )
-                call.copy(stepIndex = generated.stepCount, followingPartCount = finished.parts
+                val scope = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.executionScope else null
+                call.copy(executionScope = scope, stepIndex = generated.stepCount, followingPartCount = finished.parts
                     .asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count())
             }
         }
@@ -189,6 +190,7 @@ internal class AgentLoop(
                 var finish: StreamChunk.Finish? = null
                 fun combined() = attempt.copy(parts = base.parts + attempt.parts)
                 var firstChunk: TimeMark? = null
+                request.checkBinding()
                 hooks.onProgress(AgentProgress.PROVIDER_CALL)
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
@@ -223,6 +225,7 @@ internal class AgentLoop(
         var requestMark = TimeSource.Monotonic.markNow()
         val result = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
             requestMark = TimeSource.Monotonic.markNow()
+            request.checkBinding()
             hooks.onProgress(AgentProgress.PROVIDER_CALL)
             request.provider.generateText(request.providerSetting, messages, params)
         }

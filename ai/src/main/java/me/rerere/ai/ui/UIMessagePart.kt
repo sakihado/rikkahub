@@ -217,6 +217,9 @@ sealed class UIMessagePart {
         @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val delegation: DelegationStamp? = null,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val executionScope: String? = null,
     ) : UIMessagePart() {
         val isLocallyOwned: Boolean get() = owner == ToolExecutionOwner.RIKKAHUB_LOCAL
         /** Whether the tool has been executed (has output) */

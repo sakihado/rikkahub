@@ -22,6 +22,8 @@ data class Tool(
     // Scheduling is opt-in per invocation, independent of replay safety and authorization.
     val parallelRead: ((JsonElement) -> Boolean)? = null,
     @kotlinx.serialization.Transient val delegation: DelegationPolicy? = null,
+    /** Opaque local binding. Not part of the provider schema. */
+    @kotlinx.serialization.Transient val executionScope: String? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

@@ -585,6 +585,20 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `restored approval cannot dispatch a replacement with the same name`() = runTest {
+        var calls = 0
+        val write = tool("write", true) { calls++; ok() }.copy(executionScope = "original")
+        provider.stream { toolCall("w", "write"); finish() }
+        val waiting = runToEnd(request(tools = listOf(write))).finished().message
+        assertEquals("original", waiting.tool("w").executionScope)
+        val approved = waiting.withApproval("w", ToolApprovalState.Approved)
+        provider.stream { finish() }
+        val result = runToEnd(request(messages = listOf(approved), tools = listOf(write.copy(executionScope = "other")))).finished()
+        assertTrue(result.message.tool("w").approvalState is ToolApprovalState.Denied)
+        assertEquals(0, calls)
+    }
+
+    @Test
     fun `pending approval holds parallel reads and failed write barrier never dispatches`() = runTest {
         var reads = 0
         var writes = 0
