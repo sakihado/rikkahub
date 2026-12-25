@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.provider.providers.googleUsage
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -695,14 +696,4 @@ internal fun JsonElement?.toInteractionsAnnotations(): List<UIMessageAnnotation>
         UIMessageAnnotation.UrlCitation(title = annotation.stringOrNull("title") ?: url, url = url)
     }
 
-internal fun parseInteractionsUsage(usage: JsonObject?): TokenUsage? {
-    if (usage == null) return null
-    fun count(key: String) = usage[key]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-    return TokenUsage(
-        promptTokens = count("total_input_tokens"),
-        // total_output_tokens 不包含思考 token
-        completionTokens = count("total_output_tokens") + count("total_thought_tokens"),
-        totalTokens = count("total_tokens"),
-        cachedTokens = count("total_cached_tokens"),
-    )
-}
+internal fun parseInteractionsUsage(usage: JsonObject?): TokenUsage? = usage?.googleUsage(true)

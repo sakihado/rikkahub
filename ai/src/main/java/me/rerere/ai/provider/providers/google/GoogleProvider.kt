@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.provider.providers.googleUsage
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -1226,19 +1227,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     private fun parseUsageMeta(jsonObject: JsonObject?): TokenUsage? {
-        if (jsonObject == null) {
-            return null
-        }
-        val promptTokens = jsonObject["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val thoughtTokens = jsonObject["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedTokens = jsonObject["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val candidatesTokens = jsonObject["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val totalTokens = jsonObject["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = candidatesTokens + thoughtTokens,
-            totalTokens = totalTokens,
-            cachedTokens = cachedTokens
-        )
+        return jsonObject?.googleUsage(false)
     }
 }

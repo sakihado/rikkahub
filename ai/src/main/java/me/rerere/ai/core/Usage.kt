@@ -8,7 +8,32 @@ data class TokenUsage(
     val completionTokens: Int = 0,
     val cachedTokens: Int = 0,
     val totalTokens: Int = 0,
-)
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val details: TokenDetails? = null,
+) {
+    val cacheHitRate: Double? get() {
+        val read = details?.cacheRead ?: return null
+        val input = details.input ?: return null
+        return if (input > 0 && read in 0..input) read.toDouble() / input else null
+    }
+}
+
+/** Nullable fields distinguish missing reports from measured zero. Output excludes known reasoning. */
+@Serializable
+data class TokenDetails(
+    val input: Int? = null,
+    val uncached: Int? = null,
+    val cacheRead: Int? = null,
+    val cacheWrite: Int? = null,
+    val output: Int? = null,
+    val thinking: Int? = null,
+) {
+    fun combine(other: TokenDetails, op: (Int?, Int?) -> Int?) = TokenDetails(
+        op(input, other.input), op(uncached, other.uncached), op(cacheRead, other.cacheRead),
+        op(cacheWrite, other.cacheWrite), op(output, other.output), op(thinking, other.thinking),
+    )
+}
 
 /**
  * 合并同一次请求内的 usage 快照：各字段取最新的非零值。
@@ -25,7 +50,8 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
     } else {
         this?.completionTokens ?: 0
     }
-    val totalTokens = promptTokens + completionTokens
+    val totalTokens = if (promptTokens + completionTokens == 0) other.totalTokens.takeIf { it > 0 } ?: this?.totalTokens ?: 0
+        else promptTokens + completionTokens
     val cachedTokens = if (other.cachedTokens > 0) {
         other.cachedTokens
     } else {
@@ -35,7 +61,10 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         promptTokens = promptTokens,
         completionTokens = completionTokens,
         totalTokens = totalTokens,
-        cachedTokens = cachedTokens
+        cachedTokens = cachedTokens,
+        details = if (this?.details != null && other.details != null) {
+            this.details.combine(other.details) { a, b -> b ?: a }
+        } else other.details ?: this?.details,
     )
 }
 
@@ -50,5 +79,8 @@ fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
         completionTokens = completionTokens + other.completionTokens,
         cachedTokens = cachedTokens + other.cachedTokens,
         totalTokens = totalTokens + other.totalTokens,
+        details = if (details != null && other.details != null) details.combine(other.details) { a, b ->
+            if (a == null || b == null) null else a + b
+        } else null,
     )
 }
