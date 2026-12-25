@@ -25,7 +25,7 @@ internal class ConversationMetadataController(
     private val projectRepository: ProjectRepository,
     private val hostPrivilegeManager: HostPrivilegeManager?,
     private val workspaceRepository: WorkspaceRepository?,
-    private val revoke: (Uuid, Boolean) -> Unit,
+    private val revoke: (Uuid, Revocation) -> Unit,
     private val sessionManager: ConversationSessionManager,
     private val withLoadedSession: suspend (Uuid, Boolean, suspend (ConversationSession) -> Unit) -> Unit,
 ) {
@@ -34,9 +34,10 @@ internal class ConversationMetadataController(
             val incarnation = session.incarnation
             val source = session.committed.value
             if (choice is Choice.Shield && choice.mode > source.hostAccess) {
+                check(settingsStore.settingsFlow.value.assistants.any { it.id == source.assistantId }) { "预设已删除，请重新选择" }
                 check(!BuildConfig.IS_PLAY_STORE && source.config?.acp == null && source.config?.workspaceId == choice.workspace)
                 val workspace = choice.workspace?.let { workspaceRepository?.getById(it.toString()) }
-                check(workspace != null && !workspace.isSsh() && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
+                check(workspace != null && workspace.type == me.rerere.workspace.WorkspaceType.LOCAL.name && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
                     "需要可用的本地工作区"
                 }
                 check(hostPrivilegeManager?.ensurePrivilegedAccess(interactive = true) == true) { "设备未授予宿主访问" }
@@ -44,11 +45,11 @@ internal class ConversationMetadataController(
             }
             check(session.updateMetadata(transform = { current ->
                 if (choice is Choice.Shield && choice.mode != HostAccess.OFF) {
-                    check(source.assistantId == current.assistantId && source.hostAccess == current.hostAccess) { "请重新确认授权" }
+                    check((choice.mode <= source.hostAccess || settingsStore.settingsFlow.value.assistants.any { it.id == source.assistantId }) &&
+                        source.assistantId == current.assistantId && source.hostAccess == current.hostAccess) { "请重新确认授权" }
                 }
                 val next = current.choose(settingsStore.settingsFlow.value, choice)
-                val detached = next.config?.workspaceId != current.config?.workspaceId || next.hostAccess < current.hostAccess
-                if (detached || next.config?.localTools != current.config?.localTools) revoke(id, detached)
+                current.revocations(next).forEach { revoke(id, it) }
                 next
             }, persist = conversationRepo::updateConversationConfig, expectedIncarnation = incarnation)) { "会话已变更" }
             session.retainDraft()

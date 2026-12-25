@@ -103,10 +103,10 @@ fun ChatMessageNerdLine(
                         content = { Text(text = "${stats.tps.toFixed(1)} tok/s") }
                     )
                 }
-                StatsItem(
+                if (stats.lastUsage != null) StatsItem(
                     icon = { StatsIcon(HugeIcons.Layers01, stringResource(R.string.chat_message_usage_context)) },
                     content = {
-                        Text(text = stringResource(R.string.chat_message_usage_context_short, stats.contextTokens.formatNumber()))
+                        Text(text = stringResource(R.string.chat_message_usage_context_short, (stats.lastUsage.promptTokens + stats.lastUsage.completionTokens).formatNumber()))
                         val cached = stats.lastUsage.cachedTokens
                         if (cached > 0) {
                             Text(text = stringResource(R.string.chat_message_usage_cached_short, cached.formatNumber()))
@@ -150,13 +150,13 @@ private fun UsageSheet(
                 style = MaterialTheme.typography.titleMedium,
             )
             CardGroup {
-                contextUsageItem(lastUsage = stats.lastUsage, contextLength = contextLength)
+                stats.lastUsage?.let { contextUsageItem(lastUsage = it, contextLength = contextLength) }
                 val total = stats.total
-                if (stats.steps > 1) {
+                if (stats.steps > 1 || stats.lastUsage == null) {
                     usageItem(R.string.chat_message_usage_step_count, stats.steps.toString())
-                    usageItem(R.string.chat_message_usage_total_input, total.promptTokens.exact())
+                    usageItem(R.string.chat_message_usage_total_input, total.promptTokens.takeIf { it > 0 || total.details?.input == 0 }?.exact() ?: "—")
                     if (total.cachedTokens > 0) usageItem(R.string.chat_message_usage_total_cached, total.cachedTokens.exact())
-                    usageItem(R.string.chat_message_usage_total_output, total.completionTokens.exact())
+                    usageItem(R.string.chat_message_usage_total_output, total.completionTokens.takeIf { it > 0 || total.details?.output == 0 }?.exact() ?: "—")
                 }
                 if (stats.tps != null) usageItem(R.string.chat_message_usage_speed, "${stats.tps.toFixed(1)} tok/s")
                 if (stats.durationMillis != null) {
@@ -311,15 +311,14 @@ fun StatsItem(
 
 private data class NerdStats(
     val total: TokenUsage,
-    val lastUsage: TokenUsage,
+    val lastUsage: TokenUsage?,
     val steps: Int,
-    val contextTokens: Int,
     val durationMillis: Long?,
     val tps: Float?,
 )
 
 private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
-    val last = lastRequestUsage() ?: usage
+    val last = lastRequestUsage()
     // 旧消息没有记录生成耗时，退回用创建到完成的总时长估算
     val durationMillis = finishedAt?.let { finishedAt ->
         generationTimeMs ?: Duration.between(
@@ -331,9 +330,9 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
         total = usage,
         lastUsage = last,
         steps = stepCount ?: 1,
-        contextTokens = last.promptTokens + last.completionTokens,
         durationMillis = durationMillis,
-        tps = durationMillis?.let { usage.completionTokens.toFloat() / it * 1000 },
+        tps = durationMillis?.takeIf { !usage.partial && usage.completionTokens > 0 }
+            ?.let { usage.completionTokens.toFloat() / it * 1000 },
     )
 }
 

@@ -11,8 +11,16 @@ data class TokenUsage(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val details: TokenDetails? = null,
+    // Totals remain the sum of known requests, never a claim that missing requests cost zero.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val partial: Boolean = false,
 ) {
+    val completeRequest: Boolean get() = !partial && promptTokens > 0 &&
+        (completionTokens > 0 || details?.output == 0) && (details == null || details.input != null && details.output != null)
+
     val cacheHitRate: Double? get() {
+        if (partial) return null
         val read = details?.cacheRead ?: return null
         val input = details.input ?: return null
         return if (input > 0 && read in 0..input) read.toDouble() / input else null
@@ -40,31 +48,21 @@ data class TokenDetails(
  * 跨请求（如多轮工具调用的各个步骤）累计请用 [sum]。
  */
 fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
-    val promptTokens = if (other.promptTokens > 0) {
-        other.promptTokens
-    } else {
-        this?.promptTokens ?: 0
-    }
-    val completionTokens = if (other.completionTokens > 0) {
-        other.completionTokens
-    } else {
-        this?.completionTokens ?: 0
-    }
-    val totalTokens = if (promptTokens + completionTokens == 0) other.totalTokens.takeIf { it > 0 } ?: this?.totalTokens ?: 0
-        else promptTokens + completionTokens
-    val cachedTokens = if (other.cachedTokens > 0) {
-        other.cachedTokens
-    } else {
-        this?.cachedTokens ?: 0
-    }
+    val input = other.promptTokens.takeIf { it > 0 } ?: this?.promptTokens ?: 0
+    val completion = other.completionTokens.takeIf { it > 0 } ?: this?.completionTokens ?: 0
+    val merged = if (this?.details != null && other.details != null) {
+        details.combine(other.details) { a, b -> b ?: a }
+    } else other.details ?: this?.details
+    // Streaming totals historically mean prompt + completion. Some multimodal endpoints
+    // report incompatible totals; use the standalone total only without a breakdown.
+    val total = if (input + completion > 0) input + completion
+        else other.totalTokens.takeIf { it > 0 } ?: this?.totalTokens ?: 0
     return TokenUsage(
-        promptTokens = promptTokens,
-        completionTokens = completionTokens,
-        totalTokens = totalTokens,
-        cachedTokens = cachedTokens,
-        details = if (this?.details != null && other.details != null) {
-            this.details.combine(other.details) { a, b -> b ?: a }
-        } else other.details ?: this?.details,
+        promptTokens = input,
+        completionTokens = completion,
+        totalTokens = total,
+        cachedTokens = merged?.cacheRead ?: other.cachedTokens.takeIf { it > 0 } ?: this?.cachedTokens ?: 0,
+        details = merged,
     )
 }
 
@@ -79,6 +77,7 @@ fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
         completionTokens = completionTokens + other.completionTokens,
         cachedTokens = cachedTokens + other.cachedTokens,
         totalTokens = totalTokens + other.totalTokens,
+        partial = partial || other.partial,
         details = if (details != null && other.details != null) details.combine(other.details) { a, b ->
             if (a == null || b == null) null else a + b
         } else null,

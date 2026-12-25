@@ -58,6 +58,12 @@ internal fun UIMessage.interruptedReply(base: UIMessage?, reason: AssistantStopR
     val safe = copy(
         parts = prefix + tail,
         committedPartCount = if (base == null) 0 else base.committedPartCount,
+        // Discarded attempts are recorded by UsageRecorder, never charged to the resumed branch.
+        usage = base?.usage,
+        lastUsage = null,
+        estimatedInput = null,
+        windowKey = null,
+        generationTimeMs = base?.generationTimeMs,
         stepCount = base?.stepCount,
         modelSnapshot = modelSnapshot ?: base?.modelSnapshot,
         stopReason = reason,

@@ -31,6 +31,14 @@ class ConversationSessionManager(
 
     fun get(conversationId: Uuid): ConversationSession? = sessions.value[conversationId]
 
+    /** A read must neither create a draft nor return a stale row if a session opened during IO. */
+    internal suspend fun readCommitted(id: Uuid, readRow: suspend () -> Conversation?): Conversation? {
+        fun active() = get(id)?.takeIf { it.isInitialized }?.committed?.value
+        active()?.let { return it }
+        val row = readRow()
+        return active() ?: row
+    }
+
     fun snapshot(): List<ConversationSession> = sessions.value.values.toList()
 
     fun getOrCreate(conversationId: Uuid): ConversationSession = synchronized(lock) {

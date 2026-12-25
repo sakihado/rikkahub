@@ -10,17 +10,22 @@ import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.ai.targetFor
+import me.rerere.rikkahub.data.ai.routeKey
 
 /** Read the same settings snapshot as the chat model; caching belongs to the turn. */
 internal class ImageOcr(
     private val settings: Settings,
     private val providers: ProviderManager,
     private val usage: UsageRecorder,
+    private val current: () -> Settings,
 ) {
     suspend fun read(part: UIMessagePart.Image): String {
         val model = settings.findModelById(settings.ocrModelId) ?: return "[Image]"
-        val providerSetting = model.findProvider(settings.providers) ?: return "[Image]"
+        val target = settings.targetFor(model) ?: return "[Image]"
+        val live = current()
+        if (live.findModelById(model.id)?.let { live.targetFor(it) }?.routeKey() != target.routeKey()) return "[Image]"
+        val providerSetting = target.setting
         val provider = usage.wrap(
             providers.getProviderByType(providerSetting),
             UsageTag(UsageSource.OCR),

@@ -172,7 +172,7 @@ export function ReasoningPickerButton({
   );
 
   const currentLevel =
-    ((config ? config.reasoningLevel : currentAssistant?.reasoningLevel) as
+    (config?.reasoningLevel as
       | ReasoningLevel
       | null
       | undefined) ?? "auto";

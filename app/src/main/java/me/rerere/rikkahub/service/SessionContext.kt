@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
+import me.rerere.rikkahub.data.ai.context.windowKey
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.partRef
@@ -49,7 +50,7 @@ import kotlin.uuid.Uuid
 /** Adapter between a single writer session and the transactional, session-independent planner. */
 internal class SessionContext(
     private val session: ConversationSession,
-    turn: ChatTurnContext,
+    private val turn: ChatTurnContext,
     factory: ChatRequestFactory,
     private val compressing: String,
     private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
@@ -98,7 +99,7 @@ internal class SessionContext(
         }
         previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
         onPrepared(prepared.request, prepared.budget, live)
-        return prepared.request
+        return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
     }
 
     /** Only a completed provider step increases stepCount; not a preview, notice or execution checkpoint. */

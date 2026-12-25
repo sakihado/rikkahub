@@ -866,6 +866,25 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `missing final usage never reuses the tool step as the window`() = runTest {
+        for (stream in listOf(true, false)) {
+            if (stream) {
+                provider.stream { toolCall("a", "search"); usage(60, 4); usage(60, 4); finish() }
+                provider.stream { text("done"); finish() }
+            } else {
+                provider.result(assistant(UIMessagePart.Tool("a", "search", "{}")), TokenUsage(60, 4, totalTokens = 64))
+                provider.result(UIMessage.assistant("done"))
+            }
+            val message = runToEnd(request(tools = listOf(tool("search")), stream = stream)).finished().message
+            assertEquals(2, message.stepCount)
+            assertEquals(64, message.usage?.totalTokens)
+            assertEquals(true, message.usage?.partial)
+            assertNull(message.lastUsage)
+            assertNull(message.contextTokens())
+        }
+    }
+
+    @Test
     fun `usage accumulates across steps while context tokens follow the last request`() = runTest {
         provider.stream {
             toolCall("call-1", "search")

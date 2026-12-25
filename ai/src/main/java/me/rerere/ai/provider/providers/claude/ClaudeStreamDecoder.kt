@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers.claude
 
 import me.rerere.ai.provider.providers.claudeUsage
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.provider.providers.UsageSnapshots
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -24,6 +25,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
     private var responseId: String? = null
     private var responseModel: String? = null
     private var finishReason: String? = null
+    private val snapshots = UsageSnapshots()
     private var finished = false
 
     override fun accept(event: SseEvent): DecodeResult {
@@ -183,7 +185,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         val usageJson = bodyJson["usage"]?.jsonObject
             ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
             ?: return null
-        return usageJson.claudeUsage()
+        return snapshots.accept(usageJson).claudeUsage()
     }
 
     private data class ClaudeStreamBlock(

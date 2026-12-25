@@ -12,7 +12,6 @@ import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.isOmitted
@@ -22,8 +21,7 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.bindConfig
-import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
@@ -146,6 +144,7 @@ internal suspend fun debugReadView(
     settings: Settings,
     request: JsonObject?,
     dump: ((String?) -> String?)? = null,
+    queryOptions: suspend () -> ConversationOptions = { chat.options(settings, false, ToolEnvironment()) },
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -252,10 +251,13 @@ internal suspend fun debugReadView(
         DebugView.CONFIG -> buildJsonObject {
             put("title", chat.title)
             put("customSystemPrompt", chat.customSystemPrompt)
-            put("modelId", settings.getChatModelOf(chat)?.id?.toString())
-            put("config", JsonInstant.encodeToJsonElement(chat.config?.let(::webConfig)))
-            put("localTools", JsonInstant.encodeToJsonElement(chat.bindConfig(settings).config?.localTools))
-            val models = settings.providers.flatMap { it.models }.filter { it.type == ModelType.CHAT }
+            val options = queryOptions()
+            put("modelId", options.selected.modelId?.toString())
+            put("config", JsonInstant.encodeToJsonElement(webConfig(options.selected)))
+            put("options", JsonInstant.encodeToJsonElement(options.webOptions()))
+            put("localTools", JsonInstant.encodeToJsonElement(options.selected.localTools))
+            put("exposedLocalTools", JsonInstant.encodeToJsonElement(options.exposed.local))
+            val models = settings.providers.flatMap { it.models }.filter { it.id in options.availableModels }
             if (models.size - offset > limit) put("nextOffset", offset + limit)
             putJsonArray("models") {
                 models.drop(offset).take(limit).forEach { model ->

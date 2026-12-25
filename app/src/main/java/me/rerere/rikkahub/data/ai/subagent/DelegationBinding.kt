@@ -7,16 +7,16 @@ import kotlinx.serialization.json.Json
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ModelAbility
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -55,23 +55,13 @@ internal fun LocalExecutionTarget.bindingId(
     search: SearchServiceOptions?,
     boundWorkspace: kotlin.uuid.Uuid? = conversation.config?.workspaceId,
 ): String {
-    val endpoint = setting as? ProviderSetting.ApiKey
-    val path = (setting as? ProviderSetting.OpenAI)?.let { if (it.useResponseApi) it.responsesPath else it.chatCompletionsPath }
-    val route = when (setting) {
-        is ProviderSetting.Google -> "google:${setting.vertexAI}:${setting.projectId}:${setting.location}:${setting.useInteractionsApi}"
-        is ProviderSetting.OpenAI -> "openai:${setting.useResponseApi}"
-        is ProviderSetting.Claude -> "claude"
-        is ProviderSetting.ChatGPT -> "chatgpt"
-        is ProviderSetting.Grok -> "grok"
-    }
     val fields = mutableListOf(
-        "delegate-v1", conversation.id.toString(), conversation.assistantId.toString(), model.id.toString(),
-        model.modelId, setting.id.toString(), route, endpoint?.baseUrl, path, workspace?.id, workspace?.root,
-        workspace?.createdAt?.toString(), workspace?.storageMounts, workspace?.toolApprovals,
-        conversation.workspaceCwd, search?.id?.toString(),
+        "delegate-v2", conversation.id.toString(), conversation.assistantId.toString(), routeKey(),
+        workspace?.id, workspace?.root,
+        workspace?.createdAt?.toString(), workspace?.storageMounts, workspace?.let { resolveWorkspaceToolApproval("workspace_read_file", it.toolApprovalOverrides()).toString() },
+        conversation.workspaceCwd, search?.let { JsonInstant.encodeToString(it) },
     )
     // Membership is not authority. Bind the creation snapshot, even when the worker has no file tools.
-    // Appending conditionally keeps ordinary pre-Project approvals compatible.
     conversation.config?.projectPrompt?.let { fields.add("project:$it") }
     if (workspace == null) boundWorkspace?.let { fields.add("workspace:$it") }
     // The approval may survive a turn rebuild. This is a binding, not a grant to the worker.
@@ -100,16 +90,25 @@ internal suspend fun bindDelegation(
             it.shellStatus == WorkspaceShellStatus.READY.name
     } else null
     val search = if (canCall && choices.web && "search_web" in names) settings.childSearch(choices.searchService) else null
-    val binding = target.bindingId(conversation, workspace, search, choices.workspaceId)
+    val binding = scope.toolBinding("delegate_task", target.bindingId(conversation, workspace, search, choices.workspaceId))
+    val childRoute = target.routeKey()
     fun current(): Boolean {
         val (latest, active) = live()
-        if (!scope.toolsCurrent(latest, active)) return false
-        if (search != null && latest.childSearch(choices.searchService) != search) return false
-        return latest.childTarget(active) == target
+        if (!scope.requestCurrent(latest, active)) return false
+        if (!scope.localCurrent(latest, active, LocalToolOption.Subagents(choices.delegationTarget))) return false
+        // Follow-parent was resolved when this turn started, not when the child happens to run.
+        return latest.localTarget(active, target.stream, target.model.id)?.routeKey() == childRoute
     }
-    val files = workspace?.let { openFiles(it, ::current) }
+    fun workspaceCurrent() = live().let { (s, c) -> scope.isCurrent(s, c) }
+    val files = workspace?.let { openFiles(it) { current() && workspaceCurrent() } }
     val searchTool = search?.let { parentTools.singleOrNull { it.name == "search_web" && it.isReadOnly && it.delegation == null } }
-    val access = ChildAccess(files, searchTool, ::current)
+    val access = ChildAccess(files, searchTool, profileCurrent = { task ->
+        when {
+            task.profile == "research" -> live().let { (s, c) -> scope.searchCurrent(s, c) }
+            directory(task) != null -> workspaceCurrent()
+            else -> true
+        }
+    }, isCurrent = ::current)
     return SubagentRuntime(target, provider(target.setting), access).delegateTool(binding, workspace?.sourceRef())
 }
 

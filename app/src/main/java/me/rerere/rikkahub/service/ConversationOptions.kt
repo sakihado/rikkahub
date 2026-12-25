@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.service
 
+import kotlin.uuid.Uuid
+import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.rikkahub.data.ai.targetOn
+import me.rerere.rikkahub.data.ai.subagent.displayLabel
+import me.rerere.rikkahub.service.acp.validAcpDirectory
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.subagent.childTarget
@@ -11,13 +16,56 @@ import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.Selection
 import me.rerere.rikkahub.data.model.bindConfig
 
-/** Read-only local query. No preset, provider or message tree is a write payload. */
+/** Chosen values and sources stay distinct from the tools a normal local request can expose.
+ * An exposed function is never pre-approved: the execution policy still sees the actual arguments. */
 class ConversationOptions internal constructor(
     val selected: ConversationConfig,
     val canSwitch: Boolean,
     val canReapply: Boolean,
     val unavailable: List<String>,
     val restore: List<Choice>,
+    val environment: ToolEnvironment,
+    val exposed: Exposure,
+    val shieldModes: Set<HostAccess>,
+    val canEnableAcp: Boolean,
+    val canGenerate: Boolean,
+    val canCompress: Boolean,
+    val supportsBuiltInSearch: Boolean,
+    val availableModels: Set<Uuid>,
+    val delegateLabel: String?,
+    val warnUnsupportedTools: Boolean,
+) {
+    enum class Source { BASELINE, OVERRIDE }
+
+    /** A null target with OVERRIDE means explicitly following the parent. */
+    fun source(reset: Choice): Source = if (reset in restore) Source.OVERRIDE else Source.BASELINE
+    val effectiveDelegateModel get() = selected.delegationTarget ?: selected.modelId
+}
+
+data class ToolEnvironment(
+    val workspaceReady: Boolean = false,
+    internal val workspaceKey: String? = null,
+    val localWorkspace: Boolean = false,
+    val hostSupported: Boolean = false,
+    val hostReady: Boolean = false,
+    val rootAvailable: Boolean = false,
+    val phoneAvailable: Boolean = false,
+    val skills: Set<String> = emptySet(),
+    val connectedServers: Set<Uuid> = emptySet(),
+)
+
+data class Exposure(
+    val functions: Boolean,
+    val local: List<LocalToolOption>,
+    val servers: Map<Uuid, Set<String>>,
+    val skills: Set<String>,
+    val externalSearch: Boolean,
+    val builtInSearch: Boolean,
+    val workspace: Boolean,
+    val host: Boolean,
+    val memory: Boolean,
+    val history: Boolean,
+    val book: Boolean,
 )
 
 /** The keys of these commands are precisely the manually selected fields, including explicit off. */
@@ -40,36 +88,98 @@ internal fun ConversationConfig.restoreChoices(): List<Choice> = buildList {
     entries(overrides.quickMessages) { Choice.Quick(it, null) }
 }
 
+private val SERVER_NAME = Regex("[a-zA-Z0-9]+")
+
 internal fun Conversation.options(
     settings: Settings,
     canSwitch: Boolean,
-    workspaceReady: Boolean,
-    hostSupported: Boolean,
-    phoneSupported: Boolean,
-    skills: Set<String>,
+    environment: ToolEnvironment,
 ): ConversationOptions {
     val chat = bindConfig(settings)
     val config = checkNotNull(chat.config)
     val role = settings.getAssistantById(assistantId)
+    val acp = config.acp
     val target = settings.localTarget(chat, stream = false)
-    val reasons = buildList {
-        if (role == null) add("预设已删除，请重新选择")
-        if (config.workspaceId != null && !workspaceReady) add("工作区不可用")
-        if (config.acp != null) add("ACP 不使用本地模型与工具")
-        else if (target == null) add("模型已移除或停用，请重新选择")
-        else if (ModelAbility.TOOL !in target.model.abilities) add("当前模型不支持函数工具")
-        if (config.workspaceHostAccess && !hostSupported) add("当前环境不支持宿主访问")
-        if (LocalToolOption.PhoneUse in config.localTools && !phoneSupported) add("当前设备或渠道不支持手机操作")
-        if (config.localTools.any { it is LocalToolOption.Subagents } && settings.childTarget(chat) == null) {
-            add("委派目标不可用")
+    val capabilities = target?.let { ProviderCapabilities.resolve(it.setting, it.model) }
+    val enabled = role != null && target != null
+    val functions = enabled && ModelAbility.TOOL in target.model.abilities
+    // conversation_history is always registered when function tools are supported.
+    val builtIn = enabled && config.builtIn && capabilities?.supportsBuiltInSearch == true &&
+        capabilities.allowsBuiltInTools(functions)
+    val canHost = environment.workspaceReady && environment.localWorkspace && environment.hostSupported && acp == null
+    val host = canHost && environment.hostReady && config.workspaceHostAccess
+    val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)
+    val modes = if (canHost && role != null) HostAccess.entries.toSet() else setOf(HostAccess.OFF)
+    val reasons = mutableListOf<String>()
+    if (role == null) reasons += "预设已删除，请重新选择"
+    if (config.workspaceId != null && !environment.workspaceReady) reasons += "工作区不可用"
+    if (acp != null) {
+        reasons += "ACP 不使用本地模型与工具"
+        if (acp.needsReset || !canAcp) reasons += "ACP 需要重置或重新选择工作区"
+    } else if (target == null) reasons += "模型已移除或停用，请重新选择"
+    else if (enabled && !functions) reasons += "当前模型不支持函数工具"
+    if (config.workspaceHostAccess && !host) reasons += "当前环境不支持宿主访问或尚未授权"
+    if (enabled && config.builtIn && !builtIn) reasons += "内置搜索不适用于当前协议或工具兼容模式"
+    val search = settings.searchServices.count { it.id == config.searchService } == 1
+    if (config.web && !builtIn && !search) reasons += "搜索服务已移除"
+    val child = settings.childTarget(chat)
+    val local = config.localTools.filter { option ->
+        val reason = when (option) {
+            LocalToolOption.AndroidShell -> if (!host) "Android Shell 不可用" else null
+            LocalToolOption.PhoneUse -> if (!environment.phoneAvailable) "手机操作需要受支持的渠道及悬浮窗" else null
+            is LocalToolOption.Subagents -> if (child == null) "委派目标不可用" else null
+            else -> null
         }
-        if (config.web && !config.builtIn && settings.searchServices.none { it.id == config.searchService }) {
-            add("搜索服务已移除")
-        }
-        if (config.servers.any { id -> settings.mcpServers.none { it.id == id && it.commonOptions.enable } }) {
-            add("部分 MCP 服务已删除或停用")
-        }
-        if (!skills.containsAll(config.skills)) add("部分技能不可用")
+        if (reason != null) reasons += reason
+        functions && reason == null
     }
-    return ConversationOptions(config, canSwitch, role != null, reasons, config.restoreChoices())
+    val servers = settings.mcpServers.filter { it.id in config.servers && it.commonOptions.enable }
+    val names = servers.groupingBy { it.commonOptions.name }.eachCount()
+    val ids = servers.groupingBy { it.id }.eachCount()
+    val tools = buildMap {
+        for (server in servers) {
+            val spec = server.commonOptions
+            if (ids[server.id] != 1 || names[spec.name] != 1 || !spec.name.matches(SERVER_NAME)) continue
+            if (server.id !in environment.connectedServers) continue
+            val counts = spec.tools.groupingBy { it.name }.eachCount()
+            val available = spec.tools.filter { it.enable && it.name.isNotBlank() && counts[it.name] == 1 }
+                .mapTo(linkedSetOf()) { it.name }
+            if (available.isNotEmpty()) put(server.id, available)
+        }
+    }
+    if (!tools.keys.containsAll(config.servers)) reasons += "部分 MCP 未连接、名称无效或没有可用工具"
+    if (!environment.skills.containsAll(config.skills)) reasons += "部分技能不可用"
+    val inScope = dataScopeId == assistantId
+    val exposed = Exposure(
+        functions = functions,
+        local = local,
+        servers = if (functions) tools else emptyMap(),
+        skills = if (functions) config.skills.intersect(environment.skills) else emptySet(),
+        externalSearch = functions && search && capabilities?.needsExternalSearch(config.web, functions) == true,
+        builtInSearch = builtIn,
+        workspace = functions && environment.workspaceReady,
+        host = enabled && host,
+        memory = functions && inScope && role.enableMemory,
+        history = functions && inScope && role.enableRecentChatsReference,
+        book = functions && capabilities?.book != null,
+    )
+    return ConversationOptions(
+        selected = config,
+        canSwitch = canSwitch,
+        canReapply = role != null,
+        unavailable = reasons,
+        restore = config.restoreChoices(),
+        environment = environment,
+        exposed = exposed,
+        shieldModes = modes,
+        canEnableAcp = canAcp && canSwitch,
+        canGenerate = if (acp == null) enabled else canAcp && !acp.needsReset && acp.backendId == me.rerere.rikkahub.data.model.AcpConfig.LOCAL,
+        canCompress = enabled,
+        supportsBuiltInSearch = capabilities?.supportsBuiltInSearch == true,
+        availableModels = settings.providers.flatMapTo(linkedSetOf()) { owner ->
+            owner.models.mapNotNull { it.targetOn(owner)?.model?.id }
+        },
+        delegateLabel = child?.displayLabel(),
+        warnUnsupportedTools = enabled && !functions && (config.web && !builtIn || config.localTools.isNotEmpty() || config.servers.isNotEmpty() || config.skills.isNotEmpty()),
+    )
 }

@@ -2,6 +2,8 @@ package me.rerere.rikkahub.web.dto
 
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -66,7 +68,6 @@ data class UpdateConversationTitleRequest(
 data class UpdateConversationConfigRequest(
     val chatModelId: String? = null,
     val reasoningLevel: ReasoningLevel? = null,
-    val mcpServerIds: List<String>? = null,
     val enableWebSearch: Boolean? = null,
     val builtInSearch: Boolean? = null,
     val searchServiceId: String? = null,
@@ -383,7 +384,7 @@ fun UIMessage.toDto() = MessageDto(
     modelSnapshot = modelSnapshot,
     usage = usage,
     generationTimeMs = generationTimeMs,
-    lastUsage = lastUsage,
+    lastUsage = lastRequestUsage(),
     stepCount = stepCount,
     translation = translation,
 )
@@ -404,4 +405,29 @@ internal fun webConfig(config: ConversationConfig) = WebConversationConfig(
     config.modelId?.toString(), config.reasoning, config.web, config.builtIn,
     config.servers.mapTo(linkedSetOf()) { it.toString() },
     config.quickMessages.mapTo(linkedSetOf()) { it.toString() }, config.searchService?.toString(),
+)
+
+/** Remote clients cannot grant host access, change roles or inspect private workspace/skill state. */
+@Serializable
+internal data class WebOptions(
+    val selected: WebConversationConfig,
+    val manual: Set<String>,
+    val canGenerate: Boolean,
+    val supportsBuiltInSearch: Boolean,
+    val builtInSearch: Boolean,
+    val externalSearch: Boolean,
+    val exposedServers: Set<String>,
+    val availableModels: Set<String>,
+)
+
+internal fun ConversationOptions.webOptions() = WebOptions(
+    webConfig(selected), restore.mapNotNullTo(linkedSetOf()) { choice ->
+        when (choice) {
+            is Choice.Restore -> choice.field.takeUnless { it == Choice.Field.TARGET }?.name
+            is Choice.Server -> "MCP:${choice.id}"
+            is Choice.Quick -> "QUICK:${choice.id}"
+            else -> null
+        }
+    }, canGenerate, supportsBuiltInSearch, exposed.builtInSearch, exposed.externalSearch,
+    exposed.servers.keys.mapTo(linkedSetOf()) { it.toString() }, availableModels.mapTo(linkedSetOf()) { it.toString() },
 )

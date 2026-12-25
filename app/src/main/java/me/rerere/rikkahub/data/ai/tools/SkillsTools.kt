@@ -18,6 +18,7 @@ private data class SkillArgs(val name: String, val path: String? = null)
 fun createSkillTools(
     enabledSkills: Set<String>,
     allSkills: List<SkillMetadata>,
+    allowed: (String) -> Boolean = { true },
 ): List<Tool> {
     val available = allSkills.filter { it.name in enabledSkills }
     if (available.isEmpty()) return emptyList()
@@ -58,6 +59,7 @@ fun createSkillTools(
                 // 模型可能照抄系统提示中转义后的名称，两种形式都接受
                 val skill = available.firstOrNull { skill -> skill.name == name || skill.name.escapeXml() == name }
                     ?: error("Skill '$name' is not available. Available skills: ${available.joinToString { it.name }}")
+                check(allowed(skill.name)) { "Skill permission changed" }
                 val path = args.path
                 val content = if (path.isNullOrBlank()) {
                     require(skill.skillFile.exists()) { "Skill '$name' not found" }

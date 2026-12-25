@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web
 
+import kotlin.uuid.Uuid
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
@@ -38,6 +39,10 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.WebDavConfig
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
@@ -113,6 +118,17 @@ class WebSettingsTest {
         modeInjections = listOf(PromptInjection.ModeInjection(content = "${sentinel}injection")),
         quickMessages = listOf(QuickMessage(title = "Greeting", content = "Hello")),
     )
+
+    @Test
+    fun `remote options contain only public selections and no local authorization or provider secrets`() {
+        val chat = sample.newConversation(Uuid.random(), assistant.id, null)
+        val choices = chat.options(sample, true, ToolEnvironment(rootAvailable = true, skills = setOf(sentinel))).webOptions()
+        val body = me.rerere.rikkahub.utils.JsonInstant.encodeToString(choices)
+        assertClean(body)
+        assertEquals(model.id.toString(), choices.selected.chatModelId)
+        assertEquals(setOf("selected", "manual", "canGenerate", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
+            "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
+    }
 
     private fun assertClean(body: String) = assertEquals(0, Regex(sentinel).findAll(body).count())
 

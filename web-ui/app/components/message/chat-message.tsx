@@ -136,8 +136,7 @@ function getDurationMs(createdAt: string, finishedAt?: string | null): number | 
 // 累计输入放在悬停提示里；输出和速度仍按累计值算
 function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
   const { createdAt, finishedAt, generationTimeMs } = message;
-  // 没有 lastUsage 的旧消息退回用累计值
-  const lastUsage = message.lastUsage ?? usage;
+  const lastUsage = message.lastUsage;
   const steps = message.stepCount ?? 1;
   const stats: Array<{ key: string; icon: React.ReactNode; label: string; title?: string }> = [];
 
@@ -149,7 +148,7 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
     });
   }
 
-  stats.push({
+  if (lastUsage && lastUsage.promptTokens > 0) stats.push({
     key: "prompt",
     icon: <ArrowUp className="size-3" />,
     label:
@@ -167,7 +166,7 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
         : undefined,
   });
 
-  stats.push({
+  if (usage.completionTokens > 0 || usage.details?.output === 0) stats.push({
     key: "completion",
     icon: <ArrowDown className="size-3" />,
     label: t("chat_message.completion_tokens", {
@@ -177,7 +176,7 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
 
   // 旧消息没有记录生成耗时，退回用创建到完成的总时长估算
   const durationMs = generationTimeMs ?? getDurationMs(createdAt, finishedAt);
-  if (durationMs && usage.completionTokens > 0) {
+  if (durationMs && usage.completionTokens > 0 && !usage.partial) {
     const durationSeconds = durationMs / 1000;
     const tps = usage.completionTokens / durationSeconds;
 

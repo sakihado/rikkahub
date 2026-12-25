@@ -10,6 +10,8 @@ import me.rerere.rikkahub.data.datastore.checkBindings
 import me.rerere.rikkahub.data.datastore.settingsDigest
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
+import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
+import me.rerere.rikkahub.service.stageChatDrafts
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -127,6 +129,8 @@ internal class PendingRestore(
 
     private fun buildEntries(): List<RestoreEntry> {
         val payload = File(pending, "payload")
+        // Merge once, at restart, before the journal records any moves. Resumption uses the same bytes.
+        stageChatDrafts(File(payload, "files/$CHAT_DRAFTS_FILE"), File(filesDir, CHAT_DRAFTS_FILE))
         val paths = payload.walkTopDown().filter { it.isFile }.map {
             it.relativeTo(payload).invariantSeparatorsPath
         }.toList().sorted()

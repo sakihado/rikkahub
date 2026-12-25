@@ -43,7 +43,7 @@ class ConversationContextTokensTest {
     }
 
     @Test
-    fun `falls back to usage for messages without last usage`() {
+    fun `a plain legacy reply without tool steps retains its single request measurement`() {
         val conversation = conversation(
             assistantMessage(1, usage = TokenUsage(promptTokens = 7_000, completionTokens = 100)),
         )

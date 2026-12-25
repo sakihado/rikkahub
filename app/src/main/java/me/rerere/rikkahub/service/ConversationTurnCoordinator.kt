@@ -18,7 +18,7 @@ import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -29,7 +29,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
-import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEvent
@@ -235,6 +234,7 @@ internal class ConversationTurnCoordinator(
                     session.resetReplyId()
                     ensureInitialized(session)
                     if (session.committed.value.config?.acp != null) throw AcpException(AcpFailure.TEXT)
+                    settingsStore.awaitLoaded().requireChatTarget(session.committed.value)
                     val node = session.committed.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
@@ -269,6 +269,7 @@ internal class ConversationTurnCoordinator(
                 try {
                     val updated = session.tryUpdate { conversation ->
                         if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
+                        settingsStore.settingsFlow.value.requireChatTarget(conversation)
                         val node = conversation.messageNodes.lastOrNull() ?: return@tryUpdate null
                         if (node.currentMessage != target) return@tryUpdate null
                         val prepared = target.prepareForResume() ?: return@tryUpdate null
@@ -446,19 +447,6 @@ internal class ConversationTurnCoordinator(
                         }
 
                         is TurnOutcome.Failed -> when (val error = outcome.error) {
-                            is InvalidMcpServerNamesException -> {
-                                diagnostics.record(conversationId, outcome.stage, "context_failed", turnId, debugRequestId, error = error)
-                                diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
-                                addError(
-                                    IllegalStateException(
-                                        context.getString(R.string.error_mcp_invalid_server_name, error.names.joinToString(", "))
-                                    ),
-                                    conversationId,
-                                    null,
-                                    null,
-                                )
-                            }
-
                             is OutOfMemoryError -> {
                                 diagnostics.record(conversationId, outcome.stage, "request_failed", turnId, debugRequestId, error = error)
                                 diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
@@ -557,10 +545,7 @@ internal class ConversationTurnCoordinator(
 
     // 模型不支持工具调用时，搜索和 MCP 工具都不会生效，提醒一下
     private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid) {
-        if (ModelAbility.TOOL in turn.model.abilities) return
-        if (turn.capabilities.needsExternalSearch(turn.scope.choices.web) ||
-            turn.scope.choices.localTools.isNotEmpty() || turn.scope.choices.servers.isNotEmpty()
-        ) {
+        if (turn.options?.warnUnsupportedTools == true) {
             addError(
                 IllegalStateException(context.getString(R.string.tools_warning)),
                 conversationId,

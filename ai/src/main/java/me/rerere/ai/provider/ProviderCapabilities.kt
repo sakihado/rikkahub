@@ -24,10 +24,12 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     val thoughtPolicy = (provider as? ProviderSetting.Google)?.crossChannelThoughtPolicy
         ?: GoogleCrossChannelThoughtPolicy.PASSTHROUGH
     val toolCompat = (provider as? ProviderSetting.Google)?.builtInToolCompatMode ?: GoogleBuiltInToolCompatMode.STANDARD
-    private val builtInSearch = BuiltInTools.Search in model.tools
+    private val interactions = provider is ProviderSetting.Google && provider.usesInteractionsApi()
+    val supportsBuiltInSearch = provider?.supportsBuiltInSearch != false
+    private val builtInSearch = supportsBuiltInSearch && BuiltInTools.Search in model.tools
 
     fun allowsBuiltInTools(functionTools: Boolean) =
-        !functionTools || toolCompat != GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
+        interactions || !functionTools || toolCompat != GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
 
     fun needsExternalSearch(enabled: Boolean, functionTools: Boolean = false) =
         enabled && (!builtInSearch || !allowsBuiltInTools(functionTools))
@@ -67,3 +69,7 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
         fun resolve(provider: ProviderSetting?, model: Model) = ProviderCapabilities(provider, model)
     }
 }
+
+// Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
+internal fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
+    (!vertexAI || (useServiceAccount && location in me.rerere.ai.provider.providers.google.VERTEX_INTERACTIONS_LOCATIONS))

@@ -29,7 +29,6 @@ sealed interface ConversationAction {
     data class Configure(
         val modelId: Uuid? = null,
         val reasoning: ReasoningLevel? = null,
-        val mcpServers: Set<Uuid>? = null,
         val web: Boolean? = null,
         val builtIn: Boolean? = null,
         val searchService: Uuid? = null,
@@ -37,6 +36,7 @@ sealed interface ConversationAction {
         val server: Choice.Server? = null,
     ) : Choice
     data class Search(val web: Boolean?, val builtIn: Boolean?) : Choice
+    data object RetainDraft : ConversationAction
     data object Options : ConversationAction
     data class PreviewPreset(val id: Uuid) : ConversationAction
     data class ApplyPreset(val preview: PresetPreview) : ConversationAction

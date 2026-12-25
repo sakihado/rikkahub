@@ -36,7 +36,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
@@ -47,7 +46,6 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
-import me.rerere.rikkahub.service.ChatDraft
 import me.rerere.rikkahub.service.ChatDraftManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.DebugCardDecision
@@ -228,7 +226,9 @@ class ChatVM(
 
     override fun onCleared() {
         if (!conversationDeleted && draftInitialized) {
-            chatDraftManager.detach(draftKey, draftOwnerId, inputState.toDraft())
+            val final = inputState.toDraft()
+            if (final.isPersistable) chatService.retainDraft(_conversationId)
+            chatDraftManager.detach(draftKey, draftOwnerId, final)
         }
         voiceSession.stop()
         super.onCleared()
@@ -306,32 +306,6 @@ class ChatVM(
 
     // MCP管理器
     val mcpManager = chatService.mcpManager
-
-    // 更新设置
-    fun updateSettings(fn: (Settings) -> Settings): Job {
-        return viewModelScope.launch {
-            var oldSettings: Settings? = null
-            var newSettings: Settings? = null
-            settingsStore.update { old ->
-                fn(old).also { new ->
-                    oldSettings = old
-                    newSettings = new
-                }
-            }
-            // 检查用户头像是否有变化，如果有则删除旧头像
-            checkUserAvatarDelete(oldSettings ?: return@launch, newSettings ?: return@launch)
-        }
-    }
-
-    // 检查用户头像删除
-    private fun checkUserAvatarDelete(oldSettings: Settings, newSettings: Settings) {
-        val oldAvatar = oldSettings.displaySetting.userAvatar
-        val newAvatar = newSettings.displaySetting.userAvatar
-
-        if (oldAvatar is Avatar.Image && oldAvatar != newAvatar) {
-            filesManager.deleteChatFiles(listOf(oldAvatar.url.toUri()))
-        }
-    }
 
     suspend fun options() = checkNotNull(chatService.perform(_conversationId, ConversationAction.Options).options)
 

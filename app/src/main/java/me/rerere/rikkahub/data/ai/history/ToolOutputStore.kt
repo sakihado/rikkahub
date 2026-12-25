@@ -15,7 +15,7 @@ class ToolOutputStore private constructor(
 ) {
     constructor(context: Context) : this(
         // Do not expose durable archives through the shared /tool_outputs workspace mount.
-        File(context.filesDir, "conversation_tool_archives")
+        File(context.filesDir, DIRECTORY)
     )
 
     init {
@@ -165,6 +165,7 @@ class ToolOutputStore private constructor(
         value.isNotBlank() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
     companion object {
+        internal const val DIRECTORY = "conversation_tool_archives"
         private const val DEFAULT_READ_LIMIT = 8_000
         private const val MAX_READ_LIMIT = 16_000
         internal fun inDirectory(root: File) = ToolOutputStore(root)

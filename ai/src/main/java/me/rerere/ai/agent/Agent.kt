@@ -24,7 +24,7 @@ data class AgentRequest(
     /** 最多请求模型的次数 */
     val maxSteps: Int = 256,
     val retry: RetryPolicy = RetryPolicy.NONE,
-    val checkBinding: () -> Unit = {},
+    val checkBinding: suspend () -> Unit = {},
 )
 
 /** 调用方在循环各个节点上的介入点 */
@@ -80,6 +80,9 @@ enum class AgentProgress {
 data class StepRequest(
     val messages: List<UIMessage>,
     val params: TextGenerationParams,
+    /** Optional identity of the history that contributed to the input budget. */
+    val windowKey: String? = null,
+    val estimatedInput: Int? = null,
 )
 
 sealed interface AgentEvent {

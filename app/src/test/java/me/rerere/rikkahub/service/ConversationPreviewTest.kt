@@ -307,4 +307,14 @@ class ConversationPreviewTest {
         assertEquals(0, acknowledged)
         assertSame(source, store.persisted)
     }
+
+    @Test
+    fun `cancelled preview does not inflate resumed reply usage`() {
+        val base = reply.copy(usage = me.rerere.ai.core.TokenUsage(12, 4), stepCount = 1)
+        val preview = base.copy(usage = me.rerere.ai.core.TokenUsage(44, 8))
+        val interrupted = preview.interruptedReply(base, AssistantStopReason.CANCELLED)
+        assertEquals(base.usage, interrupted.usage)
+        assertNull(interrupted.lastUsage)
+        assertNull(preview.interruptedReply(null, AssistantStopReason.CANCELLED).usage)
+    }
 }

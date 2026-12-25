@@ -411,4 +411,64 @@ class ChatDraftManagerTest {
         val reloaded = createManager(storageFile = storageFile)
         assertEquals("fresh after recovery", reloaded.getDraft(key)?.text)
     }
+
+    @Test
+    fun `late update or send after discard cannot resurrect a slot or clear a newer draft`() = runTest {
+        val manager = createManager()
+        val key = DraftKey.Conversation(Uuid.random())
+        val stale = Uuid.random()
+        manager.attachAndRestore(key, stale)
+        manager.discard(key)
+        manager.update(key, stale, ChatDraft(text = "late"))
+        assertNull(manager.getDraft(key))
+        val next = Uuid.random()
+        manager.attachAndRestore(key, next)
+        manager.detach(key, next, ChatDraft(text = "new"))
+        manager.clearOnSend(key, stale)
+        assertEquals("new", manager.getDraft(key)?.text)
+    }
+
+    @Test
+    fun `backup includes pending input and staged restart rolls back both draft and archive on failure`() = runTest {
+        val files = tempFolder.newFolder("live")
+        val live = File(files, CHAT_DRAFTS_FILE)
+        val key = DraftKey.Conversation(Uuid.random())
+        val manager = createManager(nowMillis = { 1 })
+        val owner = Uuid.random()
+        manager.attachAndRestore(key, owner)
+        manager.update(key, owner, ChatDraft(text = "archived"))
+        val restore = me.rerere.rikkahub.data.sync.PendingRestore(tempFolder.newFolder("journal"), File(files, "db"), files)
+        val archive = "conversation_tool_archives/${key.conversationId}/${Uuid.random()}.txt"
+        fun publish() {
+            val staging = restore.createStagingDirectory()
+            fun stage(path: String, text: String) {
+                val file = File(staging, "payload/$path")
+                file.parentFile!!.mkdirs()
+                file.writeText(text)
+            }
+            stage("database/db", "snapshot")
+            stage("files/$CHAT_DRAFTS_FILE", manager.backupSnapshot())
+            stage("files/$archive", "unabridged output")
+            File(staging, "settings.json").writeText("{}")
+            restore.publish(staging)
+        }
+        publish()
+        val other = DraftKey.Conversation(Uuid.random())
+        createManager(live).apply {
+            attachAndRestore(other, owner)
+            update(other, owner, ChatDraft(text = "local"))
+            flushToDisk()
+        }
+        val before = live.readText()
+        assertTrue(runCatching { restore.apply { error("write failed") } }.isFailure)
+        assertEquals(before, live.readText())
+        assertFalse(File(files, archive).exists())
+        assertFalse(restore.apply {}) // failed restore was quarantined
+        publish()
+        assertTrue(restore.apply {})
+        val restarted = createManager(live)
+        assertEquals("archived", restarted.getDraft(key)?.text)
+        assertEquals("local", restarted.getDraft(other)?.text)
+        assertEquals("unabridged output", File(files, archive).readText())
+    }
 }

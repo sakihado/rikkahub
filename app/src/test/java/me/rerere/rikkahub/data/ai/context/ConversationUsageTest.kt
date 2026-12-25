@@ -34,4 +34,32 @@ class ConversationUsageTest {
         assertFalse(changed.usageSummary(128).reported)
         assertEquals(50, changed.usageSummary(128).branch?.totalTokens)
     }
+
+    @Test
+    fun `measured input follows the actual prepared branch and missing final report estimates only fresh output`() {
+        val first = UIMessage.user("one")
+        val alt = UIMessage.user("alternate")
+        val node = MessageNode(messages = listOf(first, alt))
+        val chat = Conversation.ofId(Uuid.random(), messages = listOf(node))
+        val key = ContextHistory(chat).windowKey(chat)
+        val reply = UIMessage.assistant("done").copy(
+            usage = TokenUsage(200, 10, totalTokens = 210, partial = true), stepCount = 2,
+            windowKey = key, estimatedInput = 150, parts = listOf(
+                me.rerere.ai.ui.UIMessagePart.Text("old".repeat(50)), me.rerere.ai.ui.UIMessagePart.Text("done"),
+            ), outputStart = 1,
+        )
+        fun withAnswer(message: UIMessage) = chat.copy(messageNodes = listOf(node, message.toMessageNode()))
+        val estimate = withAnswer(reply).usageSummary(256)
+        assertFalse(estimate.reported)
+        assertEquals(151, estimate.window)
+        assertEquals(210, estimate.branch?.totalTokens)
+        val measured = withAnswer(reply.copy(lastUsage = TokenUsage(152, 3)))
+        assertTrue(measured.usageSummary(256).reported)
+        val changed = measured.copy(messageNodes = listOf(node.copy(selectIndex = 1), measured.messageNodes.last()))
+        assertFalse(changed.usageSummary(256).reported)
+        assertEquals(ContextProjection(ContextHistory(changed)).historyTokens(), changed.usageSummary(256).window)
+        val next = measured.copy(messageNodes = measured.messageNodes + UIMessage.user("next").toMessageNode())
+        assertEquals(null, next.usageSummary(256).turn)
+        assertFalse(next.usageSummary(256).reported)
+    }
 }

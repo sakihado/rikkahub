@@ -155,7 +155,7 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
     val old = config
     if (old?.defaults != null) return this
     val preset = settings.getStoredAssistantOf(this)
-    val model = preset.chatModelId ?: settings.chatModelId
+    val model = settings.getAssistantById(assistantId)?.let { it.chatModelId ?: settings.chatModelId }
     if (old != null) return copy(config = old.copy(
         defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
         defaults = preset.defaults(), chatModelId = old.chatModelId ?: model,

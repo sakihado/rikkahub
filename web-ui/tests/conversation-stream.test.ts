@@ -1,3 +1,6 @@
+import { createStore } from "zustand/vanilla";
+import { createChatInputSlice } from "../app/stores/slices/chat-input-slice";
+import type { AppStoreState } from "../app/stores/slices/types";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -295,4 +298,22 @@ test("reader cancels the response on a broken frame or an abort inside one batch
     assert.equal(closed, 1);
     assert.equal(body.locked, false);
   }
+});
+
+test("same-preset drafts, history edits, and delayed first-send acknowledgement stay isolated", () => {
+  const store = createStore<AppStoreState>()((...args) => ({
+    ...createChatInputSlice(...args), settings: null, setSettings: () => {}, clockOffset: 0, setClockOffset: () => {},
+  }));
+  const { setText, clearDraft } = store.getState();
+  setText("draft1", "sent");
+  setText("draft2", "other");
+  const sent = store.getState().drafts.draft1;
+  setText("edit:draft1", "edited");
+  clearDraft("edit:draft1");
+  assert.equal(store.getState().drafts.draft1, sent);
+  setText("draft1", "typed after click");
+  clearDraft("draft1", sent);
+  assert.equal(store.getState().drafts.draft1.text, "typed after click");
+  clearDraft("draft1", store.getState().drafts.draft1);
+  assert.deepEqual(Object.keys(store.getState().drafts), ["draft2"]);
 });

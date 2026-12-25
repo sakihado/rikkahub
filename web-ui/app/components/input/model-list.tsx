@@ -4,7 +4,7 @@ import { Check, ChevronDown, Heart, LoaderCircle, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
-import { useCurrentModel } from "~/hooks/use-current-model";
+import { useCurrentModel, useConversationOptions } from "~/hooks/use-current-model";
 import { getModelDisplayName } from "~/lib/display";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
@@ -130,6 +130,10 @@ export function ModelList({
   const { currentModelId } = useCurrentModel(conversation);
 
   const [open, setOpen] = React.useState(false);
+  const options = useConversationOptions(conversation, open);
+  const available = React.useMemo(
+    () => options && new Set(options.availableModels), [options],
+  );
   const [searchKeywords, setSearchKeywords] = React.useState("");
   const [selectedProviderId, setSelectedProviderId] = React.useState<string | null>(null);
   const [updatingModelId, setUpdatingModelId] = React.useState<string | null>(null);
@@ -146,8 +150,8 @@ export function ModelList({
     return settings.providers
       .filter((provider) => provider.enabled)
       .flatMap((provider) => provider.models)
-      .filter((model) => model.type === "CHAT");
-  }, [settings]);
+      .filter((model) => model.type === "CHAT" && (!available || available.has(model.id)));
+  }, [settings, available]);
 
   const sections = React.useMemo<ModelSection[]>(() => {
     if (!settings) {
@@ -160,7 +164,7 @@ export function ModelList({
       .filter((provider) => provider.enabled)
       .map((provider) => {
         const models = provider.models.filter((model) => {
-          if (model.type !== "CHAT") {
+          if (model.type !== "CHAT" || (available && !available.has(model.id))) {
             return false;
           }
 
@@ -180,7 +184,7 @@ export function ModelList({
         };
       })
       .filter((section) => section.models.length > 0);
-  }, [searchKeywords, settings]);
+  }, [searchKeywords, settings, available]);
 
   const selectedSection = React.useMemo(() => {
     if (sections.length === 0) {

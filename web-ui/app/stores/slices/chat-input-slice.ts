@@ -64,8 +64,9 @@ export const createChatInputSlice: StateCreator<AppStoreState, [], [], ChatInput
       };
     });
   },
-  clearDraft: (conversationId) => {
+  clearDraft: (conversationId, expected) => {
     set((state) => {
+      if (expected && expected !== state.drafts[conversationId]) return state;
       if (!(conversationId in state.drafts)) return state;
       const nextDrafts = { ...state.drafts };
       delete nextDrafts[conversationId];

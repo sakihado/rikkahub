@@ -3,7 +3,9 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.sum
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.utils.JsonInstant
 
 /** Message usage is already a sum of tool steps. The billing ledger includes discarded attempts. */
 internal data class ConversationUsage(
@@ -14,16 +16,50 @@ internal data class ConversationUsage(
     val branch: TokenUsage?,
 )
 
+/** Stable across restart. Omit the growing reply; its input prefix is already in the step budget. */
+internal fun ContextHistory.windowKey(chat: Conversation): String = fingerprint(buildString {
+    append(chat.assistantId).append(':').append(chat.customSystemPrompt).append(':').append(chat.workspaceCwd)
+    append(JsonInstant.encodeToString(chat.config))
+    append(JsonInstant.encodeToString(state.copy(records = emptyList(), lastUnproductiveSource = null)))
+    for (message in branch) {
+        if (message === branch.last() && message.role == MessageRole.ASSISTANT) break
+        append(message.id).append(':').append(message.version()).append(message.ignoreGoogleThoughtSignatures)
+    }
+})
+
 internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
     val history = ContextHistory(this)
     val replies = history.branch.filter { it.role == MessageRole.ASSISTANT }
-    val latest = history.active.lastOrNull()?.lastUsage?.takeIf {
-        it.promptTokens > 0 && history.checkpoint == null && contextState.trimmed.isEmpty() &&
-            contextState.summaries.isEmpty() && contextState.excludedMessages.isEmpty()
+    val tail = history.branch.lastOrNull()?.takeIf { message ->
+        message.role == MessageRole.ASSISTANT && message.id !in contextState.excludedMessages &&
+            message.stopReason !in TERMINAL_INTERRUPTED_STOPS && config?.acp == null &&
+            (message.modelId == null || config == null || message.modelId == config.modelId) &&
+            (message.windowKey?.let { it == history.windowKey(this) } ?: (
+                history.checkpoint == null && contextState.trimmed.isEmpty() && contextState.retain.isEmpty() &&
+                    contextState.summaries.isEmpty() && contextState.excludedMessages.isEmpty() &&
+                    messageNodes.dropLast(1).none { it.messages.size > 1 }
+                ))
+    }
+    val output = tail?.let { it.parts.drop(it.outputStart.coerceAtLeast(0)) }.orEmpty()
+    val report = tail?.lastRequestUsage()?.takeUnless {
+        output.any { it is UIMessagePart.Tool && it.isExecuted || it is UIMessagePart.Notice }
+    }
+    val input = tail?.lastUsage?.let { usage ->
+        usage.details?.input ?: usage.promptTokens.takeIf { it > 0 && usage.details == null }
+    } ?: tail?.estimatedInput
+    val window = when {
+        report != null -> report.promptTokens + report.completionTokens
+        input != null -> (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        else -> ContextProjection(history).historyTokens()
+    }
+    val total = replies.fold(null as TokenUsage?) { sum, message -> sum.sum(message.usage) }
+    val missing = replies.any { message ->
+        (message.usage == null && (message.stepCount ?: 0) > 0) ||
+            (message.usage == null && message.stopReason !in TERMINAL_INTERRUPTED_STOPS && message.parts.isNotEmpty())
     }
     return ConversationUsage(
-        latest?.let { it.promptTokens + it.completionTokens } ?: ContextProjection(history).historyTokens(),
-        latest != null, limit?.takeIf { it > 0 }, replies.lastOrNull()?.usage,
-        replies.fold(null as TokenUsage?) { total, message -> total.sum(message.usage) },
+        window, report != null, limit?.takeIf { it > 0 && config?.acp == null },
+        history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.usage,
+        if (missing) total?.copy(partial = true, details = null) else total,
     )
 }

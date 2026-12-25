@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withToolApproval
@@ -48,6 +49,8 @@ private val prettyDumpJson = Json {
 internal interface CrossSessionHost {
     val settingsFlow: StateFlow<Settings>
     suspend fun awaitSettings(): Settings
+    suspend fun options(chat: Conversation, switchable: Boolean, settings: Settings): ConversationOptions =
+        chat.options(settings, switchable, ToolEnvironment())
 
     fun getOrCreateSession(conversationId: Uuid): ConversationSession
     suspend fun <T> withSession(conversationId: Uuid, block: suspend (ConversationSession) -> T): T
@@ -173,11 +176,13 @@ internal class CrossSessionCoordinator(
         host.withLoadedSession(id, createIfMissing = false) { session ->
             val chat = session.committed.value
             if (!session.existsInDatabase || chat.id != id) return@withLoadedSession denied
+            val settings = host.awaitSettings()
             val view = debugReadView(
                 args = args,
                 chat = chat,
                 inbox = session.inbox.state.value,
-                settings = host.awaitSettings(),
+                settings = settings,
+                queryOptions = { host.options(chat, session.canSwitchPreset, settings) },
                 request = diagnostics.shapeFor(observer, target),
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
             ) {
@@ -451,7 +456,8 @@ internal class CrossSessionCoordinator(
                     actualTargetId = live.id,
                     authorized = diagnostics.isAuthorized(proposal.observerId, id),
                     persisted = target.existsInDatabase,
-                    modelAvailable = !action.requiresModel || settings.getChatModelOf(live) != null,
+                    modelAvailable = !action.requiresModel || (settings.getAssistantById(live.assistantId) != null &&
+                        settings.localTarget(live, false) != null),
                     busy = action.blocked(live, target.isGenerating),
                     currentVersion = version.takeIf { unchanged },
                 ) {

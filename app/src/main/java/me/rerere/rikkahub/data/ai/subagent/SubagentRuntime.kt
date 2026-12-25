@@ -152,7 +152,7 @@ internal class SubagentRuntime(
                 val request = AgentRequest(
                     provider = childProvider, providerSetting = target.setting,
                     messages = listOf(UIMessage.user(task.task)), tools = tools,
-                    stream = false, maxSteps = limits.steps,
+                    stream = false, maxSteps = limits.steps, checkBinding = ::ensureAllowed,
                 )
                 val event = runAgent(request, this@Child).onEach { update ->
                     if (activities != null && update is AgentEvent.MessageUpdated) observeStarts(update.message)
@@ -197,7 +197,7 @@ internal class SubagentRuntime(
         }
 
         private fun ensureAllowed() {
-            if (!access.isCurrent()) stop("blocked", "Delegation permission changed")
+            if (!access.allowed(task)) stop("blocked", "Delegation permission changed")
         }
 
         override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
@@ -266,7 +266,7 @@ internal class SubagentRuntime(
 
         private fun result(status: String, reason: String?, summary: String = "") = SubagentResult(
             run.runId, run.parentId, task.profile, model.modelId.bounded(128), status, summary, reason,
-            if (access.isCurrent()) evidence.toList() else emptyList(), steps, toolCalls, usage,
+            if (access.allowed(task)) evidence.toList() else emptyList(), steps, toolCalls, usage,
             started.elapsedNow().inWholeMilliseconds,
         )
     }

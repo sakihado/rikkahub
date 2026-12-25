@@ -335,21 +335,19 @@ function useDraftInputController({
   isHomeRoute,
   homeDraftId,
   setHomeDraftId,
-  folderId,
-  assistantId,
+  editKey,
   navigate,
   refreshList,
 }: {
   activeId: string | null;
   isHomeRoute: boolean;
   homeDraftId: string;
-  folderId: string | null;
-  assistantId: string | null;
+  editKey: string | null;
   setHomeDraftId: React.Dispatch<React.SetStateAction<string>>;
   navigate: ReturnType<typeof useNavigate>;
   refreshList: () => void;
 }) {
-  const draftKey = activeId ?? (isHomeRoute ? homeDraftId : null);
+  const draftKey = editKey ?? activeId ?? (isHomeRoute ? homeDraftId : null);
   const draft = useChatInputStore(
     React.useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey]),
   );
@@ -387,51 +385,29 @@ function useDraftInputController({
     [draftKey, removeDraftPart],
   );
 
+  const currentKey = React.useRef(draftKey);
+  React.useEffect(() => { currentKey.current = draftKey; }, [draftKey]);
+  const sending = React.useRef(new Set<string>());
   const handleSubmit = React.useCallback(async () => {
-    if (!draftKey) return;
-
+    if (!draftKey || editKey || sending.current.has(draftKey)) return;
+    const store = useChatInputStore.getState();
+    const sent = store.drafts[draftKey];
     const parts = getSubmitParts(draftKey);
     if (parts.length === 0) return;
-
-    if (activeId) {
-      await api.post<{ status: string }>(`conversations/${activeId}/messages`, { parts });
-      clearDraft(draftKey);
-      return;
+    sending.current.add(draftKey);
+    try {
+      // The draft SSE handshake has already resolved the role/project. Never resend current filters.
+      await api.post(`conversations/${draftKey}/messages`, { parts });
+      store.clearDraft(draftKey, sent);
+      if (!activeId) {
+        setHomeDraftId((id) => id === draftKey ? createHomeDraftId() : id);
+        if (currentKey.current === draftKey) navigate(`/c/${draftKey}`);
+        refreshList();
+      }
+    } finally {
+      sending.current.delete(draftKey);
     }
-
-    const conversationId = draftKey;
-
-    await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
-      parts,
-      folderId,
-      assistantId,
-    });
-    clearDraft(draftKey);
-
-    setHomeDraftId(createHomeDraftId());
-    navigate(`/c/${conversationId}`);
-    refreshList();
-  }, [
-    activeId,
-    clearDraft,
-    draftKey,
-    folderId,
-    assistantId,
-    getSubmitParts,
-    navigate,
-    refreshList,
-    setHomeDraftId,
-  ]);
-
-  const replaceDraft = React.useCallback(
-    (text: string, parts: UIMessagePart[]) => {
-      if (!draftKey) return;
-      clearDraft(draftKey);
-      setDraftText(draftKey, text);
-      addDraftParts(draftKey, parts);
-    },
-    [addDraftParts, clearDraft, draftKey, setDraftText],
-  );
+  }, [activeId, draftKey, editKey, getSubmitParts, navigate, refreshList, setHomeDraftId]);
 
   const clearCurrentDraft = React.useCallback(() => {
     if (!draftKey) return;
@@ -451,7 +427,6 @@ function useDraftInputController({
     handleAddInputParts,
     handleRemoveInputPart,
     handleSubmit,
-    replaceDraft,
     clearCurrentDraft,
     getCurrentSubmitParts,
   };
@@ -661,6 +636,7 @@ function ConversationsPageInner() {
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
   const [editingSession, setEditingSession] = React.useState<EditingSession | null>(null);
 
+  const editKey = editingSession && activeId ? `edit:${activeId}` : null;
   const query = new URLSearchParams({ draft: "true" });
   if (preset) query.set("preset", preset.id);
   if (project) query.set("project", project.id);
@@ -680,7 +656,6 @@ function ConversationsPageInner() {
     handleAddInputParts,
     handleRemoveInputPart,
     handleSubmit,
-    replaceDraft,
     clearCurrentDraft,
     getCurrentSubmitParts,
   } = useDraftInputController({
@@ -688,11 +663,23 @@ function ConversationsPageInner() {
     isHomeRoute,
     homeDraftId,
     setHomeDraftId,
-    folderId: project?.id ?? null,
-    assistantId: preset?.id ?? null,
+    editKey,
     navigate,
     refreshList,
   });
+
+  // The browser owns unsent text. On first edit retain the baseline in the global directory
+  // so that switching chats or starting another draft does not orphan the old ID.
+  const dirtyHome = !activeId && !!stream.detail && (!!inputText.trim() || inputAttachments.length > 0);
+  const retained = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!dirtyHome || retained.current === homeDraftId) return;
+    retained.current = homeDraftId;
+    void api.post(`conversations/${homeDraftId}/draft`).then(() => refreshList()).catch(() => {
+      if (retained.current === homeDraftId) retained.current = null;
+      toast.error(t("common:conversation_sidebar.action_failed_retry"));
+    });
+  }, [dirtyHome, homeDraftId, refreshList, t]);
 
   const activeConversation = detail ?? conversations.find((item) => item.id === activeId);
   const chatSuggestions = detail?.chatSuggestions ?? EMPTY_SUGGESTIONS;
@@ -720,6 +707,9 @@ function ConversationsPageInner() {
 
   React.useEffect(() => {
     setEditingSession(null);
+    return () => {
+      if (activeId) useChatInputStore.getState().clearDraft(`edit:${activeId}`);
+    };
   }, [activeId]);
 
   const handleToolApproval = React.useCallback(
@@ -790,9 +780,13 @@ function ConversationsPageInner() {
         sourceParts: draft.sourceParts,
         textPartIndex: draft.textPartIndex,
       });
-      replaceDraft(draft.text, draft.attachments);
+      const key = `edit:${activeId}`;
+      const store = useChatInputStore.getState();
+      store.clearDraft(key);
+      store.setText(key, draft.text);
+      store.addParts(key, draft.attachments);
     },
-    [activeId, replaceDraft],
+    [activeId],
   );
 
   const handleCancelEdit = React.useCallback(() => {
@@ -802,12 +796,12 @@ function ConversationsPageInner() {
 
   const handleClickSuggestion = React.useCallback(
     (suggestion: string) => {
-      if (editingSession) {
-        setEditingSession(null);
-      }
-      handleInputTextChange(suggestion);
+      if (editingSession && activeId) {
+        handleCancelEdit();
+        useChatInputStore.getState().setText(activeId, suggestion);
+      } else handleInputTextChange(suggestion);
     },
-    [editingSession, handleInputTextChange],
+    [activeId, editingSession, handleCancelEdit, handleInputTextChange],
   );
 
   const handleSend = React.useCallback(async () => {
@@ -861,16 +855,17 @@ function ConversationsPageInner() {
       await api.delete<Record<string, never>>(`conversations/${conversationId}`, {
         parseJson: (raw) => (raw ? JSON.parse(raw) : {}),
       });
+      useChatInputStore.getState().clearDraft(conversationId);
+      if (conversationId === homeDraftId) setHomeDraftId(createHomeDraftId());
       if (conversationId === activeId) {
         resetDetail();
-        setHomeDraftId(createHomeDraftId());
         if (routeId === conversationId) {
           navigate("/", { replace: true });
         }
       }
       refreshList();
     },
-    [activeId, navigate, refreshList, resetDetail, routeId],
+    [activeId, homeDraftId, navigate, refreshList, resetDetail, routeId],
   );
 
   const handleCreateFolder = React.useCallback(

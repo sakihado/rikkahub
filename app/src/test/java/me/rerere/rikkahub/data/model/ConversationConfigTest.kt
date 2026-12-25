@@ -8,6 +8,19 @@ import me.rerere.rikkahub.data.ai.tools.createSearchTools
 import me.rerere.rikkahub.data.repository.conversationEntityToConversation
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.service.revocations
+import me.rerere.rikkahub.service.Revocation
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
+import me.rerere.rikkahub.data.ai.tools.boundTo
+import me.rerere.rikkahub.data.ai.consolidationModel
+import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ApprovalGate.Requirement
+import me.rerere.ai.provider.ModelAbility
+import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.service.preview
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.utils.JsonInstant
@@ -87,8 +100,7 @@ class ConversationConfigTest {
         val scope = LocalTurnScope(latest, chat)
         val target = checkNotNull(latest.localTarget(chat, false))
         val tools = createSearchTools(latest, scope.choices.searchService).toList()
-        val turn = ChatTurnContext(latest, target, chat.id,
-            me.rerere.ai.provider.ProviderCapabilities.resolve(target.setting, target.model), null, scope, { true }, tools)
+        val turn = ChatTurnContext(latest, target, chat, compiler = null, scope = scope, bindingIsCurrent = { true }, tools = tools)
         val params = turn.chatParams(turn.tools)
         assertEquals("current", turn.assistant.systemPrompt)
         assertEquals(assistant.localTools, scope.choices.localTools)
@@ -96,11 +108,11 @@ class ConversationConfigTest {
         assertFalse(BuiltInTools.Search in params.model.tools)
         assertEquals(ReasoningLevel.LOW, params.reasoningLevel)
         val changed = chat.choose(s, ConversationAction.Configure(reasoning = ReasoningLevel.HIGH))
-        assertTrue(scope.toolsCurrent(latest, changed))
-        assertFalse(scope.toolsCurrent(latest, changed.choose(s, ConversationAction.Search(false, null))))
+        assertTrue(scope.searchCurrent(latest, changed))
+        assertFalse(scope.searchCurrent(latest, changed.choose(s, ConversationAction.Search(false, null))))
         assertFalse(scope.isCurrent(latest.copy(assistants = emptyList()), chat))
         assertEquals(ReasoningLevel.LOW, turn.chatParams(tools).reasoningLevel)
-        val options = changed.options(s, false, false, false, false, emptySet())
+        val options = changed.options(s, false, me.rerere.rikkahub.service.ToolEnvironment())
         assertFalse(options.canSwitch)
         assertTrue(options.unavailable.isNotEmpty())
         assertTrue(Choice.Restore(Choice.Field.REASONING) in options.restore)
@@ -286,5 +298,110 @@ class ConversationConfigTest {
         assertEquals(emptyList<LocalToolOption>(), recovered.config?.localTools)
         assertEquals("", deleted.getAssistantOf(first).systemPrompt)
         assertEquals(sent.config, sent.bindConfig(deleted).config)
+    }
+
+    @Test
+    fun `old role deletion plus real column roundtrip never grants another role a branch or data scope`() {
+        val remaining = Assistant(name = "other", enableMemory = true, enableRecentChatsReference = true)
+        val after = settings(remaining)
+        val node = MessageNode(messages = listOf(me.rerere.ai.ui.UIMessage.user("a"), me.rerere.ai.ui.UIMessage.user("b")), selectIndex = 1)
+        val row = ConversationEntity(Uuid.random().toString(), assistant.id.toString(), "title", "[]", 0, 0, "[]", false,
+            customSystemPrompt = " original prompt ", dataScopeId = assistant.id.toString(), config = "{}", originalConfig = "{}")
+        val loaded = conversationEntityToConversation(row, listOf(node)).bindConfig(after)
+        assertNull(loaded.config!!.modelId)
+        assertFalse(loaded.options(after, true, ToolEnvironment()).canGenerate)
+        val switched = loaded.preview(after, remaining.id).commit(after, loaded)
+        val restarted = conversationEntityToConversation(row.copy(assistantId = switched.assistantId.toString(),
+            dataScopeId = switched.dataScopeId?.toString(), config = JsonInstant.encodeToString(switched.config)), listOf(node)).bindConfig(after)
+        assertEquals("{}", restarted.originalConfig)
+        assertNull(restarted.dataScopeId)
+        assertNull(LocalTurnScope(after, restarted).historyScope)
+        assertNull(LocalTurnScope(after, restarted).memoryId)
+        assertEquals(" original prompt ", restarted.customSystemPrompt)
+        assertSame(node, restarted.messageNodes.single())
+        assertEquals(1, restarted.messageNodes.single().selectIndex)
+    }
+
+    @Test
+    fun `revoking one function between planning and dispatch does not disable its siblings`() = runTest {
+        val preset = assistant.copy(localTools = listOf(LocalToolOption.Clipboard, LocalToolOption.TimeInfo,
+            LocalToolOption.SessionDiagnostics))
+        val server = McpServerConfig.StreamableHTTPServer(id = mcpServer, commonOptions = McpCommonOptions(
+            name = "demo", tools = listOf(McpTool(name = "a"), McpTool(name = "b")),
+        ))
+        val s = settings(preset).copy(mcpServers = listOf(server))
+        val chat = conversation(preset).bindConfig(s).choose(s, Choice.Shield(HostAccess.SHELL, workspace))
+        val scope = LocalTurnScope(s, chat)
+        var active = chat
+        val dispatched = mutableListOf<String>()
+        fun tool(name: String, option: LocalToolOption) = Tool(name = name, description = "", execute = {
+            dispatched += name
+            emptyList()
+        }).boundTo(scope.toolBinding(name)) { scope.localCurrent(s, active, option) }
+        val clipboard = tool("clipboard", LocalToolOption.Clipboard)
+        val clock = tool("clock", LocalToolOption.TimeInfo)
+        val input = JsonObject(emptyMap())
+        assertEquals(Requirement.Allow, clipboard.approvalPolicy?.invoke(input))
+        active = chat.choose(s, Choice.Local(LocalToolOption.Clipboard, false))
+        assertTrue(chat.revocations(active).isEmpty())
+        assertTrue(runCatching { clipboard.execute(input) }.isFailure)
+        assertTrue(clipboard.approvalPolicy?.invoke(input) is Requirement.Reject)
+        assertTrue(clock.execute(input).isEmpty())
+        assertEquals(listOf("clock"), dispatched)
+        assertEquals(clock.executionScope, LocalTurnScope(s, active).toolBinding("clock"))
+        val changed = s.copy(mcpServers = listOf(server.copy(commonOptions = server.commonOptions.copy(
+            tools = listOf(McpTool(name = "a", enable = false), McpTool(name = "b")),
+        ))))
+        assertFalse(scope.serverCurrent(changed, active, mcpServer, "a"))
+        assertTrue(scope.serverCurrent(changed, active, mcpServer, "b"))
+        assertEquals(setOf(Revocation.DIAGNOSTICS), chat.revocations(active.choose(s, Choice.Local(LocalToolOption.SessionDiagnostics, false))))
+        assertEquals(setOf(Revocation.SHELL), chat.revocations(active.choose(s, Choice.Shield(HostAccess.PROBE, workspace))))
+        assertEquals(setOf(Revocation.WORKSPACE), chat.revocations(active.choose(s, Choice.Workspace(null))))
+    }
+
+    @Test
+    fun `query separates selected values from exposure and environment without granting root`() {
+        val model = modelA.copy(abilities = listOf(ModelAbility.TOOL))
+        val google = ProviderSetting.Google(models = listOf(model), builtInToolCompatMode =
+            me.rerere.ai.provider.GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS)
+        val s = settings().copy(providers = listOf(google), searchServices = listOf(me.rerere.search.SearchServiceOptions.BingLocalOptions()),
+            mcpServers = listOf(McpServerConfig.StreamableHTTPServer(id = mcpServer,
+                commonOptions = McpCommonOptions(name = "valid", tools = listOf(McpTool(name = "test"))))))
+        val chat = conversation().bindConfig(s).choose(s, Choice.Local(LocalToolOption.PhoneUse, true))
+            .choose(s, Choice.Target(null)).choose(s, Choice.Shield(HostAccess.SHELL, workspace))
+        val env = ToolEnvironment(workspaceReady = true, localWorkspace = true, hostSupported = true,
+            hostReady = true, rootAvailable = false, connectedServers = setOf(mcpServer))
+        val available = chat.options(s, false, env)
+        assertEquals(ConversationOptions.Source.OVERRIDE, available.source(Choice.Restore(Choice.Field.TARGET)))
+        assertEquals(ConversationOptions.Source.BASELINE, available.source(Choice.Restore(Choice.Field.MODEL)))
+        assertTrue(available.selected.builtIn)
+        assertFalse(available.exposed.builtInSearch)
+        assertTrue(available.exposed.externalSearch)
+        assertEquals(setOf("test"), available.exposed.servers[mcpServer])
+        assertTrue(LocalToolOption.PhoneUse in available.selected.localTools)
+        assertFalse(LocalToolOption.PhoneUse in available.exposed.local)
+        assertTrue(LocalToolOption.AndroidShell in available.exposed.local)
+        assertTrue(available.exposed.skills.isEmpty())
+        assertFalse(available.environment.rootAvailable)
+        assertFalse(available.canEnableAcp)
+        assertFalse(available.canSwitch)
+        val disabled = chat.options(s.copy(providers = listOf(google.copy(enabled = false))), true, env)
+        assertFalse(disabled.canGenerate)
+        assertTrue(disabled.exposed.local.isEmpty())
+        assertTrue(disabled.exposed.servers.isEmpty())
+        assertFalse(disabled.exposed.externalSearch)
+        assertEquals(available.selected, disabled.selected)
+    }
+
+    @Test
+    fun `memory fallback uses bound model and reasoning not edited preset`() {
+        val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(
+            modelA, modelB.copy(abilities = listOf(ModelAbility.TOOL)),
+        ))))
+        val chat = conversation().bindConfig(s).choose(s, ConversationAction.Configure(modelB.id, ReasoningLevel.LOW))
+        val selected = s.consolidationModel(chat, assistant)
+        assertEquals(modelB.id, selected?.first?.id)
+        assertEquals(ReasoningLevel.LOW, selected?.second)
+        assertTrue(selected!!.first.tools.isEmpty())
     }
 }

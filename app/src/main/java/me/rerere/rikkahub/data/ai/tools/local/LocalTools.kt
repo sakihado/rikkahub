@@ -41,79 +41,56 @@ class LocalTools(
 
     val chartDisplayTool by lazy { buildChartDisplayTool() }
 
-    val phoneUseTool by lazy {
-        buildPhoneUseTool(
-            ownPackageName = context.packageName,
-            manager = phoneUseManager,
-            isFloatingWindowOn = { isFloatingChatWindowOn(context, settingsStore.settingsFlow.value) },
-            ensureControllerReady = {
-                hostPrivilegeManager.ensurePrivilegedAccess(interactive = true)
-            },
-            isCheckedInSystem = { isPhoneUseCheckedInSystem(context) },
-            saveScreenshot = { bytes ->
-                filesManager.createChatFilesByByteArrays(
-                    byteArrays = listOf(bytes),
-                    displayName = "screenshot.jpg",
-                    mimeType = "image/jpeg",
-                ).first().toString()
-            },
-        )
-    }
+    internal val backend get() = hostPrivilegeManager.backendState.value
+    internal val phoneAvailable get() = PhoneUseManager.isSupported && isFloatingChatWindowOn(context, settingsStore.settingsFlow.value)
+
+    private fun phoneUseTool(allowed: () -> Boolean) = buildPhoneUseTool(
+        allowed = allowed,
+        ownPackageName = context.packageName,
+        manager = phoneUseManager,
+        isFloatingWindowOn = { isFloatingChatWindowOn(context, settingsStore.settingsFlow.value) },
+        ensureControllerReady = {
+            hostPrivilegeManager.ensurePrivilegedAccess(interactive = true)
+        },
+        isCheckedInSystem = { isPhoneUseCheckedInSystem(context) },
+        saveScreenshot = { bytes ->
+            filesManager.createChatFilesByByteArrays(
+                byteArrays = listOf(bytes),
+                displayName = "screenshot.jpg",
+                mimeType = "image/jpeg",
+            ).first().toString()
+        },
+    )
 
     internal fun getTools(
-        options: List<LocalToolOption>, conversationId: Uuid, archive: HistoryArchive, allowed: () -> Boolean,
-    ): List<Tool> {
-        val tools = mutableListOf<Tool>()
-        if (options.contains(LocalToolOption.TimeInfo)) {
-            tools.add(timeTool)
-        }
-        if (options.contains(LocalToolOption.Clipboard)) {
-            tools.add(clipboardTool)
-        }
-        if (options.contains(LocalToolOption.Tts)) {
-            tools.add(ttsTool)
-        }
-        if (options.contains(LocalToolOption.AskUser)) {
-            tools.add(askUserTool)
-        }
-        if (options.contains(LocalToolOption.ChartDisplay)) {
-            tools.add(chartDisplayTool)
-        }
-        // 不支持的渠道和系统版本上，之前在别处开过（比如导入的备份）也不提供
-        if (options.contains(LocalToolOption.PhoneUse) && PhoneUseManager.isSupported) {
-            tools.add(phoneUseTool)
-        }
-        if (options.contains(LocalToolOption.AndroidShell) && !BuildConfig.IS_PLAY_STORE) {
-            tools.add(
-                buildAndroidShellTool(
-                    approvalStore = shellApprovalStore,
-                    conversationId = conversationId,
-                    archive = archive,
-                ) { command, asRoot, timeoutMs ->
-                    hostShellExecutor.execute(command, asRoot, timeoutMs)
-                }
-            )
-        }
-        if (options.contains(LocalToolOption.SessionDiagnostics)) {
-            tools += listOf(
-                buildDebugSessionsTool(diagnostics, conversationId),
-                buildDebugConversationTool(diagnostics, conversationId),
-                buildDebugTraceTool(diagnostics, conversationId),
-                buildDebugReadTool { args -> chatService.value.readDebug(conversationId, args) },
-                buildDebugActionTool(),
-            )
-        }
-        tools += globalDiagnosticTools(options, allowed)
-        return tools
+        option: LocalToolOption, conversationId: Uuid, archive: HistoryArchive, allowed: () -> Boolean,
+    ): List<Tool> = when (option) {
+        LocalToolOption.TimeInfo -> listOf(timeTool)
+        LocalToolOption.Clipboard -> listOf(clipboardTool)
+        LocalToolOption.Tts -> listOf(ttsTool)
+        LocalToolOption.AskUser -> listOf(askUserTool)
+        LocalToolOption.ChartDisplay -> listOf(chartDisplayTool)
+        LocalToolOption.PhoneUse -> listOf(phoneUseTool(allowed))
+        LocalToolOption.AndroidShell -> listOf(
+            buildAndroidShellTool(shellApprovalStore, conversationId, archive, allowed = allowed) { command, asRoot, timeoutMs ->
+                check(!asRoot || backend.supportsUid0) { "Root is not available on this device" }
+                hostShellExecutor.execute(command, asRoot, timeoutMs)
+            },
+        )
+        LocalToolOption.SessionDiagnostics -> listOf(
+            buildDebugSessionsTool(diagnostics, conversationId),
+            buildDebugConversationTool(diagnostics, conversationId),
+            buildDebugTraceTool(diagnostics, conversationId),
+            buildDebugReadTool { args -> chatService.value.readDebug(conversationId, args) },
+            buildDebugActionTool(),
+        )
+        LocalToolOption.GlobalDiagnostics -> globalDiagnosticTools(listOf(option), allowed)
+        is LocalToolOption.Subagents -> emptyList() // Bound after filtering the parent table.
     }
 
     suspend fun ensureHostPrivilegeIfNeeded() {
         if (!BuildConfig.IS_PLAY_STORE && !hostPrivilegeManager.backendState.value.isPrivileged) {
             hostPrivilegeManager.ensurePrivilegedAccess(interactive = false)
         }
-    }
-
-    fun clearConversationApprovals(conversationId: Uuid) {
-        shellApprovalStore.clearConversation(conversationId.toString())
     }
 }

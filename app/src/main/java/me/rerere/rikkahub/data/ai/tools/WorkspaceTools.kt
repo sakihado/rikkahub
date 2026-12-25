@@ -65,8 +65,8 @@ val WorkspaceFileWriteToolNames: Set<String> = setOf("workspace_write_file", "wo
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
     overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
 
-suspend fun createWorkspaceTools(
-    workspaceId: String?,
+internal fun createWorkspaceTools(
+    workspace: me.rerere.rikkahub.data.db.entity.WorkspaceEntity,
     workspaceRepository: WorkspaceRepository,
     cwd: String? = null,
     conversationId: Uuid? = null,
@@ -75,9 +75,8 @@ suspend fun createWorkspaceTools(
     appContext: Context? = null,
     bindingIsCurrent: () -> Boolean = { true },
 ): List<Tool> {
-    if (workspaceId.isNullOrBlank()) return emptyList()
-    val layout = workspaceRepository.layout(workspaceId, hostAccess) ?: return emptyList()
-    val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
+    val workspaceId = workspace.id
+    val layout = workspaceRepository.layoutOf(workspace, hostAccess) ?: return emptyList()
     val approvalOverrides = workspace.toolApprovalOverrides()
     fun needsApproval(name: String) = resolveWorkspaceToolApproval(name, approvalOverrides)
 

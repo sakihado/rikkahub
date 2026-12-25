@@ -13,4 +13,6 @@ export interface TokenUsage {
   completionTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  partial?: boolean;
+  details?: Partial<Record<"input" | "uncached" | "cacheRead" | "cacheWrite" | "output" | "thinking", number | null>> | null;
 }

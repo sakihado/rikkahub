@@ -281,7 +281,7 @@ class WorkspaceRepository(
             check(bindingIsCurrent() && current != null && current.type == WorkspaceType.LOCAL.name &&
                 current.shellStatus == WorkspaceShellStatus.READY.name && current.root == expected.root &&
                 current.createdAt == expected.createdAt && current.storageMounts == expected.storageMounts &&
-                current.toolApprovals == expected.toolApprovals) { "Workspace or permissions changed; request discovery again" }
+                current.toolApprovalOverrides()["workspace_read_file"] == expected.toolApprovalOverrides()["workspace_read_file"]) { "Workspace or permissions changed; request discovery again" }
         }
         verify()
         val context = currentCoroutineContext()

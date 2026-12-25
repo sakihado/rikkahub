@@ -26,6 +26,7 @@ internal fun buildAndroidShellTool(
     approvalStore: ShellApprovalStore,
     conversationId: Uuid,
     archive: HistoryArchive,
+    allowed: () -> Boolean = { true },
     executeCommand: suspend (command: String, asRoot: Boolean, timeoutMs: Long) -> HostShellResult,
 ): Tool {
     val scopeKey = conversationId.toString()
@@ -75,10 +76,11 @@ internal fun buildAndroidShellTool(
                 return@Tool blockedShellOutput(policy.reason)
             }
 
+            check(allowed()) { "Android Shell access revoked" }
             val result = executeCommand(command, asRoot, timeoutSec * 1000L)
 
             // 仅在当前单次对话 (conversationId) 内缓存非破坏性且非 Root 的已批准命令
-            if (!result.timedOut && result.exitCode == 0 && policy.decision == PolicyDecision.ASK && policy.canRememberInSession) {
+            if (allowed() && !result.timedOut && result.exitCode == 0 && policy.decision == PolicyDecision.ASK && policy.canRememberInSession) {
                 approvalStore.recordApproval(command, asRoot, scopeKey)
             }
 

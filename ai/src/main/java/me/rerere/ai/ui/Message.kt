@@ -32,6 +32,9 @@ data class UIMessage(
     val generationTimeMs: Long? = null,
     // 最后一次请求自己的 usage；usage 是多步累计值，看上下文占用和缓存命中要用这个
     val lastUsage: TokenUsage? = null,
+    val windowKey: String? = null,
+    val estimatedInput: Int? = null,
+    val outputStart: Int = 0,
     // 这条消息累计请求了多少次模型（多轮工具调用共用同一条消息）
     val stepCount: Int? = null,
     val committedPartCount: Int? = null,
@@ -89,17 +92,16 @@ data class UIMessage(
         it is UIMessagePart.Image && it.url.startsWith("data:")
     }
 
-    /**
-     * 最后一次请求的 usage
-     *
-     * 没有 [lastUsage] 的旧消息退回用 [usage]：多步消息的 usage 是累计值，会比实际偏大。
-     */
-    fun lastRequestUsage(): TokenUsage? = lastUsage ?: usage
+    /** Pre-step-count, plain replies could only have been a single request. Old tool
+     * transcripts keep their totals, but have no trustworthy final-step measurement. */
+    fun lastRequestUsage(): TokenUsage? {
+        val report = lastUsage ?: usage?.takeIf {
+            stepCount == null && windowKey == null && parts.none { it is UIMessagePart.Tool || it is UIMessagePart.Notice }
+        }
+        return report?.takeIf { it.completeRequest }
+    }
 
-    /** 最后一次请求结束时的上下文占用（prompt + completion），用于旧版 UI 展示。 */
     fun contextTokens(): Int? = lastRequestUsage()?.let { it.promptTokens + it.completionTokens }
-
-    /** 最后一次请求实际发送的输入 token 数，用于上下文预算判断。 */
     fun inputContextTokens(): Int? = lastRequestUsage()?.promptTokens
 
     /**

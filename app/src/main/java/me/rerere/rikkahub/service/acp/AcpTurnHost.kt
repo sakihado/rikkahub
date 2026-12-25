@@ -28,13 +28,18 @@ internal class AcpTarget(val cwd: String, val fingerprint: String, val open: () 
 internal fun WorkspaceEntity?.supportsAcp(): Boolean = this != null &&
     type == WorkspaceType.LOCAL.name && shellStatus == WorkspaceShellStatus.READY.name
 
+internal fun validAcpDirectory(directory: String?): Boolean {
+    val root = WorkspaceManager.ROOTFS_WORKSPACE_DIR
+    return directory == null || directory == root || directory.startsWith("$root/") && ".." !in directory.split('/')
+}
+
 internal suspend fun WorkspaceRepository?.acpTarget(chat: Conversation): AcpTarget {
     val id = chat.config?.workspaceId ?: throw AcpException(AcpFailure.WORKSPACE)
     val workspace = this?.getById(id.toString()) ?: throw AcpException(AcpFailure.WORKSPACE)
     val root = WorkspaceManager.ROOTFS_WORKSPACE_DIR
     val cwd = chat.workspaceCwd ?: root
     if (!workspace.supportsAcp() || chat.workspaceHostAccess ||
-        (cwd != root && !cwd.startsWith("$root/"))
+        !validAcpDirectory(cwd)
     ) throw AcpException(AcpFailure.WORKSPACE)
     val fingerprint = "${workspace.id}:${workspace.root}:${workspace.createdAt}:${workspace.shellCompatibilityMode}:$cwd"
     return AcpTarget(cwd, fingerprint) { openAgent(workspace, cwd) }
@@ -59,7 +64,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             val input = queued.asUserMessage().toMessageNode()
             // A brand-new chat must commit the actual first input, never a synthetic empty row.
             // Existing trees (especially loads) are not extended until setup succeeds.
-            val firstSend = previous == null && !session.existsInDatabase && session.committed.value.messageNodes.isEmpty()
+            val firstSend = previous == null && session.committed.value.messageNodes.isEmpty()
             // Consume the binding durably *before* launching anything. A crash or Stop anywhere
             // below leaves no loadable remote ID. Never roll back a newer edit with the old snapshot.
             val source = session.update { latest ->

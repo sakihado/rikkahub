@@ -357,8 +357,8 @@ class ConversationSession(
     suspend fun flush(): Conversation = flush(ConversationWriteReason.USER_EDIT)
 
     // Make an edited draft addressable in the directory, but never create rows merely for visiting.
-    internal suspend fun retainDraft() {
-        if (!existsInDatabase) flush(ConversationWriteReason.USER_EDIT, retainDraft = true)
+    internal suspend fun retainDraft(expected: Int = incarnation) {
+        if (!existsInDatabase) flush(ConversationWriteReason.USER_EDIT, retainDraft = true, expectedDraft = expected)
     }
 
     internal suspend fun checkpoint(
@@ -395,6 +395,7 @@ class ConversationSession(
         reason: ConversationWriteReason,
         validate: (Conversation) -> Unit = {},
         retainDraft: Boolean = false,
+        expectedDraft: Int = incarnation,
     ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
@@ -403,6 +404,7 @@ class ConversationSession(
         }
         return writeMutex.withLock {
             val latest = committed.value
+            if (retainDraft && (expectedDraft != incarnation || existsInDatabase)) return@withLock latest
             // A preset on a new chat is not a committed baseline for the agent.
             if (latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
                 val drained = synchronized(this@ConversationSession) {

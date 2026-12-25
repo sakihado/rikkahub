@@ -133,7 +133,9 @@ internal class AgentLoop(
         } else {
             generate(providerMessages, params, base)
         }
-        val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size)
+        val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(
+            windowKey = step.windowKey, estimatedInput = step.estimatedInput, outputStart = base.parts.size,
+        )
         val parts = finished.parts.mapIndexed { index, part ->
             if (index < base.parts.size || part !is UIMessagePart.Tool) part else {
                 if (part.isLocallyOwned) {
@@ -335,10 +337,15 @@ internal fun errorOutput(error: String): List<UIMessagePart> =
 
 // 把本步的 usage 和生成耗时累加到之前步骤的统计上；接收者只带本步的 usage
 private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UIMessage = copy(
-    usage = stepBase.usage.sum(usage),
+    usage = stepBase.usage.sum(usage)?.let { total ->
+        if (usage == null || (stepBase.usage == null && (stepBase.stepCount ?: 0) > 0)) {
+            total.copy(partial = true, details = null)
+        } else total
+    },
     generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
-    // 上下文占用只看最后一次请求，usage 是多步累计值；本步没返回 usage 时沿用之前步骤的
-    lastUsage = usage ?: stepBase.lastUsage,
+    lastUsage = usage,
+    windowKey = null,
+    estimatedInput = null,
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
 

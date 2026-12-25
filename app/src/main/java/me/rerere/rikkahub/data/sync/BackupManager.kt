@@ -23,6 +23,9 @@ import me.rerere.rikkahub.data.datastore.SettingsServiceLists
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
+import me.rerere.rikkahub.service.ChatDraftManager
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.db.conversationReferences
@@ -43,6 +46,7 @@ class BackupManager(
     private val database: AppDatabase,
     private val settingsStore: SettingsStore,
     private val json: Json,
+    private val drafts: ChatDraftManager? = null,
 ) {
     private val restoreMutex = Mutex()
 
@@ -61,6 +65,12 @@ class BackupManager(
                     val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
                     createDatabaseSnapshot(snapshot)
                     addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
+                    val draftFile = File(context.filesDir, CHAT_DRAFTS_FILE)
+                    if (drafts != null) {
+                        zip.putNextEntry(ZipEntry(CHAT_DRAFTS_FILE))
+                        zip.write(drafts.backupSnapshot().toByteArray())
+                        zip.closeEntry()
+                    } else if (draftFile.isFile) addFile(zip, draftFile, CHAT_DRAFTS_FILE)
                 }
                 if (includeFiles) {
                     for (folder in ATTACHMENT_FOLDERS) {
@@ -112,6 +122,7 @@ class BackupManager(
                             val target = when (entry.name) {
                                 "settings.json" -> File(staging, "settings.json")
                                 DatabaseBackup.ARCHIVE_DATABASE -> if (includeDatabase) stagedDatabase else null
+                                CHAT_DRAFTS_FILE -> if (includeDatabase) File(payload, "files/$CHAT_DRAFTS_FILE") else null
                                 DatabaseBackup.WAL -> if (includeDatabase) stagedWal else null
                                 DatabaseBackup.SHM -> null // Rebuilt by SQLite; never restore shared-memory state.
                                 else -> if (includeFiles && isAttachment(entry.name)) {
@@ -134,6 +145,7 @@ class BackupManager(
                         }
                     }
                     require(restoredEntries > 0) { "No selected data found in the backup" }
+                    require(!File(payload, "files/$CHAT_DRAFTS_FILE").exists() || stagedDatabase.exists()) { "Drafts require the corresponding database" }
                     require(!stagedWal.exists() || stagedDatabase.exists()) { "Backup WAL has no matching database" }
                     if (stagedDatabase.exists()) {
                         DatabaseBackup.normalize(context, stagedDatabase)
@@ -197,10 +209,10 @@ class BackupManager(
         private const val TAG = "BackupManager"
 
         private val ATTACHMENT_FOLDERS =
-            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION)
+            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION, ToolOutputStore.DIRECTORY)
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
-        private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)
+        private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION, ToolOutputStore.DIRECTORY)
 
         // 启动次数不在 Settings 里，备份文件里仍放在 settings.json 的这个字段，和旧备份保持一致
         private const val LAUNCH_COUNT_KEY = "launchCount"

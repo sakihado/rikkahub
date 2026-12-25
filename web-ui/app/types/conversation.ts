@@ -11,7 +11,7 @@ export interface MessageNode {
 }
 
 /**
- * 会话开始后固定在会话上的配置；会话开始前没有这份配置，聊天输入区的切换直接改助手
+ * 会话与草稿均使用后端解析的有效选择，客户端只提交单项操作。
  * @see app/src/main/java/me/rerere/rikkahub/data/model/ConversationConfig.kt - ConversationConfig
  */
 export interface ConversationConfig {
@@ -40,8 +40,20 @@ export interface Conversation {
   config?: ConversationConfig | null;
   /** Absolute path inside the workspace rootfs */
   workspaceCwd?: string | null;
-  /** 所属文件夹（助手内分组），null 表示未归入任何文件夹 */
+  /** 所属项目，null 表示未归入任何文件夹 */
   folderId?: string | null;
   createAt: number;
   updateAt: number;
+}
+
+/** Remote allowlist of WebOptions; never accept a provider definition from this endpoint. */
+export interface ConversationOptions {
+  selected: ConversationConfig;
+  manual: string[];
+  canGenerate: boolean;
+  supportsBuiltInSearch: boolean;
+  builtInSearch: boolean;
+  externalSearch: boolean;
+  exposedServers: string[];
+  availableModels: string[];
 }

@@ -2,7 +2,13 @@ package me.rerere.rikkahub.data.ai.tools
 
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.service.options
-import me.rerere.rikkahub.phoneuse.PhoneUseManager
+import me.rerere.rikkahub.data.ai.context.forCall
+import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.subagent.sourceRef
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -17,7 +23,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
@@ -80,9 +85,6 @@ internal fun buildVisualBookPageTool(context: Context) = Tool(
     },
 )
 
-class InvalidMcpServerNamesException(val names: List<String>) :
-    IllegalStateException("Invalid MCP server names: ${names.joinToString(", ")}")
-
 /** Creates the complete tool set for one generation run, including approval resumption. */
 class ChatToolFactory(
     private val context: Context,
@@ -95,122 +97,144 @@ class ChatToolFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
 ) {
-    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
+    internal val hostReady get() = localTools.backend.isPrivileged
+
+    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean, executing: Boolean = false) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val workspace = chat.config?.workspaceId?.let { workspaceRepository.getById(it.toString()) }
+            val bound = chat.bindConfig(settings)
+            val config = checkNotNull(bound.config)
+            val workspace = config.workspaceId?.let { workspaceRepository.getById(it.toString()) }
+            val local = workspace?.type == me.rerere.workspace.WorkspaceType.LOCAL.name
             val ready = workspace?.shellStatus == WorkspaceShellStatus.READY.name
-            chat.options(settings, switchable, ready, ready && workspace?.isSsh() == false && !BuildConfig.IS_PLAY_STORE,
-                PhoneUseManager.isSupported, if (chat.config?.skills.isNullOrEmpty()) emptySet() else
-                    skillManager.listSkills().mapTo(hashSetOf()) { it.name })
+            if (executing && ready && local && config.workspaceHostAccess) localTools.ensureHostPrivilegeIfNeeded()
+            val backend = localTools.backend
+            val host = config.workspaceHostAccess && local && !BuildConfig.IS_PLAY_STORE && backend.isPrivileged
+            val environment = ToolEnvironment(
+                workspaceReady = ready && (local || workspace.isSsh()) && workspaceRepository.layoutOf(workspace, host) != null,
+                workspaceKey = workspace?.accessKey(),
+                localWorkspace = local, hostSupported = !BuildConfig.IS_PLAY_STORE,
+                hostReady = backend.isPrivileged, rootAvailable = backend.supportsUid0,
+                phoneAvailable = localTools.phoneAvailable,
+                skills = if (executing && config.skills.isEmpty()) emptySet() else skillManager.listSkills().mapTo(hashSetOf()) { it.name },
+                connectedServers = mcpManager.syncingStatus.value.filterValues { it == McpStatus.Connected }.keys,
+            )
+            bound.options(settings, switchable, environment)
         }
 
     internal suspend fun createTools(
         settings: Settings,
         scope: LocalTurnScope,
-        capabilities: ProviderCapabilities,
+        options: ConversationOptions,
         conversationId: Uuid,
-        bindingIsCurrent: () -> Boolean,
-        currentHandoff: (suspend () -> JsonObject)? = null,
+        live: () -> Pair<Settings, Conversation>,
+        currentHandoff: suspend () -> JsonObject,
         currentMessages: () -> List<UIMessage>,
     ): List<Tool> {
+        val exposed = options.exposed
+        if (!exposed.functions) return emptyList()
         val choices = scope.choices
-        val workspace = choices.workspaceId?.let { workspaceRepository.getById(it.toString()) }
-            ?.takeIf { it.shellStatus == WorkspaceShellStatus.READY.name }
-        val host = scope.hostAccess && workspace != null && !workspace.isSsh() && !BuildConfig.IS_PLAY_STORE
-        val options = choices.localTools.filterNot { it == LocalToolOption.AndroidShell && !host }
-        val workspaceTools = if (workspace == null) emptyList() else createWorkspaceToolsIfReady(
-            workspace, scope.cwd, conversationId, host, bindingIsCurrent,
-        )
-        val useExternalSearch = capabilities.needsExternalSearch(choices.web)
+        val workspace = choices.workspaceId?.takeIf { exposed.workspace }?.let { workspaceRepository.getById(it.toString()) }
+            ?.takeIf { it.accessKey() == options.environment.workspaceKey }
+        val host = exposed.host
         val archive = HistoryArchive(toolOutputStore, conversationId)
-        val tools = buildList {
-            // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
-            // Rebuilding the tool set mid-loop would make the request prefix unstable and is harder to resume.
-            add(
-                createConversationHistoryTool(
-                    ConversationHistoryReader(
-                        currentMessages = currentMessages,
-                        toolOutputStore = toolOutputStore,
-                        conversationId = conversationId,
-                    ),
-                    handoff = currentHandoff,
-                )
+        val tools = mutableListOf<Tool>()
+        fun current() = live().let { (s, c) -> scope.requestCurrent(s, c) }
+        fun workspaceCurrent() = live().let { (s, c) -> scope.isCurrent(s, c) && (!host || localTools.backend.isPrivileged) }
+        fun register(tool: Tool, resource: String? = null, files: Boolean = false, allowed: () -> Boolean = { true }) {
+            val expected = if (files) checkNotNull(workspace).accessKey(tool.name) else null
+            val key = if (files) JsonInstant.encodeToString(listOf(expected, scope.cwd, host.toString())) else resource
+            tools += archive.wrap(tool).boundTo(scope.toolBinding(tool.name, key),
+                validate = {
+                    if (files) {
+                        val active = workspaceRepository.getById(checkNotNull(workspace).id)
+                        check(active?.accessKey(tool.name) == expected) { "工作区已变化" }
+                    }
+                },
+                allowed = { current() && allowed() },
             )
-            scope.memoryId?.let { memory ->
-                addAll(buildMemoryTools(memoryRepository, memory))
-            }
-            if (useExternalSearch) {
-                addAll(createSearchTools(settings, choices.searchService))
-            }
-            addAll(localTools.getTools(options, conversationId, archive, bindingIsCurrent))
-            scope.historyScope?.let { id ->
-                addAll(createConversationTools(conversationRepository, id))
-            }
-            addAll(workspaceTools)
-            if (choices.skills.isNotEmpty()) {
-                addAll(
-                    createSkillTools(
-                        enabledSkills = choices.skills,
-                        allSkills = skillManager.listSkills(),
-                    )
-                )
-            }
-
-            val mcpTools = mcpManager.getAllAvailableTools(settings, choices.servers)
-            val invalidNames = mcpTools
-                .map { it.second }
-                .distinct()
-                .filter { name -> name.isEmpty() || !name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } }
-            if (invalidNames.isNotEmpty()) {
-                throw InvalidMcpServerNamesException(invalidNames)
-            }
-            mcpTools.forEach { (serverId, serverName, tool) ->
-                add(
-                    Tool(
-                        name = "mcp__${serverName}__${tool.name}",
-                        description = tool.description ?: "",
-                        parameters = { tool.inputSchema },
-                        needsApproval = { tool.needsApproval },
-                        execute = { mcpManager.callTool(serverId, tool.name, it.jsonObject) },
-                    )
-                )
-            }
-            // Google 兼容模式设置为 PREFER_FUNCTION_TOOLS 时，只要存在任意客户端函数工具，
-            // GoogleProvider 会抑制内置 googleSearch；若助手同时开启了联网搜索，这里自动回退到外部搜索。
-            if (!useExternalSearch && capabilities.needsExternalSearch(choices.web, isNotEmpty())) {
-                addAll(createSearchTools(settings, choices.searchService))
+        }
+        register(createConversationHistoryTool(ConversationHistoryReader(
+            currentMessages = currentMessages, toolOutputStore = toolOutputStore, conversationId = conversationId,
+        ), handoff = currentHandoff))
+        if (exposed.memory) scope.memoryId?.let { memory ->
+            buildMemoryTools(memoryRepository, memory).forEach { register(it, memory) }
+        }
+        if (exposed.history) scope.historyScope?.let { id ->
+            createConversationTools(conversationRepository, id).forEach { tool ->
+                register(tool, id.toString()) { scope.historyCurrent(live().first) }
             }
         }
-        val scopeKey = scope.toolBinding(workspace?.let { it.sourceRef() + it.toolApprovals + it.updatedAt })
-        return tools.map(archive::wrap).map { tool ->
-            tool.copy(executionScope = scopeKey, execute = { input ->
-                if (workspace != null) {
-                    val live = workspaceRepository.getById(workspace.id)
-                    check(live?.copy(lastAccessAt = workspace.lastAccessAt) == workspace) { "工作区已变化" }
-                }
-                check(bindingIsCurrent()) { "工具授权已变更，请重新发起" }
-                tool.execute(input)
-            })
+        if (exposed.externalSearch) {
+            val service = settings.searchServices.single { it.id == choices.searchService }
+            createSearchTools(settings, choices.searchService).forEach { tool ->
+                register(tool, JsonInstant.encodeToString(service)) { live().let { (s, c) -> scope.searchCurrent(s, c) } }
+            }
         }
+        for (option in exposed.local) {
+            val shell = option == LocalToolOption.AndroidShell
+            if (shell && workspace == null) continue
+            fun allowed() = live().let { (s, c) ->
+                scope.localCurrent(s, c, option) && (!shell || workspaceCurrent()) &&
+                    (option != LocalToolOption.PhoneUse || localTools.phoneAvailable)
+            }
+            localTools.getTools(option, conversationId, archive) { current() && allowed() }.forEach {
+                register(it, files = shell, allowed = ::allowed)
+            }
+        }
+        if (workspace != null) {
+            createWorkspaceTools(
+                workspace, workspaceRepository, scope.cwd, conversationId, backgroundShellManager, host,
+                appContext = if (workspace.isSsh()) null else context, bindingIsCurrent = ::workspaceCurrent,
+            ).forEach { register(it, files = true, allowed = ::workspaceCurrent) }
+        }
+        if (exposed.skills.isNotEmpty()) {
+            createSkillTools(exposed.skills, skillManager.listSkills()) { name ->
+                name in live().second.config?.skills.orEmpty()
+            }.forEach { register(it) }
+        }
+        for (server in settings.mcpServers) {
+            val names = exposed.servers[server.id] ?: continue
+            for (name in names) {
+                val binding = server.forCall(name) ?: continue
+                val tool = binding.commonOptions.tools.single()
+                fun allowed() = live().let { (s, c) -> scope.serverCurrent(s, c, server.id, name) } &&
+                    mcpManager.syncingStatus.value[server.id] == McpStatus.Connected
+                register(Tool(
+                    name = "mcp__${server.commonOptions.name}__$name",
+                    description = tool.description ?: "",
+                    parameters = { tool.inputSchema },
+                    needsApproval = { tool.needsApproval },
+                    execute = { mcpManager.callTool(server, name, it.jsonObject) { current() && allowed() } },
+                ), JsonInstant.encodeToString(binding), allowed = ::allowed)
+            }
+        }
+        if (exposed.book) register(buildVisualBookPageTool(context))
+        return tools
     }
+}
 
-    private suspend fun createWorkspaceToolsIfReady(
-        workspace: WorkspaceEntity,
-        cwd: String?,
-        conversationId: Uuid,
-        hostAccess: Boolean,
-        bindingIsCurrent: () -> Boolean,
-    ): List<Tool> {
-        if (hostAccess) localTools.ensureHostPrivilegeIfNeeded()
-        return createWorkspaceTools(
-            workspaceId = workspace.id,
-            workspaceRepository = workspaceRepository,
-            cwd = cwd,
-            conversationId = conversationId,
-            backgroundShellManager = backgroundShellManager,
-            hostAccess = hostAccess,
-            appContext = if (workspace.isSsh()) null else context,
-            bindingIsCurrent = bindingIsCurrent,
-        )
+/** Plan before the durable barrier, then check again after it. Keep answer/confirm policies intact. */
+internal fun Tool.boundTo(binding: String, validate: suspend () -> Unit = {}, allowed: () -> Boolean): Tool = copy(
+    executionScope = binding,
+    approvalPolicy = { input ->
+        if (!allowed()) Requirement.Reject("工具授权已变更，请重新发起")
+        else approvalPolicy?.invoke(input) ?: if (needsApproval(input)) Requirement.Confirm else Requirement.Allow
+    },
+    execute = { input ->
+        validate()
+        check(allowed()) { "工具授权已变更，请重新发起" }
+        execute(input)
+    },
+)
+
+/** Bind the resource and this operation's policy, not display metadata or unrelated confirmations. */
+internal fun WorkspaceEntity.accessKey(tool: String? = null): String {
+    val permission = when (tool) {
+        "workspace_list_files", "workspace_search" -> "workspace_read_file"
+        else -> tool
     }
+    val approval = permission?.let { resolveWorkspaceToolApproval(it, toolApprovalOverrides()) }
+    return me.rerere.rikkahub.data.ai.context.fingerprint(JsonInstant.encodeToString(listOf(
+        sourceRef(), sshConfig, shellCompatibilityMode.toString(), shellStatus, approval?.toString(),
+    )))
 }

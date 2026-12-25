@@ -40,5 +40,19 @@ internal fun JsonObject.claudeUsage(): TokenUsage {
     val output = count("output_tokens")
     val input = (raw ?: 0) + (read ?: 0) + (write ?: 0)
     return TokenUsage(input, output ?: 0, read ?: 0, input + (output ?: 0),
-        TokenDetails(input.takeIf { raw != null && write != null }, raw, read, write, output))
+        TokenDetails(input.takeIf { raw != null && write != null && read != null }, raw, read, write, output))
+}
+
+/** A decoder belongs to one HTTP attempt. Merge raw fields before deriving totals: e.g. Claude
+ * may send cache writes after input, and Gemini can report thinking separately from candidates. */
+internal class UsageSnapshots {
+    private var fields = JsonObject(emptyMap())
+
+    fun accept(update: JsonObject): JsonObject {
+        fields = JsonObject(fields + update.mapValues { (key, value) ->
+            val old = fields[key]
+            if (old is JsonObject && value is JsonObject) JsonObject(old + value) else value
+        })
+        return fields
+    }
 }

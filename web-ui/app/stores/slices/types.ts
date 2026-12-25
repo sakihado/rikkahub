@@ -15,7 +15,7 @@ export interface ChatInputSlice {
   setText: (conversationId: string, text: string) => void;
   addParts: (conversationId: string, parts: UIMessagePart[]) => void;
   removePartAt: (conversationId: string, index: number) => void;
-  clearDraft: (conversationId: string) => void;
+  clearDraft: (conversationId: string, expected?: Draft) => void;
   isEmpty: (conversationId: string) => boolean;
   getSubmitParts: (conversationId: string) => UIMessagePart[];
 }

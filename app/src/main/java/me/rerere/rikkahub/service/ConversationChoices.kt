@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.ai.provider.ModelType
+import me.rerere.rikkahub.data.ai.targetFor
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -36,19 +36,18 @@ val Conversation.hostAccess: HostAccess get() = when {
     else -> HostAccess.PROBE
 }
 
+internal fun Settings.selectableModel(id: Uuid) = requireNotNull(findModelById(id)?.let { targetFor(it) }) {
+    "请选择可用的聊天模型"
+}.model
+
 internal fun Conversation.choose(settings: Settings, change: Choice): Conversation {
     val base = bindConfig(settings)
     val config = checkNotNull(base.config)
     val o = config.overrides
     val next = when (change) {
         is ConversationAction.Configure -> {
-            if (change.modelId != null) require(settings.findModelById(change.modelId)?.type == ModelType.CHAT) { "请选择聊天模型" }
+            change.modelId?.let { settings.selectableModel(it) }
             var servers = o.servers
-            change.mcpServers?.let { ids ->
-                val known = settings.mcpServers.map { it.id }
-                require(known.containsAll(ids)) { "MCP 已失效" }
-                for (id in known) servers = servers.set(id, id in ids)
-            }
             change.searchService?.let { id -> require(settings.searchServices.any { it.id == id }) }
             change.server?.let { server ->
                 require(settings.mcpServers.any { it.id == server.id })
@@ -70,7 +69,10 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         is Choice.Server -> o.copy(servers = o.servers.set(change.id, change.enabled))
         is Choice.Skill -> o.copy(skills = o.skills.set(change.name, change.enabled))
         is Choice.Quick -> o.copy(quickMessages = o.quickMessages.set(change.id, change.enabled))
-        is Choice.Target -> o.copy(target = ModelReference(change.model))
+        is Choice.Target -> {
+            change.model?.let { settings.selectableModel(it) }
+            o.copy(target = ModelReference(change.model))
+        }
         is Choice.Restore -> when (change.field) {
             Choice.Field.MODEL -> o.copy(model = null)
             Choice.Field.REASONING -> o.copy(reasoning = null)
@@ -121,5 +123,17 @@ internal fun Conversation.preview(settings: Settings, id: Uuid): PresetPreview {
     return PresetPreview(id, target.name, config.localTools, config.web, config.servers, config.skills) { latest, current ->
         current === this && latest.getAssistantById(id) == target &&
             latest.getAssistantById(assistantId) == original
+    }
+}
+
+internal enum class Revocation { WORKSPACE, SHELL, DIAGNOSTICS }
+
+internal fun Conversation.revocations(next: Conversation): Set<Revocation> = buildSet {
+    if (config?.workspaceId != next.config?.workspaceId || config?.acp != next.config?.acp || assistantId != next.assistantId) {
+        add(Revocation.WORKSPACE)
+    } else {
+        if (next.hostAccess < hostAccess) add(Revocation.SHELL)
+        if (LocalToolOption.SessionDiagnostics in config?.localTools.orEmpty() &&
+            LocalToolOption.SessionDiagnostics !in next.config?.localTools.orEmpty()) add(Revocation.DIAGNOSTICS)
     }
 }

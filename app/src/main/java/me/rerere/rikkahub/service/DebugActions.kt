@@ -9,14 +9,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.getChatModelOf
@@ -120,8 +118,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
             require(chat.config != null && ("modelId" in args || "reasoning" in args))
             val modelId = if ("modelId" in args) id("modelId") else null
             if (modelId != null) {
-                val model = requireNotNull(settings.findModelById(modelId))
-                require(model.type == ModelType.CHAT)
+                val model = settings.selectableModel(modelId)
                 details += model.displayName
             }
             ConversationAction.Configure(modelId, if ("reasoning" in args) ReasoningLevel.valueOf(string("reasoning").uppercase()) else null)

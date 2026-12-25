@@ -27,10 +27,12 @@ class PhoneUseToolTest {
     private val controller = FakeController(manager)
     private var selfInForeground = false
     private var floatingWindowOn = true
+    private var authorized = true
     private var checkedInSystem = false
     private val tool: Tool = buildPhoneUseTool(
         ownPackageName = "me.rerere.rikkahub",
         manager = manager,
+        allowed = { authorized },
         saveScreenshot = { "file:///screenshot.jpg" },
         isFloatingWindowOn = { floatingWindowOn },
         isCheckedInSystem = { checkedInSystem },
@@ -338,5 +340,18 @@ class PhoneUseToolTest {
         ) = PhoneElement(
             index, className, label, resourceId, left, top, right, bottom, clickable, editable, false, null, focused,
         )
+    }
+
+    @Test
+    fun `revocation while waiting for controller prevents input dispatch`() = runTest {
+        checkedInSystem = true
+        launch {
+            delay(200)
+            authorized = false
+            manager.attach(controller)
+        }
+        val error = runCatching { call { put("action", "press"); put("key", "home") } }.exceptionOrNull()
+        assertTrue(error?.message?.contains("revoked") == true)
+        assertTrue(controller.keys.isEmpty())
     }
 }

@@ -39,8 +39,11 @@ internal class ChildFiles(
 internal class ChildAccess(
     private val files: ChildFiles? = null,
     private val search: Tool? = null,
+    private val profileCurrent: (DelegateTask) -> Boolean = { true },
     val isCurrent: () -> Boolean,
 ) {
+    fun allowed(task: DelegateTask) = isCurrent() && profileCurrent(task)
+
     val profiles = buildList {
         add("review")
         if (files != null) add("explore")
@@ -48,7 +51,7 @@ internal class ChildAccess(
     }
 
     fun reject(task: DelegateTask): String? = when {
-        !isCurrent() -> "Delegation permission changed"
+        !allowed(task) -> "Delegation permission changed"
         task.task.isBlank() || task.task.length > 4096 -> "Supply a task of 1–4096 characters"
         task.profile !in profiles -> "Unavailable profile. Choose ${profiles.joinToString()}"
         task.path != null && (files == null || task.profile == "research" || !validPath(task.path)) ->
@@ -79,7 +82,7 @@ internal class ChildAccess(
                 description = "Search public sources. Cite the returned URLs directly.",
                 systemPrompt = { _, _ -> "" },
                 execute = { args -> listOf(UIMessagePart.Text(searchExcerpt(source.execute(args)))) },
-            ).guarded(null))
+            ).guarded(null, task))
         }
         val root = directory(task) ?: return emptyList()
         val local = checkNotNull(files)
@@ -97,18 +100,18 @@ internal class ChildAccess(
             val page = workspaceTextPage(args.path, local.read(args.path), args.offset, args.limit)
             listOf(UIMessagePart.Text(page))
         }
-        return (workspaceDiscoveryTools(local.confirmRead, local.discover) + read).map { it.guarded(root) }
+        return (workspaceDiscoveryTools(local.confirmRead, local.discover) + read).map { it.guarded(root, task) }
     }
 
     // Bind omitted directory arguments to the approved subtree, not the discovery tool's wider default.
-    private fun Tool.guarded(root: String?): Tool {
+    private fun Tool.guarded(root: String?, task: DelegateTask): Tool {
         fun scoped(input: JsonElement): JsonElement {
             if (root == null || name == "workspace_read_file" || input !is JsonObject || "path" in input) return input
             return JsonObject(input + ("path" to JsonPrimitive(root)))
         }
         fun policy(input: JsonElement): Requirement {
             val path = (input as? JsonObject)?.string("path")
-            if (!isCurrent() || root != null && (path == null || !within(path, root))) {
+            if (!allowed(task) || root != null && (path == null || !within(path, root))) {
                 return Requirement.Reject("Outside delegated scope")
             }
             return approvalPolicy?.invoke(input) ?: if (needsApproval(input)) Requirement.Confirm else Requirement.Allow
@@ -120,7 +123,7 @@ internal class ChildAccess(
                 try {
                     check(policy(input) == Requirement.Allow)
                     val output = this.execute(input)
-                    check(isCurrent())
+                    check(allowed(task))
                     output
                 } catch (e: CancellationException) {
                     throw e

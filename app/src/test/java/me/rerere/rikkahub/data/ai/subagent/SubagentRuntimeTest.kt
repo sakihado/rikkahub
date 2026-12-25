@@ -3,7 +3,6 @@ package me.rerere.rikkahub.data.ai.subagent
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.choose
 import me.rerere.rikkahub.service.HostAccess
-import me.rerere.rikkahub.service.ConversationAction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -50,7 +49,6 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Project
-import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.toMessageNode
@@ -281,7 +279,7 @@ class SubagentRuntimeTest {
             shellStatus = WorkspaceShellStatus.READY.name,
         )
         val assistant = Assistant(
-            id = parent.assistantId, workspaceId = workspaceId, enableWebSearch = true, streamOutput = false,
+            id = parent.assistantId, chatModelId = model.id, workspaceId = workspaceId, enableWebSearch = true, streamOutput = false,
             localTools = listOf(LocalToolOption.Subagents(model.id)),
         )
         val enabled = Settings(
@@ -320,6 +318,10 @@ class SubagentRuntimeTest {
         assertTrue(checkNotNull(bind(table.drop(1))).gate(explore) is Requirement.Reject)
         assertTrue(checkNotNull(bind(entity = workspace.copy(type = "SSH"))).gate(explore) is Requirement.Reject)
         latest = enabled.copy(searchServices = listOf(SearchServiceOptions.ExaOptions()))
+        // Losing the search object only revokes research; supplied text and file access still work.
+        assertTrue(bound.gate(research) is Requirement.Reject)
+        assertEquals(Requirement.Confirm, bound.gate(review))
+        assertEquals(Requirement.Confirm, bound.gate(explore))
         assertTrue(checkNotNull(bind()).gate(research) is Requirement.Reject)
         latest = enabled.copy(providers = listOf(setting.copy(models = listOf(model), baseUrl = "https://new.invalid")))
         assertTrue(bound.gate(review) is Requirement.Reject)

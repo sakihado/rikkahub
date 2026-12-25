@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers.google
 
 import me.rerere.ai.provider.providers.googleUsage
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.provider.providers.UsageSnapshots
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -34,6 +35,7 @@ internal class GoogleStreamDecoder(
 ) : StreamChunkDecoder {
     private val streamState = GoogleStreamState()
     private var finishReason: String? = null
+    private val snapshots = UsageSnapshots()
     private var finished = false
     private var toolSequence = 0
 
@@ -179,7 +181,7 @@ internal class GoogleStreamDecoder(
         }
 
     private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        return usage?.googleUsage(false)
+        return usage?.let(snapshots::accept)?.googleUsage(false)
     }
 
     private class GoogleStreamState {

@@ -96,6 +96,7 @@ internal fun buildPhoneUseTool(
     ensureControllerReady: suspend () -> Unit = {},
     isCheckedInSystem: () -> Boolean = { false },
     isSelfInForeground: suspend () -> Boolean = ::isAppInForeground,
+    allowed: () -> Boolean = { true },
 ): Tool {
     val session = PhoneUseSession(
         ownPackageName = ownPackageName,
@@ -105,6 +106,7 @@ internal fun buildPhoneUseTool(
         ensureControllerReady = ensureControllerReady,
         isCheckedInSystem = isCheckedInSystem,
         isSelfInForeground = isSelfInForeground,
+        allowed = allowed,
     )
     return Tool(
         name = PHONE_USE_TOOL_NAME,
@@ -186,9 +188,13 @@ private class PhoneUseSession(
     private val ensureControllerReady: suspend () -> Unit,
     private val isCheckedInSystem: () -> Boolean,
     private val isSelfInForeground: suspend () -> Boolean,
+    private val allowed: () -> Boolean,
 ) {
     // 模型可能一次发出多个调用，手势和元素编号都依赖顺序
-    private val mutex = Mutex()
+    // Serialize physical actions across turns, never share screen/element state across chats.
+    private companion object { val mutex = Mutex() }
+
+    private fun requireAccess() = check(allowed() && isFloatingWindowOn()) { "Phone access revoked" }
 
     // 元素编号和坐标换算都以模型最后看到的那份为准
     private var lastScreen: PhoneScreen? = null
@@ -211,10 +217,12 @@ private class PhoneUseSession(
             "The background floating window is turned off, so the user cannot watch or stop you. " +
                 "Ask them to turn it on in Settings > Notifications (and grant the overlay permission) first."
         }
+        requireAccess()
         if (manager.controller.value == null) {
             ensureControllerReady()
         }
         val controller = manager.controller.value ?: awaitController()
+        requireAccess()
         when (val action = params.string("action") ?: error("action is required")) {
             "list_apps" -> text(
                 controller.listApps()
@@ -228,6 +236,7 @@ private class PhoneUseSession(
                 check(app.packageName !in PHONE_USE_BLOCKED_APPS) {
                     "${app.label} is blocked for safety. Tell the user to do this step themselves."
                 }
+                requireAccess()
                 check(controller.openApp(app.packageName)) { "Failed to open ${app.label}" }
                 delay(OPEN_APP_SETTLE_MS)
                 text("Opened ${app.label}.\n" + describeCurrent(controller))
@@ -260,6 +269,7 @@ private class PhoneUseSession(
                 ensureOperable(controller)
                 val screen = capture(controller)
                 val bytes = hidingOverlays { controller.screenshot(SCREENSHOT_MAX_SIDE) }
+                requireAccess()
                 listOf(
                     UIMessagePart.Image(url = saveScreenshot(bytes)),
                     UIMessagePart.Text(
@@ -340,6 +350,7 @@ private class PhoneUseSession(
         manager.setActing(true)
         try {
             delay(OVERLAY_HIDE_MS)
+            requireAccess()
             return block()
         } finally {
             manager.setActing(false)
@@ -365,6 +376,7 @@ private class PhoneUseSession(
 
     /** 读取并描述当前界面；到了被禁的应用里不把界面内容交给模型 */
     private suspend fun describeCurrent(controller: PhoneController): String {
+        requireAccess()
         val screen = capture(controller)
         return screen.packages.blocked()?.let(::blockedMessage) ?: describe(screen)
     }

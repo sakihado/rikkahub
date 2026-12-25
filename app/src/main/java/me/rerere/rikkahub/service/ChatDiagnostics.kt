@@ -281,6 +281,10 @@ class ChatDiagnostics internal constructor(
         }
     }
 
+    internal fun revokeObserver(observer: Uuid) = synchronized(lock) {
+        grants[observer]?.toList()?.forEach { target -> revoke(observer, target) }
+    }
+
     fun revokeConversation(conversationId: Uuid) {
         synchronized(lock) {
             continuous.removeConversation(conversationId)

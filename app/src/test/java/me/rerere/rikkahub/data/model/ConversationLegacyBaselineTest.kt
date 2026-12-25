@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.utils.JsonInstant
@@ -37,7 +38,10 @@ class ConversationLegacyBaselineTest {
         assertEquals("fixture-sig", metadata.getValue("thoughtSignature").jsonPrimitive.content)
         assertEquals("fixture", metadata.getValue("signature_origin").jsonPrimitive.content)
         assertNull(reply.lastUsage)
-        assertEquals(17, reply.inputContextTokens())
+        assertEquals(17, reply.usage?.promptTokens) // the raw legacy total is still present
+        assertEquals(20, reply.usage?.totalTokens)
+        assertNull(reply.inputContextTokens()) // tool loop of unknown size: never a last-step reading
+        assertFalse(reopened.usageSummary(80).reported)
         assertNull(reply.committedPartCount)
         assertFalse(reply.canContinueFromBreakpoint())
         val tool = reply.getTools().single()

@@ -183,7 +183,7 @@ val appModule = module {
     single {
         val context: android.content.Context = get()
         ChatDraftManager(
-            storageFile = File(context.filesDir, "chat_drafts.json"),
+            storageFile = File(context.filesDir, me.rerere.rikkahub.service.CHAT_DRAFTS_FILE),
             scope = get<AppScope>(),
             json = get(),
         )

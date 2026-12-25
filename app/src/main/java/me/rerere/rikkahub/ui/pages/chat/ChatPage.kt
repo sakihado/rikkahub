@@ -52,6 +52,7 @@ import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.components.ai.AcpPermissionDialog
 import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
 import me.rerere.rikkahub.ui.components.ai.ChatControlSheet
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ContextPolicyPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
@@ -218,10 +219,6 @@ private fun ChatPageContent(
     val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val selectionState = remember(conversation.id) { ChatSelectionState() }
     val directory = directoryViewModel()
-    val projects by directory.projects.collectAsStateWithLifecycle()
-    val activeProject = remember(projects, conversation.folderId) {
-        projects.firstOrNull { it.id == conversation.folderId }
-    }
     var showDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
     val hazeState = rememberHazeState()
     var showUsage by remember { mutableStateOf(false) }
@@ -464,11 +461,13 @@ private fun ChatPageContent(
             }
 
             if (showControlSheet) {
+                val running by vm.conversationJob.collectAsStateWithLifecycle()
+                val inbox by vm.messageQueue.collectAsStateWithLifecycle()
                 ChatControlSheet(
                     conversation = conversation,
                     assistant = assistant,
                     chatModel = currentChatModel,
-                    project = activeProject,
+                    busy = running != null || inbox.items.isNotEmpty() || conversation.isAwaitingToolApproval,
                     mcpManager = vm.mcpManager,
                     attachmentPickerActions = attachmentPickerActions,
                     onStartVoiceMode = if (
@@ -514,13 +513,16 @@ private fun ChatPageContent(
 @Composable
 private fun ConversationUsageDialog(chat: me.rerere.rikkahub.data.model.Conversation, limit: Int?, dismiss: () -> Unit) {
     val stats = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, chat.messageNodes, chat.contextState, limit,
+        null, chat, limit,
     ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.usageSummary(limit) } }.value
     fun describe(usage: me.rerere.ai.core.TokenUsage?): String {
         if (usage == null) return "未上报"
         val d = usage.details
         val hit = usage.cacheHitRate?.let { "%.1f%%".format(it * 100) } ?: "—"
-        return "输入 ${usage.promptTokens} · 输出（含思考） ${usage.completionTokens}\n" +
+        val input = usage.promptTokens.takeIf { it > 0 || d?.input == 0 }
+        val output = usage.completionTokens.takeIf { it > 0 || d?.output == 0 }
+        return (if (usage.partial) "仅已上报部分 · " else "") +
+            "输入 ${input ?: "—"} · 输出（含思考） ${output ?: "—"}\n" +
             "未缓存 ${d?.uncached ?: "—"} · 缓存读 ${d?.cacheRead ?: "—"} / 写 ${d?.cacheWrite ?: "—"}\n" +
             "思考 ${d?.thinking ?: "—"} · 命中率 $hit"
     }

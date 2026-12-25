@@ -3,6 +3,7 @@ package me.rerere.ai.provider.providers.openai
 import me.rerere.ai.provider.providers.openAiUsage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.provider.providers.UsageSnapshots
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -34,6 +35,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private var responseId: String? = null
     private var responseModel: String? = null
     private var finishReason: String? = null
+    private val snapshots = UsageSnapshots()
     private var finished = false
 
     override fun accept(event: SseEvent): DecodeResult {
@@ -168,7 +170,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     }
 
     private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        return usage?.openAiUsage(false)
+        return usage?.let(snapshots::accept)?.openAiUsage(false)
     }
 
     private class ChatCompletionsStreamState {

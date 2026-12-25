@@ -19,6 +19,7 @@ import java.net.URLDecoder
 import kotlin.io.resolveSibling
 import kotlin.uuid.Uuid
 
+internal const val CHAT_DRAFTS_FILE = "chat_drafts.json"
 private const val TAG = "ChatDraftManager"
 private const val DEFAULT_MAX_DRAFTS = 100
 private const val DEFAULT_SAVE_DEBOUNCE_MS = 300L
@@ -215,7 +216,7 @@ class ChatDraftManager(
         synchronized(lock) {
             ensureLoadedLocked()
             val currentOwner = activeOwners[key]
-            if (currentOwner != null && currentOwner.ownerId != ownerId) {
+            if (currentOwner?.ownerId != ownerId) {
                 return
             }
             if (putOrRemoveLocked(key, draft, orphaned)) {
@@ -262,7 +263,7 @@ class ChatDraftManager(
         synchronized(lock) {
             ensureLoadedLocked()
             val currentOwner = activeOwners[key]
-            if (currentOwner != null && currentOwner.ownerId != ownerId) {
+            if (currentOwner?.ownerId != ownerId) {
                 return
             }
             val removed = drafts.remove(key)
@@ -342,24 +343,26 @@ class ChatDraftManager(
         allReferencedUrlsLocked()
     }
 
+    private fun snapshot() = synchronized(lock) {
+        ensureLoadedLocked()
+        PersistedDraftsPayload(drafts = drafts.entries.filter { it.value.isPersistable }
+            .associate { it.key.storageKey to it.value })
+    }
+
+    internal fun backupSnapshot(): String = json.encodeToString(snapshot())
+
     internal fun flushToDisk() {
         synchronized(diskWriteLock) {
-            val snapshot: Map<String, ChatDraft> = synchronized(lock) {
-                ensureLoadedLocked()
-                drafts.entries
-                    .filter { (_, draft) -> draft.isPersistable }
-                    .associate { (key, draft) -> key.storageKey to draft }
-            }
+            val snapshot = snapshot()
             try {
                 val tmpFile = storageFile.resolveSibling("${storageFile.name}.tmp")
-                if (snapshot.isEmpty()) {
+                if (snapshot.drafts.isEmpty()) {
                     if (storageFile.exists()) storageFile.delete()
                     if (tmpFile.exists()) tmpFile.delete()
                     return
                 }
                 storageFile.parentFile?.mkdirs()
-                val encoded = json.encodeToString(PersistedDraftsPayload(drafts = snapshot))
-                tmpFile.writeText(encoded, Charsets.UTF_8)
+                tmpFile.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
                 if (!tmpFile.renameTo(storageFile)) {
                     tmpFile.copyTo(storageFile, overwrite = true)
                     tmpFile.delete()
@@ -406,6 +409,7 @@ class ChatDraftManager(
             val rawText = storageFile.readText(Charsets.UTF_8)
             if (rawText.isBlank()) return
             val payload = json.decodeFromString<PersistedDraftsPayload>(rawText)
+            require(payload.version in 1..2)
             if (payload.drafts.keys.any { DraftKey.parse(it) is DraftKey.NewChat }) preserveOriginal()
             payload.drafts.entries
                 .mapNotNull { (rawKey, draft) ->
@@ -538,4 +542,22 @@ internal fun resolveLocalFileFromUrl(url: String): File? {
 private fun defaultLocalFileExists(url: String): Boolean {
     val file = resolveLocalFileFromUrl(url) ?: return true
     return file.exists()
+}
+
+/** Only the staged copy is touched. A DB backup must not silently erase newer unsent input. */
+internal fun stageChatDrafts(staged: File, live: File) {
+    if (!staged.isFile) return // Archives predating draft backup keep local slots intact.
+    fun read(file: File): Map<String, ChatDraft> {
+        val payload = JsonInstant.decodeFromString<PersistedDraftsPayload>(file.readText())
+        require(payload.version in 1..2 && payload.drafts.keys.all { DraftKey.parse(it) != null }) { "无效的草稿备份" }
+        return payload.drafts
+    }
+    val incoming = read(staged)
+    if (!live.isFile) return
+    val current = read(live)
+    val merged = incoming.toMutableMap()
+    for ((key, draft) in current) {
+        if ((merged[key]?.updatedAt ?: Long.MIN_VALUE) <= draft.updatedAt) merged[key] = draft
+    }
+    if (merged != incoming) staged.writeText(JsonInstant.encodeToString(PersistedDraftsPayload(drafts = merged)))
 }

@@ -264,4 +264,18 @@ class DebugActionsTest {
         assertFalse(metaOnly.toString().contains("custom summary body"))
         assertTrue(summarizedRow.getValue("context").jsonObject.containsKey("summaryTokens"))
     }
+
+    @Test
+    fun `revoking an observer leaves other observers and its own inbound grants alone`() = runTest {
+        val a = Uuid.random()
+        val b = Uuid.random()
+        val d = ChatDiagnostics(this) { File("unused") }
+        d.authorize(a, b, DebugTargetSnapshot(b, ""))
+        d.authorize(b, a, DebugTargetSnapshot(a, ""))
+        d.authorize(chat.id, b, DebugTargetSnapshot(b, ""))
+        d.revokeObserver(a)
+        assertFalse(d.isAuthorized(a, b))
+        assertTrue(d.isAuthorized(b, a))
+        assertTrue(d.isAuthorized(chat.id, b))
+    }
 }

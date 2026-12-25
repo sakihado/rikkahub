@@ -134,7 +134,8 @@ internal class McpSessionRegistry(
         }
     }
 
-    suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult {
+    suspend fun callTool(server: McpServerConfig, toolName: String, args: JsonObject, allowed: () -> Boolean): CallToolResult {
+        val serverId = server.id
         val session = sessions[serverId]
             ?: throw McpClientUnavailableException("No MCP session for server $serverId")
         val freshConfig = oauthCoordinator.ensureFreshToken(session.config)
@@ -146,6 +147,10 @@ internal class McpSessionRegistry(
         val sdkClient = session.client
             ?: throw McpClientUnavailableException("MCP client $serverId is not connected")
         val config = session.connectedConfig ?: session.config
+        // Reconnect/token refresh may have suspended. Never redirect an approved call by ID alone.
+        check(allowed() && sessions[serverId] === session && hasSameConnectionParameters(config, server)) {
+            "MCP binding changed; request the tool again"
+        }
         Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")
         return try {
             sdkClient.callTool(

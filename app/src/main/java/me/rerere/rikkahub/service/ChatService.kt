@@ -284,8 +284,10 @@ class ChatService(
         sessionManager.observeStream(conversationId, errors, ::ensureInitialized)
 
     override suspend fun getConversation(conversationId: Uuid): Conversation? =
-        sessionManager.get(conversationId)?.takeIf { it.isInitialized }?.committed?.value
-            ?: conversationRepo.getConversationById(conversationId)
+        sessionManager.readCommitted(conversationId) {
+            // The recovery loader may write a repaired row. Only initialize() may do that.
+            conversationRepo.getConversationById(conversationId)?.bindConfig(settingsStore.awaitLoaded())
+        }
 
     private val crossSessionCoordinator = CrossSessionCoordinator(
         scope = appScope,
@@ -293,6 +295,8 @@ class ChatService(
         host = object : CrossSessionHost {
             override val settingsFlow get() = settingsStore.settingsFlow
             override suspend fun awaitSettings() = settingsStore.awaitLoaded()
+            override suspend fun options(chat: Conversation, switchable: Boolean, settings: me.rerere.rikkahub.data.datastore.Settings) =
+                requestFactory.options(settings, chat, switchable)
             override fun getOrCreateSession(conversationId: Uuid) = sessionManager.getOrCreate(conversationId)
             override suspend fun <T> withSession(
                 conversationId: Uuid,
@@ -401,8 +405,22 @@ class ChatService(
     override fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
         sessionManager.getActivityFlow(conversationId)
 
-    internal suspend fun retainDraft(id: Uuid) {
-        sessionManager.get(id)?.takeIf { it.isInitialized }?.retainDraft()
+    /** Take a session reference before the page releases its own. Never recreate a deleted draft. */
+    internal fun retainDraft(id: Uuid) {
+        val session = sessionManager.get(id)?.takeIf { it.isInitialized && !it.existsInDatabase } ?: return
+        val incarnation = session.incarnation
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sessionManager.withSession(id) { active ->
+                if (active !== session) return@withSession
+                try {
+                    active.retainDraft(incarnation)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    addError(e, id)
+                }
+            }
+        }
     }
 
     private fun launchGenerationJob(
@@ -506,7 +524,8 @@ class ChatService(
             is ConversationAction.SetTitle -> metadataController.updateTitle(id, action.title)
             is ConversationAction.SetPrompt -> metadataController.updateConversationSystemPrompt(id, action.text)
             is Choice -> metadataController.configure(id, action)
-            ConversationAction.Options -> return withLoadedSession(id) { session ->
+            ConversationAction.RetainDraft -> withLoadedSession(id, createIfMissing = false) { it.retainDraft() }
+            ConversationAction.Options -> return withLoadedSession(id, createIfMissing = false) { session ->
                 ActionResult(options = requestFactory.options(settingsStore.settingsFlow.value,
                     session.committed.value, session.canSwitchPreset))
             }
@@ -682,10 +701,19 @@ class ChatService(
     override suspend fun generateTitle(conversationId: Uuid, force: Boolean) =
         postTurnCoordinator.generateTitle(conversationId, force)
 
-    private fun revokeCapabilities(id: Uuid, detachWorkspace: Boolean = true) {
-        if (detachWorkspace) backgroundShellManager.detachConversation(id, appScope)
-        shellApprovalStore?.clearConversation(id.toString())
-        crossSessionCoordinator.revokeConversation(id)
+    private fun revokeCapabilities(id: Uuid, capability: Revocation = Revocation.WORKSPACE) {
+        when (capability) {
+            Revocation.WORKSPACE -> {
+                backgroundShellManager.detachConversation(id, appScope)
+                shellApprovalStore?.clearConversation(id.toString())
+                crossSessionCoordinator.revokeConversation(id)
+            }
+            Revocation.SHELL -> {
+                backgroundShellManager.detachConversation(id, appScope)
+                shellApprovalStore?.clearConversation(id.toString())
+            }
+            Revocation.DIAGNOSTICS -> diagnostics.revokeObserver(id)
+        }
     }
 
     override suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) =

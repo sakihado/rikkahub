@@ -26,7 +26,6 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -103,19 +102,9 @@ class McpManager(
 
     fun getStatus(config: McpServerConfig): Flow<McpStatus> = sessionRegistry.getStatus(config.id)
 
-    fun getAllAvailableTools(settings: Settings, selected: Set<Uuid>): List<Triple<Uuid, String, McpTool>> {
-        return settings.mcpServers
-            .filter { it.commonOptions.enable && it.id in selected }
-            .flatMap { server ->
-                server.commonOptions.tools
-                    .filter { tool -> tool.enable }
-                    .map { tool -> Triple(server.id, server.commonOptions.name, tool) }
-            }
-    }
-
-    suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
+    internal suspend fun callTool(server: McpServerConfig, toolName: String, args: JsonObject, allowed: () -> Boolean): List<UIMessagePart> {
         val result = try {
-            sessionRegistry.callTool(serverId, toolName, args)
+            sessionRegistry.callTool(server, toolName, args, allowed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: McpClientUnavailableException) {

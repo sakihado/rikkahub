@@ -40,4 +40,37 @@ class UsageDecodersTest {
         assertEquals(usage.completionTokens, google.completionTokens)
         assertEquals(usage.totalTokens, google.totalTokens)
     }
+
+    @Test
+    fun `legacy stream totals and reported zero survive duplicate and partial snapshots`() {
+        val report = parse("""{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":18,"cachedContentTokenCount":5}""").googleUsage(false)
+        val merged = report.merge(report).merge(parse("""{"cachedContentTokenCount":0}""").googleUsage(false))
+        assertEquals(12, merged.totalTokens)
+        assertEquals(0, merged.cachedTokens)
+        assertEquals(0.0, merged.cacheHitRate)
+        assertNull(parse("""{"input_tokens":7,"cache_creation_input_tokens":0}""").claudeUsage().details?.input)
+    }
+
+    @Test
+    fun `split raw reports recompute cache denominator and separate thinking once per attempt`() {
+        val snapshots = UsageSnapshots()
+        snapshots.accept(parse("""{"input_tokens":5,"cache_read_input_tokens":8}"""))
+        val delta = parse("""{"cache_creation_input_tokens":3,"output_tokens":4}""")
+        val first = snapshots.accept(delta).claudeUsage()
+        val duplicate = first.merge(snapshots.accept(delta).claudeUsage())
+        assertEquals(20, duplicate.totalTokens)
+        assertEquals(0.5, duplicate.cacheHitRate)
+        assertNull(UsageSnapshots().accept(delta).claudeUsage().cacheHitRate)
+
+        val stream = me.rerere.ai.provider.providers.google.GoogleStreamDecoder("test", "test")
+        fun chunk(raw: String) = stream.accept(me.rerere.ai.provider.stream.SseEvent(
+            data = """{"usageMetadata":$raw}""",
+        )).chunks.filterIsInstance<me.rerere.ai.ui.StreamChunk.Usage>().single().usage
+        chunk("""{"promptTokenCount":10,"thoughtsTokenCount":5}""")
+        val measured = chunk("""{"candidatesTokenCount":3}""")
+        assertEquals(8, measured.completionTokens)
+        assertEquals(18, measured.totalTokens)
+        assertEquals(3, measured.details?.output)
+        assertEquals(5, measured.details?.thinking)
+    }
 }

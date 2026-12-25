@@ -6,12 +6,12 @@ import { Check, Earth, LoaderCircle, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
-import { useCurrentModel } from "~/hooks/use-current-model";
+import { useConversationOptions } from "~/hooks/use-current-model";
 import { usePickerPopover } from "~/hooks/use-picker-popover";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
-import type { BuiltInTool, ConversationDto, ProviderModel, SearchServiceOption } from "~/types";
+import type { ConversationDto, SearchServiceOption } from "~/types";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import {
@@ -23,8 +23,6 @@ import {
 import { Switch } from "~/components/ui/switch";
 
 import { PickerErrorAlert } from "./picker-error-alert";
-
-const SEARCH_TOOL_NAME = "search";
 
 const SEARCH_SERVICE_LABELS: Record<string, string> = {
   bing_local: "Bing",
@@ -47,39 +45,6 @@ export interface SearchPickerButtonProps {
   disabled?: boolean;
   className?: string;
   conversation?: ConversationDto | null;
-}
-
-function getToolType(tool: BuiltInTool | string | null | undefined): string | null {
-  if (!tool) {
-    return null;
-  }
-
-  if (typeof tool === "string") {
-    return tool.trim().toLowerCase();
-  }
-
-  const value = tool.type;
-  if (typeof value === "string") {
-    return value.trim().toLowerCase();
-  }
-
-  return null;
-}
-
-function hasBuiltInSearch(tools: ProviderModel["tools"] | undefined): boolean {
-  if (!tools || tools.length === 0) {
-    return false;
-  }
-
-  return tools.some((tool) => getToolType(tool) === SEARCH_TOOL_NAME);
-}
-
-function isGeminiModel(model: ProviderModel | null): boolean {
-  if (!model) {
-    return false;
-  }
-
-  return model.modelId.toLowerCase().includes("gemini");
 }
 
 function getServiceType(service: SearchServiceOption): string | null {
@@ -107,19 +72,14 @@ export function SearchPickerButton({
 }: SearchPickerButtonProps) {
   const { t } = useTranslation("input");
   const { settings, currentAssistant } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel(conversation);
   const config = conversation?.config ?? null;
 
-  const canUse = Boolean(settings && currentAssistant && !disabled);
+  const canUse = Boolean(config && settings && currentAssistant && !disabled);
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
-  // 会话开始后以会话上固定的搜索方式为准
-  const builtInSearchEnabled = config
-    ? config.builtInSearch === true
-    : hasBuiltInSearch(currentModel?.tools);
-  const searchEnabled = config
-    ? config.enableWebSearch === true
-    : (currentAssistant?.enableWebSearch ?? false);
+  const options = useConversationOptions(conversation, popoverProps.open);
+  const builtInSearchEnabled = config?.builtInSearch === true;
+  const searchEnabled = config?.enableWebSearch === true;
   const currentService = settings?.searchServices?.find((item) => item.id === config?.searchServiceId) ?? null;
   const checked = searchEnabled || builtInSearchEnabled;
 
@@ -203,7 +163,7 @@ export function SearchPickerButton({
         <div className="space-y-3">
           <PickerErrorAlert error={error} />
 
-          {isGeminiModel(currentModel) ? (
+          {options?.supportsBuiltInSearch || builtInSearchEnabled ? (
             <div className="flex items-center gap-3 py-1">
               <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">
                 <Search className="size-4" />
@@ -216,14 +176,14 @@ export function SearchPickerButton({
                 checked={builtInSearchEnabled}
                 disabled={disabled || loading}
                 onCheckedChange={(nextChecked) => {
-                  if (!canUse || !currentModel) return;
+                  if (!canUse) return;
                   toggleBuiltInSearchMutation.mutate({ enabled: nextChecked });
                 }}
               />
             </div>
           ) : null}
 
-          {!builtInSearchEnabled ? (
+          {!builtInSearchEnabled || options?.builtInSearch === false ? (
             <>
               <div className="flex items-center gap-3 py-1">
                 <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">

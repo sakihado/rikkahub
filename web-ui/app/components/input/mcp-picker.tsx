@@ -63,10 +63,7 @@ export function McpPickerButton({
     [enabledServers],
   );
 
-  // 会话开始后以会话上固定的 MCP 服务器为准
-  const selectedServers = conversation?.config
-    ? conversation.config.mcpServers
-    : currentAssistant?.mcpServers;
+  const selectedServers = conversation?.config?.mcpServers;
   const selectedServerIds = React.useMemo(
     () => safeStringArray(selectedServers),
     [selectedServers],

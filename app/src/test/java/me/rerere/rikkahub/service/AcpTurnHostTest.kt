@@ -286,4 +286,20 @@ class AcpTurnHostTest {
             assertTrue(store.persisted!!.currentMessages.none { "late" in it.toText() })
         }
     }
+
+    @Test fun `persisted empty draft commits first input before ACP launch too`() = runBlocking {
+        val store = FakeConversationStore(initial)
+        val session = loaded(store)
+        val pipe = AgentPipe("A1-auth")
+        val host = AcpTurnHost {
+            AcpTarget("/fixture", "fixture") {
+                assertEquals("Count", store.persisted!!.currentMessages.single().toText())
+                pipe
+            }
+        }
+        val failure = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        assertEquals(AcpFailure.AUTH, (failure as AcpException).kind)
+        assertEquals("Count", store.persisted!!.currentMessages.single().toText())
+        pipe.verify()
+    }
 }

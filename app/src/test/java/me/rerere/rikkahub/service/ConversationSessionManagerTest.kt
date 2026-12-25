@@ -177,4 +177,25 @@ class ConversationSessionManagerTest {
             rig.close()
         }
     }
+
+    @Test
+    fun `read only projection never creates a draft and prefers a session loaded during IO`() = runBlocking {
+        val rig = Rig()
+        try {
+            val id = Uuid.random()
+            val row = Conversation.ofId(id)
+            assertNull(rig.manager.readCommitted(id) { null })
+            assertSame(row, rig.manager.readCommitted(id) { row })
+            assertTrue(rig.manager.snapshot().isEmpty())
+            val current = row.copy(title = "committed during lookup")
+            val read = rig.manager.readCommitted(id) {
+                rig.manager.getOrCreate(id).initialize(load = { current })
+                row
+            }
+            assertSame(current, read)
+            assertSame(current, rig.manager.readCommitted(id) { error("already loaded") })
+        } finally {
+            rig.close()
+        }
+    }
 }

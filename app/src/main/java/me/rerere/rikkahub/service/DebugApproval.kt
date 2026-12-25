@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.datastore.Settings
@@ -17,13 +20,11 @@ internal fun Conversation.debugScopeKey(settings: Settings): String {
     val choices = checkNotNull(bindConfig(settings).config)
     val permissions = listOf(
         assistant?.id.toString(), dataScopeId.toString(), choices.workspaceId.toString(), choices.skills.sorted().toString(),
+        settings.localTarget(this, false)?.routeKey().orEmpty(), settings.childTarget(this)?.routeKey().orEmpty(),
+        JsonInstant.encodeToString(assistant?.customHeaders),
+        JsonInstant.encodeToString(settings.searchServices.find { choices.web && it.id == choices.searchService }),
         JsonInstant.encodeToString(choices.localTools),
-        JsonInstant.encodeToString(settings.mcpServers.filter { it.id in choices.servers }.map { server ->
-            val access = server.commonOptions
-            listOf(server.id.toString(), access.enable.toString()) + access.tools.map {
-                "${it.name}:${it.enable}:${it.needsApproval}"
-            }
-        }),
+        JsonInstant.encodeToString(settings.mcpServers.filter { it.id in choices.servers }),
         choices.web.toString(), assistant?.enableMemory.toString(), assistant?.useGlobalMemory.toString(),
         assistant?.enableRecentChatsReference.toString(),
     )

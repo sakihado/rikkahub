@@ -39,6 +39,7 @@ import me.rerere.rikkahub.web.dto.UpdateConversationConfigRequest
 import me.rerere.rikkahub.web.dto.UpdateConversationTitleRequest
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.toListDto
+import me.rerere.rikkahub.web.dto.webOptions
 import kotlin.uuid.Uuid
 
 fun Route.conversationRoutes(
@@ -163,6 +164,18 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
+        get("/{id}/options") {
+            val id = call.parameters["id"].toUuid("conversation id")
+            call.respond(checkNotNull(chatService.perform(id, ConversationAction.Options).options).webOptions())
+        }
+
+        // The browser owns unsent input. Keep its conversation baseline, not the text, on the device.
+        post("/{id}/draft") {
+            val id = call.parameters["id"].toUuid("conversation id")
+            chatService.perform(id, ConversationAction.RetainDraft)
+            call.respond(mapOf("status" to "ok"))
+        }
+
         // POST /api/conversations/{id}/config - Update the chat configuration held by the conversation
         post("/{id}/config") {
             val uuid = call.parameters["id"].toUuid("conversation id")
@@ -172,7 +185,6 @@ fun Route.conversationRoutes(
             val change = ConversationAction.Configure(
                 modelId = request.chatModelId?.toUuid("chatModelId"),
                 reasoning = request.reasoningLevel,
-                mcpServers = request.mcpServerIds?.map { it.toUuid("mcpServerIds") }?.toSet(),
                 web = request.enableWebSearch,
                 builtIn = request.builtInSearch,
                 searchService = request.searchServiceId?.toUuid("search service"),

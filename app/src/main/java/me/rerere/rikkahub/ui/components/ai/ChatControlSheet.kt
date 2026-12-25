@@ -48,15 +48,11 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.Project
-import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.service.acp.supportsAcp
 import me.rerere.rikkahub.ui.components.message.ContextPage
 import me.rerere.rikkahub.ui.components.message.LocalContextControls
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
-import me.rerere.workspace.WorkspaceShellStatus
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
 
@@ -84,7 +80,7 @@ internal fun ChatControlSheet(
     conversation: Conversation,
     assistant: Assistant,
     chatModel: Model?,
-    project: Project?,
+    busy: Boolean,
     mcpManager: McpManager,
     attachmentPickerActions: ChatAttachmentPickerActions,
     onStartVoiceMode: (() -> Unit)?,
@@ -110,18 +106,18 @@ internal fun ChatControlSheet(
     val workspaceRepository: WorkspaceRepository = koinInject()
     val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
 
-    val options by produceState<ConversationOptions?>(null, conversation.config, global, workspaces) {
+    val backend by koinInject<me.rerere.rikkahub.hostshell.HostPrivilegeManager>().backendState.collectAsState()
+    val mcp by mcpManager.syncingStatus.collectAsState()
+    val options by produceState<ConversationOptions?>(null, conversation.id, conversation.assistantId, conversation.config,
+        conversation.workspaceCwd, busy, global, workspaces, backend, mcp) {
         value = queryOptions()
     }
     val boundWorkspace = remember(workspaces, assistant.workspaceId) {
         workspaces.find { it.id == assistant.workspaceId?.toString() }
     }
-    val storedAssistant = remember(settings, conversation) { settings.getStoredAssistantOf(conversation) }
-    val showCwd = boundWorkspace != null && boundWorkspace.shellStatus == WorkspaceShellStatus.READY.name
-    val showHostAccess = conversation.config?.acp == null && boundWorkspace != null && !boundWorkspace.isSsh() &&
-        boundWorkspace.shellStatus == WorkspaceShellStatus.READY.name
+    val showCwd = options?.environment?.workspaceReady == true
     val acp = conversation.config?.acp
-    val acpAvailable = boundWorkspace.supportsAcp() && !conversation.workspaceHostAccess
+    val acpAvailable = options?.canEnableAcp == true
 
     var preview by remember { mutableStateOf<PresetPreview?>(null) }
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
@@ -283,6 +279,7 @@ internal fun ChatControlSheet(
                         chatModel = chatModel,
                         settings = settings,
                         mcpManager = mcpManager,
+                        options = options,
                         onOpenSearch = { page = ControlSheetPage.SEARCH },
                         onOpenMcp = { page = ControlSheetPage.MCP },
                         onOpenExtensions = { page = ControlSheetPage.EXTENSIONS },
@@ -292,17 +289,15 @@ internal fun ChatControlSheet(
                     if (!options?.restore.isNullOrEmpty()) {
                         TextButton(onClick = { page = ControlSheetPage.RESTORE }) { Text("查看并恢复手动选择") }
                     }
-                    TextButton(onClick = { preview = null; page = ControlSheetPage.PRESET }) {
+                    TextButton(enabled = options?.canSwitch == true, onClick = { preview = null; page = ControlSheetPage.PRESET }) {
                         Text("切换预设 · ${assistant.name.ifBlank { "默认预设" }}")
                     }
                     WorkEnvironmentSection(
                         conversation = conversation,
                         assistant = assistant,
-                        storedAssistant = storedAssistant,
-                        project = project,
+                        options = options,
                         boundWorkspace = boundWorkspace,
                         showCwd = showCwd,
-                        showHostAccess = showHostAccess,
                         acp = acp,
                         acpAvailable = acpAvailable,
                         onOpenWorkspaceSelect = {

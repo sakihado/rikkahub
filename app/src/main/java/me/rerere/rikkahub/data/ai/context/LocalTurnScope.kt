@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.repository.memoryId
@@ -23,7 +27,7 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     val historyScope = dataScope?.takeIf { it == assistant.id && assistant.enableRecentChatsReference }
     private val servers = settings.mcpServers.filter { it.id in choices.servers }
     private val search = settings.searchServices.find { it.id == choices.searchService }?.takeIf { choices.web }
-    private val provider = settings.providers.firstOrNull { p -> p.models.any { it.id == choices.modelId } }
+    private val route = settings.localTarget(source, false, choices.modelId)?.routeKey()
     val projectPrompt = source.config?.projectPrompt
     val cwd = source.workspaceCwd
     val hostAccess = source.workspaceHostAccess && !me.rerere.rikkahub.BuildConfig.IS_PLAY_STORE
@@ -31,40 +35,45 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     private val presetId = source.assistantId
     private val excluded = source.contextState.excludedMessages
 
-    fun isCurrent(settings: Settings, current: Conversation): Boolean {
+    // A chat model selection is a next-turn preference. Its original endpoint must still be valid.
+    fun requestCurrent(settings: Settings, current: Conversation): Boolean {
         if (current.id != conversationId || current.assistantId != presetId || current.config?.acp != null ||
-            current.config?.projectPrompt != projectPrompt || current.workspaceCwd != cwd ||
-            current.workspaceHostAccess != choices.workspaceHostAccess) return false
+            current.config?.projectPrompt != projectPrompt || current.dataScopeId != dataScope) return false
         val role = settings.getAssistantById(presetId) ?: return false
-        val effective = checkNotNull(current.bindConfig(settings).config)
+        if (role.customHeaders != assistant.customHeaders) return false
         if (memoryId != null && (!role.enableMemory || role.memoryId != memoryId)) return false
-        if (historyScope != null && !role.enableRecentChatsReference) return false
-        if (current.dataScopeId != dataScope || effective.workspaceId != choices.workspaceId ||
-            effective.androidShell != choices.androidShell) return false
-        return provider == null || provider in settings.providers
+        return route != null && settings.localTarget(current, false, choices.modelId)?.routeKey() == route
     }
 
-    fun toolsCurrent(settings: Settings, current: Conversation): Boolean {
-        if (!isCurrent(settings, current)) return false
-        val active = checkNotNull(current.bindConfig(settings).config)
-        return active.localTools.containsAll(choices.localTools) && active.skills.containsAll(choices.skills) &&
-            active.servers.containsAll(choices.servers) && servers == settings.mcpServers.filter { it.id in choices.servers } &&
-            (search == null || active.web && search == settings.searchServices.find { it.id == active.searchService })
+    fun isCurrent(settings: Settings, current: Conversation): Boolean = requestCurrent(settings, current) &&
+        current.bindConfig(settings).config?.workspaceId == choices.workspaceId && current.workspaceCwd == cwd &&
+        (!hostAccess || current.workspaceHostAccess)
+
+    fun localCurrent(settings: Settings, current: Conversation, option: LocalToolOption): Boolean {
+        val effective = current.bindConfig(settings).config ?: return false
+        return option in choices.localTools && option in effective.localTools &&
+            (option != LocalToolOption.AndroidShell || isCurrent(settings, current))
     }
 
-    // A restored approval must refer to the same role, workspace, endpoint, tools and data access.
-    // Never persist settings or credentials in a message.
-    fun toolBinding(workspace: String?): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val inputs = listOf(
-            conversationId.toString(), presetId.toString(), memoryId, historyScope?.toString(), workspace, cwd,
-            choices.workspaceId?.toString(), hostAccess.toString(), choices.modelId?.toString(),
-            JsonInstant.encodeToString(choices.localTools), JsonInstant.encodeToString(choices.skills),
-            JsonInstant.encodeToString(servers), JsonInstant.encodeToString(search),
-            provider?.let { JsonInstant.encodeToString(it) },
-        )
-        return digest.digest(JsonInstant.encodeToString(inputs).toByteArray()).toHexString()
+    fun searchCurrent(settings: Settings, current: Conversation): Boolean {
+        val effective = current.bindConfig(settings).config ?: return false
+        return search != null && effective.web && search == settings.searchServices.find { it.id == effective.searchService }
     }
+
+    fun historyCurrent(settings: Settings) = historyScope != null &&
+        settings.getAssistantById(presetId)?.enableRecentChatsReference == true
+
+    fun serverCurrent(settings: Settings, current: Conversation, id: Uuid, name: String): Boolean {
+        if (id !in current.config?.servers.orEmpty()) return false
+        val expected = servers.singleOrNull { it.id == id }?.forCall(name) ?: return false
+        return expected == settings.mcpServers.singleOrNull { it.id == id }?.forCall(name)
+    }
+
+    // A restored approval must refer to this one capability, not a digest of the whole tool table.
+    fun toolBinding(name: String, resource: String? = null): String = fingerprint(JsonInstant.encodeToString(listOf(
+        "call-v2", conversationId.toString(), presetId.toString(), choices.modelId?.toString(), route,
+        JsonInstant.encodeToString(assistant.customHeaders), name, resource,
+    )))
 
     private fun checked(live: () -> Pair<Settings, Conversation>): Conversation {
         val (settings, current) = live()
@@ -73,7 +82,10 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     }
 
     fun history(live: () -> Pair<Settings, Conversation>, regenerateNodeId: Uuid?, replyId: Uuid?) =
-        ContextHistory.recall(checked(live), regenerateNodeId, replyId).let { messages ->
+        ContextHistory.recall(live().let { (settings, chat) ->
+            check(requestCurrent(settings, chat)) { "Conversation changed" }
+            chat
+        }, regenerateNodeId, replyId).let { messages ->
             if (excluded.isEmpty()) messages else messages.filterNot { it.id in excluded }
         }
 
@@ -94,4 +106,11 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
             regenerateNodeId, replyId(), workspaceLayout = visible, excludedAtStart = excluded,
         )
     }
+}
+
+/** Changes to other functions on the same MCP server do not invalidate this invocation. */
+internal fun McpServerConfig.forCall(name: String): McpServerConfig? {
+    val tool = commonOptions.tools.singleOrNull { it.name == name } ?: return null
+    if (!commonOptions.enable || !tool.enable) return null
+    return clone(commonOptions = commonOptions.copy(tools = listOf(tool)))
 }

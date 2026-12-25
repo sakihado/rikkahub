@@ -8,7 +8,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.applyPlaceholders
 import java.util.Locale
@@ -23,7 +22,7 @@ class ConversationMetaGenerator(
     suspend fun generateTitle(settings: Settings, conversation: Conversation): String {
         val model = settings.findModelById(settings.fastModelId)
             ?: throw IllegalStateException(context.getString(R.string.error_fast_model_not_found))
-        val provider = model.findProvider(settings.providers)
+        val provider = settings.targetFor(model)?.setting
             ?: throw IllegalStateException(context.getString(R.string.error_fast_model_provider_not_found))
         return generate(
             settings,
@@ -40,7 +39,7 @@ class ConversationMetaGenerator(
     /** 没有配置快速模型时返回 null */
     suspend fun generateSuggestions(settings: Settings, conversation: Conversation): List<String>? {
         val model = settings.findModelById(settings.fastModelId) ?: return null
-        val provider = model.findProvider(settings.providers) ?: return null
+        val provider = settings.targetFor(model)?.setting ?: return null
         return generate(
             settings,
             model,

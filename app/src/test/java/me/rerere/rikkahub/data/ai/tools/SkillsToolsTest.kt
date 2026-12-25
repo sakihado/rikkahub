@@ -91,4 +91,19 @@ class SkillsToolsTest {
         val result = tool.execute(buildJsonObject { put("name", "a&amp;b") })
         assertEquals("Escaped body", (result.single() as UIMessagePart.Text).text)
     }
+
+    @Test
+    fun `revoking one skill does not invalidate another directory on the same tool`() = runBlocking {
+        val entries = listOf("a", "b").map { name ->
+            val dir = tempFolder.newFolder(name)
+            dir.resolve("SKILL.md").writeText("read $name")
+            SkillMetadata(name, "Guide", skillDir = dir)
+        }
+        val current = mutableSetOf("a", "b")
+        val tool = createSkillTools(current.toSet(), entries) { it in current }.single()
+        current.remove("a")
+        assertTrue(runCatching { tool.execute(buildJsonObject { put("name", "a") }) }.isFailure)
+        val text = tool.execute(buildJsonObject { put("name", "b") }).single() as UIMessagePart.Text
+        assertEquals("read b", text.text.trim())
+    }
 }

@@ -26,7 +26,6 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.fork
-import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.web.dto.toDto
@@ -151,7 +150,8 @@ class LocalTurnScopeTest {
             }.exceptionOrNull()
             assertTrue(error is IllegalStateException)
             assertFalse(scope.isCurrent(settings, replacement))
-            assertTrue(runCatching { scope.history({ settings to live }, null, null) }.isFailure)
+            // Plain transcript recall needs no workspace, unlike the handoff's layout lookup.
+            assertEquals(scope.requestCurrent(settings, live), runCatching { scope.history({ settings to live }, null, null) }.isSuccess)
         }
     }
 
@@ -169,5 +169,17 @@ class LocalTurnScopeTest {
         assertTrue(scope.isCurrent(settings, plain.bindConfig(settings)))
         assertFalse(scope.handoff({ settings to plain }, null, { null }) { _, _ -> error("no workspace") }
             .toString().contains("\"kind\":\"project\""))
+    }
+
+    @Test
+    fun `ordinary provider edits and parent model changes keep the captured route but a changed endpoint does not`() {
+        val initial = LocalTurnScope(settings, chat)
+        val changed = chat.choose(settings, ConversationAction.Configure(next.id))
+        val p = settings.providers.single() as ProviderSetting.OpenAI
+        val latest = p.copy(name = "renamed", models = listOf(original.copy(displayName = "new"), next.copy(contextLength = 500)))
+        assertTrue(initial.requestCurrent(settings.copy(providers = listOf(latest)), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(enabled = false))), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(baseUrl = "https://changed.invalid"))), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(models = listOf(next)))), changed))
     }
 }

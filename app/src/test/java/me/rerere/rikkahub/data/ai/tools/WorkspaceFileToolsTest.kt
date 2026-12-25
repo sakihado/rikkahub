@@ -223,4 +223,16 @@ class WorkspaceFileToolsTest {
         put("new_text", new)
         if (replaceAll) put("replace_all", true)
     }
+
+    @Test
+    fun `workspace approvals bind only the current operation and the resource`() {
+        val initial = me.rerere.rikkahub.data.db.entity.WorkspaceEntity(
+            id = "id", name = "label", root = "root", createdAt = 1, updatedAt = 1,
+        )
+        val edit = initial.copy(updatedAt = 2, name = "renamed", toolApprovals = """{"workspace_read_file":true}""")
+        assertEquals(initial.accessKey(), edit.accessKey())
+        assertEquals(initial.accessKey("workspace_shell"), edit.accessKey("workspace_shell"))
+        assertFalse(initial.accessKey("workspace_search") == edit.accessKey("workspace_search"))
+        assertFalse(initial.accessKey("workspace_shell") == edit.copy(root = "replacement").accessKey("workspace_shell"))
+    }
 }

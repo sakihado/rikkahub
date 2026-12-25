@@ -16,7 +16,6 @@ import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderCapabilities
@@ -35,7 +34,6 @@ import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
-import me.rerere.rikkahub.data.ai.tools.buildVisualBookPageTool
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
@@ -46,8 +44,9 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.data.repository.memoryId
-import me.rerere.workspace.WorkspaceShellStatus
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.ai.tools.accessKey
+import me.rerere.rikkahub.service.ConversationOptions
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -75,13 +74,15 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
 class ChatTurnContext internal constructor(
     val settings: Settings,
     internal val target: LocalExecutionTarget,
-    val conversationId: Uuid,
-    val capabilities: ProviderCapabilities,
+    internal val inputSource: Conversation,
     internal val compiler: PromptCompiler?,
     internal val scope: LocalTurnScope,
     internal val bindingIsCurrent: () -> Boolean,
     val tools: List<Tool>,
+    val options: ConversationOptions? = null,
+    internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent() },
 ) {
+    val conversationId get() = inputSource.id
     val assistant get() = scope.assistant
     val model get() = target.model
     val providerSetting get() = target.setting
@@ -103,7 +104,7 @@ class ChatRequestFactory(
     internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
         chatToolFactory.options(settings, chat, switchable)
 
-    /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
+    /** Resolve the normal table once. Compression never probes workspaces or opens tools. */
     suspend fun createContext(
         settings: Settings,
         conversation: Conversation,
@@ -115,18 +116,22 @@ class ChatRequestFactory(
     ): ChatTurnContext {
         val scope = LocalTurnScope(settings, conversation)
         val assistant = scope.assistant
-        val bindingIsCurrent = { live().let { (latest, current) -> scope.isCurrent(latest, current) } }
-        val target = settings.localTarget(conversation, assistant.streamOutput)
-            ?: throw IllegalStateException("当前模型或供应商不可用，请重新选择聊天模型")
+        val bindingIsCurrent = { live().let { (latest, current) -> scope.requestCurrent(latest, current) } }
+        val target = settings.requireChatTarget(conversation)
         val model = target.model
         val capabilities = ProviderCapabilities.resolve(target.setting, model)
+        val options = if (forCompression) null else chatToolFactory.options(settings, conversation, false, executing = true)
         return ChatTurnContext(
             settings = settings,
             scope = scope,
             bindingIsCurrent = bindingIsCurrent,
+            workspaceCurrent = {
+                val expected = options?.environment?.workspaceKey
+                expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&
+                    live().let { (s, c) -> scope.isCurrent(s, c) } && (!options.exposed.host || chatToolFactory.hostReady)
+            },
             target = target,
-            conversationId = conversation.id,
-            capabilities = capabilities,
+            inputSource = conversation,
             compiler = if (forCompression) null else PromptCompiler(
                 prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
                     .resolve(assistant, conversation.customSystemPrompt, scope.projectPrompt),
@@ -135,28 +140,29 @@ class ChatRequestFactory(
                 attachments = TurnAttachments(
                     capabilities = capabilities,
                     render = context::renderBook,
-                    ocr = ImageOcr(settings, providerManager, usageRecorder)::read,
+                    ocr = ImageOcr(settings, providerManager, usageRecorder) { live().first }::read,
                 ),
             ),
-            tools = if (forCompression || ModelAbility.TOOL !in model.abilities) emptyList() else chatToolFactory.createTools(
+            options = options,
+            tools = if (options == null || !options.exposed.functions) emptyList() else chatToolFactory.createTools(
                 currentMessages = { scope.history(live, regenerateNodeId, replyId()) },
                 currentHandoff = {
                     scope.handoff(live, regenerateNodeId, replyId) { id, host ->
                         workspaceRepository.getById(id.toString())
-                            ?.takeIf { it.id == id.toString() && it.shellStatus == WorkspaceShellStatus.READY.name }
-                            ?.let { workspaceRepository.layoutOf(it, host && !it.isSsh()) }
+                            ?.takeIf { it.accessKey() == options.environment.workspaceKey && options.environment.workspaceReady }
+                            ?.let { workspaceRepository.layoutOf(it, host && options.exposed.host && !it.isSsh()) }
                     }
                 },
                 settings = settings,
                 scope = scope,
-                capabilities = capabilities,
+                options = options,
                 conversationId = conversation.id,
-                bindingIsCurrent = { live().let { (latest, current) -> scope.toolsCurrent(latest, current) } },
+                live = live,
             ).let { tools ->
-                val delegate = if (allowDelegation) {
+                val delegate = if (allowDelegation && options.exposed.local.any { it is LocalToolOption.Subagents }) {
                     bindDelegation(
                         settings, conversation, tools,
-                        loadWorkspace = workspaceRepository::getById,
+                        loadWorkspace = { id -> workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey } },
                         openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
                         live = live, scope = scope,
                     ) { setting ->
@@ -183,14 +189,10 @@ class ChatRequestFactory(
         prepareContext: suspend (List<UIMessage>, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
-        val enabledTools = turn.tools.filterNot {
+        val executorTools = turn.tools.filterNot {
             it.name in excludedToolNames || (it.delegation != null && excludedToolNames.isNotEmpty())
         }
-        val executorTools = if (turn.capabilities.book != null) {
-            enabledTools + buildVisualBookPageTool(context)
-        } else {
-            enabledTools
-        }
+        var includesWorkspace = false
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
@@ -201,23 +203,27 @@ class ChatRequestFactory(
             tools = executorTools,
             stream = turn.target.stream,
             retry = turn.settings.retryPolicy(),
-            checkBinding = { check(turn.bindingIsCurrent()) { "Conversation environment changed" } },
+            checkBinding = {
+                check((!includesWorkspace || turn.workspaceCurrent()) && turn.bindingIsCurrent()) { "Conversation environment changed" }
+            },
         )
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
         val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
             Log.i(TAG, "prepareStep: ${turn.model.id}")
-            val snapshot = turn.scope.choices.workspaceId?.let { id ->
-                check(turn.bindingIsCurrent()) { "Workspace binding changed" }
-                environments.capture(workspaceRepository, id.toString(), turn.scope.cwd, turn.scope.hostAccess)
+            val snapshot = turn.scope.choices.workspaceId?.takeIf {
+                turn.options?.environment?.workspaceReady == true && turn.workspaceCurrent()
+            }?.let { id ->
+                environments.capture(workspaceRepository, id.toString(), turn.scope.cwd, turn.options?.exposed?.host == true)
             }
+            includesWorkspace = snapshot != null
             check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             try {
                 prepareContext(history) { projection ->
                     compiler.compile(projection, params, snapshot) { processingStatus.value = it }.measure(turn.providerSetting)
                 }.also {
                     // Attachment processing and context maintenance can suspend after the snapshot was read.
-                    check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+                    check(turn.bindingIsCurrent() && (snapshot == null || turn.workspaceCurrent())) { "Conversation environment changed" }
                 }
             } finally {
                 processingStatus.value = null
