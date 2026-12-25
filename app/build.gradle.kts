@@ -158,6 +158,15 @@ android {
     }
 }
 
+// ArchitectureBoundaryTest and migration tests also read files outside the JVM classpath.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    inputs.files(
+        fileTree("schemas") { include("**/*.json") },
+        "src/main/java/me/rerere/rikkahub/service/LocalModelBackendAdapter.kt",
+        "src/main/java/me/rerere/rikkahub/service/acp/AcpBackend.kt",
+    ).withPropertyName("architectureInputs").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // 两个渠道的启动路径一样，profile 合并到 src/main 共用，不按变体各存一份
 baselineProfile {
     mergeIntoMain = true

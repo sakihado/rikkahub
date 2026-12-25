@@ -13,7 +13,6 @@ The test consumes every frame and checks the sequence independently of the expec
 - A8-load: two identical history streams, three local comparison cases in `expected.localCases`.
   A8-no-load: a client without the advertised load capability must not issue `session/load`.
 
-Run `./tools/fast-check.sh app --tests '*AcpFixtureTest'`. No process, network, permissions or
-production backend involved. Phase 06 must additionally replay these through the real adapter
-and assert actual UI state, no local dispatch, and idempotent recovery. Do not treat fixture
-validation as a live compatibility claim. See `docs/refactoring/phase-06-acp-backend.md`.
+`AcpFixtureTest` checks these tapes. `AcpBackendTest` replays them through the adapter;
+`AcpTurnHostTest` covers the host. Run `./tools/fast-check.sh app --tests '*Acp*Test'`.
+A real external CLI session remains unverified; synthetic events are not a live compatibility claim.

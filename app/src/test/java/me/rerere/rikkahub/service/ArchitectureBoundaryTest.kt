@@ -1,0 +1,41 @@
+package me.rerere.rikkahub.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.security.MessageDigest
+import java.util.HexFormat
+
+class ArchitectureBoundaryTest {
+    @Test
+    fun `released Room schemas are append only`() {
+        // Freeze the published prefix, not the directory: a new migration may add a new version.
+        val directory = File("schemas/me.rerere.rikkahub.data.db.AppDatabase")
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (version in 1..39) {
+            val schema = directory.resolve("$version.json")
+            assertTrue("Missing $schema", schema.isFile)
+            digest.update(schema.readBytes())
+            digest.update(0.toByte())
+        }
+        assertEquals(
+            "Room 1..39 changed. Restore the released JSON and add a migration instead.",
+            "b1f5cd65b597bf775da5bf7b247394c684b36650a088294392683aed4788b6ed",
+            HexFormat.of().formatHex(digest.digest()),
+        )
+    }
+
+    @Test
+    fun `local and ACP turn adapters do not import persistence`() {
+        // The host may resolve a workspace. The two protocol adapters only emit TurnEvents.
+        val service = File("src/main/java/me/rerere/rikkahub/service")
+        val forbidden = Regex(
+            """^import\s+(androidx\.room\.|me\.rerere\.rikkahub\.data\.(db|repository)\.)""",
+        )
+        for (path in listOf("LocalModelBackendAdapter.kt", "acp/AcpBackend.kt")) {
+            val imports = service.resolve(path).readLines().filter { forbidden.containsMatchIn(it.trimStart()) }
+            assertTrue("$path must use the host for persistence: $imports", imports.isEmpty())
+        }
+    }
+}
