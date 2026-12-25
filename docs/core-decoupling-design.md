@@ -1,0 +1,220 @@
+# 产品内核独立化：目标设计与施工顺序
+
+**给接手 `Kxx` 的 Agent。** 等[上下文工程](context-design.md)完成后，在届时的主线上串行施工。本文按 `d3b41610` 识别依赖，不是让你回到这个提交。上下文的 `Mxx` 和这里的 `Kxx` 是两套编号。以开工时已合入的行为和测试为准，尤其是主动交接、手动维护和子任务预算；已经解决的问题不要再实现一次。
+
+**接手一批**：`rg -n '^## ' docs/core-decoupling-design.md`，读「共同约定」和本批即可。入口列的是基线文件或符号，文件用 `fd`，定义用 `python3 tools/code-nav.py symbol <名称>`，改边界前用 `impact` 和实际调用点核对两端。按 [AGENTS.md](../AGENTS.md) 和[检查与交付](../tools/FAST_CHECK.md)执行。可参照[生成链路](references/chat-generation-pipeline.md)、[上下文机制](context-management.md)和[调试契约](conversation-debugging.md)。不需要原讨论、全仓通读或另写交接报告。
+
+## 共同约定
+
+**目标**：把产品内核从 `:app` 独立出来。最终能在不编译 `:app`、不启动 Android 应用、不接真实供应商的情况下，验证从会话操作到执行、提交和恢复的主链。旧界面仍可使用，交互不必变化。不是清空 `:app`、开发通用 SDK 或重写已验证的算法。
+
+### 一段会话，多种协议
+
+会话和分支始终属于客户端。用户选择的是下一轮由谁接续，不是把会话切成「原生会话」和「ACP 会话」。**历史事实、下一轮选择、本轮执行绑定、可失效的协议续接信息**分开处理。这是四种语义，不要求四份持久化数据。切换选择不改写旧消息或执行归属，也不把旧权限转授新目标；本轮不换目标，实际请求和派发前仍须检查撤权。
+
+界面展示的记录、当前分支允许提供的历史、具体协议最终收到的内容可以不同。Runtime 决定可见范围和操作语义；协议适配只在这个范围内表达。需要时由客户端驱动 `AgentLoop`，也可由协议端完成一轮，不套第二个循环。保留现有 ACP 发送、授权、失效和重置规则；**本轮不实现真实跨协议交接**，不自动外发本地历史，不做远端分支映射、新厂商适配、子 Agent 扩能或新 UI。
+
+### 目标编译依赖
+
+箭头是左侧编译时依赖右侧，不是运行时调用顺序。只列与内核有关的边，省略通用库及各实现自己的基础设施。
+
+```text
+:core:model                          Kotlin/JVM，产品记录与兼容格式
+:ai:engine     → :core:model         调用契约、通用循环与工具执行基础
+:core:runtime  → :core:model、:ai:engine
+:ai            → :ai:engine          具体模型协议、网络、编码和供应商创建
+:core:storage  → :core:runtime        实现存储契约
+:tools         → :core:runtime        实现受控能力，可使用 engine 的工具类型
+:acp           → :core:runtime        实现协议连接、事件和响应
+:app           → 内核及具体实现       组装同一个 Runtime，承接 Android 和现有消费者
+```
+
+- Runtime 对内保留会话、轮次、上下文、提示词、历史、子任务、审批、恢复与诊断的直接协作。对外只给消费者操作/观察/查询，给实现方必要的接入契约。依赖由外层装配；Runtime 不直接或经别的库绕回 `:app`、具体供应商、存储、工具、ACP、Web 或 Compose。不要为每个类建接口或再拆 API/SPI/Impl。
+- Model 不反向依赖引擎；Engine 优先 JVM。Runtime 允许用无 Compose 的 Android Library，不为纯 JVM 改写整套基础设施。平台对象、资源、渠道判断、DI 容器不进入核心决策。旧 UI、媒体、备份等不因本轮统一搬家；只处理跨内核的边。
+- **先改依赖，再搬代码。** 例如 K10 先把存储接口及必要值类型放进 Runtime，K13 将具体实现迁到 Storage，K20 再完成会话本体迁移。期间由 `:app` 装配，依赖已理顺的代码可以提前搬。互用 `internal` 的实现一起搬。不要为过渡复制状态、双写、全量改成 `public`、加全局服务定位器或保留两套实现。迁移一次只有一个源码归属。名字和目录可调整，依赖方向不能靠改名达成。
+
+### 保留的行为与数据
+
+- 已加载会话只从 `ConversationSession` 最新 `committed` 变换；展示预览不写回，不当成已确认的数据库修订。真实副作用先校验执行归属、授权与审批，保留同步 `onCheckpoint → StepCheckpointed → session.checkpoint` 屏障；失败不派发，重启不自动补跑。已有索引、引用清理和局部恢复机制继续使用，不另建同步日志。
+- **默认零新增数据迁移。** 优先移动文件而不改 Kotlin 包名、序列化名、字段默认值或存储位置。保护全部会话节点、候选与选中关系、附件、工具原件、上下文来源、项目/预设/模型绑定；保护供应商和模型 ID、端点、路径、密钥、账号与刷新凭据、自定义请求配置。未能解析不等于空数据或可改投默认模型。其余设置正常兼容，不为缓存、MCP、记忆等另造迁移工程。确需改变格式或破坏性处理先确认，配置重写前保留原始字节快照。测试只用合成或脱敏样本。
+- **验收是选例，不是额外矩阵。** 复用现有回归，缺口补最小行为样本。测试跟着行为走，涉及多端真实实现的留在集成侧。迁移测试时同批更新 `tools/fast-check.sh`、`tools/app-core-tests.txt` 和 `.github/workflows/build-fileapi-debug.yml` 中受影响的任务、过滤与报告；确认新任务实际运行，原有设备/宿主覆盖不丢。改工具按仓库约定跑工具测试。路径变更同步修正 `ArchitectureBoundaryTest`、Gradle 测试输入和导航。特别注意 App 的 `--tests` 过滤不能误套到新模块，CI 的宿主/手机专项不能随文件搬迁漏跑。
+
+## 施工地图
+
+按编号串行。优先最终依赖关系，其次控制单批理解范围，最后节省 Token。每批解决一个主要问题；语义分离按调用链切，纯移动可一次多搬。允许按实际耦合拆合相邻批，不提前搭无消费者的接口。下一批接手时应能从代码和测试看出上一批的决定。
+
+| 批次 | 做完后可以依赖的事实 |
+| --- | --- |
+| K01–K05 | 会话记录不属于供应商；模型循环可脱离具体供应商验证 |
+| K06–K09 | 内核只读所需配置，Android 与 Web 使用同一套产品语义 |
+| K10–K13 | 事务、文件和设置由外部存储实现，活跃状态仍只属于会话 |
+| K14–K18 | 一轮能绑定不同执行方式，具体工具、模型和 ACP 不掌握会话写权 |
+| K19–K21 | 宿主只装配和提供环境，核心行为可独立验证 |
+
+## K01 提取消息记录与兼容样本
+
+**入口**：`:ai` 的 `Message.kt`、`UIMessagePart`、`MessageMetadata`、`ToolExecutionOwner`、`TokenUsage`；App 的 `ConversationNodeReads.kt`、`ContextUnit.kt` 中的 `version`。
+
+建立 `:core:model`，一起移动消息、部件及其实际所需的枚举、元数据和序列化支持。保留签名、服务器工具、审批与委派记录。`UIMessage.snapshotModel()` 构造供应商 `Model` 只为显示，移到使用侧，不把 `Model → ProviderSetting` 拉进来。不要整包搬 `ai/ui`，流合并仍属引擎。注意 AI 的 `json` 与 App 的 `JsonInstant` 空值策略不同。
+
+**验收**：先用改动前的实现固定一个带工具与签名的样本，再读回并核对部件版本。`UIMessagePart.version()` 取决于编码结果，仅新代码自写自读不能证明旧来源有效。参照 `UIMessageSerializationTest`、`ConversationLegacyBaselineTest`。
+
+## K02 提取会话、配置与上下文记录
+
+**入口**：`Conversation`、`MessageNode`、`ConversationConfig`、`ConversationContext`、`SessionWork.kt`、`LocalToolOption`、`AcpConfig`。
+
+只取持久化记录、必要的选项类型/宽容解码器及只依赖自身数据的行为。`files: List<Uri>` 留在平台侧；`bindConfig`、补模型快照、分叉来源裁定和审批决策留在业务侧。保留 `originalConfig` 的原件传递，不靠暴露完整配置或 Service 解决跨模块访问。不要整体搬 `data/model`。
+
+**验收**：旧会话读回仍有全部候选、选择、配置和上下文引用，分叉后只保留有效来源。看 `ConversationConfigTest`、`ConversationForkTest`；Model 单独编译不需要 App、Android 或 AI 实现。
+
+## K03 移出供应商和默认配置中的 UI
+
+**入口**：`ProviderSetting`、`DefaultProviders`、`RecommendedProviders`、`SettingsNormalization`、`Settings`、`ProviderAccountManager`。
+
+先移出 `ProviderSetting` 两个 `@Transient` 的 Compose 描述回调和 `DefaultProviders` 中的资源、Markdown 渲染，按现有身份在展示侧补描述。主题的持久化值与主题渲染分开。保留供应商类型标识、内置 ID、显式删除及账号更新语义；不要换配置文件或把凭据复制进消息快照。
+
+**验收**：自定义端点及请求设置、模拟账号刷新凭据在读写后仍对应原模型；用户删掉的内置项不复活。看 `SettingsFieldsTest`、`SettingsStoreTest`、`ProviderAccountManagerTest`。
+
+## K04 独立通用执行引擎
+
+**入口**：`AgentLoop`、`AgentHooks`、`ToolBatchExecutor`、`ApprovalGate`、`Provider`、`Model`、`ProviderSetting`、`StreamChunkHandler`。
+
+建立 `:ai:engine`。把通用请求、工具、流处理、重试/输入拒绝识别和相关值类型一起迁入。`Model.providerOverwrite` 与 `ProviderSetting.models` 互引，作为一组处理；不要求此时重写供应商配置层次。`ProviderManager`、具体 Provider、HTTP 和媒体编码留在 `:ai`。核对 `:search` 等现有调用方，不通过反向依赖找回旧 `internal`。
+
+**验收**：Engine 用模拟 Provider 跑 `AgentLoopTest`，覆盖一次工具审批续跑或输入拒绝重投；具体协议侧 `ProviderRequestGoldenTest` 保持请求语义。
+
+## K05 让请求测量与协议实现分离
+
+**入口**：`HistoryPayload`、`HistoryTrim`、`RequestSize`、`ProviderCapabilities`、`ModelRegistry`、`PromptCompiler`、`ContextProjection`。
+
+沿实际请求追一次「投影 → 测量 → 发出」。提取能共享的纯回放/计量规则；需要具体编码器、Google 签名来源或实际文件访问的部分，由调用方提供事实或窄操作。注意 `HistoryPayload` 对 `providers.google`、`RequestSize` 对平台 URI 的依赖。不要在 Runtime 复制厂商规则或另算一份估值。
+
+**验收**：同一份带附件或签名工具的历史，换目标后按原规则回放和计量，原文不变；上一步测量的请求就是实际使用的请求。看 `PromptCompilerTest`、`HistoryMaterialsTest`、`AdaptiveContextTest`。
+
+## K06 用运行时所需的配置替代全局 Settings
+
+**入口**：`SettingsStore`、`ConversationChoices`、`ConversationOptions`、`LocalExecutionTarget`、`LocalTurnScope`、`DelegationBinding`。
+
+从会话实际读取的预设、模型、项目、搜索和权限字段出发，建立 `:core:runtime` 的首批真实配置契约。完整 `Settings` 留在外部；只让内核看到需要的值，尤其不要通过 `SearchServiceOptions` 把 `:search → :ai` 引回来。沿用一个配置来源，分清「选择变化下轮生效」和「当前请求、重试、派发必须复核」。不要把主题、备份、语音和服务管理器塞进运行时快照。供应商所需敏感配置不进入对话展示状态、诊断输出或工具参数。
+
+**验收**：生成中更换下一轮模型不会改投当前请求；禁用原端点或撤销单项能力后对应操作被阻止。看 `LocalTurnScopeTest`、`ConversationConfigTest`。
+
+## K07 收敛会话入口与状态所有权
+
+**入口**：`ConversationFacade`、`ConversationAction`、`Choice`、`ConversationOptions`、`ChatService`、`ChatVM`、`ConversationInbox`。
+
+以现有 `submit/perform`、观察流和查询为主。将聊天页仍需具体 Service 的子任务、诊断、远端权限等按实际操作收窄；同时处理 `ChatVM` 经仓库和会话服务两边写收藏的路径，别只把构造参数换成接口。保留立即操作返回前占队列/任务槽、审批回执与生成完成的区别。`ConversationAction` 与 `Choice` 等直接子类型一起处理；同一实例提供各入口。消费者观察忙闲、按目标发停止意图，不持有可写 Session 或直接取消运行时的 Job。
+
+**验收**：聊天页不再注入具体 `ChatService`；连发、停止、恢复队列不会因转发增加第二次派发。看 `ConversationInboxTest`、`ChatSendControllerTest`。
+
+## K08 让旧 Android 界面只消费业务结果
+
+**入口**：`ChatControlSheet`、`ContextControls`、`ChatTimeline`、`TimelineProjection`、`ConversationExport`、`ChatMessageTools`、`SubagentCard`。
+
+使用上下文工程已交付的维护预览与确认入口。界面收集选项和用户指定的范围，不自行推算维护选区、判定执行权或拼装协议限制。把 `ContextHistory.display` 等所需的展示语义做成可复用的只读查询或投影；Markdown、分块、滚动和缓存仍归 UI。聊天和导出共享语义，保留增量预览，不逐 token 复制整棵历史。与会话无关的旧页面不翻修。
+
+**验收**：同一段已提交历史在聊天和导出中有一致的工具标记；流式预览不污染原件；切换分支后旧维护确认不能生效。看 `TimelineProjectionTest`、现行手动维护测试。
+
+## K09 拆开 Web、诊断和会话业务
+
+**入口**：`ConversationStream`、`ConversationRoutes`、`DebugRead`、`CrossSessionCoordinator`、`DebugApproval`、`ChatService` 的 Web 异常。
+
+把 HTTP 异常、DTO 和 SSE 编码留在外侧。`DebugRead` 用到的 `webConfig/webOptions` 如有共同语义，只共享已筛选的值，保留各入口各自的授权和脱敏。Web、悬浮窗、语音、调试复用内核动作，不让开放给一个入口的能力自动开放给其他入口。保持 SSE 确认修订与采样预览分开。
+
+**验收**：执行同一允许的操作得到一致结果；观察流重连不把旧预览当提交，不扩大 Web 授权。看 `ConversationStreamTest`、`WebSettingsTest`、`CrossSessionCoordinatorTest`。若涉及 `web-ui`，先读其 `AGENTS.md`。
+
+## K10 划清会话提交与恢复的决策权
+
+**入口**：`ConversationStore`、`ConversationSession.flush/checkpoint`、`DatabaseConversationStore.loadConversation`、`ConversationRepository.commitConversation`。
+
+先就地拆职责，真实的存储契约放入 Runtime。会话负责基于最新值补全配置、判定恢复和确认基线；存储负责读取、写前保护、主事务和提交后维护。保留现有先后关系、并发时对更新字段的保护和主事务成功的唯一确认点。不要把索引/清理成功变成工具继续的条件，也不要把异步排队视为提交。
+
+**验收**：主事务失败时下一工具零次派发；主事务成功而派生维护失败时不重放已提交步骤。看 `ConversationCheckpointPersistenceTest`、`ConversationIndexRecoveryTest`。
+
+## K11 解除存储对活跃会话的反向持有
+
+**入口**：`DatabaseConversationStore` 的 `sessionLookup`、分叉与删除，`ConversationReferenceCleanup`、`ChatDraftManager`、`ConversationHistoryReader`、`ToolOutputStore`。
+
+分叉选源、删除前停止任务、恢复草稿归属由会话侧协调。存储执行复制、读写、清理，只按需询问当前活跃引用或忙碌状态，不持有 SessionManager。覆盖队列、提交中的输入、草稿及分叉复制期间的引用保护。历史可见性由内核先判定，归档实现只提供受限读写；不要让路径成为回读授权。
+
+**验收**：分叉复制或草稿仍引用文件时不早删，最后引用解除后沿旧机制回收；旧工具引用能按范围回读。看 `ConversationReferenceCleanupTest`、`ChatDraftManagerTest`、`ToolOutputStoreTest`。
+
+## K12 搬迁 Room 与既有数据库入口
+
+**入口**：`AppDatabase`、`AppDatabaseFactory`、`SQLiteConfiguration`、`ConversationReferences`、`ConversationDAO`、`app/build.gradle.kts`。
+
+建立 `:core:storage`，搬迁数据库定义、DAO、迁移及必要值类型。先解开 DAO 对 `LightConversationEntity` 所在仓库文件、`ConversationReferences` 对设置定义的反向引用。保留同一个数据库、工厂和备份校验路径。把 KSP、历史 schema、迁移测试资源和 Gradle 输入指向同一份权威目录；不要因换模块重建 schema 或重置旧检查。
+
+**验收**：基线数据库名 `rikka_hub`、版本 40；以开工时实际版本为准。版本与所有既有 schema 内容不因搬迁变化。`ArchitectureBoundaryTest` 基线只冻结 1–39，另核对其后已有文件；保留 `Migration_38_39_Test` 及现有后续迁移链。
+
+## K13 接入配置、仓库和文件存储实现
+
+**入口**：`PreferencesStore.kt`、`SettingsFields.kt`、`SettingsBindings.kt`、`SettingsRecovery`、`ConversationNodeReads.kt` / `ConversationNodeWrites.kt`、`readContext`、`PendingRestore`。
+
+将设置存取、会话仓库、附件与归档实现迁到 `:core:storage`，接上配置读取、会话提交和活跃引用契约。旧配置解码、会话引用核对、草稿与备份启动顺序不变。需要业务裁定的旧上下文绑定仍走原算法，不在仓库重写。保持 `settings` 单实例及 `providers` 等键，`upload`、`conversation_tool_archives`、`chat_drafts` 的位置与寻址不变。若范围大，先配置与恢复，再接节点/归档；不要顺手改备份协议。
+
+**验收**：旧样本读入、正常修改、重开后，候选和来源仍在，模型仍指向原供应商。看 `SettingsRecoveryTest`、`ConversationNodeWritesTest`、`PendingRestoreTest`。需要实机时用一次正常覆盖安装检查旧会话、附件/归档和供应商即可，不要求清数据或逐版本安装。
+
+## K14 分开工具选择、授权与实际执行
+
+**入口**：`ChatToolFactory.options/createTools`、`Tool.boundTo`、`ApprovalGate`、`LocalTurnScope`、`ChildAccess`、`LocalTools`。
+
+内核决定本轮暴露范围、资源绑定与动态复核；实现方提供环境事实、操作要求和实际执行。询问可用性不能启动权限申请。保留同一份实际工具表、单项撤权、执行归属、审批及同步屏障。先用定向回调切断 `LocalTools → Lazy<ChatService>`，不要传完整会话门面替代。会话历史、状态、交接请求和委派的语义仍在内核。
+
+**验收**：审批后资源或授权发生变化，旧决定不能执行；远端同名工具不进入本地执行器。看 `AgentLoopTest`、`TurnEngineTest`、`SubagentRuntimeTest`。
+
+## K15 提取具体工具能力
+
+**入口**：`WorkspaceTools`、`BackgroundShellManager`、`McpManager`、`LocalTools`、`DelegationBinding.childFiles`。
+
+建立工具实现模块（`:tools` 为逻辑名，源码目录与已有 `tools/` 开发脚本分开）。先用工作区读写和后台任务接通真实契约，再按搜索与 MCP、设备操作等独立调用链分批搬迁，不必一次读完所有工具。文件、命令、搜索、MCP、设备和诊断实现只取需要的服务；系统组件和渠道限制在宿主侧装配。用工作区事实和受限操作替代把 `WorkspaceEntity`、整个设置或 DAO 交给 Runtime。主任务和只读子任务不能因共用实现而获得相同授权。
+
+**验收**：同一路径在主会话和受限子任务中遵守各自边界，停止目标正确。看 `WorkspaceFileToolsTest`、`SubagentSourceTest`、`PhoneUseToolTest`，保留 CI 的宿主环境专测。
+
+## K16 让客户端驱动的模型循环脱离具体宿主
+
+**入口**：`ChatRequestFactory`、`PromptCompiler`、`TurnAttachments`、`SessionContext`、`UsageRecorder`、`SubagentRuntime`、`LocalModelBackendAdapter`。
+
+沿本轮准备和 `prepareStep` 收拢提示词、上下文、工具与子任务编排。注入选定的模型调用、媒体转换、环境读取、用量落盘等真实外部能力；不把 ProviderManager、Android PDF 渲染或 Usage DAO 搬入内核。不改上下文算法、预算或工具循环。保留单收集器，逐工具确认不等于整批执行完成，下一步维护不另起生成。
+
+**验收**：一次多工具回复经历交接后仍在同一轮继续；独立子任务沿用自己的授权、预算和证据范围。看 `AgentCompactionTest`、`TurnEngineTest`、`UsageRecorderTest` 及开工时的子任务预算回归。
+
+## K17 会话持续存在，逐轮绑定执行目标
+
+**入口**：`ConversationTurnCoordinator.sendQueuedMessage/runTurn`、`PreparedTurn`、`TurnBackend`、`TurnEngine`、`AcpTurnHost.send`。
+
+从已有两条路径提取本轮准备、执行、确认或失效的最小协作。会话拥有排队、历史可见性和提交权；协议只能消费允许的输入、报告事件和续接结果。不能只抽 `run()` 而漏掉连接前和终态后的处理，也不能强迫两条路径在同一时点追加用户消息。能力查询和实际派发依据同一选择，执行时再校验。不要新增会话种类或强制每个协议实现模型推理接口。
+
+**验收**：通过正常的选择和发送入口，模拟 A（客户端循环）→ B（协议端维护续接状态）→ A，使用同一会话和真实 Session/Turn 逻辑。B 只拿允许的输入，回到 A 后，B 的可见回复可参与下一轮，远端工具记录不会变成本地待执行调用，失效的续接或旧审批不可复用。在测试里直接轮换三个 `TurnBackend.run()` 不算通过；这里也不承诺真实 ACP 已能交接。
+
+## K18 分离现有 ACP 适配
+
+**入口**：`AcpSessionTransport`、`AcpConnection`、`AcpBackend`、`AcpMirror`、`AcpPermission`、`AcpSessionBinding`。
+
+把连接、协议帧、远端工具镜像和权限响应移到 `:acp`。工作区启动由宿主提供，协议侧拿不到可写 Session。`TurnEvent` 不反向引用具体连接或权限处理器。启动前先落盘使旧绑定失效，加载失败保留原件，同意授权前经过同步屏障，仅在匹配的完整终态已确认后重绑。停止或断连不重放，历史回放不二次插入。同步迁移旧适配器源码边界检查。
+
+**验收**：`AcpTurnHostTest`、`AcpBackendTest` 的既有协议样本能区分首次发送、正常续聊与断连失效；停止后旧卡片不能再授权。不需要真实 CLI 才能验证本批。
+
+## K19 剥离 Android 运行环境和装配
+
+**入口**：`ChatService.launchGenerationJob`、`PostTurnCoordinator`、`AppModule`、`ChatGenerationForegroundService`、`ChatNotificationManager`、`CrossSessionCoordinator`。
+
+前台保活、通知、应用作用域来源、资源文案、渠道与系统服务归宿主；会话引用、任务归属、取消和后处理时序归内核。App 注入实现，不把 Koin 或 Application 变成全局入口。核对语音、悬浮窗、Web、后台任务和启动恢复仍连接同一实例。此时应能明确列出待搬文件，剩余问题若仍是业务决策就先解决，不留给机械迁移。
+
+**验收**：切离聊天页不误停后台生成，停止只影响对应任务，后处理只执行一次。看 `ConversationSessionManagerTest`、`PostTurnCoordinatorTest`、`ChatFloatingTrackerTest`。
+
+## K20 迁入 Runtime 本体与独立回归
+
+**入口**：`ConversationSessionManager`、`TurnEngine`、`SessionContext`、`ChatService` 剩余业务部分、`FakeConversationStore`、`TurnEngineTest`。
+
+按前面形成的边界成组搬迁内部实现，保持既有入口，不再改变行为。将 `TurnEngineTest` 中依赖 Web DTO、ACP 协议适配、Shell、Room 用量记录的组合场景留在对应集成侧；内核用窄替身驱动真实状态机，不以 `testImplementation(:app)`、共享源码目录或扩大生产可见性解决测试依赖。
+
+**验收**：只请求 Runtime 的实际单测任务，确认不编译 `:app` 也能跑发送、预览、同步提交、失败恢复及 K17 的切换场景；再由正常 App 检查验证装配。只看任务计划不算跑过。
+
+## K21 收口并结束本轮
+
+**入口**：`settings.gradle.kts`、各模块依赖、`tools/fast-check.sh`、`tools/app-core-tests.txt`、CI 工作流。
+
+从生产依赖和实际测试结果反查：删掉临时转发、重复配置映射与不必要的公开入口，核对新模块任务、过滤、测试资源、CI 报告与代码导航。更新[生成链路](references/chat-generation-pipeline.md)及受影响的现行说明。不要为了目录美观再批量改名。
+
+**完成标准**：内核独立回归与 App 集成都成立；已有会话、供应商和现行上下文行为保持；协议或平台实现不能绕开内核另写会话；换掉聊天页面不需要重做执行决策。旧 UI 仍在 `:app`、Runtime 仍是 Android Library 都不阻塞结束。真实多协议接续、进一步子 Agent 能力和 UI 重写另行设计。
