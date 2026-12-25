@@ -9,6 +9,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.hasReliableSteps
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -27,7 +28,7 @@ internal object ContextPlanner {
     fun trim(window: ProtectionWindow, candidates: List<TrimmableStepSize>): List<List<TrimmableStepSize>> =
         candidates.filter { step ->
             val unit = window.history.units(step.messageId)[step.partIndex]
-            window.permitsTrim(unit)
+            window.permitsTrim(unit, relax = true)
         }.groupBy { window.history.units(it.messageId)[it.partIndex].batch }.values.sortedBy { group ->
             // Stable within a priority. A duplicate cannot demote an unrelated sibling.
             group.maxOf { window.material(window.history.units(it.messageId)[it.partIndex]) }
@@ -89,10 +90,11 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
     val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
     val kept = history.active.takeLast(keep.coerceAtLeast(0)).mapTo(mutableSetOf()) { it.id }
     private val groups = history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) }
-    private val materials by lazy { history.materialUses() }
+    private val materials by lazy { history.materialUses(batches) }
     fun material(unit: ContextUnit) = materials[unit.messageId to unit.index] ?: MaterialUse.ORDINARY
-    private val locked by lazy {
-        groups.filterValues { units -> units.any { it.hard || material(it) == MaterialUse.ACTIVE } }.keys
+    private val locked = groups.filterValues { units -> units.any { it.hard } }.keys
+    private val active by lazy {
+        groups.filterValues { units -> units.any { material(it) == MaterialUse.ACTIVE } }.keys
     }
     private val uncertain = messages.filterIndexed { index, message ->
         val live = message.stopReason == AssistantStopReason.RUNNING ||
@@ -110,8 +112,10 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
     val batches = timeline.takeLast(policy.keepRecentAgentSteps.coerceAtLeast(1)).toSet()
     val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
 
-    fun permitsTrim(unit: ContextUnit) = unit.canTrim && unit.messageId !in kept &&
-        unit.messageId !in uncertain && unit.batch !in locked
+    fun soft(batch: BatchKey?) = batch in batches || batch in active
+
+    fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && unit.messageId !in kept &&
+        unit.messageId !in uncertain && unit.batch !in locked && (relax || unit.batch !in active)
 
     var recentTokens = 0
         private set
@@ -182,7 +186,8 @@ internal suspend fun ContextHistory.handoffPlan(
     suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
         val group = units(message.id).take(limit).filterNot { it.covered }
         val available = group.filterNot {
-            it.hard || window.material(it) == MaterialUse.ACTIVE || it.messageId in window.kept ||
+            it.hard || window.material(it) == MaterialUse.ACTIVE && (!relax || it.part.isAttachmentPart()) ||
+                it.messageId in window.kept ||
                 !relax && it.batch in window.batches
         }
         if (available.isEmpty()) return

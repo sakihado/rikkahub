@@ -83,9 +83,11 @@ internal fun assembleChatInput(
 private fun List<UIMessage>.withWorkspaceTail(state: String?): List<UIMessage> {
     val last = lastOrNull() ?: return this
     if (state.isNullOrBlank()) return this
-    val part = last.parts.lastOrNull()
-    val continuation = last.role == MessageRole.ASSISTANT && part !is UIMessagePart.Notice &&
-        !(part is UIMessagePart.Tool && part.isExecuted)
-    val at = if (continuation) lastIndex else size
+    val at = if (last.isPrefill()) lastIndex else size
     return toMutableList().apply { add(at, last.requestNote("workspace", state)) }
+}
+
+internal fun UIMessage.isPrefill(): Boolean {
+    val part = parts.lastOrNull()
+    return role == MessageRole.ASSISTANT && part !is UIMessagePart.Notice && !(part is UIMessagePart.Tool && part.isExecuted)
 }

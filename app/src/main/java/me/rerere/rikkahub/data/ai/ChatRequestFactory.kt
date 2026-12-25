@@ -157,7 +157,10 @@ class ChatRequestFactory(
             ),
             options = options,
             tools = if (options == null || !options.exposed.functions) emptyList() else chatToolFactory.createTools(
-                currentMessages = { scope.history(live, regenerateNodeId, replyId()) },
+                currentHistory = {
+                    val id = replyId()
+                    scope.currentHistory(live, regenerateNodeId, id) to id
+                },
                 currentHandoff = {
                     scope.handoff(live, regenerateNodeId, replyId) { id, host ->
                         workspaceRepository.getById(id.toString())

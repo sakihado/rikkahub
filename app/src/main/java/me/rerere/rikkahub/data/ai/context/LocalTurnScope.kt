@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.tools.SessionStateTool
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.bindConfig
@@ -34,6 +35,15 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     private val conversationId = source.id
     private val presetId = source.assistantId
     private val excluded = source.contextState.excludedMessages
+    val sessionState = SessionStateTool()
+
+    fun currentHistory(live: () -> Pair<Settings, Conversation>, regenerateNodeId: Uuid?, replyId: Uuid?): ContextHistory {
+        val (settings, chat) = live()
+        check(requestCurrent(settings, chat)) { "Conversation changed" }
+        val state = chat.contextState
+        return ContextHistory(ContextHistory.recallBranch(chat, regenerateNodeId, replyId),
+            if (excluded.isEmpty()) state else state.copy(excludedMessages = state.excludedMessages + excluded))
+    }
 
     // A chat model selection is a next-turn preference. Its original endpoint must still be valid.
     fun requestCurrent(settings: Settings, current: Conversation): Boolean {
@@ -82,12 +92,7 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     }
 
     fun history(live: () -> Pair<Settings, Conversation>, regenerateNodeId: Uuid?, replyId: Uuid?) =
-        ContextHistory.recall(live().let { (settings, chat) ->
-            check(requestCurrent(settings, chat)) { "Conversation changed" }
-            chat
-        }, regenerateNodeId, replyId).let { messages ->
-            if (excluded.isEmpty()) messages else messages.filterNot { it.id in excluded }
-        }
+        currentHistory(live, regenerateNodeId, replyId).modelBranch
 
     /** Resolve only the layout, never connect to SSH, read project files or probe the host. */
     suspend fun handoff(

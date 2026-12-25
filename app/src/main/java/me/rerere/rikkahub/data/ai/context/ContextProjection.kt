@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.agent.requestNote
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
@@ -12,6 +13,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.estimateTextTokens
+import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.utils.JsonInstant
@@ -31,7 +33,7 @@ internal data class ContextProjection(
     val checkpoint: ContextCheckpoint?,
     val messages: List<UIMessage>,
 ) {
-    constructor(history: ContextHistory) : this(history.checkpoint, history.active)
+    constructor(history: ContextHistory) : this(history.checkpoint, history.withWorkSnapshot())
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
@@ -44,6 +46,25 @@ internal data class ContextProjection(
         )
         return listOf(handoff) + messages
     }
+}
+
+/** Append at the last change, not at every new question. Never insert inside a signed tool batch. */
+private fun ContextHistory.withWorkSnapshot(): List<UIMessage> {
+    if (work.agreement == null && work.anchor == null) return active
+    val notes = mutableMapOf<Int, UIMessage>()
+    fun insert(anchor: UIMessage?, kind: String, text: String?) {
+        if (text == null) return
+        val origin = anchor ?: branch.firstOrNull() ?: return
+        val after = if (anchor == null) 0 else active.indexOfLast { position(it) <= position(anchor) } + 1
+        val at = if (after == active.size && active.lastOrNull()?.isPrefill() == true) after - 1 else after
+        val content = notes[at]?.let { it.bodyText + "\n" + text } ?: text
+        notes[at] = origin.requestNote(kind, content).copy(parts = listOf(UIMessagePart.Text(content).verbatim()))
+    }
+    // Agent progress must not move the stable user agreement down the transcript on every update.
+    insert(byId[work.agreement?.branch?.lastOrNull()], "agreement", work.prompt(agent = false))
+    insert(byId[work.anchor], "session", work.prompt(user = false))
+    if (notes.isEmpty()) return active
+    return active.toMutableList().apply { for (at in notes.keys.sortedDescending()) add(at, notes.getValue(at)) }
 }
 
 internal data class PreparedModelRequest(val step: StepRequest, val budget: RequestBudget)

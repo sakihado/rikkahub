@@ -544,6 +544,10 @@ class ChatVM(
 
     suspend fun manageContext(command: ContextCommand) = chatService.perform(_conversationId, ConversationAction.Context(command)).context!!
 
+    suspend fun editAgreement(text: String, locked: Boolean, version: String) {
+        chatService.perform(_conversationId, ConversationAction.Agreement(text, locked, version))
+    }
+
     suspend fun reviseCheckpoint(checkpointId: Uuid, text: String?, version: String) {
         chatService.perform(_conversationId, ConversationAction.Revise(checkpointId, text, version))
     }

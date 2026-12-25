@@ -37,7 +37,8 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
             message.stopReason !in TERMINAL_INTERRUPTED_STOPS && config?.acp == null &&
             (message.modelId == null || config == null || message.modelId == config.modelId) &&
             (message.windowKey?.let { it == history.windowKey(this) } ?: (
-                history.checkpoint == null && contextState.trimmed.isEmpty() && contextState.retain.isEmpty() &&
+                history.checkpoint == null && contextState.work.isEmpty() && contextState.agreements.isEmpty() &&
+                    contextState.trimmed.isEmpty() && contextState.retain.isEmpty() &&
                     contextState.summaries.isEmpty() && contextState.excludedMessages.isEmpty() &&
                     messageNodes.dropLast(1).none { it.messages.size > 1 }
                 ))

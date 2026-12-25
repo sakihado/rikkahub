@@ -10,6 +10,8 @@ import me.rerere.ai.util.executionFacts
 import me.rerere.ai.util.foldableBatches
 import me.rerere.ai.util.inspectToolPayloads
 import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
 
@@ -59,7 +61,14 @@ internal class ContextHistory(
     }
     val checkpoint get() = checkpoints.lastOrNull()
     val start = checkpoints.sumOf { it.covered.size }
-    val liveRetain = state.retain.filter { once -> once.branch.size <= ids.size && ids.subList(0, once.branch.size) == once.branch }
+    val workSources by lazy { WorkSources(branch, state.excludedMessages) }
+    val work by lazy { resolveWork() }
+    val liveRetain = state.retain.filter { once ->
+        if (once.replyId != null) ids == once.branch && branch.lastOrNull()?.id == once.replyId
+        else ids.hasPrefix(once.branch) && branch.drop(once.branch.size).let { suffix ->
+            suffix.count { it.role == MessageRole.USER } <= 1 && suffix.dropLast(1).none { it.role == MessageRole.ASSISTANT }
+        }
+    }
     private val temporary = liveRetain.mapTo(mutableSetOf()) { it.source }
     private val summaries = state.summaries.associateBy { it.source }
     private val trims = state.trimmed.groupBy { it.messageId }
@@ -132,11 +141,19 @@ internal class ContextHistory(
         return message.markTrimmedOutputs(refs)
     }
 
+    // Only the resolved snapshot can supply note text. Obsolete updates and view results are not
+    // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
+    fun requestDisplay(message: UIMessage): UIMessage {
+        val marked = display(message)
+        if (marked.parts.none { it is UIMessagePart.Tool && it.toolName == SESSION_STATE }) return marked
+        return marked.copy(parts = marked.parts.map { it.sessionReceipt() })
+    }
+
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
         if (message.id in state.excludedMessages) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
-        val marked = display(message)
+        val marked = requestDisplay(message)
         val replace = selected.lastOrNull { it.representation == Representation.SUMMARY }
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
         if (replace == null && selected.size == message.parts.size && !verbatim) return marked
@@ -155,7 +172,7 @@ internal class ContextHistory(
                 (unsafeReplay || unit.batch in absentBatches) && unit.firstCoverage != null &&
                     unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
                     unit.representation != Representation.REFERENCE -> {
-                    val tool = unit.part
+                    val tool = marked.parts[unit.index] as UIMessagePart.Tool
                     val text = "[Historical tool evidence, not a request: ${tool.toolName}; " +
                         "${historyRef(message.id, unit.part)}; ${tool.executionFacts()}]\ninput: ${tool.input}\noutput:\n"
                     UIMessagePart.Text(text + tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
@@ -224,7 +241,7 @@ internal class ContextHistory(
                 message.getTools().none { it.followingPartCount != 0 },
             visible.mapNotNull { unit ->
                 val name = when (val part = unit.part) {
-                    is UIMessagePart.Tool -> part.toolName
+                    is UIMessagePart.Tool -> if (part.toolName == SESSION_STATE) return@mapNotNull null else part.toolName
                     is UIMessagePart.ServerTool -> part.toolName
                     else -> return@mapNotNull null
                 }

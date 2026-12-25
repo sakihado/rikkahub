@@ -295,7 +295,7 @@ private fun ChatPageContent(
         }
     }
 
-    ContextHost(conversation, loadingJob != null, vm::manageContext, vm::reviseCheckpoint) {
+    ContextHost(conversation, loadingJob != null, vm::manageContext, vm::reviseCheckpoint, vm::editAgreement) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),

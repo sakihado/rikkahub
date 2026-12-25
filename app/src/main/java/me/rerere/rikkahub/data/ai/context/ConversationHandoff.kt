@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.ai.history.executionState
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.subagent.TaskStatus
 import me.rerere.rikkahub.data.ai.subagent.subagentTask
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.workspace.WorkspaceLayout
 import kotlin.uuid.Uuid
@@ -113,7 +114,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
                     if (summarySeen) continue
                     summarySeen = true
                 }
-                if (unit.part is UIMessagePart.Tool && unit.part.toolName == "conversation_history") continue
+                if (unit.part is UIMessagePart.Tool && unit.part.toolName in setOf("conversation_history", SESSION_STATE)) continue
                 units += committed to unit
             }
         }

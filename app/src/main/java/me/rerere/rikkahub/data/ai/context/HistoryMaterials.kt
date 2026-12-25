@@ -13,13 +13,14 @@ import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.listAttachments
+import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.ai.transformers.attachmentMarker
 import me.rerere.rikkahub.data.model.canOmitAttachment
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
 /** Priority, not a persistent judgement about the resource. Only compare pages actually present here. */
-internal enum class MaterialUse { DUPLICATE, SUPERSEDED, ORDINARY, ACTIVE }
+internal enum class MaterialUse { DUPLICATE, SUPERSEDED, HISTORICAL, ORDINARY, ACTIVE }
 
 private data class Page(val scope: String?, val path: String, val start: Int, val end: Int)
 
@@ -44,11 +45,15 @@ private fun UIMessagePart.Tool.readPage(): Pair<Page, String>? {
 private val fullRead = Regex("通读|全文|整本|逐行|完整阅读|read (?:the )?(?:whole|entire|full)|in full", RegexOption.IGNORE_CASE)
 private val compare = Regex("对比|比较|旧稿|版本差异|\\b(?:compare|diff|versions)\\b", RegexOption.IGNORE_CASE)
 
-internal fun ContextHistory.materialUses(): Map<Pair<Uuid, Int>, MaterialUse> {
+internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet()): Map<Pair<Uuid, Int>, MaterialUse> {
     val task = modelBranch.lastOrNull { it.role == MessageRole.USER }?.bodyText.orEmpty()
     val comparing = compare.containsMatchIn(task)
     val preserve = fullRead.containsMatchIn(task) || comparing
+    val end = work.phaseEnd
+    fun ContextUnit.historical() = end != null && (position(byId.getValue(messageId)) < end.branch.lastIndex ||
+        messageId == end.branch.last() && index < end.throughParts)
     val seen = mutableMapOf<Page, MutableSet<String>>()
+    val refs = work.active.toMutableSet()
     return buildMap {
         for (unit in units.asReversed()) {
             // A text handoff cannot replace an attachment the compressor did not see. This is
@@ -57,12 +62,21 @@ internal fun ContextHistory.materialUses(): Map<Pair<Uuid, Int>, MaterialUse> {
                 put(unit.messageId to unit.index, MaterialUse.ACTIVE)
                 continue
             }
+            val key = unit.messageId to unit.index
+            if (unit.historical()) put(key, MaterialUse.HISTORICAL)
             if (unit.covered || unit.representation == Representation.REFERENCE) continue
             val tool = unit.part as? UIMessagePart.Tool ?: continue
             val message = byId.getValue(unit.messageId)
             if (message.isSynthetic || unit.index >= (message.committedPartCount ?: message.parts.size)) continue
-            if (comparing && (tool.toolName == "workspace_write_file" || tool.toolName == "workspace_edit_file")) {
-                put(unit.messageId to unit.index, MaterialUse.ACTIVE)
+            val recentUse = !unit.historical() && unit.batch in recent && tool.isLocallyOwned &&
+                tool.executionScope != null && tool.finishedAt != null && !tool.incomplete
+            if (tool.toolName == "conversation_history") {
+                // A successful recent read is only a hint. Do not promote the copied page or persist it as a note.
+                if (recentUse) tool.recalledRef()?.let(refs::add)
+                put(key, MaterialUse.HISTORICAL)
+            }
+            if ((comparing || recentUse) && tool.toolName in setOf("workspace_write_file", "workspace_edit_file")) {
+                put(key, MaterialUse.ACTIVE)
             }
             if (tool.toolName != "workspace_read_file") continue
             val read = if (unit.representation == Representation.PREVIEW) null else tool.readPage()
@@ -76,11 +90,31 @@ internal fun ContextHistory.materialUses(): Map<Pair<Uuid, Int>, MaterialUse> {
                 !versions.add(version) -> MaterialUse.DUPLICATE
                 preserve -> MaterialUse.ACTIVE
                 versions.size > 1 -> MaterialUse.SUPERSEDED
+                recentUse -> MaterialUse.ACTIVE
+                unit.historical() -> MaterialUse.HISTORICAL
                 else -> MaterialUse.ORDINARY
             }
-            put(unit.messageId to unit.index, use)
+            put(key, use)
+        }
+        if (refs.isNotEmpty()) {
+            // The alias, not an occurrence of similar text or a matching path, identifies the original.
+            for (item in modelBranch.evidence()) {
+                if (item.ref !in refs && item.outputRef !in refs) continue
+                val source = item.source()
+                for (unit in units(source.messageId)) {
+                    val selected = source.partIndex?.let { it == unit.index } ?: (unit.part is UIMessagePart.Text)
+                    if (selected) put(unit.messageId to unit.index, MaterialUse.ACTIVE)
+                }
+            }
         }
     }
+}
+
+private fun UIMessagePart.Tool.recalledRef(): String? {
+    val result = (output.singleOrNull() as? UIMessagePart.Text)?.text ?: return null
+    val obj = runCatching { JsonInstant.parseToJsonElement(result) as? JsonObject }.getOrNull() ?: return null
+    if (obj["action"] != JsonPrimitive("read")) return null
+    return ((obj["call_ref"] ?: obj["ref"]) as? JsonPrimitive)?.content
 }
 
 /** Only the dedicated user action opts into attachment omission. Never walk nested tool results. */

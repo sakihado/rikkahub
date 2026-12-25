@@ -25,7 +25,9 @@ import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.afterAnswerStep
 import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.context.editAgreement
 import me.rerere.rikkahub.data.ai.context.elapsed
 import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.manualTrim
@@ -124,23 +126,33 @@ internal class SessionContext(
         return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
     }
 
-    /** Only a completed provider step increases stepCount; not a preview, notice or execution checkpoint. */
+    /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
     suspend fun onDurableStep(message: UIMessage) {
-        if ((message.stepCount ?: 0) <= previousSteps) return
+        val stateTool = turn.scope.sessionState
+        if (stateTool.awaitingResult) {
+            val history = session.replyHistory(message.id)
+            val change = stateTool.committed(message, history) ?: error("Session change lost its execution scope")
+            session.commitContext(history, history.state.copy(work = history.state.work + change),
+                reason = ConversationWriteReason.CHECKPOINT)
+        }
+        if ((message.stepCount ?: 0) <= previousSteps || preparedBudget == null) return
         previousSteps = message.stepCount ?: 0
         session.inputObservation = preparedBudget?.observation(message.lastUsage)
         preparedBudget = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return
-        val history = ContextHistory(session.committed.value)
-        val used = pending.intersect(history.liveRetain.toSet())
-        if (used.isNotEmpty()) {
-            session.commitContext(
-                history, history.state.copy(retain = history.state.retain - used),
-                reason = ConversationWriteReason.CHECKPOINT,
-            )
-        }
+        val history = session.replyHistory(message.id)
+        val next = history.afterAnswerStep(pending)
+        if (next != history.state) session.commitContext(history, next, reason = ConversationWriteReason.CHECKPOINT)
         pending = emptySet()
+    }
+
+    // Regeneration commits in the middle of a conversation. The suffix isn't part of this answer.
+    private fun ConversationSession.replyHistory(id: Uuid): ContextHistory {
+        val chat = committed.value
+        val index = chat.currentMessages.indexOfFirst { it.id == id }
+        check(index >= 0 && replyMessageId.value == id)
+        return ContextHistory(chat.currentMessages.take(index + 1), chat.contextState)
     }
 
     suspend fun compact(keep: Int, instructions: String, onStage: (String) -> Unit = {}) {
@@ -366,6 +378,13 @@ internal class ConversationContextController(
             session.commitContext(history, next.state, requireIdle = true)
             ContextResponse()
         }
+
+    suspend fun editAgreement(session: ConversationSession, action: ConversationAction.Agreement) {
+        val history = ContextHistory(session.committed.value)
+        val next = history.editAgreement(action.text, action.locked, action.version)
+        session.commitContext(history, next, requireIdle = true)
+        session.retainDraft()
+    }
 
     suspend fun updateContextPolicy(session: ConversationSession, policy: ConversationContextPolicy) {
         session.update { it.copy(contextState = it.contextState.copy(policy = policy)) }

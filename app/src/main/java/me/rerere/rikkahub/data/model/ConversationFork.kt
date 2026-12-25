@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.context.forkWork
 import me.rerere.rikkahub.data.ai.context.version
 import kotlin.uuid.Uuid
 
@@ -75,7 +76,9 @@ internal fun Conversation.fork(
             pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
             summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
             excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),
-            retain = contextState.retain.filterTo(mutableSetOf()) { it.branch.all(copiedIds::contains) },
+            retain = emptySet(), // A one-answer request never transfers to a new conversation.
+            agreements = contextState.agreements.filter { it.branch.all(copiedIds::contains) },
+            work = contextState.forkWork(originals, copies),
             records = emptyList(),
             lastUnproductiveSource = null,
             trimmed = contextState.trimmed.filterTo(mutableSetOf()) { it.messageId in copiedIds },

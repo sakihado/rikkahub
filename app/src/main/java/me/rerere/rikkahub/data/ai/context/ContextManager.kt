@@ -168,7 +168,7 @@ internal class ContextManager(
 
 /** Inspect canonical, marked parts once. A partial handoff must not renumber the surviving tools. */
 internal suspend fun ContextHistory.trimStats(provider: ProviderSetting?, single: Int? = null) =
-    modelBranch.map(::display).inspectHistoryTrim(provider, allowFold = { id, index ->
+    modelBranch.map(::requestDisplay).inspectHistoryTrim(provider, allowFold = { id, index ->
         units(id)[index].canTrim && (single == null || index == single)
     }) { id, index ->
         val unit = units(id)[index]

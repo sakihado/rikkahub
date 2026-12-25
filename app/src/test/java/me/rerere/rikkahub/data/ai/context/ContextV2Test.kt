@@ -6,6 +6,7 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -253,6 +254,29 @@ class ContextV2Test {
         assertTrue(alternate.liveRetain.isEmpty())
         assertEquals(1, alternate.active.size)
         assertTrue(h.change(reply, ContextAction.CANCEL_NEXT, 1).liveRetain.isEmpty())
+    }
+
+    @Test
+    fun `next stays on the same reply through approval and disappears after completion or branch change`() = runTest {
+        val old = UIMessage.assistant("").copy(parts = listOf(tool(1), tool(2)))
+        val h = ContextHistory(listOf(UIMessage.user("q"), old), state).compacted(2, "old")
+            .change(old, ContextAction.NEXT, 1)
+        val question = UIMessage.user("continue")
+        val reply = UIMessage.assistant("").copy(parts = listOf(tool(1)), stopReason = AssistantStopReason.RUNNING)
+        val first = ContextHistory(h.original + question + reply, h.state)
+        val bound = first.afterAnswerStep(h.liveRetain.toSet())
+        assertEquals(reply.id, bound.retain.single().replyId)
+        val reloaded = readContext(JsonInstant.encodeToString(bound), emptyList())
+        val approval = ContextHistory(h.original + question + reply.copy(stopReason = AssistantStopReason.AWAITING_APPROVAL), reloaded)
+        assertTrue(approval.units(old.id)[1].temporary)
+        assertFalse(approval.units(old.id)[1].pinned)
+        val step = ContextHistory(h.original + question + reply.copy(parts = reply.parts + tool(2)), reloaded)
+        assertEquals(listOf(old.parts[1]), step.active.first().parts)
+        assertEquals(reloaded, step.afterAnswerStep(step.liveRetain.toSet()))
+        assertTrue(ContextHistory(h.original + question + UIMessage.assistant("other"), reloaded).liveRetain.isEmpty())
+        assertTrue(ContextHistory(step.original + UIMessage.user("new turn"), reloaded).liveRetain.isEmpty())
+        val done = ContextHistory(h.original + question + reply.copy(stopReason = AssistantStopReason.COMPLETED), reloaded)
+        assertTrue(done.afterAnswerStep(step.liveRetain.toSet()).retain.isEmpty())
     }
 
     @Test

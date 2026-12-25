@@ -12,6 +12,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.MessageContextStatus
 import me.rerere.rikkahub.data.ai.context.slices
+import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
@@ -376,7 +377,7 @@ internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
 fun UIMessage.toDto() = MessageDto(
     id = id.toString(),
     role = role.name,
-    parts = parts,
+    parts = parts.map { it.sessionReceipt() },
     annotations = annotations,
     createdAt = createdAt.toString(),
     finishedAt = finishedAt?.toString(),

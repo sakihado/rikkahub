@@ -2,9 +2,11 @@ package me.rerere.rikkahub.data.ai.context
 
 import kotlinx.serialization.Serializable
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.BodySummary
 import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.RetainOnce
 import kotlin.uuid.Uuid
 
@@ -129,6 +131,7 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
             val invalid = affectedHandoffs(message.id)
             next = next.copy(
                 excludedMessages = next.excludedMessages + message.id,
+                work = next.work.filterNot { message.id in it.branch },
                 checkpoints = next.checkpoints.filterNot { it.id in invalid },
                 pins = next.pins.filterNotTo(mutableSetOf()) { it.messageId == message.id },
                 retain = next.retain.filterNotTo(mutableSetOf()) { it.source.messageId == message.id },
@@ -154,4 +157,14 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
         ContextAction.PREVIEW, ContextAction.READ -> error("只读命令不能提交")
     }
     return ContextHistory(original, next)
+}
+
+/** First successful step binds a request to this exact answer, including approval and breakpoint resumes. */
+internal fun ContextHistory.afterAnswerStep(pending: Set<RetainOnce>): ConversationContext {
+    val reply = branch.last()
+    val used = pending.intersect(liveRetain.toSet())
+    val bound = if (reply.stopReason == AssistantStopReason.COMPLETED) emptyList() else {
+        used.map { it.copy(branch = ids, replyId = reply.id) }
+    }
+    return state.copy(retain = state.retain - used + bound)
 }

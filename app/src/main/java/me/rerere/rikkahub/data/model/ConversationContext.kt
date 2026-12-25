@@ -69,7 +69,7 @@ data class CoveredSlice(val messageId: Uuid, val parts: List<Int>)
 data class ContextSource(val messageId: Uuid, val index: Int, val version: String)
 
 @Serializable
-data class RetainOnce(val source: ContextSource, val branch: List<Uuid>)
+data class RetainOnce(val source: ContextSource, val branch: List<Uuid>, val replyId: Uuid? = null)
 
 @Serializable
 data class BodySummary(
@@ -112,6 +112,8 @@ data class ConversationContext(
     val excludedMessages: Set<Uuid> = emptySet(),
     val records: List<MaintenanceRecord> = emptyList(),
     val lastUnproductiveSource: String? = null,
+    val agreements: List<SessionAgreement> = emptyList(),
+    val work: List<WorkChange> = emptyList(),
 ) {
     /** Keep the original list for UI, persistence and cursor validation. Filter before model-side slicing. */
     fun modelHistory(messages: List<UIMessage>): List<UIMessage> =

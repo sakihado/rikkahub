@@ -118,7 +118,7 @@ internal suspend fun ContextHistory.planMaintenance(
     suspend fun trim(soft: Boolean) {
         val remaining = groups.filter { group ->
             val key = batch(group.first())
-            (key in window.batches) == soft && (!soft || key != window.latest)
+            window.soft(key) == soft && (!soft || key != window.latest)
         }.iterator()
         while (remaining.hasNext() && (!smart || current.inputTokens > window.target || !current.fits)) {
             val selected = mutableListOf<TrimmableStepSize>()

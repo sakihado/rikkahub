@@ -31,6 +31,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.encodeBase64
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.editAgreement
 import me.rerere.rikkahub.data.ai.context.forChat
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.observation
@@ -141,6 +142,27 @@ class PromptCompilerTest {
         assertEquals(0, ocr)
         assertEquals(0, encodes)
         assertEquals(before, JsonInstant.encodeToString(history))
+    }
+
+    @Test
+    fun `working note is stable request only data and never splits a tool batch or displaces prefill`() = runTest {
+        val user = UIMessage.user("question")
+        val signed = UIMessagePart.Tool("a", "tool", "{}", output = listOf(UIMessagePart.Text("done")), metadata = signature)
+        val reply = UIMessage.assistant("").copy(parts = listOf(signed, signed.copy(toolCallId = "b")))
+        val source = ContextHistory(listOf(user, reply), ConversationContext())
+        val state = source.editAgreement("rule {{user}}", true, source.branchVersion)
+        suspend fun compile(messages: List<UIMessage>) = compiler.compile(
+            ContextProjection(ContextHistory(messages, state)), params, null,
+        ).messages
+        val first = compile(source.original)
+        assertEquals(reply, first[first.lastIndex - 1])
+        assertTrue(first.last().isSynthetic && first.last().toText().contains("rule {{user}}"))
+        assertEquals(first, compile(source.original + UIMessage.user("new instruction")).dropLast(1))
+        val prefill = reply.copy(parts = reply.parts + UIMessagePart.Text("continue here"))
+        val continuation = compile(listOf(user, prefill))
+        assertEquals(prefill, continuation.last())
+        assertTrue(continuation[continuation.lastIndex - 1].toText().contains("not a new request"))
+        assertFalse(JsonInstant.encodeToString(source.original).contains("rule"))
     }
 
     @Test

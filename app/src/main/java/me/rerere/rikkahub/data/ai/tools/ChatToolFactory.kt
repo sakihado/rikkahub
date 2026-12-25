@@ -9,6 +9,7 @@ import me.rerere.rikkahub.service.ToolEnvironment
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.core.ApprovalGate.Requirement
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.subagent.sourceRef
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -23,7 +24,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.HistoryArchive
@@ -128,7 +128,7 @@ class ChatToolFactory(
         conversationId: Uuid,
         live: () -> Pair<Settings, Conversation>,
         currentHandoff: suspend () -> JsonObject,
-        currentMessages: () -> List<UIMessage>,
+        currentHistory: () -> Pair<ContextHistory, Uuid?>,
     ): List<Tool> {
         val exposed = options.exposed
         if (!exposed.functions) return emptyList()
@@ -154,8 +154,9 @@ class ChatToolFactory(
             )
         }
         register(createConversationHistoryTool(ConversationHistoryReader(
-            currentMessages = currentMessages, toolOutputStore = toolOutputStore, conversationId = conversationId,
+            currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
         ), handoff = currentHandoff))
+        register(scope.sessionState.definition(scope.toolBinding(SESSION_STATE), currentHistory))
         if (exposed.memory) scope.memoryId?.let { memory ->
             buildMemoryTools(memoryRepository, memory).forEach { register(it, memory) }
         }

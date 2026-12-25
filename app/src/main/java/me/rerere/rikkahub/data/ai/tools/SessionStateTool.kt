@@ -1,0 +1,168 @@
+package me.rerere.rikkahub.data.ai.tools
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ACTIVE_LIMIT
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.incomplete
+import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.history.evidence
+import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkPatch
+import kotlin.uuid.Uuid
+
+internal const val SESSION_STATE = "session_state"
+private const val ACCEPTED = "Session change accepted."
+private const val VIEW = "See current session snapshot."
+private const val EMPTY = "No current session notes."
+
+/** Keep the protocol pair, not a second copy of a superseded or invalid note. Never echo arbitrary output. */
+internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
+    if (this !is UIMessagePart.Tool || toolName != SESSION_STATE) return this
+    val receipt = when ((output.singleOrNull() as? UIMessagePart.Text)?.text) {
+        ACCEPTED -> ACCEPTED
+        VIEW -> VIEW
+        EMPTY -> EMPTY
+        else -> "No confirmed session change. Check action, short fields and visible source refs."
+    }
+    return copy(input = "{}", output = if (isExecuted) listOf(UIMessagePart.Text(receipt)) else emptyList())
+}
+
+/** One exclusive local executor. No transcript scanning on load, continuation or replay. */
+internal class SessionStateTool {
+    private class Pending(
+        val history: ContextHistory,
+        val index: Int,
+        val patch: WorkPatch,
+        val receipt: List<UIMessagePart>,
+    )
+
+    private var pending: Pending? = null
+    val awaitingResult get() = pending != null
+
+    fun definition(binding: String, current: () -> Pair<ContextHistory, Uuid?>) = Tool(
+        name = SESSION_STATE,
+        description = """
+            Current branch only. Use sparingly for important changes in ongoing work, not ordinary chat.
+            view: inspect notes. update: patch short fields (empty clears); confirmed requires a user source.
+            activate/release: prioritize a history ref without pinning it. end_phase: close this phase, clear
+            agent notes and active refs; no summarization. Cannot edit user agreements or grant permission.
+        """.trimIndent(),
+        parameters = {
+            InputSchema.Obj(buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        for (action in listOf("view", "update", "activate", "release", "end_phase")) add(JsonPrimitive(action))
+                    })
+                })
+                for (key in listOf("goal", "progress", "confirmed", "proposed", "open", "source", "ref")) {
+                    put(key, buildJsonObject {
+                        put("type", "string")
+                        put("description", when (key) {
+                            "source" -> "For confirmed: last_user, user message ref or answered ask_user ref"
+                            "ref" -> "Existing conversation_history evidence ref to activate or release"
+                            else -> "Update $key (max 600 characters)"
+                        })
+                    })
+                }
+            }, required = listOf("action"))
+        },
+        execute = { input ->
+            val (history, replyId) = current()
+            val reply = history.modelBranch.lastOrNull()
+            check(reply != null && reply.id == replyId && reply.role == MessageRole.ASSISTANT &&
+                reply == history.original.last() && reply.committedPartCount == reply.parts.size)
+            // onStart has synchronously checkpointed this exact call before invoking us. No provider ID lookup.
+            val index = reply.parts.indices.single { i ->
+                val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
+                call.isLocallyOwned && call.toolName == SESSION_STATE && call.executionScope == binding &&
+                    call.startedAt != null && call.outcomeUnknown && !call.isExecuted && !call.isInterrupted &&
+                    (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
+                    call.inputAsJson() == input
+            }
+            val patch = history.patch(input.jsonObject)
+            if (patch == null) {
+                // The actual view is supplied once by the next measured request, never duplicated into history.
+                listOf(UIMessagePart.Text(if (history.work.prompt() == null) EMPTY else VIEW))
+            } else {
+                check(pending == null)
+                val receipt = listOf(UIMessagePart.Text(ACCEPTED))
+                pending = Pending(history, index, patch, receipt)
+                receipt
+            }
+        },
+    )
+
+    /** Called after each successful checkpoint, including those that do not increment stepCount. */
+    fun committed(message: UIMessage, history: ContextHistory): WorkChange? {
+        val before = pending ?: return null
+        pending = null
+        val reply = before.history.original.last()
+        val call = reply.parts[before.index] as UIMessagePart.Tool
+        val result = message.parts.getOrNull(before.index) as? UIMessagePart.Tool ?: return null
+        if (message.id != reply.id || history.original.lastOrNull()?.id != message.id ||
+            history.original.last().parts != message.parts ||
+            history.original.dropLast(1) != before.history.original.dropLast(1) ||
+            history.state.copy(policy = before.history.state.policy) != before.history.state ||
+            message.parts.size != message.committedPartCount || result.finishedAt == null ||
+            result != call.copy(output = before.receipt, outcomeUnknown = false, finishedAt = result.finishedAt) ||
+            message.parts.take(before.index) != reply.parts.take(before.index)) return null
+        val count = before.index + 1
+        return WorkChange(history.ids, count, history.workSources.version(count) ?: return null, before.patch)
+    }
+}
+
+private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
+    fun field(name: String): String? {
+        val value = args[name] ?: return null
+        require(value is JsonPrimitive && value.isString && value.content.length <= 600) { "Expected short text for $name" }
+        return value.content.trim()
+    }
+    fun resolve(value: String?, decision: Boolean = false): String {
+        val ref = if (value == "last_user") modelBranch.lastOrNull {
+            it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
+        }?.bodyRef() else value
+        require(!ref.isNullOrBlank()) { "An evidence ref is required" }
+        val item = requireNotNull(modelBranch.evidence().singleOrNull { it.matches(ref) }) { "Unavailable or ambiguous ref" }
+        val source = item.source()
+        val message = byId.getValue(source.messageId)
+        val part = source.partIndex?.let { message.parts[it] }
+        require(part?.incomplete != true && item.name !in setOf(SESSION_STATE, "conversation_history"))
+        if (decision) require(part == null && message.role == MessageRole.USER && !message.isNoticeOnly ||
+            part is UIMessagePart.Tool && part.isLocallyOwned && part.toolName == "ask_user" &&
+                part.approvalState is ToolApprovalState.Answered
+        ) { "Use a user decision source, or proposed instead" }
+        return item.ref
+    }
+    return when (field("action")) {
+        "view" -> null
+        "update" -> {
+            require(args.keys.all { it in setOf("action", "goal", "progress", "confirmed", "source", "proposed", "open") })
+            val confirmed = field("confirmed")
+            WorkPatch(
+                goal = field("goal"), progress = field("progress"), confirmed = confirmed,
+                source = if (confirmed.isNullOrEmpty()) null else resolve(field("source"), decision = true),
+                proposed = field("proposed"), open = field("open"),
+            ).also { require(it != WorkPatch()) { "No state fields" } }
+        }
+        "activate" -> {
+            val ref = resolve(field("ref"))
+            require(ref in work.active || work.active.size < ACTIVE_LIMIT) { "Release an older reference first" }
+            WorkPatch(activate = ref)
+        }
+        "release" -> WorkPatch(release = resolve(field("ref")))
+        "end_phase" -> WorkPatch(endPhase = true)
+        else -> error("Unsupported session action")
+    }
+}

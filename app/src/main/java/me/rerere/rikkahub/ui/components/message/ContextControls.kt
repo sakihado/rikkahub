@@ -21,14 +21,17 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.*
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import kotlin.uuid.Uuid
 
 internal sealed interface ContextPage {
     data object Overview : ContextPage
+    data object Work : ContextPage
     data object Protected : ContextPage
     data object Records : ContextPage
     data class Detail(val id: Uuid) : ContextPage
@@ -81,6 +84,8 @@ internal fun ContextLabel(message: UIMessage) {
 internal fun toolContextAction(id: Uuid?, index: Int): (() -> Unit)? {
     val controls = LocalContextControls.current ?: return null
     if (id == null || index < 0) return null
+    val part = controls.history.byId[id]?.parts?.getOrNull(index)
+    if (part is UIMessagePart.Tool && part.toolName == SESSION_STATE) return { controls.open(ContextPage.Work) }
     return { controls.open(ContextPage.Tool(id, index)) }
 }
 
@@ -95,6 +100,7 @@ internal fun ContextLinks(dismiss: () -> Unit) {
     val controls = LocalContextControls.current ?: return
     CardGroup {
         item(onClick = { dismiss(); controls.open(ContextPage.Overview) }) { Text("上下文详情") }
+        item(onClick = { dismiss(); controls.open(ContextPage.Work) }) { Text("会话工作笔记") }
         item(onClick = { dismiss(); controls.open(ContextPage.Records) }) { Text("交接与维护记录") }
         item(onClick = { dismiss(); controls.open(ContextPage.Protected) }) { Text("受保护内容") }
     }
@@ -106,6 +112,7 @@ internal fun ContextHost(
     busy: Boolean,
     execute: suspend (ContextCommand) -> ContextResponse,
     revise: suspend (Uuid, String?, String) -> Unit,
+    editAgreement: suspend (String, Boolean, String) -> Unit,
     content: @Composable () -> Unit,
 ) {
     val history = remember(conversation.messageNodes, conversation.contextState) { ContextHistory(conversation) }
@@ -114,7 +121,7 @@ internal fun ContextHost(
     CompositionLocalProvider(LocalContextControls provides controls, content = content)
     page?.let { target ->
         key(conversation.id, target) {
-            ContextSheet(controls, target, execute, revise) { page = null }
+            ContextSheet(controls, target, execute, revise, editAgreement) { page = null }
         }
     }
 }
@@ -136,6 +143,7 @@ private fun ContextSheet(
     page: ContextPage,
     execute: suspend (ContextCommand) -> ContextResponse,
     revise: suspend (Uuid, String?, String) -> Unit,
+    editAgreement: suspend (String, Boolean, String) -> Unit,
     dismiss: () -> Unit,
 ) {
     val history = controls.history
@@ -171,6 +179,7 @@ private fun ContextSheet(
                 ContextPage.Overview, ContextPage.Protected -> {
                     Heading(if (page == ContextPage.Protected) "受保护内容" else "上下文详情")
                     Text("当前分支 ${history.branch.size} 条消息 · ${history.checkpoints.size} 版交接")
+                    TextButton(onClick = { open(ContextPage.Work) }) { Text("会话工作笔记") }
                     TextButton(onClick = { open(ContextPage.Records) }) { Text("交接与维护记录") }
                     val statuses = history.statuses.values.filter { if (page == ContextPage.Protected) it.protected else it.labels().isNotEmpty() }
                     if (statuses.isEmpty()) Text("暂无特殊状态")
@@ -185,6 +194,30 @@ private fun ContextSheet(
                         }
                     }
                     if (limit < statuses.size) TextButton(onClick = { limit += 40 }) { Text("显示更多") }
+                }
+                ContextPage.Work -> {
+                    val work = history.work
+                    val note = work.agreement
+                    val version = remember { history.branchVersion }
+                    var text by remember { mutableStateOf(note?.text.orEmpty()) }
+                    var locked by remember { mutableStateOf(note?.locked == true) }
+                    Heading("会话工作笔记")
+                    Text("仅用于当前分支，不写入助手长期记忆。Agent 不能修改你的约定。")
+                    OutlinedTextField(text, { if (it.length <= AGREEMENT_LIMIT) text = it },
+                        modifier = Modifier.fillMaxWidth(), enabled = enabled && note?.locked != true,
+                        label = { Text("用户约定") }, minLines = 2, maxLines = 8,
+                        supportingText = { Text("${text.length} / $AGREEMENT_LIMIT") })
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(locked, { locked = it }, enabled = enabled && (locked || text.isNotBlank()))
+                        Text("锁定约定")
+                        Spacer(Modifier.weight(1f))
+                        Button(enabled = enabled && (!locked || text.isNotBlank()) &&
+                            (text != note?.text.orEmpty() || locked != (note?.locked == true)), onClick = {
+                            run { editAgreement(text, locked, version); dismiss() }
+                        }) { Text(if (note?.locked == true) "解锁" else "保存") }
+                    }
+                    Text("Agent 状态与工作资料", style = MaterialTheme.typography.titleMedium)
+                    SelectionContainer { Text(work.agentText().ifBlank { "暂无进行中的工作" }) }
                 }
                 ContextPage.Records -> {
                     Heading("交接与维护记录")
