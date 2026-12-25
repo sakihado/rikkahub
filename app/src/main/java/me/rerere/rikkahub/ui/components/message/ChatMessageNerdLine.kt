@@ -65,16 +65,21 @@ import java.time.Duration
  * 多轮工具调用时 usage 是各步累计值，行内只显示最后一次请求的上下文占用，累计值放在详情里。
  */
 @Composable
-fun ChatMessageNerdLine(
+internal fun ChatMessageNerdLine(
     message: UIMessage,
+    snapshot: InlineUsage?,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
 ) {
     val settings = LocalSettings.current
     val usage = message.usage
-    if (!settings.displaySetting.showTokenUsage || usage == null) return
+    if (!settings.displaySetting.showTokenUsage || (usage == null && snapshot == null)) return
 
-    val stats = remember(message) { message.nerdStats(usage) }
+    val stats = remember(message) { usage?.let { message.nerdStats(it) } }
+    // 仅行内沿用已提交的有效值，步数和详情始终读取当前消息。
+    val steps = message.stepCount ?: 1
+    val tps = if (snapshot != null) snapshot.tps else stats?.tps
+    val lastUsage = snapshot?.lastUsage ?: stats?.lastUsage
     // 消息里的模型快照不带上下文窗口，只能从设置里按 ID 找；模型被删了就不显示窗口大小
     val contextLength = remember(settings.providers, message.modelId) {
         settings.findModelById(message.modelId)?.contextLength?.takeIf { it > 0 }
@@ -88,26 +93,26 @@ fun ChatMessageNerdLine(
                 itemVerticalAlignment = Alignment.CenterVertically,
                 modifier = modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { showDetails = true }
+                    .clickable(enabled = stats != null) { showDetails = true }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
-                if (stats.steps > 1) {
+                if (steps > 1) {
                     StatsItem(
                         icon = { StatsIcon(HugeIcons.Repeat, stringResource(R.string.chat_message_usage_step_count)) },
-                        content = { Text(text = stringResource(R.string.chat_message_usage_steps, stats.steps)) }
+                        content = { Text(text = stringResource(R.string.chat_message_usage_steps, steps)) }
                     )
                 }
-                if (stats.tps != null) {
+                if (tps != null) {
                     StatsItem(
                         icon = { StatsIcon(HugeIcons.Zap, stringResource(R.string.chat_message_usage_speed)) },
-                        content = { Text(text = "${stats.tps.toFixed(1)} tok/s") }
+                        content = { Text(text = "${tps.toFixed(1)} tok/s") }
                     )
                 }
-                if (stats.lastUsage != null) StatsItem(
+                if (lastUsage != null) StatsItem(
                     icon = { StatsIcon(HugeIcons.Layers01, stringResource(R.string.chat_message_usage_context)) },
                     content = {
-                        Text(text = stringResource(R.string.chat_message_usage_context_short, (stats.lastUsage.promptTokens + stats.lastUsage.completionTokens).formatNumber()))
-                        val cached = stats.lastUsage.cachedTokens
+                        Text(text = stringResource(R.string.chat_message_usage_context_short, (lastUsage.promptTokens + lastUsage.completionTokens).formatNumber()))
+                        val cached = lastUsage.cachedTokens
                         if (cached > 0) {
                             Text(text = stringResource(R.string.chat_message_usage_cached_short, cached.formatNumber()))
                         }
@@ -117,7 +122,7 @@ fun ChatMessageNerdLine(
         }
     }
 
-    if (showDetails) {
+    if (showDetails && stats != null) {
         UsageSheet(
             stats = stats,
             contextLength = contextLength,
@@ -307,6 +312,17 @@ fun StatsItem(
         icon()
         content()
     }
+}
+
+internal data class InlineUsage(val step: Int, val lastUsage: TokenUsage, val tps: Float?)
+
+/** 只传已提交消息。累计用量一旦缺步就不再能算均速，但后续完整请求仍可更新上下文和缓存。 */
+internal fun UIMessage.inlineUsage(previous: InlineUsage?): InlineUsage? {
+    val step = stepCount ?: return null
+    val prior = previous?.takeIf { it.step <= step }
+    val stats = nerdStats(usage ?: return prior)
+    val last = stats.lastUsage ?: return prior
+    return InlineUsage(step, last, stats.tps ?: prior?.tps)
 }
 
 private data class NerdStats(

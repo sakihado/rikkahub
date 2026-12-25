@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.data.model.MessageNode
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
@@ -18,10 +19,16 @@ internal class ChatUiInteractionState {
 
     // Keep unselected branches, but release drafts when their message leaves the conversation.
     fun retain(nodes: List<MessageNode>, previewId: Uuid? = null) {
-        if (messages.isEmpty()) return
         val ids = buildSet {
             if (previewId != null) add(previewId)
-            for (node in nodes) for (message in node.messages) add(message.id)
+            for (node in nodes) for (reply in node.messages) {
+                add(reply.id)
+                // Observe committed steps even when the footer is outside the lazy list viewport.
+                if (reply.stopReason == AssistantStopReason.RUNNING || reply.id == previewId) {
+                    val state = message(reply.id)
+                    state.inlineUsage = reply.inlineUsage(state.inlineUsage)
+                }
+            }
         }
         messages.keys.retainAll(ids)
     }
@@ -32,6 +39,7 @@ internal class ChatUiInteractionState {
         private val tools = mutableMapOf<Pair<Int, String>, Tool>()
         private val thoughts = mutableMapOf<Pair<Int, Instant>, Reasoning>()
         var translationCollapsed by mutableStateOf(false)
+        var inlineUsage by mutableStateOf<InlineUsage?>(null)
 
         fun group(firstPart: Int) = groups.getOrPut(firstPart) { Toggle() }
         fun notice(part: Int) = notices.getOrPut(part) { Toggle() }

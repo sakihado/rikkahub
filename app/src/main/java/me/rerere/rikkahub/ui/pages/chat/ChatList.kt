@@ -513,6 +513,9 @@ private fun ChatListNormal(
                                         documents = documents,
                                         interactions = interactions.message(item.messageId),
                                         message = message,
+                                        committedStats = if (last && streaming) {
+                                            committed[item.nodeId]?.currentMessage?.takeIf { it.id == item.messageId }
+                                        } else message,
                                         actionNode = stored,
                                         model = message.modelId?.let(modelById::get) ?: message.snapshotModel(),
                                         assistant = assistant,

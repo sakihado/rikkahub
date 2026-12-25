@@ -113,6 +113,7 @@ internal fun ChatMessage(
     documents: MarkdownDocumentCache,
     interactions: ChatUiInteractionState.Message,
     message: UIMessage,
+    committedStats: UIMessage?,
     actionNode: MessageNode?,
     modifier: Modifier = Modifier,
     loading: Boolean = false,
@@ -259,7 +260,10 @@ internal fun ChatMessage(
             )
 
             ProvideTextStyle(textStyle) {
-                ChatMessageNerdLine(message = message)
+                ChatMessageNerdLine(
+                    message = message,
+                    snapshot = committedStats?.inlineUsage(interactions.inlineUsage),
+                )
             }
 
         }

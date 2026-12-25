@@ -8,17 +8,68 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Instant
 
 class ChatUiInteractionStateTest {
+    @Test
+    fun `missing steps preserve the last measured speed and context until reports resume`() {
+        val page = ChatUiInteractionState()
+        val reply = UIMessage.assistant("working")
+        val usage = TokenUsage(100, 20, cachedTokens = 80)
+        val measured = reply.copy(
+            stepCount = 31, usage = TokenUsage(3000, 120), lastUsage = usage,
+            generationTimeMs = 2000, finishedAt = reply.createdAt, stopReason = AssistantStopReason.RUNNING,
+        )
+        val node = MessageNode.of(measured)
+        fun commit(message: UIMessage) = page.retain(listOf(node.copy(messages = listOf(message))))
+        commit(measured) // No mounted row yet.
+        val state = page.message(reply.id)
+        val expected = InlineUsage(31, usage, 60f)
+        assertEquals(expected, state.inlineUsage)
+        val partial = TokenUsage(3000, 120, partial = true)
+        val missing = measured.copy(stepCount = 32, usage = partial, lastUsage = null, generationTimeMs = 3000)
+        commit(missing)
+        assertEquals(expected, state.inlineUsage)
+        commit(missing.copy(stepCount = 33, lastUsage = TokenUsage(200, 0)))
+        assertEquals(expected, state.inlineUsage)
+        assertEquals(expected, missing.copy(usage = null).inlineUsage(state.inlineUsage))
+        assertNull(missing.lastRequestUsage())
+        val next = TokenUsage(250, 40, cachedTokens = 0)
+        commit(missing.copy(stepCount = 34, lastUsage = next))
+        assertEquals(InlineUsage(34, next, 60f), state.inlineUsage)
+        assertEquals(InlineUsage(35, next, 80f), measured.copy(
+            stepCount = 35, lastUsage = next, usage = TokenUsage(4000, 160),
+        ).inlineUsage(state.inlineUsage))
+    }
+
+    @Test
+    fun `inline measurements do not cross branches or survive removal or rollback`() {
+        val page = ChatUiInteractionState()
+        val usage = TokenUsage(100, 20)
+        val a = UIMessage.assistant("one").copy(stepCount = 3, usage = usage, lastUsage = usage)
+        val b = UIMessage.assistant("two").copy(stepCount = 3, usage = usage.copy(partial = true))
+        val node = MessageNode(messages = listOf(a, b))
+        page.retain(listOf(node), previewId = a.id)
+        page.retain(listOf(node.copy(selectIndex = 1)), previewId = b.id)
+        val snapshot = page.message(a.id).inlineUsage
+        assertEquals(usage, snapshot?.lastUsage)
+        assertNull(page.message(b.id).inlineUsage)
+        assertNull(a.copy(stepCount = 2, lastUsage = null).inlineUsage(snapshot))
+        page.retain(listOf(MessageNode.of(b)))
+        assertNull(page.message(a.id).inlineUsage)
+    }
+
     @Test
     fun `offscreen drafts and toggles survive branch selection without sharing call ids`() {
         val page = ChatUiInteractionState()
