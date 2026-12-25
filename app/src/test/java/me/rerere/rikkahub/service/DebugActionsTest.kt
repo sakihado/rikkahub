@@ -117,6 +117,14 @@ class DebugActionsTest {
     }
 
     @Test
+    fun `adaptive preference is valid and cannot clear a strict limit on approval`() {
+        val adaptive = action(""""action":"policy","enabled":true,"triggerTokens":0,"keepRecentAgentSteps":3""") as ConversationAction.Policy
+        assertEquals(0, adaptive.policy.triggerTokens)
+        assertEquals(3, adaptive.policy.keepRecentAgentSteps)
+        assertTrue(adaptive.preserveStrict)
+    }
+
+    @Test
     fun `invalid inputs never become commands`() {
         listOf(
             """"action":"send","text":"hello","approved":true""",
@@ -127,7 +135,7 @@ class DebugActionsTest {
             """"action":"select","nodeId":"${node.id}","index":2""",
             """"action":"configure","modelId":"${Uuid.random()}"""",
             """"action":"approve_tool"""",
-            """"action":"policy","enabled":true,"triggerTokens":0,"keepRecentAgentSteps":1""",
+            """"action":"policy","enabled":true,"triggerTokens":-1,"keepRecentAgentSteps":1""",
             """"action":"delete","messageId":"${Uuid.random()}"""",
         ).forEach { fields -> assertTrue(fields, runCatching { action(fields) }.isFailure) }
     }

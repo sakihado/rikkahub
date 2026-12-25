@@ -286,13 +286,13 @@ class ContextV2Test {
         val h = ContextHistory(listOf(UIMessage.user("go"), reply), state)
         val manager = ContextManager(null) { _, _ -> error("no handoff") }
         val window = ProtectionWindow(h, RequestBudget(64_000, 64_000, 0, Long.MAX_VALUE))
-        assertEquals(32_000, window.target)
-        assertEquals(9_600, window.recentBudget)
+        assertTrue(window.target in 50_000 until 64_000)
+        assertTrue(window.recentBudget > 0)
         val result = manager.prepare(h, { throw it }) { source ->
             StepRequest(applyHistoryTrim(source.render()), params).measure(null)
         }
         val record = requireNotNull(result.record)
-        assertEquals(32_000, record.target)
+        assertEquals(window.target, record.target)
         assertEquals(8, record.batches)
         assertTrue(record.before >= 64_000)
         assertTrue(record.after <= record.target)

@@ -220,7 +220,7 @@ private fun StringBuilder.appendMemoryState(files: List<MemoryFile>) {
     if (listed.isEmpty()) {
         appendLine("(no files yet)")
     } else {
-        listed.forEach { appendLine(it.toListingLine()) }
+        listed.sortedBy { it.path }.forEach { appendLine(it.toListingLine()) }
     }
     appendLine("</memory_listing>")
 }

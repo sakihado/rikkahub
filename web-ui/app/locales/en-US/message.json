@@ -127,7 +127,7 @@
     "edit": "Edit or regenerate summary",
     "restore": "Restore original body",
     "auto": "Automatic maintenance",
-    "threshold": "Threshold (tokens)",
+    "threshold": "Preferred input (tokens, 0 = adaptive)",
     "batches": "Keep recent tool batches",
     "bulk": "Manual maintenance",
     "keep": "Keep recent messages",

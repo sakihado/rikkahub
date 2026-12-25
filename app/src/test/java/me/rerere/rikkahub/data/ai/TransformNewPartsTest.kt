@@ -28,7 +28,7 @@ class TransformNewPartsTest {
     private val hooks = ChatStepHooks(GeneratedMediaSaver { url ->
         saves += url
         "file:///saved"
-    }, { emptyList() }) { error("no provider") }
+    }, { emptyList() }) { _, _ -> error("no provider") }
 
     @Test
     fun `send edit stream and resume preserve literal code and signed reasoning byte for byte`() = runTest {

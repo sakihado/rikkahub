@@ -18,7 +18,7 @@ internal class HandoffBudget(
     private val strictInputTokens: Int? = null,
 ) {
     val pdf = ProviderCapabilities.resolve(provider, model).pdf
-    private val reserve = model.compressionReserve()
+    val reserve = model.compressionReserve()
     // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)
     private val headerBytes = 32L + (HANDOFF_HEADER + STAGE_LOOKUP).toByteArray().size

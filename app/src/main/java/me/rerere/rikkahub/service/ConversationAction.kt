@@ -43,7 +43,7 @@ sealed interface ConversationAction {
     data class ApplyPreset(val preview: PresetPreview) : ConversationAction
     data class Context(val command: ContextCommand) : ConversationAction
     data class Agreement(val text: String, val locked: Boolean, val version: String) : ConversationAction
-    data class Policy(val policy: ConversationContextPolicy) : ConversationAction
+    data class Policy(val policy: ConversationContextPolicy, val preserveStrict: Boolean = false) : ConversationAction
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
     data class Trim(val keep: Int, val version: String? = null) : ConversationAction
     data class Compress(

@@ -8,7 +8,8 @@ import kotlin.uuid.Uuid
 @Serializable
 data class ConversationContextPolicy(
     val enabled: Boolean = true,
-    val triggerTokens: Int = 272_000,
+    // Keep the legacy wire name. Zero follows the workload; positive values are soft preferences.
+    val triggerTokens: Int = 0,
     val keepRecentAgentSteps: Int = 8,
     // Independent of the soft trigger, even with automatic maintenance disabled.
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
@@ -45,7 +46,13 @@ data class ContextCheckpoint(
     val durationMs: Long? = null,
     // Absent on rolling handoffs. May include read-only context that was never replaced.
     val evidence: List<StageEvidence>? = null,
+    // Only independent automatic stages can stop replacing their sources without deleting the card.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val expanded: Boolean = false,
 ) {
+    val reversible get() = automatic == true && evidence != null
+    val applied get() = !reversible || !expanded
     val anchorId: Uuid get() = batch?.replyId ?: replaced?.lastOrNull()?.messageId ?: covered.last().id
 }
 
@@ -136,7 +143,7 @@ data class ConversationContext(
         val invalid = mutableSetOf(id)
         val retained = checkpoints.mapNotNull { checkpoint ->
             when {
-                checkpoint.id == id -> text?.let { checkpoint.copy(handoff = it) }
+                checkpoint.id == id -> text?.let { checkpoint.copy(handoff = it, automatic = false, expanded = false) }
                 checkpoint.parentId in invalid -> {
                     invalid += checkpoint.id
                     null

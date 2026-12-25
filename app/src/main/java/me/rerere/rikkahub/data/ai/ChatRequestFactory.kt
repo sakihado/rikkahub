@@ -204,12 +204,12 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
-        prepareContext: suspend (List<UIMessage>, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
+        prepareContext: suspend (List<UIMessage>, StepRequest?, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         excludedToolNames: Set<String> = emptySet(),
     ): Pair<AgentRequest, AgentHooks> {
         val executorTools = turn.tools.filterNot {
             it.name in excludedToolNames || (it.delegation != null && excludedToolNames.isNotEmpty())
-        }
+        }.sortedBy { it.name }
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         var estimatedInput: Int? = null
@@ -230,7 +230,7 @@ class ChatRequestFactory(
         )
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
-        val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
+        val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history, rejected ->
             Log.i(TAG, "prepareStep: ${turn.model.id}")
             val snapshot = turn.scope.choices.workspaceId?.takeIf {
                 turn.options?.environment?.workspaceReady == true && turn.workspaceCurrent()
@@ -240,7 +240,7 @@ class ChatRequestFactory(
             includesWorkspace = snapshot != null
             check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             try {
-                prepareContext(history) { projection ->
+                prepareContext(history, rejected) { projection ->
                     compiler.compile(projection, params, snapshot) { processingStatus.value = it }
                         .measure(turn.providerSetting, trackPrefix = true)
                 }.also {

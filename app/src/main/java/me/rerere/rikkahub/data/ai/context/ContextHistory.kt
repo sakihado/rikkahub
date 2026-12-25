@@ -69,6 +69,7 @@ internal class ContextHistory(
         }
     }
     val checkpoint get() = checkpoints.lastOrNull()
+    val appliedCheckpoint get() = checkpoints.lastOrNull { it.applied }
     val baseline = checkpoints.lastOrNull { it.evidence == null }
     val stages by lazy {
         checkpoints.filter { it.evidence != null }.sortedWith(compareBy(
@@ -77,7 +78,7 @@ internal class ContextHistory(
     }
     private val stageRefs by lazy { stages.mapTo(mutableSetOf()) { it.stageRef } }
     private val start by lazy {
-        val visited = checkpoints.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
+        val visited = checkpoints.filter { it.applied }.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
     }
     val workSources by lazy { WorkSources(branch, state.excludedMessages) }
@@ -96,6 +97,7 @@ internal class ContextHistory(
 
     init {
         for (entry in checkpoints) {
+            if (!entry.applied) continue
             for (slice in entry.slices()) for (index in slice.parts) {
                 val key = slice.messageId to index
                 first.putIfAbsent(key, entry.id)

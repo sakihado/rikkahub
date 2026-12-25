@@ -49,10 +49,10 @@ private val topic = Regex("[a-zA-Z0-9_.-]{3,}|[\u3400-\u9fff]{2,}")
 
 /** Prefer a named stage or active source, then a topic in the question. Fall back to transcript order,
  * not creation order: compacting an old chapter today does not make it the current task. */
-internal fun ContextHistory.relevantStage(): ContextCheckpoint? {
-    if (stages.size < 2) return stages.lastOrNull()
+internal fun ContextHistory.relevantStage(candidates: List<ContextCheckpoint> = stages): ContextCheckpoint? {
+    if (candidates.size < 2) return candidates.lastOrNull()
     val question = modelBranch.lastOrNull { it.role == MessageRole.USER }?.bodyText.orEmpty().take(1024)
-    val newest = stages.asReversed()
+    val newest = candidates.asReversed()
     if ("s:" in question) newest.firstOrNull { it.stageRef in question }?.let { return it }
     if (work.active.isNotEmpty()) {
         val active = modelBranch.evidence(textParts = work.active.any { it.startsWith("p:") })
@@ -68,17 +68,18 @@ internal fun ContextHistory.relevantStage(): ContextCheckpoint? {
     return newest.firstOrNull { entry ->
         val text = entry.handoff.take(2048)
         terms.any { text.contains(it, ignoreCase = true) }
-    } ?: stages.last()
+    } ?: candidates.last()
 }
 
 /** Render one compact directory and at most one expanded independent stage. The legacy rolling
  * baseline is separate: it cannot be reconstructed from individual historical phases. */
 internal fun ContextHistory.handoffText(): String? {
-    val focus = relevantStage() ?: return baseline?.handoff
+    val applied = stages.filter { it.applied }
+    val focus = relevantStage(applied) ?: return baseline?.handoff
     return buildString {
         baseline?.let { appendLine("[Legacy baseline]\n${it.handoff}") }
         append(STAGE_LOOKUP)
-        val others = stages.filterNot { it.id == focus.id }
+        val others = applied.filterNot { it.id == focus.id }
         if (others.size > 23) appendLine("${others.size - 23} earlier entries in index")
         for (stage in others.takeLast(23)) appendLine("${stage.stageRef} ${stage.stageTitle()}")
         append("[Stage ${focus.stageRef}]\n${focus.handoff}")

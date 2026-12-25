@@ -64,7 +64,7 @@ internal fun assembleChatInput(
     val system = buildString {
         if (resolvedPrompt.isNotBlank()) append(resolvedPrompt)
         if (memory != null) appendLine().append(memory)
-        for (prompt in toolPrompts) appendLine().append(prompt)
+        for (prompt in toolPrompts.distinct()) if (prompt.isNotBlank()) appendLine().append(prompt)
         if (workspace != null) append("\n\n").append(workspace.staticPrompt())
     }
     if (system.isNotBlank()) {

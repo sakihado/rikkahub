@@ -55,6 +55,7 @@ internal class MaintenancePlan(
     val attempted: String?,
     val skipReason: String?,
     val attachments: List<AttachmentSize>,
+    val reason: String?,
 ) {
     val requiresModel get() = handoff != null
 
@@ -66,8 +67,10 @@ internal class MaintenancePlan(
         val history = window.history
         val current = history.modelBranch.drop(window.current).mapTo(mutableSetOf()) { it.id }
         history.units.associate { unit ->
+            val next = candidate.units(unit.messageId)[unit.index]
             val reason = when {
-                covered[unit.messageId]?.contains(unit.index) == true -> MaintenanceDecision.HANDOFF
+                covered[unit.messageId]?.contains(unit.index) == true || !unit.covered && next.covered -> MaintenanceDecision.HANDOFF
+                unit.covered && !next.covered || unit.representation == Representation.REFERENCE && next.canTrim -> MaintenanceDecision.ACTIVE
                 (unit.messageId to unit.index) in trims -> MaintenanceDecision.TRIM
                 unit.pinned -> MaintenanceDecision.PIN
                 unit.temporary -> MaintenanceDecision.ONCE
@@ -99,32 +102,40 @@ internal suspend fun ContextHistory.planMaintenance(
     remeasure: (suspend (ContextHistory) -> PreparedModelRequest)? = null,
     attachmentsOnly: Boolean = false,
     range: HandoffRange? = null,
+    rejected: Boolean = false,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     val initial = budget ?: RequestBudget(
         if (intent == MaintenanceIntent.SMART) ContextProjection(this).historyTokens() else 0,
         model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
     )
-    val window = ProtectionWindow(this, initial, keep)
+    val window = ProtectionWindow(this, initial, keep, rejected)
     val smart = intent == MaintenanceIntent.SMART
+    var reason = window.pressure(initial)
     require(range == null || intent == MaintenanceIntent.HANDOFF)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val attachments = if (attachmentsOnly) window.attachmentTargets(provider, model) else emptyList()
-    val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF) HistoryTrimStats.Empty else trimStats(provider)
+    val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF ||
+        smart && units.none { it.canTrim && (reason != null || !window.soft(it.batch)) }) {
+        HistoryTrimStats.Empty
+    } else trimStats(provider)
     val groups = ContextPlanner.trim(window, trimCandidates(stats))
     val targets = mutableListOf<TrimmableStepSize>()
     var candidate = this
     var measured: PreparedModelRequest? = null
     var current = initial
-    fun batch(step: TrimmableStepSize) = units(step.messageId)[step.partIndex].batch
+    fun unit(step: TrimmableStepSize) = units(step.messageId)[step.partIndex]
     suspend fun trim(soft: Boolean) {
-        val remaining = groups.filter { group ->
-            val key = batch(group.first())
+        val spare = smart && reason == null
+        val eligible = groups.filter { group ->
+            val key = unit(group.first()).batch
             window.soft(key) == soft && (!soft || key != window.latest)
-        }.iterator()
-        while (remaining.hasNext() && (!smart || current.inputTokens > window.target || !current.fits)) {
+        }
+        val remaining = (if (spare) window.localBatch(eligible) else eligible).iterator()
+        val target = if (soft) window.emergencyTarget else window.target
+        while (remaining.hasNext() && (!smart || spare || current.inputTokens > target || !current.fits)) {
             val selected = mutableListOf<TrimmableStepSize>()
-            var tokens = current.inputTokens.toLong() - window.target
+            var tokens = current.inputTokens.toLong() - target
             var bytes = (current.bodyBytes - current.bodyLimit).coerceAtLeast(0)
             do {
                 for (step in remaining.next()) {
@@ -132,14 +143,20 @@ internal suspend fun ContextHistory.planMaintenance(
                     bytes -= step.savedBytes
                     selected += step
                 }
-            } while (remaining.hasNext() && (!smart || tokens > 0 || bytes > 0))
+            } while (remaining.hasNext() && (!smart || spare || tokens > 0 || bytes > 0))
             if (selected.isEmpty()) break
+            if (smart && reason == "preference" && !window.worthwhile(selected.sumOf { it.savedTokens })) break
             // Ownership follows intent, not whether the trigger came from a debug or UI surface.
             val next = candidate.trimmed(selected, manual = intent == MaintenanceIntent.TRIM_ONLY)
             val tested = if (smart) remeasure?.invoke(next) else null
             if (tested != null && !tested.budget.improves(current)) break
+            if (spare) {
+                val gain = tested?.let { current.inputTokens.toLong() - it.budget.inputTokens }
+                if (gain != null && !window.usefulBatch(gain)) break
+                reason = "redundancy"
+            }
             current = tested?.budget ?: current.copy(
-                inputTokens = (tokens + window.target).coerceAtLeast(0).toInt(),
+                inputTokens = (tokens + target).coerceAtLeast(0).toInt(),
                 bodyBytes = (current.bodyBytes - selected.sumOf { it.savedBytes }).coerceAtLeast(0),
             )
             measured = tested
@@ -149,7 +166,24 @@ internal suspend fun ContextHistory.planMaintenance(
         }
     }
     if (intent != MaintenanceIntent.HANDOFF) trim(false)
+
+    // An existing stage is a local option, not another compression request. Rebuild and measure
+    // it just like a trim. Only give up active material when the request would otherwise be blocked.
     var relaxed = false
+    if (smart && window.pressure(current) != null && remeasure != null && stages.any { !it.applied }) {
+        for (borrow in listOf(false, true)) {
+            if (borrow && !window.urgent(current)) break
+            val reused = candidate.reuseStages(window, relax = borrow)
+            if (reused === candidate) continue
+            val tested = remeasure(reused)
+            val gain = current.inputTokens.toLong() - tested.budget.inputTokens
+            if (!tested.budget.improves(current) || window.pressure(current) == "preference" && !window.worthwhile(gain)) break
+            candidate = reused
+            current = tested.budget
+            measured = tested
+            relaxed = borrow
+        }
+    }
     var attempted: String? = null
     var skipReason: String? = null
     var handoff: HandoffPlan? = null
@@ -157,23 +191,35 @@ internal suspend fun ContextHistory.planMaintenance(
         handoff = handoffPlan(window, explicit = true, budget = HandoffBudget(
             model, provider, strictInputTokens = state.policy.strictInputTokens,
         ), instructions = instructions, range = range)
-    } else if (smart && window.needsHandoffAfterTrim(current)) {
+    } else if (smart && (window.pressure(current) != null || work.phaseEnd != null)) {
         try {
-            fun capacity() = HandoffBudget(model, provider, current, window.target, state.policy.strictInputTokens)
+            fun capacity() = HandoffBudget(model, provider, current,
+                if (relaxed && window.urgent(current)) window.emergencyTarget else window.target, state.policy.strictInputTokens)
             val normal = capacity()
-            handoff = candidate.handoffPlan(window, budget = normal, instructions = instructions)
-            if (!current.fits && (handoff == null || !normal.canRelieveLimits(handoff, current))) {
+            val closed = if (window.pressure(current) == null) {
+                work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) }
+            } else null
+            if (closed != null && reason == null) reason = "closed_phase"
+            handoff = candidate.handoffPlan(window, budget = normal, instructions = instructions, range = closed)
+            if (window.urgent(current) && (handoff == null || !normal.canRelieveLimits(handoff, current))) {
                 relaxed = true
                 trim(true)
                 // A hard limit may borrow soft protection, but restore it as soon as the trim suffices.
-                handoff = if (window.needsHandoffAfterTrim(current)) {
-                    candidate.handoffPlan(window, relax = !current.fits, budget = capacity(), instructions = instructions)
+                handoff = if (window.pressure(current) != null) {
+                    candidate.handoffPlan(window, relax = window.urgent(current), budget = capacity(), instructions = instructions)
                 } else null
             }
+            if (handoff != null && !current.fits && !capacity().canRelieveLimits(handoff, current)) handoff = null
+            if (handoff != null && !window.urgent(current)) {
+                val gain = handoff.estimatedNetTokens
+                val cost = if (closed != null) handoff.inputTokens.toLong() + normal.reserve else 0L
+                if (gain <= 0 || !window.tight(current) && !window.worthwhile(gain, cost)) handoff = null
+            }
             if (handoff != null) {
+                if (closed != null) reason = "closed_phase"
                 attempted = fingerprint(handoff.projection.messages.joinToString { "${it.id}:${it.version()}" } +
-                    window.high + instructions)
-                if (current.fits && state.lastUnproductiveSource == attempted) {
+                    model.id + ":" + window.high + instructions)
+                if (!window.urgent(current) && state.lastUnproductiveSource == attempted) {
                     skipReason = "same_source"
                     handoff = null
                 }
@@ -187,12 +233,32 @@ internal suspend fun ContextHistory.planMaintenance(
             onFailure(error)
         }
     }
+    if (smart && !rejected && !relaxed && handoff == null && remeasure != null && initial.fits &&
+        current.fits && !window.tight(current)) {
+        val restored = candidate.restoreActive(window)
+        if (restored !== candidate) {
+            val tested = try {
+                remeasure(restored)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onFailure(error)
+                null
+            }
+            if (tested != null && tested.budget.fits && !window.tight(tested.budget)) {
+                candidate = restored
+                current = tested.budget
+                measured = tested
+                reason = "active_evidence"
+            }
+        }
+    }
     currentCoroutineContext().ensureActive()
     val saved = if (measured == null) {
         targets.sumOf { it.savedTokens }
     } else initial.inputTokens.toLong() - current.inputTokens
     return MaintenancePlan(origin, intent, window, stats, targets, candidate, measured, handoff,
-        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.inputTokens, relaxed, attempted, skipReason, attachments)
+        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.inputTokens, relaxed, attempted, skipReason, attachments, reason)
 }
 
 internal fun RequestBudget.improves(previous: RequestBudget) =

@@ -9,17 +9,8 @@ import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.hasReliableSteps
 import me.rerere.rikkahub.data.model.CompletedBatch
-import me.rerere.rikkahub.data.model.ConversationContextPolicy
 
-internal const val CONTEXT_TARGET_WATERMARK_PERCENT = 50
-private const val POST_TRIM_WATERMARK_PERCENT = 85
-internal const val RECENT_WORKSPACE_BUDGET_PERCENT = 15
-
-/** Pure decisions. Absolute trigger is a soft watermark; only the provider budget can block a request. */
 internal object ContextPlanner {
-    fun needsMaintenance(policy: ConversationContextPolicy, budget: RequestBudget) =
-        policy.enabled && (!budget.fits || budget.inputTokens >= policy.triggerTokens.coerceAtLeast(1))
-
     /** Eligibility is independent of the trigger. Keep parallel calls together even when only one is large. */
     fun trim(window: ProtectionWindow, candidates: List<TrimmableStepSize>): List<List<TrimmableStepSize>> =
         candidates.filter { step ->
@@ -77,20 +68,19 @@ internal object ContextPlanner {
 }
 
 /** One timeline, including tiny outputs and already folded calls, shared by both maintenance stages. */
-internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudget, keep: Int = 0) {
+internal class ProtectionWindow(
+    val history: ContextHistory,
+    private val budget: RequestBudget,
+    keep: Int = 0,
+    private val rejected: Boolean = false,
+) {
     private val policy = history.state.policy
-    val high = minOf(policy.triggerTokens, budget.inputLimit).coerceAtLeast(1)
-    private fun percent(value: Int) = (high.toLong() * value / 100).toInt()
-    val target = percent(CONTEXT_TARGET_WATERMARK_PERCENT)
-    val recentBudget = percent(RECENT_WORKSPACE_BUDGET_PERCENT)
-
-    // Only after maintenance has started. A small trim should not leave the next step at the trigger.
-    fun needsHandoffAfterTrim(budget: RequestBudget) =
-        !budget.fits || budget.inputTokens > percent(POST_TRIM_WATERMARK_PERCENT)
+    val high = minOf(policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE, budget.inputLimit,
+        if (rejected) budget.inputTokens else Int.MAX_VALUE)
 
     private val messages = history.modelBranch
     val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
-    val kept = history.active.takeLast(keep.coerceAtLeast(0)).mapTo(mutableSetOf()) { it.id }
+    val kept = if (keep > 0) history.active.takeLast(keep).mapTo(mutableSetOf()) { it.id } else emptySet()
     private val groups = history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) }
     private val materials by lazy { history.materialUses(batches) }
     fun material(unit: ContextUnit) = materials[unit.messageId to unit.index] ?: MaterialUse.ORDINARY
@@ -114,6 +104,60 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
     val batches = timeline.takeLast(policy.keepRecentAgentSteps.coerceAtLeast(1)).toSet()
     val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
 
+    // Plan for the next addition, not a fixed fraction of a model window. Without a comparable
+    // report use the latest complete batches. A run of calls should have room for another two.
+    private val running = timeline.takeLast(2).takeLastWhile { it.messageId == latest?.messageId }
+    private val horizon = if (running.size > 1) 2 else 1
+    private val runway = run {
+        val batch = running.maxOfOrNull { key ->
+            groups.getValue(key).sumOf {
+                if (it.covered || it.representation == Representation.REFERENCE) 0L else it.tokens.toLong()
+            }
+        } ?: 0L
+        val growth = maxOf(256L, budget.trend.growth.toLong(), batch)
+        // One exceptional result must not empty a small window. This is a cap on speculation,
+        // not a trigger or an output reservation (inputLimit already accounts for output).
+        minOf(budget.inputLimit / 3L, growth * horizon + budget.trend.error).toInt()
+    }
+    val target = minOf(budget.inputTokens, high - minOf(runway, high / 3))
+    // When borrowing protected material, release only what is needed to keep working, not
+    // everything above a possibly much smaller user preference.
+    val emergencyTarget = if (rejected) target else budget.inputLimit - runway
+    val recentBudget = minOf(maxOf(4096, runway), (high - 1024).coerceAtLeast(0))
+
+    /** With space to spare, clean known redundancy. A sustained run of ordinary results needs
+     * enough accumulated savings to make room for an entire working set before we touch it. */
+    fun localBatch(groups: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> {
+        val (stale, ordinary) = groups.partition { group ->
+            group.all { material(history.units(it.messageId)[it.partIndex]) < MaterialUse.ORDINARY }
+        }
+        fun savings(items: List<List<TrimmableStepSize>>) = items.sumOf { group -> group.sumOf { it.savedTokens } }
+        val selected = if (ordinary.size > 1 && savings(ordinary) >= maxOf(8192, runway)) groups else stale
+        return selected.takeIf { usefulBatch(savings(it)) }.orEmpty()
+    }
+
+    fun usefulBatch(savings: Long) = savings >= 1024 && worthwhile(savings)
+
+    fun tight(now: RequestBudget) = now.inputTokens > now.inputLimit - runway
+
+    fun pressure(now: RequestBudget): String? = when {
+        now.bodyBytes > now.bodyLimit -> "bytes"
+        !now.fits -> "window"
+        rejected && now.inputTokens >= budget.inputTokens -> "rejected"
+        tight(now) -> "headroom"
+        policy.triggerTokens > 0 && now.inputTokens >= policy.triggerTokens -> "preference"
+        else -> null
+    }
+
+    fun urgent(now: RequestBudget) = !now.fits || rejected && now.inputTokens >= budget.inputTokens
+
+    // The warm-prefix penalty only applies to discretionary rewrites. Never subtract cached tokens
+    // from the input budget. Compare one prefix rewrite with a short horizon of avoided input.
+    fun worthwhile(savings: Long, cost: Long = 0): Boolean {
+        val rewrite = if (budget.trend.warm) budget.trend.cacheRead else 0
+        return savings * (horizon + 1) > cost + rewrite
+    }
+
     fun soft(batch: BatchKey?) = batch in batches || batch in active
 
     fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && unit.messageId !in kept &&
@@ -123,7 +167,7 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
         private set
     val recent = buildSet<Uuid> {
         // Protect the last complete turn even if its body alone exceeds the soft allowance.
-        if (recentBudget <= 128) return@buildSet
+        if (recentBudget == 0) return@buildSet
         var end = current
         while (end > 0) {
             var begin = end - 1

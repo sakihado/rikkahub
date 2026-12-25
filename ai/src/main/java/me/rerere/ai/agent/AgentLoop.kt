@@ -2,6 +2,7 @@ package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -19,6 +20,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.util.isInputRejection
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -117,21 +119,38 @@ internal class AgentLoop(
         appendPendingParts()
         val current = message
         hooks.onProgress(AgentProgress.PREPARING_INPUT)
-        val step = hooks.prepareStep(if (current == null) history else history + current)
-        // Compiled requests already use this exact table and projection. Other hooks cannot bypass ownership.
-        val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
-        val providerMessages = step.messages.withoutToolMirrors()
+        val messages = if (current == null) history else history + current
+        var step = hooks.prepareStep(messages)
         // 只带着追加内容创建的消息还没有模型 id
-        val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: UIMessage(
+        val base = current?.let { it.copy(modelId = it.modelId ?: step.params.model.id) } ?: UIMessage(
             role = MessageRole.ASSISTANT,
             parts = emptyList(),
-            modelId = params.model.id,
+            modelId = step.params.model.id,
             committedPartCount = 0,
         )
-        val generated = if (request.stream) {
-            stream(providerMessages, params, base)
-        } else {
-            generate(providerMessages, params, base)
+        var received = false
+        suspend fun send(retry: RetryPolicy): UIMessage {
+            // Both projections use the original executor table, even if a hook supplies other tools.
+            val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
+            val input = step.messages.withoutToolMirrors()
+            return if (request.stream) {
+                stream(input, params, base, retry) { received = true }
+            } else {
+                generate(input, params, base, retry) { received = true }
+            }
+        }
+        val generated = try {
+            send(request.retry)
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (received || !error.isInputRejection()) throw error
+            // Stay inside this step. No second pending-parts drain, tool planning or checkpoint.
+            hooks.onProgress(AgentProgress.PREPARING_INPUT)
+            val replacement = hooks.prepareStep(messages, step) ?: throw error
+            if (replacement.params.model != step.params.model ||
+                replacement.messages.withoutToolMirrors() == step.messages.withoutToolMirrors()) throw error
+            step = replacement
+            send(RetryPolicy.NONE)
         }
         val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(
             windowKey = step.windowKey, estimatedInput = step.estimatedInput, outputStart = base.parts.size,
@@ -175,16 +194,23 @@ internal class AgentLoop(
             stopReason = AssistantStopReason.RUNNING))
     }
 
+    private suspend fun retryNetwork(attempt: RetryAttempt) {
+        if (attempt.cause.isInputRejection()) throw attempt.cause
+        events.emit(AgentEvent.Retrying(attempt))
+    }
+
     private suspend fun stream(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         base: UIMessage,
+        retry: RetryPolicy,
+        received: () -> Unit,
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val stepStart = base.copy(usage = null, generationTimeMs = null, parts = emptyList(), stopReason = AssistantStopReason.RUNNING)
         return try {
-            withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+            withRetry(retry, onRetry = ::retryNetwork) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                 val handler = StreamChunkHandler(params.model)
@@ -196,7 +222,10 @@ internal class AgentLoop(
                 hooks.onProgress(AgentProgress.PROVIDER_CALL)
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
-                        if (firstChunk == null) hooks.onProgress(AgentProgress.FIRST_CHUNK)
+                        if (firstChunk == null) {
+                            received()
+                            hooks.onProgress(AgentProgress.FIRST_CHUNK)
+                        }
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         if (chunk is StreamChunk.Finish) finish = chunk
                         attempt = handler.handle(listOf(attempt), chunk).single()
@@ -222,15 +251,18 @@ internal class AgentLoop(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         base: UIMessage,
+        retry: RetryPolicy,
+        received: () -> Unit,
     ): UIMessage {
         // 非流式拿不到首 token 时间，只能统计最后一次尝试的整个请求耗时
         var requestMark = TimeSource.Monotonic.markNow()
-        val result = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+        val result = withRetry(retry, onRetry = ::retryNetwork) {
             requestMark = TimeSource.Monotonic.markNow()
             request.checkBinding()
             hooks.onProgress(AgentProgress.PROVIDER_CALL)
             request.provider.generateText(request.providerSetting, messages, params)
         }
+        received()
         val requestTime = requestMark.elapsedNow()
         hooks.onProgress(AgentProgress.PROVIDER_RESULT)
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。

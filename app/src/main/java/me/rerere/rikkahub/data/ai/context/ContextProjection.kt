@@ -34,7 +34,7 @@ internal data class ContextProjection(
     val messages: List<UIMessage>,
     private val summaryText: String? = checkpoint?.handoff,
 ) {
-    constructor(history: ContextHistory) : this(history.checkpoint, history.withWorkSnapshot(), history.handoffText())
+    constructor(history: ContextHistory) : this(history.appliedCheckpoint, history.withWorkSnapshot(), history.handoffText())
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
@@ -79,6 +79,7 @@ internal data class RequestBudget(
     val costs: InputCosts? = null,
     val prefix: InputPrefix? = null,
     val reportedBase: Int? = null,
+    val trend: InputTrend = InputTrend(),
 ) {
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
 

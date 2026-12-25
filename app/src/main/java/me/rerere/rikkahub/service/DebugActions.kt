@@ -136,9 +136,9 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
         ))
         DebugOperation.POLICY -> ConversationAction.Policy(chat.contextState.policy.copy(
             enabled = bool("enabled"),
-            triggerTokens = int("triggerTokens").also { require(it in 1000..2_000_000) },
+            triggerTokens = int("triggerTokens").also { require(it == 0 || it in 1000..2_000_000) },
             keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 1..1000) },
-        ))
+        ), preserveStrict = true)
         DebugOperation.REVISE, DebugOperation.REMOVE_CHECKPOINT -> ConversationAction.Revise(
             id("checkpointId"), if (operation == DebugOperation.REVISE) string("text") else null, string("version"),
         )

@@ -548,7 +548,7 @@ class ChatService(
                 },
             )
             is ConversationAction.Agreement -> withLoadedSession(id) { contextController.editAgreement(it, action) }
-            is ConversationAction.Policy -> withLoadedSession(id) { contextController.updateContextPolicy(it, action.policy) }
+            is ConversationAction.Policy -> withLoadedSession(id) { contextController.updateContextPolicy(it, action) }
             is ConversationAction.Revise -> withLoadedSession(id) {
                 contextController.reviseCheckpoint(it, action.checkpoint, action.text, action.version)
             }

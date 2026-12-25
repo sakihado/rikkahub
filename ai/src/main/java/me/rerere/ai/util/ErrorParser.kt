@@ -8,8 +8,25 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
 class HttpException(
-    message: String
+    message: String,
+    val code: String? = null,
 ) : RuntimeException(message)
+
+// Exclude output limits, rate limits, local validation and generic 400s. Non-streaming adapters
+// report the HTTP status and body together; SSE adapters already extract the error detail.
+private val inputLimit = Regex(
+    "context_length_exceeded|input_too_long|prompt is too long|your input exceeds the context window|" +
+        "maximum context length is .{1,60}tokens|input token count.{0,60}exceeds the maximum",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun Throwable.isInputRejection(): Boolean {
+    val detail = message.orEmpty()
+    if (this is HttpException) return code == "context_length_exceeded" || code == "input_too_long" || inputLimit.containsMatchIn(detail)
+    return this::class == Exception::class && (detail.startsWith("Failed to get response: 400 ") ||
+        detail.startsWith("Failed to get response: 422 ") || detail.startsWith("The input token count")) &&
+        inputLimit.containsMatchIn(detail)
+}
 
 fun JsonElement.parseErrorDetail(): HttpException {
     return when (this) {
@@ -22,7 +39,9 @@ fun JsonElement.parseErrorDetail(): HttpException {
 
             if (foundField != null) {
                 // 递归解析找到的字段值
-                this[foundField]!!.parseErrorDetail()
+                val detail = this[foundField]!!.parseErrorDetail()
+                val code = (this["code"] as? JsonPrimitive)?.content
+                if (code == null || detail.code != null) detail else HttpException(detail.message.orEmpty(), code)
             } else {
                 // 如果没有找到任何错误字段，序列化整个对象
                 HttpException(Json.encodeToString(JsonElement.serializer(), this))

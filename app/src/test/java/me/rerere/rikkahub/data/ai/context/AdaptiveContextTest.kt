@@ -1,0 +1,189 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.requestHistory
+import me.rerere.rikkahub.data.ai.tools.workspaceTextPage
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkPatch
+import me.rerere.rikkahub.utils.JsonInstant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdaptiveContextTest {
+    private val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))
+    private val provider = ProviderSetting.OpenAI()
+    private val large = Model(modelId = "large", contextLength = 128_000)
+    private val local = ContextManager(provider) { _, _ -> throw AssertionError("unexpected paid handoff") }
+
+    private fun pages(duplicate: Boolean, count: Int = 4, task: String = "通读并比较每一页"): ContextHistory {
+        val parts = (1..count).map { step ->
+            val id = if (duplicate) 1 else step
+            val page = workspaceTextPage("/workspace/chapter$id", "$id:" + "书".repeat(1600), 1, 1)
+            UIMessagePart.Tool("p$step", "workspace_read_file", "{}", listOf(UIMessagePart.Text(page)), stepIndex = step)
+        }
+        return ContextHistory(listOf(UIMessage.user(task), UIMessage.assistant("").copy(
+            parts = parts, committedPartCount = parts.size,
+        )), state)
+    }
+
+    private suspend fun prepare(
+        history: ContextHistory,
+        model: Model = large,
+        manager: ContextManager = local,
+        previous: InputObservation? = null,
+        rejected: Boolean = false,
+    ) = manager.prepare(history, { throw it }, previous, rejected) { projection ->
+        StepRequest(projection.render().requestHistory(), TextGenerationParams(model)).measure(provider, trackPrefix = true)
+    }
+
+    @Test
+    fun `same size book stays intact above preference while redundant pages shrink far below it`() = runTest {
+        val book = pages(false)
+        val preferred = state.copy(policy = state.policy.copy(triggerTokens = 2000))
+        val active = prepare(ContextHistory(book.original, preferred))
+        assertTrue(active.budget.inputTokens > 2000)
+        assertNull(active.record)
+        assertEquals(book.original, active.request.messages)
+        val history = pages(true)
+        val result = prepare(history)
+        assertEquals(active.budget.inputTokens, result.record?.before)
+        assertEquals("redundancy", result.record?.reason)
+        assertEquals(3, result.state.trimmed.size)
+        assertTrue(result.budget.inputTokens < active.budget.inputTokens)
+        assertEquals(history.original.last().parts.last(), result.request.messages.last().parts.last())
+        val next = prepare(ContextHistory(history.original, result.state))
+        assertNull(next.record)
+        assertEquals(result.request.messages, next.request.messages)
+        val off = ContextHistory(history.original, state.copy(policy = state.policy.copy(enabled = false)))
+        assertEquals(history.original, prepare(off, rejected = true).request.messages)
+        assertTrue(off.manualTrim(provider, 0).state.trimmed.isNotEmpty())
+    }
+
+    @Test
+    fun `ordinary results accumulate before one local cleanup and a short append is stable`() = runTest {
+        val source = pages(false, 9, task = "continue")
+        val result = prepare(source)
+        assertEquals("redundancy", result.record?.reason)
+        assertEquals(8, result.state.trimmed.size)
+        val appended = source.original.last().let {
+            it.copy(parts = it.parts + UIMessagePart.Text("small addition"), committedPartCount = it.parts.size + 1)
+        }
+        val next = prepare(ContextHistory(source.original.dropLast(1) + appended, result.state))
+        assertNull(next.record)
+        assertEquals(result.request.messages.last().parts, next.request.messages.last().parts.dropLast(1))
+    }
+
+    @Test
+    fun `hot comparable reads postpone small edits until a miss or hard pressure`() = runTest {
+        val source = pages(true, 2)
+        val padded = ContextHistory(listOf(UIMessage.user("序".repeat(15_000)), UIMessage.assistant("ok")) + source.original, state)
+        val off = ContextHistory(padded.original, state.copy(policy = state.policy.copy(enabled = false)))
+        val first = prepare(off).budget
+        val hit = TokenUsage(first.inputTokens, 10, cachedTokens = first.inputTokens - 500)
+        val once = first.observation(hit)!!
+        assertFalse(once.trend.warm)
+        val warm = prepare(off, previous = once).budget.observation(hit)!!
+        assertTrue(warm.trend.warm)
+        val append = prepare(padded, previous = warm)
+        assertNull(append.record)
+        assertEquals(padded.original, append.request.messages)
+        val miss = append.budget.observation(hit.copy(cachedTokens = 0))!!
+        assertEquals(1, prepare(padded, previous = miss).state.trimmed.size)
+        val strict = state.copy(policy = state.policy.copy(strictInputTokens = hit.promptTokens - 200))
+        val forced = prepare(ContextHistory(padded.original, strict), previous = warm)
+        assertTrue(forced.budget.fits && forced.state.trimmed.isNotEmpty())
+        assertFalse(prepare(off, large.copy(modelId = "changed"), previous = warm).budget.trend.warm)
+    }
+
+    @Test
+    fun `small model can borrow active pages and large model restores only automatic choices`() = runTest {
+        val book = pages(false)
+        val full = prepare(book)
+        val small = prepare(book, Model(modelId = "small", providerInputLimit = 2800))
+        assertTrue(small.budget.fits && small.state.trimmed.isNotEmpty())
+        assertEquals(book.original.last().parts.last(), small.request.messages.last().parts.last())
+        val saved = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(small.state))
+        val back = prepare(ContextHistory(book.original, saved))
+        assertEquals(full.request.messages, back.request.messages)
+        assertEquals("restored", back.record?.result)
+        assertTrue(back.state.trimmed.isEmpty())
+        val manual = saved.copy(trimmed = saved.trimmed.mapTo(mutableSetOf()) { it.copy(manual = true) })
+        assertEquals(small.request.messages, prepare(ContextHistory(book.original, manual)).request.messages)
+        val excluded = saved.copy(excludedMessages = setOf(book.original.last().id))
+        assertEquals(listOf(book.original.first()), prepare(ContextHistory(book.original, excluded)).request.messages)
+    }
+
+    @Test
+    fun `automatic stage can expand and be reused while a revised or manual card stays applied`() = runTest {
+        val book = UIMessage.user("evidence".repeat(5000))
+        val messages = listOf(book, UIMessage.assistant("noted"), UIMessage.user("next"))
+        val raw = ContextHistory(messages, state)
+        val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(activate = book.bodyRef()))
+        val active = ContextHistory(messages, state.copy(work = listOf(change)))
+        val compacted = active.compacted(2, "stage A", automatic = true)
+        val stage = compacted.stages.single()
+        val full = prepare(compacted)
+        assertTrue(book in full.request.messages)
+        assertFalse(full.request.messages.any { "stage A" in it.toText() })
+        val expanded = ContextHistory(messages, full.state)
+        assertEquals(stage.handoff, expanded.stage(stage.stageRef).handoff)
+        val reduced = prepare(expanded, Model(modelId = "small", providerInputLimit = 2400))
+        assertEquals("reused", reduced.record?.result)
+        assertEquals(stage, reduced.state.checkpoints.single())
+        assertTrue(reduced.request.messages.any { "stage A" in it.toText() })
+        val revised = ContextHistory(messages, full.state.revise(stage.id, "user correction"))
+        assertFalse(book in prepare(revised).request.messages)
+        assertTrue(prepare(revised).request.messages.any { "user correction" in it.toText() })
+        assertFalse(book in prepare(active.compacted(2, "manual")).request.messages)
+        val other = ContextHistory(messages.drop(1), full.state)
+        assertTrue(other.stages.isEmpty())
+        assertFalse(prepare(other).request.messages.any { "stage A" in it.toText() })
+    }
+
+    @Test
+    fun `a closed phase below capacity needs a real cost advantage before calling a model`() = runTest {
+        var calls = 0
+        val manager = ContextManager(provider) { projection, _ ->
+            calls++
+            assertEquals(2, projection.messages.size)
+            "former phase"
+        }
+        suspend fun plan(size: Int, ended: Boolean): PreparedContext {
+            val raw = ContextHistory(listOf(UIMessage.user("start"), UIMessage.assistant("答".repeat(size)),
+                UIMessage.user("continue")), state)
+            val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(endPhase = ended))
+            return prepare(ContextHistory(raw.original, state.copy(work = listOf(change))), manager = manager)
+        }
+        assertNull(plan(600, true).record)
+        assertNull(plan(22_000, false).record)
+        val result = plan(22_000, true)
+        assertEquals(1, calls)
+        assertEquals("closed_phase", result.record?.reason)
+        assertTrue(result.state.checkpoints.single().reversible)
+        assertEquals("continue", result.request.messages.last().toText())
+    }
+
+    @Test
+    fun `rejection reuses the regular local plan even when reported capacity looked ample`() = runTest {
+        val source = pages(false, task = "continue")
+        val initial = prepare(source)
+        assertNull(initial.record)
+        val smaller = prepare(source, rejected = true)
+        assertEquals("rejected", smaller.record?.reason)
+        assertTrue(smaller.budget.inputTokens < initial.budget.inputTokens)
+        assertEquals(source.original.last().parts.last(), smaller.request.messages.last().parts.last())
+    }
+}

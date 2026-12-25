@@ -125,7 +125,7 @@ class PromptCompilerTest {
                     assertTrue(messages.last().toText().contains(raw))
                 }
         }
-        val hooks = ChatStepHooks(GeneratedMediaSaver { error("no image") }, { emptyList() }) { messages ->
+        val hooks = ChatStepHooks(GeneratedMediaSaver { error("no image") }, { emptyList() }) { messages, _ ->
             val projection = ContextProjection(ContextHistory(messages, ConversationContext()))
             val first = compiler.compile(projection, params, null).measure(setting)
             val second = compiler.compile(projection, params, null).measure(setting)
@@ -142,6 +142,17 @@ class PromptCompilerTest {
         assertEquals(0, ocr)
         assertEquals(0, encodes)
         assertEquals(before, JsonInstant.encodeToString(history))
+    }
+
+    @Test
+    fun `shared tool instructions appear once and an append leaves the existing prefix intact`() {
+        val first = UIMessage.user("one")
+        fun assemble(history: List<UIMessage>) = assembleChatInput(
+            "rules", "profile", listOf("tool group", "", "tool group", "other"), null, history,
+        )
+        val prefix = assemble(listOf(first))
+        assertEquals("rules\nprofile\ntool group\nother", prefix.first().toText())
+        assertEquals(prefix, assemble(listOf(first, UIMessage.assistant("two"))).dropLast(1))
     }
 
     @Test

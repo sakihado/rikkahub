@@ -124,6 +124,7 @@ export interface MessageContextStatus {
 export interface ContextPolicy {
   enabled: boolean;
   triggerTokens: number;
+  strictInputTokens?: number | null;
   keepRecentAgentSteps: number;
 }
 

@@ -127,7 +127,7 @@
     "edit": "编辑或重新生成摘要",
     "restore": "恢复正文",
     "auto": "自动维护上下文",
-    "threshold": "触发阈值（tokens）",
+    "threshold": "偏好输入规模（tokens，0 为自适应）",
     "batches": "保留最近工具批次",
     "bulk": "手动维护",
     "keep": "保留最近消息数",

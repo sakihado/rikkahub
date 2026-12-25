@@ -45,7 +45,6 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.ConversationContext
-import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.RetainOnce
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.omitAttachments
@@ -85,10 +84,13 @@ internal class SessionContext(
 
     suspend fun prepare(
         messages: List<UIMessage>,
+        rejected: StepRequest?,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
         var history = ContextHistory(messages, session.committed.value.contextState)
-        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation, project)
+        if (rejected != null && !history.state.policy.enabled) return rejected
+        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
+            rejected = rejected != null, project = project)
         val prepared = try {
             try {
                 prepareCurrent()
@@ -108,6 +110,10 @@ internal class SessionContext(
         }
         currentCoroutineContext().ensureActive()
         history.requireCurrent(session.committed.value, fullBranch = false)
+        // A dynamic tail or new local estimate alone is not a recovery. Returning the rejected
+        // request makes the loop surface the original provider error without another dispatch.
+        if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
+            prepared.budget.inputTokens >= checkNotNull(preparedBudget).inputTokens)) return rejected
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state
@@ -390,8 +396,12 @@ internal class ConversationContextController(
         session.retainDraft()
     }
 
-    suspend fun updateContextPolicy(session: ConversationSession, policy: ConversationContextPolicy) {
-        session.update { it.copy(contextState = it.contextState.copy(policy = policy)) }
+    suspend fun updateContextPolicy(session: ConversationSession, action: ConversationAction.Policy) {
+        session.update {
+            val policy = if (action.preserveStrict) action.policy.copy(strictInputTokens = it.contextState.policy.strictInputTokens)
+                else action.policy
+            it.copy(contextState = it.contextState.copy(policy = policy))
+        }
         session.retainDraft()
         session.flush()
     }

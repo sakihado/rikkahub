@@ -21,49 +21,49 @@ import org.junit.Test
 class ContextManagerTest {
     private val policy = ConversationContextPolicy(triggerTokens = 500, keepRecentAgentSteps = 1)
     private val state = ConversationContext(policy = policy)
-    private val history = ContextHistory(listOf(UIMessage.user("a"), UIMessage.assistant("b"), UIMessage.user("c")), state)
+    private val oldBody = "a".repeat(9600)
+    private val history = ContextHistory(listOf(UIMessage.user(oldBody), UIMessage.assistant("b"), UIMessage.user("c")), state)
     private val params = TextGenerationParams(model = Model(contextLength = 2048), maxTokens = 512)
     private fun ContextProjection.request(input: Int) = PreparedModelRequest(
-        StepRequest(render(), params), RequestBudget(input, 1536, 0, Long.MAX_VALUE),
+        StepRequest(render(), params.copy(model = Model(contextLength = 8192))), RequestBudget(input, 1536, 0, Long.MAX_VALUE),
     )
 
     @Test
-    fun `single conversation policy and output reserve are independent of model window percentages`() = runTest {
+    fun `new chats follow the workload and legacy preferences cannot override provider limits`() = runTest {
         val defaults = ConversationContext().policy
-        assertEquals(272_000, defaults.triggerTokens)
+        assertEquals(0, defaults.triggerTokens)
         val step = StepRequest(listOf(UIMessage.system("x".repeat(2000))), params)
         val measured = step.measure(null)
         assertSame(step, measured.step)
         assertEquals(1536, measured.budget.inputLimit)
-        assertTrue(ContextPlanner.needsMaintenance(policy, measured.budget))
-        assertFalse(ContextPlanner.needsMaintenance(defaults, measured.budget))
-        assertTrue(ContextPlanner.needsMaintenance(defaults, measured.budget.copy(inputTokens = 1537)))
-        assertTrue(ContextPlanner.needsMaintenance(defaults, measured.budget.copy(bodyLimit = 1024)))
-        assertFalse(ContextPlanner.needsMaintenance(policy.copy(enabled = false), measured.budget))
+        val window = ProtectionWindow(history, measured.budget)
+        assertEquals("preference", window.pressure(measured.budget))
+        val adaptive = ProtectionWindow(ContextHistory(history.original, ConversationContext()), measured.budget)
+        assertNull(adaptive.pressure(measured.budget))
+        assertEquals("window", adaptive.pressure(measured.budget.copy(inputTokens = 1537)))
+        assertEquals("bytes", adaptive.pressure(measured.budget.copy(bodyLimit = 1024)))
     }
 
     @Test
-    fun `85 percent only applies after maintenance starts and uses the smaller input limit`() {
+    fun `recent growth and estimation error reserve runway instead of aiming for half the window`() {
         val source = ContextHistory(history.original, ConversationContext())
-        val normal = RequestBudget(271_999, 400_000, 0, 100)
-        assertFalse(ContextPlanner.needsMaintenance(source.state.policy, normal))
+        val normal = RequestBudget(95_000, 100_000, 0, 100)
         val window = ProtectionWindow(source, normal)
-        assertFalse(window.needsHandoffAfterTrim(normal.copy(inputTokens = 231_200)))
-        assertTrue(window.needsHandoffAfterTrim(normal.copy(inputTokens = 231_201)))
-        val small = normal.copy(inputLimit = 100_000)
-        val limited = ProtectionWindow(source, small)
-        assertFalse(limited.needsHandoffAfterTrim(small.copy(inputTokens = 85_000)))
-        assertTrue(limited.needsHandoffAfterTrim(small.copy(inputTokens = 85_001)))
-        assertTrue(limited.needsHandoffAfterTrim(small.copy(inputTokens = 1, bodyBytes = 101)))
+        assertNull(window.pressure(normal))
+        val busy = ProtectionWindow(source, normal.copy(trend = InputTrend(growth = 4_000, error = 2_000)))
+        assertEquals("headroom", busy.pressure(normal))
+        assertEquals(94_000, busy.target)
+        assertNull(busy.pressure(normal.copy(inputTokens = busy.target)))
+        assertTrue(window.target > busy.target)
     }
 
     @Test
-    fun `small trim triggers one handoff in the same step but a sufficient trim stops at 85 percent`() = runTest {
+    fun `remeasure trims before paying for a still useful handoff and keep trim on failure`() = runTest {
         fun reply(id: String) = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool(
             toolCallId = id, toolName = "read", input = "{}", stepIndex = 1,
             output = listOf(UIMessagePart.Text("x".repeat(1024))),
         )))
-        val source = ContextHistory(history.original + reply("old") + UIMessage.user("next") + reply("recent"), state)
+        val source = ContextHistory(history.original.take(1) + reply("old") + UIMessage.user("next") + reply("recent"), state)
         var calls = 0
         suspend fun prepare(initial: Int, afterTrim: Int, fail: Boolean = false): PreparedContext {
             val manager = ContextManager(null) { projection, _ ->
@@ -86,27 +86,27 @@ class ContextManagerTest {
         assertNull(prepare(499, 426).record)
         assertEquals("trimmed", prepare(500, 425).record?.result)
         assertEquals(0, calls)
-        val combined = prepare(500, 426)
+        val combined = prepare(900, 660)
         assertEquals(1, calls)
         assertEquals("handoff", combined.record?.result)
-        assertEquals(426, combined.record?.afterTrim)
+        assertEquals(660, combined.record?.afterTrim)
         assertEquals(250, combined.budget.inputTokens)
         assertEquals("old", combined.state.trimmed.single().toolCallId)
         assertEquals(1, combined.state.checkpoints.size)
         assertFalse(requireNotNull(combined.record).softRelaxed)
-        val fallback = prepare(500, 499, fail = true)
+        val fallback = prepare(900, 670, fail = true)
         assertEquals(2, calls)
-        assertEquals(499, fallback.budget.inputTokens)
+        assertEquals(670, fallback.budget.inputTokens)
         assertEquals("old", fallback.state.trimmed.single().toolCallId)
         assertTrue(fallback.state.checkpoints.isEmpty())
         assertTrue(source.state.trimmed.isEmpty())
     }
 
     @Test
-    fun `emergency trim above 85 percent restores normal protection for the handoff`() = runTest {
+    fun `emergency trim restores normal protection when the next step still needs headroom`() = runTest {
         val old = UIMessagePart.Tool("old", "read", "{}", stepIndex = 1,
-            output = listOf(UIMessagePart.Text("x".repeat(3000))))
-        val recent = old.copy(toolCallId = "recent", stepIndex = 2)
+            output = listOf(UIMessagePart.Text("x".repeat(13000))))
+        val recent = old.copy(toolCallId = "recent", stepIndex = 2, output = listOf(UIMessagePart.Text("ok")))
         val reply = UIMessage.assistant("").copy(parts = listOf(old, recent))
         val source = ContextHistory(history.original + reply, state.copy(policy = policy.copy(keepRecentAgentSteps = 2)))
         val manager = ContextManager(null) { projection, _ ->
@@ -117,7 +117,8 @@ class ContextManagerTest {
             val input = when {
                 projection.checkpoint != null -> 250
                 projection.messages.last().parts.first().isHistoryTrimmed() -> 426
-                else -> 650
+                // Even removing the entire first turn cannot relieve this overage.
+                else -> 3600
             }
             projection.request(input).copy(budget = RequestBudget(input, 500, 0, Long.MAX_VALUE))
         }
@@ -157,7 +158,7 @@ class ContextManagerTest {
     fun `compaction keeps independent stages and preserves the current user and reply`() = runTest {
         val source = ContextHistory(history.original + UIMessage.assistant("in progress"), state)
         val manager = ContextManager(null) { projection, _ ->
-            assertEquals(listOf("a", "b"), projection.messages.map { it.toText() })
+            assertEquals(listOf(oldBody, "b"), projection.messages.map { it.toText() })
             "summary one"
         }
         val result = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 600 else 420) }
@@ -206,7 +207,7 @@ class ContextManagerTest {
         val reply = UIMessage(
             role = MessageRole.ASSISTANT,
             committedPartCount = 5,
-            parts = listOf(call("a", 1), call("b", 1, 1), UIMessagePart.Text("signature"), UIMessagePart.Text("recent"), call("c", 2)),
+            parts = listOf(call("a", 1), call("b", 1, 1), UIMessagePart.Text(oldBody), UIMessagePart.Text("recent"), call("c", 2)),
         )
         val source = ContextHistory(listOf(user, reply), state)
         val manager = ContextManager(null) { projection, _ ->

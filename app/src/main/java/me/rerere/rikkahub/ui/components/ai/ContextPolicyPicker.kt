@@ -47,6 +47,8 @@ import kotlin.math.roundToInt
 private val keepStepsTicks = listOf(1, 2, 4, 8, 12, 16, 20, 24, 32, 40)
 private val contextKTicks = listOf(4, 8, 16, 32, 64, 96, 128, 160, 200, 256, 272, 320, 400, 512, 544, 768, 1000)
 
+private val preferenceKTicks = listOf(0) + contextKTicks
+
 @Composable
 fun ContextPolicyButton(
     modifier: Modifier = Modifier,
@@ -93,7 +95,7 @@ fun ContextPolicyPicker(
     onUpdateConfig: (ConversationContextPolicy) -> Unit,
 ) {
     val keepIndex = keepStepsTicks.indexOfNearest(config.keepRecentAgentSteps)
-    val contextIndex = contextKTicks.indexOfNearest(config.triggerTokens / 1000)
+    val contextIndex = preferenceKTicks.indexOfNearest(config.triggerTokens / 1000)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -132,9 +134,12 @@ fun ContextPolicyPicker(
                         TrimSlider(
                             title = stringResource(R.string.auto_trim_context),
                             desc = stringResource(R.string.auto_trim_context_desc),
-                            ticks = contextKTicks,
+                            ticks = preferenceKTicks,
                             index = contextIndex,
-                            label = { stringResource(R.string.auto_trim_context_value, it) },
+                            label = {
+                                if (it == 0) stringResource(R.string.auto_trim_adaptive)
+                                else stringResource(R.string.auto_trim_context_value, it)
+                            },
                             onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
                         )
                     }
@@ -151,7 +156,10 @@ fun ContextPolicyPicker(
                 }
                 switchItem(
                     checked = config.strictInputTokens != null,
-                    onCheckedChange = { onUpdateConfig(config.copy(strictInputTokens = if (it) config.triggerTokens else null)) },
+                    onCheckedChange = { enabled ->
+                        val limit = config.triggerTokens.takeIf { it > 0 } ?: 64_000
+                        onUpdateConfig(config.copy(strictInputTokens = if (enabled) limit else null))
+                    },
                     headlineContent = { Text(stringResource(R.string.context_strict_limit)) },
                 )
                 config.strictInputTokens?.let { limit ->

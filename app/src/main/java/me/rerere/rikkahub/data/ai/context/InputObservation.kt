@@ -40,12 +40,23 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String):
     })
 }
 
-internal data class InputObservation(val prefix: InputPrefix, val local: Long, val reported: Int)
+/** Hints for the next step, never discounts against a provider or user limit. */
+internal data class InputTrend(
+    val growth: Int = 0,
+    val error: Int = 0,
+    val cacheRead: Int = 0,
+    val warm: Boolean = false,
+)
+
+internal data class InputObservation(val prefix: InputPrefix, val local: Long, val reported: Int, val trend: InputTrend)
 
 /** Call only for the chosen request after its provider step is committed. Missing input clears the anchor. */
 internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val input = usage?.reportedInput ?: return null
-    return InputObservation(prefix ?: return null, costs?.total ?: return null, input)
+    val read = (usage.details?.cacheRead ?: usage.cachedTokens).takeIf { it in 1..input && it > input - it } ?: 0
+    return InputObservation(prefix ?: return null, costs?.total ?: return null, input, trend.copy(
+        error = kotlin.math.abs(input - inputTokens), cacheRead = read, warm = read > 0 && trend.cacheRead > 0,
+    ))
 }
 
 internal fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBudget {
@@ -54,8 +65,11 @@ internal fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): R
     // Always subtract the uncorrected estimate. The delta already contains all replayed output,
     // including completed tool results, not necessarily the provider's billed completion tokens.
     val base = previous?.takeIf { costs != null && prefix?.extends(it.prefix) == true }
-    val next = if (base == null) inputTokens else {
-        (base.reported + checkNotNull(costs).total - base.local).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-    }
-    return copy(inputLimit = limit, capacity = limits, inputTokens = next, reportedBase = base?.reported)
+    if (base == null) return copy(inputLimit = limit, capacity = limits)
+    val delta = checkNotNull(costs).total - base.local
+    val next = (base.reported + delta).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    // Retain a decaying peak so a tiny acknowledgement after a large result doesn't erase the signal.
+    val growth = maxOf(next - base.reported, base.trend.growth / 2)
+    return copy(inputLimit = limit, capacity = limits, inputTokens = next, reportedBase = base.reported,
+        trend = base.trend.copy(growth = growth))
 }

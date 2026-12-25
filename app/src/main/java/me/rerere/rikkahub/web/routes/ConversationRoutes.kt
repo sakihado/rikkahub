@@ -12,6 +12,10 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
@@ -234,12 +238,18 @@ fun Route.conversationRoutes(
 
         post("/{id}/context-policy") {
             val uuid = call.parameters["id"].toUuid("conversation id")
-            val policy = call.receive<ConversationContextPolicy>()
-            if (policy.triggerTokens !in 1000..2_000_000 || policy.keepRecentAgentSteps !in 1..1000 ||
+            val fields = call.receive<JsonObject>()
+            val policy = try {
+                JsonInstant.decodeFromJsonElement<ConversationContextPolicy>(fields)
+            } catch (_: SerializationException) {
+                throw BadRequestException("Invalid maintenance policy")
+            }
+            if ((policy.triggerTokens != 0 && policy.triggerTokens !in 1000..2_000_000) ||
+                policy.keepRecentAgentSteps !in 1..1000 ||
                 policy.strictInputTokens?.let { it <= 0 } == true) {
                 throw BadRequestException("Invalid maintenance limits")
             }
-            chatService.perform(uuid, ConversationAction.Policy(policy))
+            chatService.perform(uuid, ConversationAction.Policy(policy, preserveStrict = "strictInputTokens" !in fields))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 

@@ -87,6 +87,7 @@ internal class ContextManager(
         history: ContextHistory,
         onFailure: (Exception) -> Unit,
         previous: InputObservation? = null,
+        rejected: Boolean = false,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         val start = System.nanoTime()
@@ -102,22 +103,24 @@ internal class ContextManager(
         val initial = request.budget
         trace("initial_tokens", initial.inputTokens)
         trace("version", history.checkpoints.size)
-        if (!ContextPlanner.needsMaintenance(policy, initial)) {
+        if (!policy.enabled) {
             validate(history)
-            trace(if (policy.enabled) "below_threshold" else "disabled", initial.inputTokens)
+            trace("disabled", initial.inputTokens)
             initial.requireFits()
             return PreparedContext(request.step, request.budget, history.state)
         }
         val plan = history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, budget = initial, remeasure = ::measure, onFailure = onFailure,
+            model = request.step.params.model, budget = initial, remeasure = ::measure, rejected = rejected, onFailure = onFailure,
         )
-        val window = plan.window
-        val reason = when {
-            initial.bodyBytes > initial.bodyLimit -> "bytes"
-            !initial.fits -> "window"
-            else -> "threshold"
+        validate(history)
+        if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
+            trace(plan.reason ?: "append", initial.inputTokens)
+            initial.requireFits()
+            return PreparedContext(request.step, initial, history.state)
         }
+        val window = plan.window
+        val reason = checkNotNull(plan.reason)
         trace(reason, window.high)
         trace("target", window.target)
         trace("recent_tokens", window.recentTokens)
@@ -127,11 +130,12 @@ internal class ContextManager(
         trace("candidate_groups", plan.candidateGroups)
         trace("after_trim", plan.afterTrim)
         if (plan.relaxed) trace("relax_soft_only", 1)
-        validate(history)
         request = plan.measured ?: request
         var candidate = plan.candidate
         val trimmed = plan.targets.size
         var result = plan.skipReason ?: when {
+            reason == "active_evidence" -> "restored"
+            candidate.state.checkpoints != history.state.checkpoints -> "reused"
             trimmed > 0 -> "trimmed"
             protected > 0 -> "protected"
             else -> "no_safe_range"

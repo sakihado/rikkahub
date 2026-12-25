@@ -1793,15 +1793,16 @@
 
   <!-- Auto trim history tool output -->
   <string name="auto_trim_title">Automatic context maintenance</string>
-  <string name="auto_trim_hint">Only for this chat. Maintenance trims older tool outputs first. If input still exceeds 85% of the lower of the trigger and the available input limit, it tries to summarize completed work. Original history remains available.</string>
+  <string name="auto_trim_hint">For this chat only. Trim redundant tool results locally first. Summarizing completed work may use a model request. Originals remain available.</string>
   <string name="auto_trim_keep_steps">Keep recent Agent steps</string>
-  <string name="auto_trim_keep_steps_desc">Tool outputs from this many recent model-request steps stay intact; multiple tools called in one step count as a group.</string>
+  <string name="auto_trim_keep_steps_desc">Prefer to keep these recent tool batches. Parallel calls count as one batch.</string>
   <string name="auto_trim_keep_steps_value">%1$d Agent steps</string>
   <string name="context_strict_limit">Strict input limit</string>
   <string name="context_strict_input">Maximum input</string>
   <string name="context_strict_desc">Applies to each chat and handoff request, even with automatic maintenance off. Requests estimated to exceed this limit will not be sent.</string>
-  <string name="auto_trim_context">Start at</string>
-  <string name="auto_trim_context_desc">Estimated input tokens (1K = 1,000). The model window or request size limit may require earlier maintenance.</string>
+  <string name="auto_trim_context">Preferred input size</string>
+  <string name="auto_trim_adaptive">Adaptive</string>
+  <string name="auto_trim_context_desc">Adaptive follows the current workload. A preferred size may be exceeded to keep active evidence. 1K = 1,000 tokens.</string>
   <string name="auto_trim_context_value">%1$dK tokens</string>
   <string name="context_message_exclude">Exclude from context</string>
   <string name="context_message_include">Include in context</string>

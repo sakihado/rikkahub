@@ -35,7 +35,9 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.json
+import me.rerere.ai.util.parseErrorDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -904,6 +906,87 @@ class AgentLoopTest {
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
         assertNotNull(message.generationTimeMs)
+    }
+
+    @Test
+    fun `explicit input rejection reprojects once without rerunning a committed tool or draining notices`() = runTest {
+        var writes = 0
+        var drains = 0
+        var recoveries = 0
+        val rejected = json.parseToJsonElement("""{"error":{"code":"context_length_exceeded","message":"too large"}}""").parseErrorDetail()
+        val recovering = object : AgentHooks by hooks {
+            override suspend fun pendingParts(): List<UIMessagePart> { drains++; return emptyList() }
+            override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest): StepRequest {
+                recoveries++
+                assertEquals("ok", messages.last().tool("call").outputText())
+                return rejected.copy(messages = messages.drop(1), windowKey = "changed")
+            }
+        }
+        provider.stream { toolCall("call", "write"); finish() }
+        provider.stream { throw rejected }
+        provider.stream { text("done"); finish() }
+        val result = runToEnd(request(listOf(UIMessage.user("old"), UIMessage.user("current")),
+            tools = listOf(tool("write") { writes++; ok() }), retry = RetryPolicy.NETWORK), recovering).finished().message
+        assertEquals(1, writes)
+        assertEquals(1, recoveries)
+        assertEquals(2, drains)
+        assertEquals(2, result.stepCount)
+        assertEquals("changed", result.windowKey)
+        assertEquals("current", provider.requests.last().messages.first().toText())
+    }
+
+    @Test
+    fun `nonstreaming input recovery retains the tool table and never retries a failed recovery`() = runTest {
+        val rejected = Exception("Failed to get response: 400 {\"code\":\"context_length_exceeded\"}")
+        var attempts = 0
+        val table = listOf(tool("read") { ok() })
+        val failing = object : Provider<ProviderSetting> by provider {
+            override suspend fun generateText(
+                providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams,
+            ): TextGenerationResult {
+                assertTrue(params.tools === table)
+                if (++attempts == 1) throw rejected
+                assertEquals(1, messages.size)
+                throw IOException("offline")
+            }
+        }
+        val recovering = object : AgentHooks by hooks {
+            override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest) =
+                rejected.copy(messages = messages.takeLast(1))
+        }
+        val input = request(listOf(UIMessage.user("old"), UIMessage.user("current")), tools = table,
+            stream = false, retry = RetryPolicy.NETWORK).copy(provider = failing)
+        assertTrue(runCatching { runToEnd(input, recovering) }.exceptionOrNull() is IOException)
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun `no input recovery after a chunk or unrelated error and no unchanged or second retry`() = runTest {
+        var calls = 0
+        val recovering = object : AgentHooks by hooks {
+            override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest): StepRequest {
+                calls++
+                return if (calls == 1) rejected else rejected.copy(messages = messages.drop(1))
+            }
+        }
+        val limit = HttpException("prompt is too long: 12345 tokens")
+        val other = HttpException("rate limit exceeded")
+        suspend fun attempt(error: Exception) {
+            assertEquals(error, runCatching { runToEnd(request(listOf(UIMessage.user("old"), UIMessage.user("q"))), recovering) }.exceptionOrNull())
+        }
+        provider.stream { text("partial"); throw limit }
+        attempt(limit)
+        provider.stream { throw other }
+        attempt(other)
+        assertEquals(0, calls)
+        provider.stream { throw limit }
+        attempt(limit)
+        assertEquals(3, provider.requests.size)
+        provider.stream { throw limit }
+        provider.stream { throw limit }
+        attempt(limit)
+        assertEquals(2, calls)
+        assertEquals(5, provider.requests.size)
     }
 
     @Test

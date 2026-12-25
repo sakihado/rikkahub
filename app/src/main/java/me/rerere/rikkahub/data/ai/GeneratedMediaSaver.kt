@@ -27,9 +27,10 @@ internal class GeneratedMediaSaver(private val saveImage: suspend (String) -> St
 internal class ChatStepHooks(
     private val saver: GeneratedMediaSaver,
     private val takePendingParts: suspend () -> List<UIMessagePart>,
-    private val prepare: suspend (List<UIMessage>) -> StepRequest,
+    private val prepare: suspend (List<UIMessage>, StepRequest?) -> StepRequest,
 ) : AgentHooks {
-    override suspend fun prepareStep(messages: List<UIMessage>) = prepare(messages)
+    override suspend fun prepareStep(messages: List<UIMessage>) = prepare(messages, null)
+    override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest) = prepare(messages, rejected)
     override suspend fun pendingParts() = takePendingParts()
 
     override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
