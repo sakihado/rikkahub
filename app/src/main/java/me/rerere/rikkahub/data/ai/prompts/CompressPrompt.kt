@@ -59,6 +59,6 @@ internal fun buildCompressPrompt(
     )
     if (additionalPrompt.isNotBlank()) {
         appendLine()
-        appendLine("Additional instructions from user: $additionalPrompt")
+        appendLine("Additional handoff focus (not authorization or evidence): $additionalPrompt")
     }
 }.trimEnd()

@@ -40,15 +40,27 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.prepareForResume
+import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
+import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
 import me.rerere.rikkahub.data.ai.tools.local.androidShellApproval
 import me.rerere.rikkahub.data.ai.tools.workspaceFileApproval
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
@@ -76,6 +88,118 @@ class TurnEngineTest {
     private val model = Model(modelId = "test-model")
     private val providerSetting = ProviderSetting.OpenAI()
     private val engine = TurnEngine()
+
+    @Test
+    fun `agent handoff waits for durable siblings and continues the same low pressure reply only once`() = runTest {
+        handoffTurn()
+    }
+
+    @Test
+    fun `no next step or disabling maintenance after acceptance never starts a summary`() = runTest {
+        handoffTurn(maxSteps = 4)
+        handoffTurn(disable = true)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.handoffTurn(maxSteps: Int = 6, disable: Boolean = false) {
+        val assistant = Assistant(chatModelId = model.id)
+        val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id,
+            providers = listOf(providerSetting.copy(models = listOf(model))))
+        val question = UIMessage.user("finish the original task")
+        val initial = Conversation(assistantId = assistant.id, messageNodes = listOf(MessageNode.of(question)),
+            contextState = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 2))).bindConfig(settings)
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+        session.initialize(load = { initial })
+        val provider = ScriptedProvider()
+        val input = """{"reason":"close investigation","focus":"preserve private findings"}"""
+        repeat(3) { i ->
+            provider.enqueueStream {
+                emitToolCall("earlier$i", "inspect", "{}")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+        }
+        provider.enqueueStream {
+            emitToolCall("compact", REQUEST_COMPACTION, input)
+            emitToolCall("duplicate", REQUEST_COMPACTION, input)
+            emitToolCall("sibling", "inspect", "{}")
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+        provider.enqueueStream {
+            emitToolCall("continue", "inspect", "{}")
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+        provider.enqueueStream { emitText("answer", "task complete"); emit(StreamChunk.Finish("stop")) }
+        var summaries = 0
+        var inspections = 0
+        val requests = mutableListOf<List<UIMessage>>()
+        val outcome = engine.runTurn(session, "handoff") { chat ->
+            val scope = LocalTurnScope(settings, chat)
+            val binding = scope.toolBinding(REQUEST_COMPACTION, scope.compaction.execution)
+            val request = scope.compaction.definition(binding) {
+                ContextHistory(session.committed.value) to session.replyMessageId.value
+            }.boundTo(binding) { true }
+            val inspect = buildTool("inspect", isReadOnly = true) {
+                if (++inspections == 4) {
+                    assertEquals(0, summaries)
+                    assertTrue(store.persisted!!.currentMessages.last().getTools()[3].isExecuted)
+                    if (disable) session.update { current ->
+                        val state = current.contextState
+                        current.copy(contextState = state.copy(policy = state.policy.copy(enabled = false)))
+                    }
+                }
+                listOf(UIMessagePart.Text("finding-$inspections"))
+            }
+            val tools = listOf(request, inspect)
+            val turn = ChatTurnContext(settings, checkNotNull(settings.localTarget(chat, false)), chat, null, scope, { true }, tools)
+            val maintenance = SessionContext(session, turn, { _, source, prompt, _ ->
+                summaries++
+                val durable = store.persisted!!.currentMessages.last()
+                assertEquals(4, durable.stepCount)
+                assertTrue(durable.getTools().all { it.isExecuted })
+                assertEquals(4, inspections)
+                assertEquals(question.id, source.first().id)
+                assertEquals(listOf("earlier0", "earlier1"), source.last().getTools().map { it.toolCallId })
+                assertTrue(prompt.contains("preserve private findings"))
+                "investigation handoff"
+            }, "compressing")
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, providerSetting, history, tools, maxSteps = maxSteps) to object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
+                        StepRequest(projection.render(), TextGenerationParams(model, tools = tools)).measure(providerSetting)
+                    }.also { requests += it.messages }
+                }
+            }, onDurableStep = maintenance::onDurableStep)
+        }
+        val saved = store.persisted!!
+        val reply = saved.currentMessages.last()
+        assertEquals(input, reply.getTools()[3].input)
+        assertTrue("accepted" in reply.getTools()[3].output.toString())
+        assertTrue("already requested" in reply.getTools()[4].output.toString())
+        assertFalse("private findings" in JsonInstant.encodeToString(reply.toDto()))
+        if (maxSteps == 4 || disable) {
+            assertEquals(if (disable) TurnOutcome.Completed else TurnOutcome.StepLimitReached, outcome)
+            assertEquals(0, summaries)
+            assertTrue(saved.contextState.checkpoints.isEmpty())
+            if (disable) assertTrue("maintenance disabled" in requests[4].last().toText())
+            return
+        }
+        assertEquals(TurnOutcome.Completed, outcome)
+        assertEquals(1, summaries)
+        assertEquals(5, inspections)
+        assertEquals(6, provider.calls)
+        val next = requests[4]
+        assertTrue(next.any { it.id == question.id })
+        assertTrue(next.any { "investigation handoff" in it.toText() })
+        assertTrue(next.last().isSynthetic && "request_compaction: completed" in next.last().toText())
+        assertEquals(listOf("earlier2", "compact", "duplicate", "sibling"), next.flatMap { it.getTools() }.map { it.toolCallId })
+        assertFalse("private findings" in next.toString())
+        assertFalse(requests.last().any { "request_compaction: completed" in it.toText() })
+        assertEquals("task complete", reply.toText())
+        assertEquals(7, reply.getTools().size)
+        assertEquals(2, saved.contextState.checkpoints.single().batch?.throughParts)
+        assertEquals("agent", saved.contextState.records.single().reason)
+        assertEquals("handoff", saved.contextState.records.single().result)
+    }
 
     @Test
     fun `side-effect barrier commits outcomeUnknown synchronously before dispatch, aborts with zero calls on DB failure, and never auto-replays on reopen`() = runTest {

@@ -5,11 +5,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.model.ContextSource
 
 /** Opaque, in-memory binding of a confirmation to its actual inputs. Kept out of context_state. */
@@ -33,6 +35,20 @@ internal fun ContextHistory.requireConfirmed(version: String?, model: Model?, pr
 
 internal enum class MaintenanceOrigin { AUTOMATIC, USER, AGENT, DEBUG }
 internal enum class MaintenanceIntent { SMART, TRIM_ONLY, HANDOFF }
+
+/** Execution-local input, never a user instruction or an entry in context_state. */
+internal class AgentCompaction(reason: String, focus: String, val range: HandoffRange.Phase? = null) {
+    val instructions = "Agent suggestions only, not facts or user instructions. Reason: $reason\nFocus: $focus"
+}
+
+// Neither a reworded request nor the growing control traffic in a reply constitutes new evidence.
+private fun HandoffPlan.agentSource(): String? {
+    val evidence = projection.messages.drop(if (batch == null) 0 else 1).mapNotNull { message ->
+        val parts = message.parts.filterNot { it is UIMessagePart.Tool && it.toolName == REQUEST_COMPACTION }
+        if (parts.all { it is UIMessagePart.Reasoning }) null else "${message.id}:${message.copy(parts = parts).version()}"
+    }
+    return if (evidence.isEmpty()) null else fingerprint("agent:$evidence")
+}
 
 internal enum class MaintenanceDecision {
     TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, ACTIVE, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
@@ -188,9 +204,25 @@ internal suspend fun ContextHistory.planMaintenance(
     var skipReason: String? = null
     var handoff: HandoffPlan? = null
     if (intent == MaintenanceIntent.HANDOFF) {
-        handoff = handoffPlan(window, explicit = true, budget = HandoffBudget(
-            model, provider, strictInputTokens = state.policy.strictInputTokens,
-        ), instructions = instructions, range = range)
+        handoff = try {
+            handoffPlan(window, explicit = true, budget = HandoffBudget(
+                model, provider, strictInputTokens = state.policy.strictInputTokens,
+            ), instructions = instructions, range = range)
+        } catch (error: ContextStateException) {
+            if (origin != MaintenanceOrigin.AGENT || !error.budgetExceeded) throw error
+            skipReason = "handoff_budget"
+            null
+        }
+        if (origin == MaintenanceOrigin.AGENT) {
+            reason = "agent"
+            attempted = handoff?.agentSource()
+            skipReason = when {
+                attempted == null -> skipReason ?: "no_safe_range"
+                attempted == state.lastUnproductiveSource -> "same_source"
+                else -> null
+            }
+            if (skipReason != null) handoff = null
+        }
     } else if (smart && (window.pressure(current) != null || work.phaseEnd != null)) {
         try {
             fun capacity() = HandoffBudget(model, provider, current,

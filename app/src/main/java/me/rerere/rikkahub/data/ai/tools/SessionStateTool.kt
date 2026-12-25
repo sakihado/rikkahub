@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -45,10 +46,13 @@ private fun rejectionHint(text: String?): String {
     }
 }
 
-/** Keep the protocol pair, not a second copy of a superseded or invalid note. Never echo arbitrary output. */
+internal val UIMessagePart.Tool.isSessionTool get() = toolName == SESSION_STATE || toolName == REQUEST_COMPACTION
+
+/** Keep the protocol pair, not a second copy of a note or handoff instructions. Never echo arbitrary output. */
 internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
-    if (this !is UIMessagePart.Tool || toolName != SESSION_STATE) return this
-    val receipt = when (val text = (output.singleOrNull() as? UIMessagePart.Text)?.text) {
+    if (this !is UIMessagePart.Tool || !isSessionTool) return this
+    val text = (output.singleOrNull() as? UIMessagePart.Text)?.text
+    val receipt = if (toolName == REQUEST_COMPACTION) compactionReceipt(text) else when (text) {
         ACCEPTED -> ACCEPTED
         VIEW -> VIEW
         EMPTY -> EMPTY
@@ -57,11 +61,39 @@ internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
     return copy(input = "{}", output = if (isExecuted) listOf(UIMessagePart.Text(receipt)) else emptyList())
 }
 
+/** The exclusive executor's start barrier identifies the exact call, even with duplicate provider IDs. */
+internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: String, binding: String, input: JsonElement) {
+    private val reply = history.modelBranch.last()
+    val index: Int
+
+    init {
+        check(reply.id == replyId && reply.role == MessageRole.ASSISTANT &&
+            reply == history.original.last() && reply.committedPartCount == reply.parts.size)
+        index = reply.parts.indices.single { i ->
+            val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
+            call.isLocallyOwned && call.toolName == name && call.executionScope == binding &&
+                call.startedAt != null && call.outcomeUnknown && !call.isExecuted && !call.isInterrupted &&
+                (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
+                call.inputAsJson() == input
+        }
+    }
+
+    fun confirmed(message: UIMessage, live: ContextHistory, receipt: List<UIMessagePart>): Boolean {
+        val call = reply.parts[index] as UIMessagePart.Tool
+        val result = message.parts.getOrNull(index) as? UIMessagePart.Tool ?: return false
+        return message.id == reply.id && live.original.lastOrNull()?.id == message.id &&
+            live.original.last().parts == message.parts && live.original.dropLast(1) == history.original.dropLast(1) &&
+            live.state.copy(policy = history.state.policy) == history.state &&
+            message.parts.size == message.committedPartCount && result.finishedAt != null &&
+            result == call.copy(output = receipt, outcomeUnknown = false, finishedAt = result.finishedAt) &&
+            message.parts.take(index) == reply.parts.take(index)
+    }
+}
+
 /** One exclusive local executor. No transcript scanning on load, continuation or replay. */
 internal class SessionStateTool {
     private class Pending(
-        val history: ContextHistory,
-        val index: Int,
+        val call: SessionCall,
         val patch: WorkPatch,
         val receipt: List<UIMessagePart>,
     )
@@ -99,17 +131,7 @@ internal class SessionStateTool {
         },
         execute = { input ->
             val (history, replyId) = current()
-            val reply = history.modelBranch.lastOrNull()
-            check(reply != null && reply.id == replyId && reply.role == MessageRole.ASSISTANT &&
-                reply == history.original.last() && reply.committedPartCount == reply.parts.size)
-            // onStart has synchronously checkpointed this exact call before invoking us. No provider ID lookup.
-            val index = reply.parts.indices.single { i ->
-                val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
-                call.isLocallyOwned && call.toolName == SESSION_STATE && call.executionScope == binding &&
-                    call.startedAt != null && call.outcomeUnknown && !call.isExecuted && !call.isInterrupted &&
-                    (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
-                    call.inputAsJson() == input
-            }
+            val call = SessionCall(history, replyId, SESSION_STATE, binding, input)
             val patch = history.patch(input.jsonObject)
             if (patch == null) {
                 // The actual view is supplied once by the next measured request, never duplicated into history.
@@ -117,7 +139,7 @@ internal class SessionStateTool {
             } else {
                 check(pending == null)
                 val receipt = listOf(UIMessagePart.Text(ACCEPTED))
-                pending = Pending(history, index, patch, receipt)
+                pending = Pending(call, patch, receipt)
                 receipt
             }
         },
@@ -127,17 +149,8 @@ internal class SessionStateTool {
     fun committed(message: UIMessage, history: ContextHistory): WorkChange? {
         val before = pending ?: return null
         pending = null
-        val reply = before.history.original.last()
-        val call = reply.parts[before.index] as UIMessagePart.Tool
-        val result = message.parts.getOrNull(before.index) as? UIMessagePart.Tool ?: return null
-        if (message.id != reply.id || history.original.lastOrNull()?.id != message.id ||
-            history.original.last().parts != message.parts ||
-            history.original.dropLast(1) != before.history.original.dropLast(1) ||
-            history.state.copy(policy = before.history.state.policy) != before.history.state ||
-            message.parts.size != message.committedPartCount || result.finishedAt == null ||
-            result != call.copy(output = before.receipt, outcomeUnknown = false, finishedAt = result.finishedAt) ||
-            message.parts.take(before.index) != reply.parts.take(before.index)) return null
-        val count = before.index + 1
+        if (!before.call.confirmed(message, history, before.receipt)) return null
+        val count = before.call.index + 1
         return WorkChange(history.ids, count, history.workSources.version(count) ?: return null, before.patch)
     }
 }

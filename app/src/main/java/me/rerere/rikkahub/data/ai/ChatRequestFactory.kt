@@ -38,7 +38,7 @@ import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
-import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.RemoteEnvironmentCache
@@ -89,6 +89,7 @@ class ChatTurnContext internal constructor(
     val options: ConversationOptions? = null,
     internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent() },
     internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
+    internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
 ) {
     val conversationId get() = inputSource.id
     val assistant get() = scope.assistant
@@ -140,6 +141,8 @@ class ChatRequestFactory(
             scope = scope,
             bindingIsCurrent = bindingIsCurrent,
             strictInputLimit = { live().second.contextState.policy.strictInputTokens },
+            // Idle actions have their own snapshot authorization. Running handoffs require live opt-in.
+            compressionAllowed = { forCompression || live().second.contextState.policy.enabled },
             workspaceCurrent = {
                 val expected = options?.environment?.workspaceKey
                 expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&
@@ -290,7 +293,7 @@ class ChatRequestFactory(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
-            check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+            check(turn.bindingIsCurrent() && turn.compressionAllowed()) { "Compression authorization changed" }
             requireAvailableInput(prepared.budget.inputTokens, turn.strictInputLimit())
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
@@ -369,7 +372,7 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
                     part.toolName == "conversation_history" -> part.copy(
                         output = listOf(UIMessagePart.Text("[Earlier history lookup; copied evidence omitted.]")),
                     )
-                    part.toolName == SESSION_STATE || part.isHistoryTrimmed() -> part
+                    part.isSessionTool || part.isHistoryTrimmed() -> part
                     else -> {
                         refs += "${part.toolName} ${historyRef(message.id, part)}"
                         part

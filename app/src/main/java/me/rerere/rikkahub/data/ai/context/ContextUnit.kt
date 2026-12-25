@@ -11,7 +11,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.canTrimClientTool
 import me.rerere.ai.util.canTrimServerTool
 import me.rerere.rikkahub.data.ai.history.archive
-import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
@@ -23,7 +23,9 @@ internal interface DiagnosticErrorCode {
 internal class ContextStateException(
     override val errorCode: String,
     message: String,
-) : IllegalStateException(message), DiagnosticErrorCode
+) : IllegalStateException(message), DiagnosticErrorCode {
+    val budgetExceeded get() = errorCode == "INPUT_WINDOW_EXCEEDED" || errorCode == "REQUEST_BODY_TOO_LARGE"
+}
 
 internal class ContextArgumentException(
     override val errorCode: String,
@@ -112,7 +114,7 @@ internal data class ContextUnit(
         (part.callId != null && !part.recoverable)
     val covered get() = representation == Representation.COVERED
     val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable &&
-        !(part is UIMessagePart.Tool && part.toolName == SESSION_STATE)
+        !(part is UIMessagePart.Tool && part.isSessionTool)
     val tokens get() = estimateParts(listOf(part)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 

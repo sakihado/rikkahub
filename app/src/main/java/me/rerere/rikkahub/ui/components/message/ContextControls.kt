@@ -24,6 +24,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.*
+import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -86,6 +87,7 @@ internal fun toolContextAction(id: Uuid?, index: Int): (() -> Unit)? {
     if (id == null || index < 0) return null
     val part = controls.history.byId[id]?.parts?.getOrNull(index)
     if (part is UIMessagePart.Tool && part.toolName == SESSION_STATE) return { controls.open(ContextPage.Work) }
+    if (part is UIMessagePart.Tool && part.toolName == REQUEST_COMPACTION) return { controls.open(ContextPage.Records) }
     return { controls.open(ContextPage.Tool(id, index)) }
 }
 

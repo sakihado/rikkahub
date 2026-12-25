@@ -34,7 +34,9 @@ internal data class ContextProjection(
     val messages: List<UIMessage>,
     private val summaryText: String? = checkpoint?.handoff,
 ) {
-    constructor(history: ContextHistory) : this(history.appliedCheckpoint, history.withWorkSnapshot(), history.handoffText())
+    constructor(history: ContextHistory, compactionResult: String? = null) : this(
+        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.handoffText(),
+    )
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
@@ -50,8 +52,8 @@ internal data class ContextProjection(
 }
 
 /** Append at the last change, not at every new question. Never insert inside a signed tool batch. */
-private fun ContextHistory.withWorkSnapshot(): List<UIMessage> {
-    if (work.agreement == null && work.anchor == null) return active
+private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIMessage> {
+    if (work.agreement == null && work.anchor == null && compactionResult == null) return active
     val notes = mutableMapOf<Int, UIMessage>()
     fun insert(anchor: UIMessage?, kind: String, text: String?) {
         if (text == null) return
@@ -65,6 +67,17 @@ private fun ContextHistory.withWorkSnapshot(): List<UIMessage> {
     // Agent progress must not move the stable user agreement down the transcript on every update.
     insert(byId[work.agreement?.branch?.lastOrNull()], "agreement", work.prompt(agent = false))
     insert(byId[work.anchor], "session", work.prompt(user = false))
+    if (compactionResult != null) {
+        val status = when (compactionResult) {
+            "handoff" -> "completed; earlier work handed off."
+            "disabled" -> "skipped; maintenance disabled."
+            "same_source" -> "skipped; no new evidence since the last attempt."
+            "no_safe_range" -> "skipped; no safe completed range outside protected or recent work."
+            "handoff_budget" -> "skipped; the handoff would exceed a request limit."
+            else -> "failed; no usable summary returned. Original context retained."
+        }
+        insert(modelBranch.lastOrNull(), "compaction", "[request_compaction: $status Continue the original task; do not repeat on the same material.]")
+    }
     if (notes.isEmpty()) return active
     return active.toMutableList().apply { for (at in notes.keys.sortedDescending()) add(at, notes.getValue(at)) }
 }

@@ -58,7 +58,7 @@ import kotlin.uuid.Uuid
 internal class SessionContext(
     private val session: ConversationSession,
     private val turn: ChatTurnContext,
-    factory: ChatRequestFactory,
+    generateSummary: suspend (ChatTurnContext, List<UIMessage>, String, ContextTrace) -> String,
     private val compressing: String,
     private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     private val trace: ContextTrace = { _, _ -> },
@@ -66,15 +66,19 @@ internal class SessionContext(
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
     private var preparedBudget: RequestBudget? = null
+    private var compactionReceipt: String? = null
     private var stageObserver: (String) -> Unit = {}
-    private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = { history ->
+
+    private fun validate(history: ContextHistory) {
         history.requireCurrent(session.committed.value, fullBranch = false)
         check(turn.bindingIsCurrent()) { "Conversation environment changed" }
-    }) { source, instructions ->
+    }
+
+    private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = ::validate) { source, instructions ->
         stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
-            factory.generateCompressionSummary(
+            generateSummary(
                 turn, source.render(), buildCompressPrompt(instructions), trace,
             )
         } finally {
@@ -89,8 +93,11 @@ internal class SessionContext(
     ): StepRequest {
         var history = ContextHistory(messages, session.committed.value.contextState)
         if (rejected != null && !history.state.policy.enabled) return rejected
+        // This is the first point after the *whole* batch, including any later siblings and notices.
+        // An input-rejection retry repeats the receipt, never the agent request.
+        val agent = if (rejected == null) turn.scope.compaction.take(history) else null
         suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
-            rejected = rejected != null, project = project)
+            rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null }, project = project)
         val prepared = try {
             try {
                 prepareCurrent()
@@ -109,7 +116,8 @@ internal class SessionContext(
             throw e
         }
         currentCoroutineContext().ensureActive()
-        history.requireCurrent(session.committed.value, fullBranch = false)
+        // Summary generation and candidate measurement can suspend. Do not commit a stale target.
+        validate(history)
         // A dynamic tail or new local estimate alone is not a recovery. Returning the rejected
         // request makes the loop surface the original provider error without another dispatch.
         if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
@@ -129,12 +137,15 @@ internal class SessionContext(
         }
         previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
         preparedBudget = prepared.budget
+        compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
         return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
     }
 
     /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
     suspend fun onDurableStep(message: UIMessage) {
+        val compaction = turn.scope.compaction
+        if (compaction.awaitingResult) compaction.committed(message, session.replyHistory(message.id))
         val stateTool = turn.scope.sessionState
         if (stateTool.awaitingResult) {
             val history = session.replyHistory(message.id)

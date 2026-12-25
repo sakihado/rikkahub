@@ -157,6 +157,13 @@ class ChatToolFactory(
             currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
         ), stages = { currentHistory().first }, handoff = currentHandoff))
         register(scope.sessionState.definition(scope.toolBinding(SESSION_STATE), currentHistory))
+        if (live().second.contextState.policy.enabled) {
+            // Unlike a user-approved operation, an unexecuted request must not transfer to a new run.
+            val run = scope.compaction.execution
+            register(scope.compaction.definition(scope.toolBinding(REQUEST_COMPACTION, run), currentHistory), run) {
+                live().second.contextState.policy.enabled
+            }
+        }
         if (exposed.memory) scope.memoryId?.let { memory ->
             buildMemoryTools(memoryRepository, memory).forEach { register(it, memory) }
         }

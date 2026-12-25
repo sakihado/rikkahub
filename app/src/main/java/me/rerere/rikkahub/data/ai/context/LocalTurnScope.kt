@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.tools.RequestCompactionTool
 import me.rerere.rikkahub.data.ai.tools.SessionStateTool
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -36,6 +37,7 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     private val presetId = source.assistantId
     private val excluded = source.contextState.excludedMessages
     val sessionState = SessionStateTool()
+    val compaction = RequestCompactionTool()
 
     fun currentHistory(live: () -> Pair<Settings, Conversation>, regenerateNodeId: Uuid?, replyId: Uuid?): ContextHistory {
         val (settings, chat) = live()

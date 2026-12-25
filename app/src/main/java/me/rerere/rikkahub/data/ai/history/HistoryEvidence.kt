@@ -14,7 +14,7 @@ import me.rerere.rikkahub.data.ai.context.callId
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.isSettledInterruptedText
 import me.rerere.rikkahub.data.ai.context.version
-import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.CoveredSlice
 import me.rerere.rikkahub.data.model.mapLocalFileUrls
 import kotlin.uuid.Uuid
@@ -151,7 +151,7 @@ internal fun List<UIMessage>.evidence(
         if (whole && (selected == null || original.toText().isNotBlank())) yield(HistoryEvidence(original))
         for ((index, part) in original.parts.withIndex()) {
             if (selected != null && index !in selected) continue
-            if (part is UIMessagePart.Tool && part.toolName == SESSION_STATE) continue
+            if (part is UIMessagePart.Tool && part.isSessionTool) continue
             if (part.callId != null || part is UIMessagePart.Text && (textParts || !whole)) yield(HistoryEvidence(original, index))
         }
     }

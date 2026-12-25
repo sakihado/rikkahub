@@ -493,7 +493,7 @@ internal class ConversationTurnCoordinator(
                 allowDelegation = debugRequestId == null,
             )
             val maintenance = SessionContext(
-                session, turn, requestFactory, context.getString(R.string.chat_page_compressing),
+                session, turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
                         val source = turn.assistant.systemPromptSource(

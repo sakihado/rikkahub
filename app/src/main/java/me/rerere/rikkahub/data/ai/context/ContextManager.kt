@@ -88,21 +88,23 @@ internal class ContextManager(
         onFailure: (Exception) -> Unit,
         previous: InputObservation? = null,
         rejected: Boolean = false,
+        agent: AgentCompaction? = null,
+        retryReceipt: String? = null,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         val start = System.nanoTime()
         val policy = history.state.policy
-        suspend fun measure(value: ContextHistory): PreparedModelRequest {
+        suspend fun measure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
             val t = System.nanoTime()
-            val prepared = project(ContextProjection(value))
+            val prepared = project(ContextProjection(value, receipt))
             val budget = prepared.budget.forChat(policy.strictInputTokens, previous)
             trace("projection_ms", elapsed(t).toInt())
             return prepared.copy(budget = budget)
         }
-        var request = measure(history)
+        var request = measure(history, if (agent != null && !policy.enabled) "disabled" else retryReceipt)
         val initial = request.budget
-        suspend fun remeasure(value: ContextHistory): PreparedModelRequest {
-            val next = measure(value)
+        suspend fun remeasure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
+            val next = measure(value, receipt)
             return next.copy(budget = next.budget.forRewriteOf(initial))
         }
         trace("initial_tokens", initial.inputTokens)
@@ -113,9 +115,12 @@ internal class ContextManager(
             initial.requireFits()
             return PreparedContext(request.step, request.budget, history.state)
         }
-        val plan = history.planMaintenance(
+        val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, budget = initial, remeasure = ::remeasure, rejected = rejected, onFailure = onFailure,
+            model = request.step.params.model, budget = initial, remeasure = { remeasure(it) }, rejected = rejected, onFailure = onFailure,
+        ) else history.planMaintenance(
+            MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
+            model = request.step.params.model, budget = initial, range = agent.range,
         )
         validate(history)
         if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
@@ -144,25 +149,29 @@ internal class ContextManager(
             protected > 0 -> "protected"
             else -> "no_safe_range"
         }
-        if (plan.requiresModel) {
+        // A provider's input rejection may justify a smaller local view, not a second paid handoff.
+        if (plan.requiresModel && retryReceipt == null) {
             try {
                 val compressed = summarize(plan)
-                val next = remeasure(compressed)
-                if (next.budget.fits && next.budget.improves(request.budget)) {
+                val next = remeasure(compressed, if (agent != null) "handoff" else null)
+                if (next.budget.fits && (agent != null || next.budget.improves(request.budget))) {
                     request = next
                     candidate = compressed
                     result = "handoff"
-                } else result = "insufficient_gain"
+                } else result = if (agent != null) "handoff_budget" else "insufficient_gain"
             } catch (cancelled: CancellationException) {
                 trace("cancelled", 1)
                 throw cancelled
             } catch (error: Exception) {
                 if (!request.budget.fits) throw error
-                result = "handoff_failed"
+                result = if (agent != null && error is ContextStateException && error.budgetExceeded) {
+                    "handoff_budget"
+                } else "handoff_failed"
                 onFailure(error)
             }
         }
         currentCoroutineContext().ensureActive()
+        if (agent != null && result != "handoff") request = remeasure(history, result)
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
@@ -170,7 +179,7 @@ internal class ContextManager(
         return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
-            plan.afterTrim, plan.candidateGroups, plan.relaxed, plan.attempted,
+            plan.afterTrim, plan.candidateGroups, plan.relaxed, plan.attempted.takeIf { retryReceipt == null },
         ))
     }
 }

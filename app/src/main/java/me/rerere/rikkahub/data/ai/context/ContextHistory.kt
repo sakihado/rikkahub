@@ -10,7 +10,7 @@ import me.rerere.ai.util.executionFacts
 import me.rerere.ai.util.foldableBatches
 import me.rerere.ai.util.inspectToolPayloads
 import me.rerere.rikkahub.data.ai.history.historyRef
-import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
@@ -165,7 +165,7 @@ internal class ContextHistory(
     // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
     fun requestDisplay(message: UIMessage): UIMessage {
         val marked = display(message)
-        if (marked.getTools().none { it.toolName == SESSION_STATE || it.toolName == "conversation_history" }) return marked
+        if (marked.getTools().none { it.isSessionTool || it.toolName == "conversation_history" }) return marked
         return marked.copy(parts = marked.parts.map { part ->
             if (part is UIMessagePart.Tool && part.toolName == "conversation_history") receipts.project(part)
             else part.sessionReceipt()
@@ -264,7 +264,7 @@ internal class ContextHistory(
                 message.getTools().none { it.followingPartCount != 0 },
             visible.mapNotNull { unit ->
                 val name = when (val part = unit.part) {
-                    is UIMessagePart.Tool -> if (part.toolName == SESSION_STATE) return@mapNotNull null else part.toolName
+                    is UIMessagePart.Tool -> if (part.isSessionTool) return@mapNotNull null else part.toolName
                     is UIMessagePart.ServerTool -> part.toolName
                     else -> return@mapNotNull null
                 }
