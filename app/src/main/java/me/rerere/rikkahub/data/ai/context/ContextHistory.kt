@@ -15,12 +15,17 @@ import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
 
+// Idle planning can suspend while inspecting local evidence. A model switch leaves messages
+// and context_state intact, but must invalidate the preview before dispatch and at commit.
+internal val Conversation.maintenanceTarget get() = "$id:$assistantId:${config?.modelId}:${config?.acp != null}"
+
 /** A snapshot scoped to the selected branch. Cursor validation is separate from unit visibility. */
 internal class ContextHistory(
     val original: List<UIMessage>,
     val state: ConversationContext,
+    private val idleTarget: String? = null,
 ) {
-    constructor(conversation: Conversation) : this(conversation.currentMessages, conversation.contextState)
+    constructor(conversation: Conversation) : this(conversation.currentMessages, conversation.contextState, conversation.maintenanceTarget)
 
     val branch = original.map { it.withoutUncommittedPreview() }
     val ids = branch.map { it.id }
@@ -295,9 +300,10 @@ internal class ContextHistory(
 
     /** Generation may use a regeneration prefix; an idle operation must still own the full branch. */
     fun requireCurrent(conversation: Conversation, fullBranch: Boolean) {
-        if (fullBranch && original.size != conversation.messageNodes.size ||
+        val changedTarget = idleTarget != null && idleTarget != conversation.maintenanceTarget
+        if (fullBranch && (original.size != conversation.messageNodes.size || changedTarget) ||
             state.policy != conversation.contextState.policy || !matches(conversation)) {
-            throw ContextStateException("STALE_MAINTENANCE", "会话或维护策略已变化，请重新确认范围")
+            throw ContextStateException("STALE_MAINTENANCE", "会话、模型或维护策略已变化，请重新确认范围")
         }
     }
 

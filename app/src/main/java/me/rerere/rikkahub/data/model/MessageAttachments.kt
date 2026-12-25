@@ -39,8 +39,8 @@ internal fun UIMessage.omitAttachments(targets: List<AttachmentSize>): UIMessage
 /** 清除某个部件上的省略标记（点单张恢复） */
 fun UIMessagePart.restoreAttachment(): UIMessagePart {
     val meta = metadata ?: return this
-    val cleaned = JsonObject(meta.filterKeys { it != OMITTED_KEY && it != OMITTED_BYTES_KEY })
-    if (cleaned == meta) return this
+    if (OMITTED_KEY !in meta && OMITTED_BYTES_KEY !in meta) return this
+    val cleaned = JsonObject(meta.filterKeys { it != OMITTED_KEY && it != OMITTED_BYTES_KEY }).takeUnless { it.isEmpty() }
     return when (this) {
         is UIMessagePart.Image -> copy(metadata = cleaned)
         is UIMessagePart.Video -> copy(metadata = cleaned)

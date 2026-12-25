@@ -1,11 +1,14 @@
 package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.history.committedForRecall
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.SessionAgreement
 import me.rerere.rikkahub.data.model.WorkChange
 import me.rerere.rikkahub.data.model.WorkPatch
+import me.rerere.rikkahub.data.model.restoreAttachment
 import kotlin.uuid.Uuid
 
 internal const val AGREEMENT_LIMIT = 1600
@@ -14,8 +17,24 @@ internal const val ACTIVE_LIMIT = 12
 internal fun List<Uuid>.hasPrefix(prefix: List<Uuid>) = size >= prefix.size && subList(0, prefix.size) == prefix
 
 /** Hash each preceding message once per snapshot. The growing reply is only bound through its result. */
-internal class WorkSources(private val branch: List<UIMessage>, private val excluded: Set<Uuid>) {
+internal class WorkSources(
+    private val branch: List<UIMessage>,
+    private val excluded: Set<Uuid>,
+    private val legacy: Boolean = false,
+) {
     private val prefixes = mutableListOf("")
+    private val legacySources by lazy { WorkSources(branch, excluded, legacy = true) }
+
+    // Omission is presentation, not an edit of the evidence. Existing notes made with an
+    // omitted file still validate against their original, exact version on load and fork.
+    private fun UIMessage.sourceVersion(count: Int = parts.size): String {
+        if (legacy || parts.none { it.isAttachmentPart() && it.isOmitted() }) return version(count)
+        return copy(parts = parts.map { it.restoreAttachment() }).version(count)
+    }
+
+    fun matches(change: WorkChange): Boolean =
+        version(change.throughParts, change.branch.size) == change.version ||
+            legacySources.version(change.throughParts, change.branch.size) == change.version
 
     @Synchronized
     fun version(throughParts: Int, length: Int = branch.size): String? {
@@ -24,9 +43,9 @@ internal class WorkSources(private val branch: List<UIMessage>, private val excl
         while (prefixes.size < length) {
             val message = branch[prefixes.lastIndex]
             val previous = prefixes.last()
-            prefixes += if (message.id in excluded) previous else fingerprint("$previous:${message.id}:${message.version()}")
+            prefixes += if (message.id in excluded) previous else fingerprint("$previous:${message.id}:${message.sourceVersion()}")
         }
-        return fingerprint("${prefixes[length - 1]}:${reply.id}:${reply.version(throughParts)}")
+        return fingerprint("${prefixes[length - 1]}:${reply.id}:${reply.sourceVersion(throughParts)}")
     }
 }
 
@@ -38,6 +57,10 @@ internal data class SessionWork(
     val anchor: Uuid?,
 ) {
     val phaseEnd get() = phaseEnds.lastOrNull()
+    // A message ID alone cannot choose between two end_phase receipts in the same reply.
+    private val endCounts by lazy { phaseEnds.groupingBy { it.branch.last() }.eachCount() }
+    val boundaries get() = endCounts.keys
+    val addressablePhases by lazy { endCounts.filterValues { it == 1 }.keys }
 
     fun agentText() = buildString {
         fun field(label: String, value: String?) {
@@ -70,7 +93,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
-        if (workSources.version(change.throughParts, change.branch.size) != change.version) continue
+        if (!workSources.matches(change)) continue
         anchor = change.branch.last()
         val patch = change.patch
         if (patch.endPhase) {
@@ -106,7 +129,7 @@ internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version
 internal fun ConversationContext.forkWork(originals: Map<Uuid, UIMessage>, copies: Map<Uuid, UIMessage>) =
     work.mapNotNull { change ->
         val source = change.branch.map { originals[it] ?: return@mapNotNull null }
-        if (WorkSources(source, excludedMessages).version(change.throughParts) != change.version) return@mapNotNull null
+        if (!WorkSources(source, excludedMessages).matches(change)) return@mapNotNull null
         val copied = change.branch.map { copies.getValue(it) }
         change.copy(version = WorkSources(copied, excludedMessages).version(change.throughParts) ?: return@mapNotNull null)
     }

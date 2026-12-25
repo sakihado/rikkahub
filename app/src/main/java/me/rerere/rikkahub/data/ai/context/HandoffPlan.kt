@@ -60,7 +60,7 @@ internal suspend fun ContextHistory.handoffPlan(
     var end = minOf(if (relaxTurns) safeEnd else normalEnd, window.manual?.beforeIndex ?: Int.MAX_VALUE)
     // Closed phases snap to the end of the corresponding answer. In a live answer we can only
     // advance to the end of a verified batch, never to an individual parallel tool result.
-    val boundaries = work.phaseEnds.map { it.branch.last() }.toSet()
+    val boundaries = work.boundaries
     var liveThrough: Int? = null
     when (range) {
         is HandoffRange.Messages -> {
@@ -69,7 +69,7 @@ internal suspend fun ContextHistory.handoffPlan(
             if (begin < 0 || end <= begin || end > safeEnd) return null
         }
         is HandoffRange.Phase -> {
-            if (range.endMessageId !in boundaries) return null
+            if (range.endMessageId !in work.addressablePhases) return null
             val anchor = modelBranch.indexOfFirst { it.id == range.endMessageId }
             if (anchor < 0) return null
             if (anchor >= window.current) {

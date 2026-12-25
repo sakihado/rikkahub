@@ -74,7 +74,7 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
             "same_source" -> "skipped; no new evidence since the last attempt."
             "no_safe_range" -> "skipped; no safe completed range outside protected or recent work."
             "handoff_budget" -> "skipped; the handoff would exceed a request limit."
-            else -> "failed; no usable summary returned. Original context retained."
+            else -> "failed; no usable summary returned. No new handoff was applied."
         }
         insert(modelBranch.lastOrNull(), "compaction", "[request_compaction: $status Continue the original task; do not repeat on the same material.]")
     }

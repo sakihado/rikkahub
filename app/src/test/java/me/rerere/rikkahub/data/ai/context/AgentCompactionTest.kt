@@ -9,6 +9,7 @@ import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.evidence
+import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.RequestCompactionTool
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -90,6 +91,46 @@ class AgentCompactionTest {
         }
         assertTrue("failed" in retry.notice())
         assertTrue(retry.state.checkpoints.isEmpty())
+    }
+
+    @Test
+    fun `session updates and history lookups alone are not new evidence for a paid handoff`() = runTest {
+        val calls = listOf("session_state", "conversation_history", REQUEST_COMPACTION).mapIndexed { i, name ->
+            UIMessagePart.Tool("t$i", name, "{}", listOf(UIMessagePart.Text("receipt")), stepIndex = i + 1)
+        }
+        val reply = UIMessage.assistant("").copy(parts = calls, committedPartCount = calls.size)
+        val result = noCall.run(ContextHistory(listOf(question, reply), state))
+        assertEquals("no_safe_range", result.record?.result)
+        assertTrue(result.state.checkpoints.isEmpty())
+    }
+
+    @Test
+    fun `agent skip near the limit can still use a safe local trim and deliver the receipt`() = runTest {
+        val calls = listOf("x".repeat(40_000), "latest").mapIndexed { i, text ->
+            UIMessagePart.Tool("t$i", "inspect", "{}", listOf(UIMessagePart.Text(text)), stepIndex = i + 1)
+        }
+        val reply = UIMessage.assistant("").copy(parts = calls, committedPartCount = calls.size)
+        val tight = ContextHistory(listOf(question, reply), state.copy(policy = state.policy.copy(strictInputTokens = 3000)))
+        val result = noCall.prepare(tight, {}, agent = request) {
+            StepRequest(it.render().requestHistory(), TextGenerationParams(model)).measure(null)
+        }
+        assertEquals("handoff_budget", result.record?.result)
+        assertTrue(result.budget.fits)
+        assertEquals(0, result.state.trimmed.single().partIndex)
+        assertTrue("limit" in result.notice())
+        assertTrue(result.request.messages.any { it.id == question.id })
+        assertEquals(calls.last(), result.request.messages.flatMap { it.getTools() }.last())
+    }
+
+    @Test
+    fun `rejection after a handoff attempt does not launch a second paid stage in that step`() = runTest {
+        val long = UIMessage.assistant("old stage".repeat(5000))
+        val h = ContextHistory(listOf(earlier.first(), long) + earlier.map { it.copy(id = Uuid.random()) } + question, state)
+        val result = noCall.prepare(h, {}, rejected = true, alreadyAttempted = true) {
+            StepRequest(it.render(), TextGenerationParams(model)).measure(null)
+        }
+        assertTrue(result.state.checkpoints.isEmpty())
+        assertEquals(h.original, result.request.messages)
     }
 
     @Test

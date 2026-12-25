@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenancePlan
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
 import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.context.maintenanceTarget
 import me.rerere.rikkahub.data.ai.context.preview
 import me.rerere.rikkahub.data.ai.context.requireApproval
 import me.rerere.rikkahub.data.datastore.Settings
@@ -75,6 +76,7 @@ internal class SessionContext(
     private var previousSteps = 0
     private var preparedBudget: RequestBudget? = null
     private var compactionReceipt: String? = null
+    private var attemptedHandoff = false
     private var stageObserver: (String) -> Unit = {}
 
     private fun validate(history: ContextHistory) {
@@ -105,7 +107,8 @@ internal class SessionContext(
         // An input-rejection retry repeats the receipt, never the agent request.
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
         suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
-            rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null }, project = project)
+            rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
+            alreadyAttempted = attemptedHandoff, project = project)
         val prepared = try {
             try {
                 prepareCurrent()
@@ -145,6 +148,7 @@ internal class SessionContext(
         }
         previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
         preparedBudget = prepared.budget
+        attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
         return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
@@ -211,7 +215,7 @@ internal suspend fun Conversation.manualPlan(
     val plan = ContextHistory(this).planMaintenance(origin, options.intent, provider, instructions = options.focus,
         model = model ?: Model(), options = options)
     val preview = plan.preview(model, provider, offset, limit)
-    return plan to preview.copy(version = fingerprint("$id:$assistantId:${config?.modelId}:${preview.version}"))
+    return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
 }
 
 internal suspend fun runTrackedCompaction(

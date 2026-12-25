@@ -112,6 +112,7 @@ internal class ContextManager(
         rejected: Boolean = false,
         agent: AgentCompaction? = null,
         retryReceipt: String? = null,
+        alreadyAttempted: Boolean = false,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         val start = System.nanoTime()
@@ -139,7 +140,8 @@ internal class ContextManager(
         }
         val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, budget = initial, remeasure = { remeasure(it) }, rejected = rejected, onFailure = onFailure,
+            model = request.step.params.model, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
+            localRecovery = retryReceipt != null || rejected && alreadyAttempted, onFailure = onFailure,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
             model = request.step.params.model, budget = initial, range = agent.range,
@@ -163,16 +165,16 @@ internal class ContextManager(
         if (plan.relaxed) trace("relax_soft_only", 1)
         request = plan.measured ?: request
         var candidate = plan.candidate
-        val trimmed = plan.targets.size
+        var applied = plan
         var result = plan.skipReason ?: when {
             reason == "active_evidence" -> "restored"
             candidate.state.checkpoints != history.state.checkpoints -> "reused"
-            trimmed > 0 -> "trimmed"
+            plan.targets.isNotEmpty() -> "trimmed"
             protected > 0 -> "protected"
             else -> "no_safe_range"
         }
         // A provider's input rejection may justify a smaller local view, not a second paid handoff.
-        if (plan.requiresModel && retryReceipt == null) {
+        if (plan.requiresModel) {
             try {
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
@@ -185,7 +187,7 @@ internal class ContextManager(
                 trace("cancelled", 1)
                 throw cancelled
             } catch (error: Exception) {
-                if (!request.budget.fits) throw error
+                if (agent == null && !request.budget.fits) throw error
                 result = if (agent != null && error is ContextStateException && error.budgetExceeded) {
                     "handoff_budget"
                 } else "handoff_failed"
@@ -193,7 +195,21 @@ internal class ContextManager(
             }
         }
         currentCoroutineContext().ensureActive()
-        if (agent != null && result != "handoff") request = remeasure(history, result)
+        if (agent != null && result != "handoff") {
+            request = remeasure(history, result)
+            // The receipt itself counts. If normal continuation would be blocked, try the
+            // ordinary local safety pass, not another paid summary or a false success receipt.
+            if (!request.budget.fits) {
+                applied = history.planMaintenance(
+                    MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
+                    model = request.step.params.model, budget = request.budget, localRecovery = true,
+                    remeasure = { remeasure(it, result) }, onFailure = onFailure,
+                )
+                request = applied.measured ?: request
+                candidate = applied.candidate
+            }
+        }
+        val trimmed = applied.targets.size
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
@@ -201,8 +217,8 @@ internal class ContextManager(
         return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
-            plan.afterTrim, plan.candidateGroups, plan.relaxed, plan.attempted.takeIf { retryReceipt == null },
-            estimatedNetTokens = plan.estimatedNetTokens,
+            applied.afterTrim, applied.candidateGroups, applied.relaxed, plan.attempted,
+            estimatedNetTokens = applied.estimatedNetTokens,
         ))
     }
 }

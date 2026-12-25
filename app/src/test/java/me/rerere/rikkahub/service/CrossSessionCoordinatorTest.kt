@@ -183,10 +183,25 @@ class CrossSessionCoordinatorTest {
             assertEquals(source, session.committed.value)
             "notes"
         }
-        session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.user("changed"))) }
+        // A model switch after planning does not modify a single message or context record.
+        session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
+        val switched = runCatching { execute() }.exceptionOrNull()
+        assertEquals("STALE_MAINTENANCE", (switched as ContextStateException).errorCode)
+        assertEquals(0, calls)
+        session.update { source.copy(messageNodes = source.messageNodes + MessageNode.of(UIMessage.user("changed"))) }
         val error = runCatching { execute() }.exceptionOrNull()
         assertEquals("STALE_MAINTENANCE", (error as ContextStateException).errorCode)
         assertEquals(0, calls)
+        assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
+        session.update { source }
+        val changedDuringSummary = runCatching {
+            runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics, model = model, approved = approved) { _, _, _ ->
+                session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
+                "obsolete handoff"
+            }
+        }.exceptionOrNull()
+        assertEquals("STALE_MAINTENANCE", (changedDuringSummary as ContextStateException).errorCode)
+        assertEquals(source.contextState, session.committed.value.contextState)
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
         execute()

@@ -54,15 +54,15 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
     private val positions = history.modelPositions
     private val anchor = positions[options.messageId] ?: -1
     val beforeIndex = anchor.takeIf { options.scope == MaintenanceScope.BEFORE }
-    private val phases = history.work.phaseEnds.map { it.branch.last() }.toSet()
+    private val validPhase = options.scope == MaintenanceScope.PHASE && options.messageId in history.work.addressablePhases
     private val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
-    private val phaseStart = if (options.scope == MaintenanceScope.PHASE && anchor >= 0) {
-        messages.take(anchor).indexOfLast { it.id in phases } + 1
+    private val phaseStart = if (validPhase && anchor >= 0) {
+        messages.take(anchor).indexOfLast { it.id in history.work.boundaries } + 1
     } else 0
     private val cut = when {
         options.scope == MaintenanceScope.BATCHES -> options.throughParts
-        options.scope == MaintenanceScope.PHASE && anchor >= current -> {
-            val through = history.work.phaseEnds.firstOrNull { it.branch.last() == options.messageId }?.throughParts
+        validPhase && anchor >= current -> {
+            val through = history.work.phaseEnds.singleOrNull { it.branch.last() == options.messageId }?.throughParts
             through?.let { messages[anchor].phaseCut(it) }
         }
         else -> null
@@ -87,7 +87,7 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
             MaintenanceScope.AUTO, MaintenanceScope.ALL -> true
             MaintenanceScope.BEFORE -> index < anchor
             MaintenanceScope.MESSAGE -> index == anchor
-            MaintenanceScope.PHASE -> options.messageId in phases && when {
+            MaintenanceScope.PHASE -> validPhase && when {
                 anchor < current -> index in phaseStart..anchor
                 else -> validCut && index == anchor && unit.index < checkNotNull(cut)
             }
@@ -140,7 +140,7 @@ internal fun MaintenancePlan.preview(
 ): MaintenancePreview {
     val history = window.history
     val options = checkNotNull(window.manual).options
-    val phases = history.work.phaseEnds.mapTo(mutableSetOf()) { it.branch.last() }
+    val phases = history.work.addressablePhases
     val trims = (targets.map { it.messageId } + attachments.map { it.messageId }).groupingBy { it }.eachCount()
     val replaced = decisions.asSequence().filter { it.value == MaintenanceDecision.HANDOFF }
         .groupingBy { it.key.messageId }.eachCount()

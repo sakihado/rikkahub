@@ -68,7 +68,7 @@ internal class RequestCompactionTool {
             // A phase range addresses an answer, not a tool index. Don't guess between siblings.
             val end = phase?.let {
                 val id = if (phase == "latest") history.work.phaseEnd?.branch?.last() else Uuid.parseOrNull(phase)
-                history.work.phaseEnds.singleOrNull { it.branch.last() == id }?.let { HandoffRange.Phase(it.branch.last()) }
+                id?.takeIf { it in history.work.addressablePhases }?.let { HandoffRange.Phase(it) }
             }
             when {
                 !history.state.policy.enabled -> listOf(UIMessagePart.Text(BLOCKED))

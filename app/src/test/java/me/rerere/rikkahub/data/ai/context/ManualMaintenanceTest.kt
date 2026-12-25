@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.WorkChange
 import me.rerere.rikkahub.data.model.WorkPatch
+import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -142,6 +143,52 @@ class ManualMaintenanceTest {
         assertTrue(restored.plan(options.copy(messageId = answer.id)).reused.isEmpty())
         assertTrue(restored.plan(options.copy(protect = listOf(question.id))).reused.isEmpty())
         assertTrue(restored.plan(options.copy(intent = MaintenanceIntent.TRIM_ONLY)).reused.isEmpty())
+    }
+
+    @Test
+    fun `omitting an old attachment does not erase the selected phase or current notes`() = runTest {
+        val image = UIMessagePart.Image("data:image/png;base64," + "A".repeat(2048))
+        val first = question.copy(parts = question.parts + image)
+        val end = UIMessage.assistant("research done")
+        val base = ContextHistory(listOf(first, end, UIMessage.user("continue"), UIMessage.assistant("working")), state)
+        fun change(length: Int, patch: WorkPatch) = WorkChange(base.ids.take(length), 1,
+            checkNotNull(base.workSources.version(1, length)), patch)
+        val chat = ContextHistory(base.original, state.copy(work = listOf(change(2, WorkPatch(endPhase = true)),
+            change(4, WorkPatch(goal = "ship")))))
+        val options = trim.copy(scope = MaintenanceScope.PHASE, messageId = end.id, includeAttachments = true)
+        val local = chat.plan(options)
+        assertEquals(1, local.attachments.size)
+        assertEquals("ship", local.candidate.work.task.goal)
+        assertEquals(end.id, local.candidate.work.phaseEnd?.branch?.last())
+        val omitted = local.candidate.original
+        // Older clients bound notes to the exact omission flags. New ones follow the original.
+        val legacy = WorkSources(omitted, emptySet(), legacy = true)
+        val oldNote = chat.state.work.last().copy(version = checkNotNull(legacy.version(1)))
+        assertEquals("ship", ContextHistory(omitted, state.copy(work = listOf(oldNote))).work.task.goal)
+        val restored = omitted.first().copy(parts = omitted.first().parts.map { it.restoreAttachment() })
+        assertEquals(first, restored)
+        assertEquals(base.workSources.version(1), local.candidate.workSources.version(1))
+        val paid = chat.plan(options.copy(intent = MaintenanceIntent.HANDOFF))
+        assertTrue(paid.requiresModel)
+        assertEquals(1, paid.attachments.size)
+        assertFalse(paid.handoff!!.projection.messages.any { image in it.parts })
+        val changed = ContextHistory(listOf(first.copy(parts = question.parts + image.copy(url = "data:image/png;base64,AA"))) +
+            base.original.drop(1), local.candidate.state)
+        assertNull(changed.work.task.goal)
+    }
+
+    @Test
+    fun `invalid or ambiguous phase is not silently accepted as another phase in the same answer`() = runTest {
+        val answer = reply()
+        val base = ContextHistory(listOf(question, answer, UIMessage.user("continue")), state)
+        val ends = listOf(2, 3).map { n -> WorkChange(base.ids.take(2), n,
+            checkNotNull(base.workSources.version(n, 2)), WorkPatch(endPhase = true)) }
+        val history = ContextHistory(base.original, state.copy(work = ends))
+        val options = trim.copy(scope = MaintenanceScope.PHASE, messageId = answer.id)
+        val preview = history.plan(options).preview(model, null)
+        assertFalse(preview.rows.single { it.messageId == answer.id }.phase)
+        assertFalse(preview.canApply)
+        assertFalse(history.plan(options.copy(intent = MaintenanceIntent.HANDOFF)).requiresModel)
     }
 
     @Test

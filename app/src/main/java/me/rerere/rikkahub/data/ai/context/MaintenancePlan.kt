@@ -11,7 +11,7 @@ import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
-import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
 
 /** Opaque, in-memory binding of a confirmation to its actual inputs. Kept out of context_state. */
@@ -45,8 +45,11 @@ internal class AgentCompaction(reason: String, focus: String, val range: Handoff
 // Neither a reworded request nor the growing control traffic in a reply constitutes new evidence.
 private fun HandoffPlan.agentSource(): String? {
     val evidence = projection.messages.drop(if (batch == null) 0 else 1).mapNotNull { message ->
-        val parts = message.parts.filterNot { it is UIMessagePart.Tool && it.toolName == REQUEST_COMPACTION }
-        if (parts.all { it is UIMessagePart.Reasoning }) null else "${message.id}:${message.copy(parts = parts).version()}"
+        val parts = message.parts.filterNot { part ->
+            part is UIMessagePart.Tool && (part.isSessionTool || part.toolName == "conversation_history") ||
+                part is UIMessagePart.Reasoning || part is UIMessagePart.Text && part.text.isBlank()
+        }
+        if (parts.isEmpty()) null else "${message.id}:${message.copy(parts = parts).version()}"
     }
     return if (evidence.isEmpty()) null else fingerprint("agent:$evidence")
 }
@@ -125,6 +128,7 @@ internal suspend fun ContextHistory.planMaintenance(
     attachmentsOnly: Boolean = false,
     range: HandoffRange? = null,
     rejected: Boolean = false,
+    localRecovery: Boolean = false,
     options: MaintenanceOptions? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
@@ -249,6 +253,12 @@ internal suspend fun ContextHistory.planMaintenance(
                 else -> null
             }
             if (skipReason != null) handoff = null
+        }
+    } else if (smart && localRecovery) {
+        // An already processed handoff must not mask local recovery by proposing a second one.
+        if (window.urgent(current)) {
+            relaxed = true
+            trim(true)
         }
     } else if (smart && (window.pressure(current) != null || !goal && work.phaseEnd != null)) {
         try {
