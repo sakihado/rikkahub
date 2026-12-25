@@ -551,9 +551,11 @@ class ChatService(
             is ConversationAction.Revise -> withLoadedSession(id) {
                 contextController.reviseCheckpoint(it, action.checkpoint, action.text, action.version)
             }
-            is ConversationAction.Trim -> withLoadedSession(id) { contextController.trimHistory(it, action.keep) }
+            is ConversationAction.Trim -> withLoadedSession(id) {
+                contextController.trimHistory(it, action.keep, action.version, requestId)
+            }
             is ConversationAction.Compress -> withLoadedSession(id) {
-                contextController.compressConversation(it, action.instructions, action.keep, requestId)
+                contextController.compressConversation(it, action.instructions, action.keep, requestId, action.version)
             }
             is ConversationAction.CompactAttachments -> withLoadedSession(id) {
                 contextController.compactAttachments(it, action.keep)

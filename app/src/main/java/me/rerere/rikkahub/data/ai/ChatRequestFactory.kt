@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -117,9 +118,15 @@ class ChatRequestFactory(
     ): ChatTurnContext {
         val scope = LocalTurnScope(settings, conversation)
         val assistant = scope.assistant
-        val bindingIsCurrent = { live().let { (latest, current) -> scope.requestCurrent(latest, current) } }
         val target = settings.requireChatTarget(conversation)
         val model = target.model
+        val bindingIsCurrent = {
+            val (latest, current) = live()
+            // Idle compression is authorized for this snapshot only, including at the provider/retry boundary.
+            scope.requestCurrent(latest, current) && (!forCompression ||
+                current.messageNodes == conversation.messageNodes && current.contextState == conversation.contextState &&
+                latest.getChatModelOf(current) == model)
+        }
         val capabilities = ProviderCapabilities.resolve(target.setting, model)
         val options = if (forCompression) null else chatToolFactory.options(settings, conversation, false, executing = true)
         return ChatTurnContext(

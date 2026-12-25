@@ -61,14 +61,17 @@ class ContextManagerTest {
     fun `small trim triggers one handoff in the same step but a sufficient trim stops at 85 percent`() = runTest {
         fun reply(id: String) = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool(
             toolCallId = id, toolName = "read", input = "{}", stepIndex = 1,
-            output = listOf(UIMessagePart.Text("x".repeat(3000))),
+            output = listOf(UIMessagePart.Text("x".repeat(1024))),
         )))
         val source = ContextHistory(history.original + reply("old") + UIMessage.user("next") + reply("recent"), state)
         var calls = 0
         suspend fun prepare(initial: Int, afterTrim: Int, fail: Boolean = false): PreparedContext {
             val manager = ContextManager(null) { projection, _ ->
                 calls++
-                assertTrue(projection.messages.flatMap { it.parts }.any { it.isHistoryTrimmed() })
+                // A just-proposed reference is not evidence for the compressor.
+                val evidence = projection.messages.flatMap { it.getTools() }.single()
+                assertFalse(evidence.isHistoryTrimmed())
+                assertEquals("x".repeat(1024), (evidence.output.single() as UIMessagePart.Text).text)
                 if (fail) error("offline")
                 "done"
             }

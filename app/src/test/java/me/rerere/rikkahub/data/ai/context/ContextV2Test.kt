@@ -42,6 +42,120 @@ class ContextV2Test {
     private fun ContextHistory.sent() = applyHistoryTrim(ContextProjection(this).render())
 
     @Test
+    fun `preview manual trim and automatic preparation select the same canonical parallel batch`() = runTest {
+        val question = UIMessage.user("compare the results")
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(tool(1), tool(1), UIMessagePart.Text("progress"), tool(2), tool(2, 1)),
+            committedPartCount = 5,
+        )
+        val h = ContextHistory(listOf(question, reply), state.copy(policy = policy.copy(
+            triggerTokens = 3000, keepRecentAgentSteps = 1,
+        )))
+        val visible = h.trimPreview(null).steps
+        assertEquals(listOf(0, 1), visible.map { it.partIndex })
+        assertTrue(h.trimPreview(null, keep = 1).steps.isEmpty())
+        assertSame(h, h.manualTrim(null, keep = 1))
+        val trim = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, null)
+        assertFalse(trim.requiresModel)
+        assertTrue(trim.estimatedNetTokens > 0)
+        assertEquals(listOf(MaintenanceDecision.TRIM, MaintenanceDecision.TRIM, MaintenanceDecision.CURRENT,
+            MaintenanceDecision.RECENT_BATCH, MaintenanceDecision.RECENT_BATCH),
+            trim.decisions.filterKeys { it.messageId == reply.id }.values.toList())
+        for (origin in MaintenanceOrigin.entries) {
+            val same = h.planMaintenance(origin, MaintenanceIntent.TRIM_ONLY, null)
+            assertEquals(visible, same.targets)
+            assertEquals(trim.decisions, same.decisions)
+            assertFalse(same.requiresModel)
+        }
+        val manual = h.manualTrim(null, 0)
+        assertTrue(manual.state.trimmed.all { it.manual })
+        val auto = ContextManager(null) { _, _ -> throw AssertionError("trim needs no model") }
+            .prepare(h, { throw it }) { projection ->
+                val size = if (projection.messages.last() == reply) 3000 else 1100
+                PreparedModelRequest(StepRequest(projection.render(), params), RequestBudget(size, 10000, 0, Long.MAX_VALUE))
+            }
+        assertEquals(manual.state.trimmed.map { it.copy(manual = false) }.toSet(), auto.state.trimmed)
+        assertEquals(visible.map { it.partIndex }, auto.state.trimmed.map { it.partIndex })
+        assertTrue(h.state.trimmed.isEmpty())
+        assertEquals(listOf(question, reply), h.active)
+    }
+
+    @Test
+    fun `explicit handoff cuts a single committed reply without spending a call on preview or on keep`() = runTest {
+        val question = UIMessage.user("keep the question")
+        val tools = listOf(tool(1), tool(1).copy(followingPartCount = 1), UIMessagePart.Text("signature"), tool(2), tool(2))
+        val reply = UIMessage.assistant("").copy(parts = tools, committedPartCount = tools.size)
+        val h = ContextHistory(listOf(question, reply), state.copy(policy = policy.copy(keepRecentAgentSteps = 1)))
+        var calls = 0
+        val manager = ContextManager(null) { projection, instructions ->
+            calls++
+            assertTrue(instructions.contains("focus on edits"))
+            assertEquals(question, projection.messages.first())
+            assertEquals(tools.take(3), projection.messages.last().parts)
+            "edits summarized"
+        }
+        val preview = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, null, instructions = "focus on edits")
+        assertTrue(preview.requiresModel)
+        assertEquals(listOf(0, 1, 2), preview.handoff?.slices?.single()?.parts)
+        assertTrue(runCatching { manager.compact(h, 1, "focus on edits") }.isFailure)
+        assertEquals(0, calls)
+        val compacted = manager.compact(h, 0, "focus on edits", MaintenanceOrigin.DEBUG)
+        assertEquals(1, calls)
+        assertEquals(preview.handoff?.slices, compacted.checkpoint?.replaced)
+        assertEquals(question, compacted.active.first())
+        assertEquals(tools.drop(3), compacted.active.last().parts)
+        assertEquals(false, compacted.checkpoint?.automatic)
+        assertEquals(1, compacted.state.records.single().batches)
+        assertNull(h.checkpoint)
+
+        // The two step-2 calls now appear at positions 0 and 1, but their canonical indices stay 3 and 4.
+        val continued = reply.copy(parts = tools + tool(3), committedPartCount = tools.size + 1)
+        val resumed = ContextHistory(listOf(question, continued), compacted.state)
+        assertEquals(listOf(3, 4), resumed.trimPreview(null).steps.map { it.partIndex })
+        val trimmed = resumed.manualTrim(null, 0)
+        assertEquals(listOf(3, 4), trimmed.state.trimmed.map { it.partIndex })
+        val reviewed = trimmed.trimPreview(null).steps
+        assertTrue(reviewed.all { it.trimmed })
+        assertEquals(listOf(3, 4), reviewed.map { it.partIndex })
+        assertEquals(continued, trimmed.original.last())
+    }
+
+    @Test
+    fun `a decision or pending sibling locks the batch and malformed boundaries never cut the live reply`() = runTest {
+        val q = UIMessage.user("current")
+        val first = tool(1)
+        val pending = tool(2).copy(approvalState = ToolApprovalState.Pending, output = emptyList())
+        for (parts in listOf(
+            listOf(first, first.copy(approvalState = ToolApprovalState.Denied("stop")), tool(2)),
+            listOf(first, tool(2), pending),
+            listOf(first.copy(followingPartCount = 1), tool(2)),
+            listOf(first, tool(2), tool(1)),
+            listOf(first.copy(stepIndex = null), tool(2).copy(stepIndex = null)),
+        )) {
+            val reply = UIMessage.assistant("").copy(parts = parts, committedPartCount = parts.size)
+            val h = ContextHistory(listOf(q, reply), state.copy(policy = policy.copy(keepRecentAgentSteps = 1)))
+            assertSame(h, h.manualTrim(null, 0))
+            assertFalse(h.planMaintenance(MaintenanceOrigin.DEBUG, MaintenanceIntent.HANDOFF, null).requiresModel)
+        }
+    }
+
+    @Test
+    fun `confirmation binds original versions policy branch and model window even when message ids do not change`() {
+        val q = UIMessage.user("same")
+        val h = ContextHistory(listOf(q), state)
+        val version = h.maintenanceVersion(params.model, null)
+        h.requireConfirmed(version, params.model, null)
+        fun stale(changed: ContextHistory, model: Model = params.model) {
+            val error = runCatching { changed.requireConfirmed(version, model, null) }.exceptionOrNull()
+            assertEquals("STALE_MAINTENANCE", (error as ContextStateException).errorCode)
+        }
+        stale(ContextHistory(listOf(q.copy(parts = listOf(UIMessagePart.Text("edit")))), state))
+        stale(ContextHistory(listOf(q.copy(id = Uuid.random())), state))
+        stale(ContextHistory(h.original, state.copy(policy = policy.copy(keepRecentAgentSteps = 1))))
+        stale(h, params.model.copy(contextLength = 4096))
+    }
+
+    @Test
     fun `100 markers refer to one payload and protected originals reenter without the middle`() = runTest {
         val messages = List(100) { if (it % 2 == 0) UIMessage.user("q-$it") else UIMessage.assistant("plan-$it") }
         var calls = 0
@@ -86,7 +200,8 @@ class ContextV2Test {
         val answer = tool(2).copy(approvalState = ToolApprovalState.Answered("never remove"))
         val denial = tool(3).copy(approvalState = ToolApprovalState.Denied("do not repeat"))
         val reply = UIMessage.assistant("body").copy(parts = listOf(tool(1), answer, denial, UIMessagePart.Text("plan")))
-        val h = ContextHistory(listOf(UIMessage.user("test"), reply, UIMessage.user("ok")), state)
+        val h = ContextHistory(listOf(UIMessage.user("test"), reply, UIMessage.user("ok")),
+            state.copy(policy = policy.copy(keepRecentAgentSteps = 1)))
             .change(reply, ContextAction.PIN_BODY).manualTrim(null, 0)
         val status = h.statuses.getValue(reply.id)
         assertTrue(status.bodyPinned)
@@ -328,7 +443,7 @@ class ContextV2Test {
         val current = UIMessage.user("current request")
         val history = ContextHistory(listOf(first, firstReply, hidden, second, secondReply, current), state)
             .change(hidden, ContextAction.EXCLUDE)
-        val plan = requireNotNull(history.handoffPlan(null))
+        val plan = requireNotNull(history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, null).handoff)
         assertEquals(5, plan.count)
         assertFalse(plan.projection.messages.any { it.id == hidden.id })
         val compacted = history.compacted(plan.count, "only retained evidence", plan.batch, plan.slices)
@@ -352,7 +467,9 @@ class ContextV2Test {
         val reply = UIMessage.assistant("").copy(parts = listOf(large))
         val h = ContextHistory(listOf(UIMessage.user("write"), reply), state)
         assertTrue(h.trimCandidates(null).isEmpty())
-        val old = ContextHistory(h.original + UIMessage.user("next"), state).manualTrim(null, 0)
+        val recent = UIMessage.assistant("").copy(parts = listOf(tool(1, 2)))
+        val old = ContextHistory(h.original + UIMessage.user("next") + recent,
+            state.copy(policy = policy.copy(keepRecentAgentSteps = 1))).manualTrim(null, 0)
         assertTrue(old.state.trimmed.single().foldCall)
         assertTrue(old.sent()[1].parts.single() is UIMessagePart.Text)
         assertTrue(old.sent()[1].bodyText.contains("history://message/"))

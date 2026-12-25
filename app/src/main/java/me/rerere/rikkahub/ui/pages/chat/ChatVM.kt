@@ -357,10 +357,10 @@ class ChatVM(
         }
     }
 
-    fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int) {
+    fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int, version: String) {
         viewModelScope.launch {
             runCatching {
-                chatService.perform(_conversationId, ConversationAction.Compress(additionalPrompt, keepRecentMessages))
+                chatService.perform(_conversationId, ConversationAction.Compress(additionalPrompt, keepRecentMessages, version))
             }.onFailure {
                 chatService.addError(
                     it,
@@ -391,10 +391,10 @@ class ChatVM(
         }
     }
 
-    fun handleTrimHistory(keepRecentMessages: Int): Job {
+    fun handleTrimHistory(keepRecentMessages: Int, version: String): Job {
         return viewModelScope.launch {
             runCatching {
-                chatService.perform(_conversationId, ConversationAction.Trim(keepRecentMessages))
+                chatService.perform(_conversationId, ConversationAction.Trim(keepRecentMessages, version))
             }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_trim_history))
             }

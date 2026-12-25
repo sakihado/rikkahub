@@ -93,7 +93,9 @@ class HandoffBudgetTest {
         val large = "x".repeat(550000)
         val messages = listOf(UIMessage.user("a"), UIMessage.assistant(large), UIMessage.user("b"), UIMessage.assistant(large), current)
         val h = ContextHistory(messages, state)
-        val plan = requireNotNull(h.handoffPlan(null, budget = HandoffBudget(Model(contextLength = 500000, requestSizeLimitMb = 1))))
+        val plan = requireNotNull(h.planMaintenance(
+            MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, null, model = Model(contextLength = 500000, requestSizeLimitMb = 1),
+        ).handoff)
         assertEquals(2, plan.count)
         assertEquals(messages.take(2), plan.projection.messages)
     }

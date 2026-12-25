@@ -223,7 +223,16 @@ internal class ContextHistory(
             val current = conversation.messageNodes.getOrNull(index)?.currentMessage
             val previous = original[index]
             current?.id == previous.id && current.role == previous.role && current.parts == previous.parts &&
-                current.committedPartCount == previous.committedPartCount
+                current.committedPartCount == previous.committedPartCount && current.stopReason == previous.stopReason &&
+                current.ignoreGoogleThoughtSignatures == previous.ignoreGoogleThoughtSignatures
+        }
+    }
+
+    /** Generation may use a regeneration prefix; an idle operation must still own the full branch. */
+    fun requireCurrent(conversation: Conversation, fullBranch: Boolean) {
+        if (fullBranch && original.size != conversation.messageNodes.size ||
+            state.policy != conversation.contextState.policy || !matches(conversation)) {
+            throw ContextStateException("STALE_MAINTENANCE", "会话或维护策略已变化，请重新确认范围")
         }
     }
 

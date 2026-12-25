@@ -43,8 +43,8 @@ sealed interface ConversationAction {
     data class Context(val command: ContextCommand) : ConversationAction
     data class Policy(val policy: ConversationContextPolicy) : ConversationAction
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
-    data class Trim(val keep: Int) : ConversationAction
-    data class Compress(val instructions: String, val keep: Int) : ConversationAction
+    data class Trim(val keep: Int, val version: String? = null) : ConversationAction
+    data class Compress(val instructions: String, val keep: Int, val version: String? = null) : ConversationAction
     data class CompactAttachments(val keep: Int) : ConversationAction
     data class RestoreAttachment(val messageId: Uuid, val index: Int) : ConversationAction
     data class IgnoreSignatures(val messageId: Uuid, val ignored: Boolean) : ConversationAction

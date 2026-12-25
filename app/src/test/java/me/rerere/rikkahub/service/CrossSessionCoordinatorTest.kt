@@ -28,6 +28,9 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.context.maintenanceVersion
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -151,6 +154,27 @@ class CrossSessionCoordinatorTest {
         assertTrue("Answered(CONSUMED) must be persisted before target action executes", sawConsumedOnDiskBeforeTargetMutation)
         assertEquals(listOf(ConversationAction.SetTitle("Renamed")), harness.targetActionsPerformed)
         assertEquals("Renamed", harness.targetSession.committed.value.title)
+    }
+
+    @Test
+    fun `replanning after an append cannot widen an idle confirmation or call the compressor`() = runTest {
+        val harness = TestHarness(backgroundScope).apply { initialize() }
+        val session = harness.targetSession
+        val model = Model()
+        session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.assistant("first answer"))) }
+        val approved = ContextHistory(session.committed.value).maintenanceVersion(model, harness.provider)
+        session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.user("new request"))) }
+        val latest = session.committed.value
+        var calls = 0
+        val error = runCatching {
+            runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics, model = model, version = approved) { _, _, _ ->
+                calls++
+                "unexpected"
+            }
+        }.exceptionOrNull()
+        assertEquals("STALE_MAINTENANCE", (error as ContextStateException).errorCode)
+        assertEquals(0, calls)
+        assertEquals(latest, session.committed.value)
     }
 
     @Test

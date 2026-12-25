@@ -47,6 +47,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.maintenanceVersion
 import me.rerere.rikkahub.data.ai.context.trimPreview
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -89,9 +90,9 @@ internal fun ChatControlSheet(
     attachmentPickerActions: ChatAttachmentPickerActions,
     onStartVoiceMode: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
-    onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
+    onCompressContext: (additionalPrompt: String, keepRecentMessages: Int, version: String) -> Unit,
     onCompactAttachments: (keepRecentMessages: Int) -> Job,
-    onTrimHistory: (keepRecentMessages: Int) -> Job,
+    onTrimHistory: (keepRecentMessages: Int, version: String) -> Job,
     onChoice: (Choice) -> Unit,
     onUpdateWorkspaceCwd: (String?) -> Unit,
     onPreset: (ConversationAction, (PresetPreview?) -> Unit) -> Unit,
@@ -133,6 +134,7 @@ internal fun ChatControlSheet(
         initialValue = RequestAttachmentStats.Empty,
         conversation.messageNodes,
         conversation.contextState,
+        chatModel,
         provider,
     ) {
         value = withContext(Dispatchers.IO) {
@@ -143,6 +145,7 @@ internal fun ChatControlSheet(
                 attachments = messages.listAttachments(provider),
                 trimStats = history.trimPreview(provider),
                 windowMessageCount = messages.size,
+                maintenanceVersion = history.maintenanceVersion(chatModel, provider),
             )
         }
     }
@@ -349,13 +352,15 @@ internal fun ChatControlSheet(
             onDismiss = { showAcpDialog = false },
         )
     }
-    if (showCompressDialog) {
+    val version = attachmentStats.maintenanceVersion
+    if (showCompressDialog && version != null) {
+        val confirmed = remember { version }
         CompressContextDialog(
             onDismiss = {
                 showCompressDialog = false
                 onDismiss()
             },
-            onConfirm = onCompressContext,
+            onConfirm = { prompt, keep -> onCompressContext(prompt, keep, confirmed) },
         )
     }
     if (showCompactDialog) {
@@ -367,12 +372,13 @@ internal fun ChatControlSheet(
             onConfirm = onCompactAttachments,
         )
     }
-    if (showTrimDialog) {
+    if (showTrimDialog && version != null) {
+        val preview = remember { attachmentStats }
         TrimHistoryDialog(
-            stats = attachmentStats.trimStats ?: HistoryTrimStats.Empty,
-            totalMessages = attachmentStats.windowMessageCount,
+            stats = preview.trimStats ?: HistoryTrimStats.Empty,
+            totalMessages = preview.windowMessageCount,
             onDismiss = { showTrimDialog = false },
-            onConfirm = onTrimHistory,
+            onConfirm = { keep -> onTrimHistory(keep, checkNotNull(preview.maintenanceVersion)) },
         )
     }
 }

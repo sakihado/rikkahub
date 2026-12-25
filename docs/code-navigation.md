@@ -33,7 +33,7 @@ python3 tools/code-nav.py impact TimelineProjection --limit 8
 | 会话状态 | 会话持久化 已提交 预览态 落盘 committed preview session | ConversationSession#update ConversationSession#observeDisplay ConversationSessionManager | ConversationSessionTest ConversationSessionManagerTest |
 | 模型生成与续写 | 模型调用 生成循环 工具执行 继续生成 续写 重试 agentloop retry | ConversationTurnCoordinator#runTurn TurnEngine#runTurn AgentLoop#generateStep AgentLoop#executeTools | AgentLoopTest TurnEngineTest |
 | 工具审批 | 审批 批准 拒绝 工具授权 approval | ApprovalGate#planLocal ApprovalGate#acceptsDecision ConversationMessages#approvalTarget TurnEngine#resolveToolApproval | ConversationMessagesTest AgentLoopTest TurnEngineTest |
-| 上下文压缩 | 上下文裁剪 压缩 上下文预算 上下文管理 历史裁剪 摘要 context handoff trim | ContextManager#prepare ContextPlanner#trim ContextHistory#display | ContextManagerTest ContextV2Test |
+| 上下文压缩 | 上下文裁剪 压缩 上下文预算 上下文管理 历史裁剪 摘要 context handoff trim | ContextManager#prepare MaintenancePlan#planMaintenance ContextPlanner#trim ContextHistory#display | ContextManagerTest ContextV2Test |
 | 工具历史归档 | 工具结果截断 工具输出 归档 conversation_history archive | HistoryArchive#wrap ToolOutputStore ConversationHistoryReader | ToolOutputStoreTest |
 | 消息翻译 | 译文 翻译 translation | TranslationHandler#translateText PostTurnCoordinator#translateMessage ChatMessageTranslation#CollapsibleTranslationText | PostTurnCoordinatorTest MarkdownDocumentCacheTest |
 | 工作区文件 | 工作区 文件读取 文件编辑 执行命令 workspace workspace_read_file workspace_edit_file workspace_shell | WorkspaceTools#createWorkspaceTools WorkspaceTools#createReadFileTool WorkspaceTextPage#workspaceTextPage WorkspaceTools#createEditFileTool WorkspaceTools#createShellTool | WorkspaceFileToolsTest WorkspaceLayoutTest |

@@ -7,7 +7,6 @@ import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
-import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
@@ -23,32 +22,32 @@ internal object ContextPlanner {
     fun needsMaintenance(policy: ConversationContextPolicy, budget: RequestBudget) =
         policy.enabled && (!budget.fits || budget.inputTokens >= policy.triggerTokens.coerceAtLeast(1))
 
-    fun trim(stats: HistoryTrimStats, keepRecentSteps: Int): List<TrimmableStepSize> = stats.steps
-        .filterNot { it.trimmed }
-        .groupBy { Triple(it.messageId, it.stepIndex, if (it.stepIndex == null) it.partIndex else 0) }
-        .values.toList()
-        .dropLast(keepRecentSteps.coerceAtLeast(1))
-        .flatten()
+    /** Eligibility is independent of the trigger. Keep parallel calls together even when only one is large. */
+    fun trim(window: ProtectionWindow, candidates: List<TrimmableStepSize>): List<List<TrimmableStepSize>> =
+        candidates.filter { step ->
+            val unit = window.history.units(step.messageId)[step.partIndex]
+            window.permitsTrim(unit)
+        }.groupBy { window.history.units(it.messageId)[it.partIndex].batch }.values.toList()
 
-    /** Only split an append-only in-flight reply at a verified batch boundary. No guessing on legacy calls. */
+    /** Only cut an append-only reply at the end of a verified, complete step, including its protocol tail. */
     fun completedPrefixes(history: ContextHistory): List<CompletedBatch> {
         val tail = history.modelBranch.takeLast(2)
         if (tail.size != 2 || tail.first().role != MessageRole.USER) return emptyList()
         val reply = tail.last()
-        if (reply.role != MessageRole.ASSISTANT || reply.committedPartCount != reply.parts.size) return emptyList()
-        val calls = reply.parts.withIndex().filter { it.value is UIMessagePart.Tool }
-        val groups = calls.groupBy { (it.value as UIMessagePart.Tool).stepIndex }
-        if (null in groups || reply.getTools().any { !it.isExecuted || it.toolCallId.isBlank() }) return emptyList()
-        val keep = history.state.policy.keepRecentAgentSteps.coerceAtLeast(1)
-        if (groups.keys.filterNotNull().zipWithNext().any { (a, b) -> b <= a }) return emptyList()
+        if (reply.role != MessageRole.ASSISTANT || reply.committedPartCount != reply.parts.size ||
+            history.position(reply) != history.position(tail.first()) + 1 || !reply.hasReliableSteps()) return emptyList()
+        val groups = history.units(reply.id).filter { it.part is UIMessagePart.Tool }.groupBy { it.batch }
+        val complete = groups.values.takeWhile { group -> group.none { it.part.incomplete } }
         val offset = history.checkpoint?.batch?.takeIf { it.replyId == reply.id }?.throughParts ?: 0
-        return groups.values.toList().dropLast(keep).mapNotNull { group ->
-            val last = group.last()
-            val tool = last.value as UIMessagePart.Tool
-            val cut = last.index + 1 + tool.followingPartCount
-            if (cut <= offset || cut !in 1 until reply.parts.size) return@mapNotNull null
-            CompletedBatch(tail.first().id, reply.id, cut, tool.toolCallId)
-        }
+        return complete.dropLast(history.state.policy.keepRecentAgentSteps.coerceAtLeast(1))
+            .takeWhile { group -> group.none { it.hard } }
+            .mapNotNull { group ->
+                val last = group.last()
+                val tool = last.part as UIMessagePart.Tool
+                val cut = last.index + 1 + tool.followingPartCount
+                if (cut <= offset || cut !in 1 until reply.parts.size) return@mapNotNull null
+                CompletedBatch(tail.first().id, reply.id, cut, tool.toolCallId)
+            }
     }
 
     fun completedPrefix(history: ContextHistory): CompletedBatch? = completedPrefixes(history).lastOrNull()
@@ -70,8 +69,23 @@ internal object ContextPlanner {
     }
 }
 
+private fun UIMessage.hasReliableSteps(): Boolean {
+    var step = -1
+    var next = 0
+    for ((index, part) in parts.withIndex()) {
+        if (part is UIMessagePart.ServerTool) return false
+        if (part !is UIMessagePart.Tool) continue
+        val current = part.stepIndex ?: return false
+        if (current < 0 || current < step || index < next || part.toolCallId.isBlank() ||
+            part.followingPartCount !in 0 until parts.size - index) return false
+        step = current
+        next = index + 1 + part.followingPartCount
+    }
+    return true
+}
+
 /** One timeline, including tiny outputs and already folded calls, shared by both maintenance stages. */
-internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudget) {
+internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudget, keep: Int = 0) {
     private val policy = history.state.policy
     val high = minOf(policy.triggerTokens, budget.inputLimit).coerceAtLeast(1)
     private fun percent(value: Int) = (high.toLong() * value / 100).toInt()
@@ -84,8 +98,28 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
 
     private val messages = history.modelBranch
     val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
-    private val timeline = history.units.filterNot { it.part.incomplete }.mapNotNull { it.batch }.distinct()
+    val kept = history.active.takeLast(keep.coerceAtLeast(0)).mapTo(mutableSetOf()) { it.id }
+    private val groups = history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) }
+    private val locked = groups.filterValues { units -> units.any { it.hard } }.keys
+    private val uncertain = messages.filterIndexed { index, message ->
+        val live = message.stopReason == AssistantStopReason.RUNNING ||
+            message.stopReason == AssistantStopReason.AWAITING_APPROVAL
+        when {
+            message.hasUncommittedParts || live && message.committedPartCount == null -> true
+            message.hasReliableSteps() -> false
+            else -> live || index > current || message.getTools().any { it.stepIndex != null || it.incomplete }
+        }
+    }.mapTo(mutableSetOf()) { it.id }
+    // Settled legacy / server results can be referenced as a whole. Do not invent Agent steps for them.
+    private val timeline = groups.filter { (key, units) ->
+        key.step != null && key.messageId !in uncertain && units.none { it.part.incomplete }
+    }.keys.toList()
     val batches = timeline.takeLast(policy.keepRecentAgentSteps.coerceAtLeast(1)).toSet()
+    val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
+
+    fun permitsTrim(unit: ContextUnit) = unit.canTrim && unit.messageId !in kept &&
+        unit.messageId !in uncertain && unit.batch !in locked
+
     var recentTokens = 0
         private set
     val recent = buildSet<Uuid> {
@@ -110,7 +144,13 @@ internal class ProtectionWindow(val history: ContextHistory, budget: RequestBudg
             end = begin
         }
     }
-    fun soft(unit: ContextUnit) = unit.batch in batches || (unit.batch == null && unit.messageId in recent)
+
+    fun turnEnd(relax: Boolean): Int {
+        val stop = (0 until current).firstOrNull { i ->
+            messages[i].id in kept || !relax && messages[i].id in recent
+        } ?: current
+        return ContextPlanner.compactableCount(messages, messages.size - stop)
+    }
 }
 
 internal data class HandoffPlan(
@@ -122,29 +162,25 @@ internal data class HandoffPlan(
     val estimatedBytes: Long,
     val instructions: String,
     val inputTokens: Int = 0,
+    val estimatedNetTokens: Long = 0,
 )
 
 private data class TurnCut(val cursor: Int, val size: Int, val tokens: Long, val bytes: Long)
 
 /** Progress over whole turns is independent of the sparse list of parts actually replaced. */
 internal suspend fun ContextHistory.handoffPlan(
-    window: ProtectionWindow?,
-    keep: Int = 0,
+    window: ProtectionWindow,
+    explicit: Boolean = false,
     relax: Boolean = false,
     budget: HandoffBudget = HandoffBudget(),
     instructions: String = "",
 ): HandoffPlan? {
-    // Choose boundaries on model-visible messages. Translate back only for the canonical cursor.
-    val stop = if (window == null) {
-        val kept = active.takeLast(keep.coerceAtLeast(0)).firstOrNull()
-        val keepFrom = if (kept == null) modelBranch.size else modelBranch.indexOfFirst { it.id == kept.id }
-        if (modelBranch.lastOrNull()?.role == MessageRole.USER) minOf(keepFrom, modelBranch.lastIndex) else keepFrom
-    } else window.current
-    var end = ContextPlanner.compactableCount(modelBranch, modelBranch.size - stop)
-    if (window != null && !relax) {
-        val firstRecent = modelBranch.indexOfFirst { it.id in window.recent }
-        if (firstRecent >= 0) end = minOf(end, firstRecent)
-    }
+    // This receiver is the measured candidate. The compressor sees evidence *before* this pass's trims.
+    val evidence = window.history
+    val normalEnd = window.turnEnd(false)
+    // An explicit request can use the last complete turn if there is no older live turn. Not the live tail.
+    val relaxTurns = relax || explicit && modelBranch.take(normalEnd).none { position(it) >= start }
+    val end = if (relaxTurns) window.turnEnd(true) else normalEnd
     val slices = mutableListOf<CoveredSlice>()
     val source = mutableListOf<UIMessage>()
     val cuts = mutableListOf<TurnCut>()
@@ -152,7 +188,9 @@ internal suspend fun ContextHistory.handoffPlan(
     var bytes = 0L
     suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
         val group = units(message.id).take(limit).filterNot { it.covered }
-        val available = group.filterNot { it.hard || (!relax && window?.soft(it) == true) }
+        val available = group.filterNot {
+            it.hard || it.messageId in window.kept || !relax && it.batch in window.batches
+        }
         if (available.isEmpty()) return
         // Never split a signed replay, incomplete execution, trailing protocol parts, or a multi-call group containing a decision.
         val locked = (group - available.toSet()).mapNotNull { it.batch }.toSet()
@@ -162,11 +200,12 @@ internal suspend fun ContextHistory.handoffPlan(
                 it.part.followingPartCount > 0 }) return
         val selected = available.filterNot { it.batch in locked }.mapTo(linkedSetOf()) { it.index }
         if (selected.isEmpty()) return
-        val part = project(message) { it.index in selected } ?: return
+        val part = evidence.project(message) { it.index in selected } ?: return
         if (part.parts.all { it is UIMessagePart.Reasoning }) return
         // Trim flags are not the payload. Count only visible content and do not credit a retained
         // message's envelope or the interruption note added specifically for the summarizer.
-        val visible = listOf(part).requestHistory().expandNotices()
+        val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
+        val visible = listOf(counted).requestHistory().expandNotices()
         if (visible.isEmpty()) return
         val partial = selected.size < units(message.id).count { !it.covered }
         tokens += visible.messageTokens() - if (partial) 6L else 0L
@@ -182,22 +221,20 @@ internal suspend fun ContextHistory.handoffPlan(
         }
         slices += CoveredSlice(message.id, selected.toList())
     }
-    var cursor = start
     // Reconsider past exceptions only after their protection has actually been removed.
     for (i in 0 until end) {
         select(modelBranch[i])
         val next = modelBranch.getOrNull(i + 1)
         val boundary = next?.let { position(it) } ?: branch.size
         if (boundary >= start && (i + 1 == end || next?.role == MessageRole.USER)) {
-            cursor = boundary
             if (slices.isNotEmpty()) {
-                cuts += TurnCut(cursor, slices.size, tokens, bytes)
+                cuts += TurnCut(boundary, slices.size, tokens, bytes)
                 if (tokens >= budget.needTokens && bytes >= budget.needBytes) break
             }
         }
     }
     if (cuts.isNotEmpty()) {
-        return budget.fit(cuts.size, manual = window == null) { index ->
+        return budget.fit(cuts.size, manual = explicit) { index ->
             val cut = cuts[index]
             HandoffPlan(
                 cut.cursor - start, null, slices.take(cut.size), ContextProjection(checkpoint, source.take(cut.size)),
@@ -205,18 +242,26 @@ internal suspend fun ContextHistory.handoffPlan(
             )
         }
     }
-    if (window == null || modelBranch.getOrNull(window.current)?.let { position(it) } != cursor) return null
-    val prefixes = ContextPlanner.completedPrefixes(this)
-    val question = project(modelBranch[window.current]) { true } ?: return null
-    val batchPrompt = "Summarize completed tool batches only. The current task continues."
-    return budget.fit(prefixes.size, manual = false) { index ->
+    if (window.kept.isNotEmpty() || window.turnEnd(true) < window.current) return null
+    val prefixes = ContextPlanner.completedPrefixes(evidence)
+    if (prefixes.isEmpty()) return null
+    val user = modelBranch[window.current]
+    val question = evidence.project(user) { true } ?: return null
+    val cursor = position(user)
+    if (cursor < start) return null
+    val batchPrompt = "Summarize completed tool batches only. The current task continues." +
+        if (instructions.isBlank()) "" else "\n$instructions"
+    return budget.fit(prefixes.size, manual = explicit) { index ->
         val batch = prefixes[index]
         source.clear()
         slices.clear()
         tokens = 0L
         bytes = 0L
         select(modelBranch.last(), batch.throughParts)
-        if (slices.isEmpty()) return@fit null
+        // No sparse cuts inside a live reply: a protected part also protects its protocol group.
+        if (slices.isEmpty() || slices.single().parts.size != units(batch.replyId).take(batch.throughParts).count { !it.covered }) {
+            return@fit null
+        }
         // The question provides context for the summary but stays live in the chat.
         val projection = ContextProjection(checkpoint, listOf(question) + source)
         HandoffPlan(cursor - start, batch, slices.toList(), projection,

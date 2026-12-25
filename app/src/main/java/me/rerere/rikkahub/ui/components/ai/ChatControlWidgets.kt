@@ -49,6 +49,7 @@ internal data class RequestAttachmentStats(
     val attachments: List<AttachmentSize>,
     val trimStats: HistoryTrimStats?,
     val windowMessageCount: Int,
+    val maintenanceVersion: String? = null,
 ) {
     companion object {
         val Empty = RequestAttachmentStats(null, emptyList(), null, 0)

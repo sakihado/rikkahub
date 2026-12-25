@@ -54,7 +54,10 @@ internal class HandoffBudget(
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
                 val budget = StepRequest(messages, TextGenerationParams(model)).measure(provider, reserve).budget
                 if (budget.fits) {
-                    val measured = plan.copy(inputTokens = budget.inputTokens)
+                    val measured = plan.copy(
+                        inputTokens = budget.inputTokens,
+                        estimatedNetTokens = plan.estimatedTokens - headerTokens - reserve,
+                    )
                     if (plan.batch != null && plan.estimatedTokens >= needTokens && plan.estimatedBytes >= needBytes) {
                         sufficient = measured
                         high = index - 1

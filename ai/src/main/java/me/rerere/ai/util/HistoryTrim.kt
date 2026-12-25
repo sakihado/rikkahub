@@ -93,7 +93,10 @@ fun UIMessagePart.hasSideEffectTool(): Boolean {
 /**
  * 列出这些消息中体积达到裁剪门槛的工具调用与服务端搜索步骤（按旧 → 新排序）。
  */
-suspend fun List<UIMessage>.inspectHistoryTrim(provider: ProviderSetting?): HistoryTrimStats =
+suspend fun List<UIMessage>.inspectHistoryTrim(
+    provider: ProviderSetting?,
+    include: (Uuid, Int) -> Boolean = { _, _ -> true },
+): HistoryTrimStats =
     withContext(Dispatchers.IO) {
         val steps = mutableListOf<TrimmableStepSize>()
         var activeBytes = 0L
@@ -102,6 +105,8 @@ suspend fun List<UIMessage>.inspectHistoryTrim(provider: ProviderSetting?): Hist
         for (messageIndex in messages.indices) {
             val message = messages[messageIndex]
             for (partIndex in message.parts.indices) {
+                // Filter before estimating, without renumbering the remaining parts.
+                if (!include(message.id, partIndex)) continue
                 val part = message.parts[partIndex]
                 when (part) {
                     is UIMessagePart.Tool -> {

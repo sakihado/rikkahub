@@ -19,13 +19,16 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.ContextResponse
+import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.ContextTrace
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.context.elapsed
 import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.ai.context.requireConfirmed
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
 import me.rerere.rikkahub.data.ai.context.windowKey
@@ -59,7 +62,10 @@ internal class SessionContext(
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
     private var stageObserver: (String) -> Unit = {}
-    private val manager = ContextManager(turn.providerSetting, trace, turn.model) { source, instructions ->
+    private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = { history ->
+        history.requireCurrent(session.committed.value, fullBranch = false)
+        check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+    }) { source, instructions ->
         stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
@@ -75,15 +81,27 @@ internal class SessionContext(
         messages: List<UIMessage>,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
-        val history = ContextHistory(messages, session.committed.value.contextState)
+        var history = ContextHistory(messages, session.committed.value.contextState)
+        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, project)
         val prepared = try {
-            manager.prepare(history, { trace("fallback", 1) }, project)
+            try {
+                prepareCurrent()
+            } catch (stale: ContextStateException) {
+                // Only the pre-execution validation can request a policy refresh. Never retry a billed summary
+                // or redirect an active agent to another branch.
+                val latest = session.committed.value
+                if (stale.errorCode != "STALE_MAINTENANCE" || !history.matches(latest) ||
+                    history.state.policy == latest.contextState.policy) throw stale
+                currentCoroutineContext().ensureActive()
+                history = ContextHistory(messages, latest.contextState)
+                prepareCurrent()
+            }
         } catch (e: Exception) {
             trace(if (e is CancellationException) "cancelled" else "blocked", 1)
             throw e
         }
         currentCoroutineContext().ensureActive()
-        check(history.matches(session.committed.value)) { "Conversation changed before dispatch" }
+        history.requireCurrent(session.committed.value, fullBranch = false)
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state
@@ -133,6 +151,9 @@ internal class SessionContext(
     }
 }
 
+private fun maintenanceOrigin(requestId: String?) =
+    if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
+
 internal suspend fun runTrackedCompaction(
     session: ConversationSession,
     provider: me.rerere.ai.provider.ProviderSetting?,
@@ -142,6 +163,8 @@ internal suspend fun runTrackedCompaction(
     debugRequestId: String? = null,
     onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
     model: Model = Model(),
+    version: String? = null,
+    validateTarget: () -> Unit = {},
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
     var currentStage = "planning"
@@ -157,12 +180,17 @@ internal suspend fun runTrackedCompaction(
     try {
         reportStage("planning")
         val history = ContextHistory(session.committed.value)
-        val manager = ContextManager(provider, trace, model) { projection, prompt ->
+        val manager = ContextManager(provider, trace, model, validate = { source ->
+            source.requireConfirmed(version, model, provider)
+            source.requireCurrent(session.committed.value, fullBranch = true)
+            validateTarget()
+        }) { projection, prompt ->
             reportStage("summarizing")
             summarize(projection, prompt, trace)
         }
-        val compacted = manager.compact(history, keep, instructions)
+        val compacted = manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId))
         reportStage("persisting")
+        validateTarget()
         session.commitContext(history, compacted.state, clearSuggestions = true)
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
@@ -190,7 +218,7 @@ internal suspend fun ConversationSession.commitContext(
     currentCoroutineContext().ensureActive()
     val updated = update { latest ->
         if (requireIdle) check(getJob() == null && source.original.size == latest.messageNodes.size) { "会话正在生成或已变化" }
-        check(source.matches(latest)) { "Conversation changed during context preparation" }
+        source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
         latest.copy(
             contextState = result.copy(policy = latest.contextState.policy),
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
@@ -224,6 +252,7 @@ internal class ConversationContextController(
         additionalPrompt: String,
         keepRecentMessages: Int = 0,
         debugRequestId: String? = null,
+        version: String? = null,
     ) {
         synchronized(session) {
             check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
@@ -232,6 +261,7 @@ internal class ConversationContextController(
                 additionalPrompt = additionalPrompt,
                 keepRecentMessages = keepRecentMessages,
                 debugRequestId = debugRequestId,
+                version = version,
             ) { result ->
                 result.onFailure { error ->
                     onCompressionError(session.id, error)
@@ -285,15 +315,22 @@ internal class ConversationContextController(
         session.flush()
     }
 
-    suspend fun trimHistory(session: ConversationSession, keepRecentMessages: Int = 4) {
+    suspend fun trimHistory(
+        session: ConversationSession,
+        keepRecentMessages: Int = 4,
+        version: String? = null,
+        debugRequestId: String? = null,
+    ) {
         check(!session.isGenerating) {
             context.getString(R.string.chat_trim_history_blocked_generating)
         }
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
-        val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
+        val model = settings.getChatModelOf(conversation)
+        val provider = model?.findProvider(settings.providers)
         val history = ContextHistory(conversation)
-        val result = history.manualTrim(provider, keepRecentMessages)
+        val result = history.manualTrim(provider, keepRecentMessages, maintenanceOrigin(debugRequestId))
+        history.requireConfirmed(version, model, provider)
         check(result !== history) { context.getString(R.string.chat_trim_history_nothing) }
         session.commitContext(history, result.state, requireIdle = true)
     }
@@ -345,16 +382,18 @@ internal class ConversationContextController(
         additionalPrompt: String,
         keepRecentMessages: Int,
         debugRequestId: String? = null,
+        version: String?,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         val delivered = AtomicBoolean(false)
+        val approved = session.committed.value
         var startedBody = false
         val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
         val job = launchCompressingJob(session.id) {
             startedBody = true
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), session.committed.value, forCompression = true,
+                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), approved, forCompression = true,
                     live = { settingsStore.settingsFlow.value to session.committed.value })
                 runTrackedCompaction(
                     session = session,
@@ -365,6 +404,8 @@ internal class ConversationContextController(
                     diagnostics = diagnostics,
                     debugRequestId = debugRequestId,
                     onRefresh = onRefreshDiagnostics,
+                    version = version,
+                    validateTarget = { check(turn.bindingIsCurrent()) { "会话或维护模型已变化，请重新确认" } },
                 ) { source, instructions, trace ->
                     requestFactory.generateCompressionSummary(
                         turn,
