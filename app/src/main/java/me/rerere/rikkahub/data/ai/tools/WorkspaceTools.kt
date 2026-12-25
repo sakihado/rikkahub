@@ -309,7 +309,7 @@ internal fun createEditFileTool(
         )
     },
     approvalPolicy = { workspaceFileApproval(layout, it, writing = true, requiresConfirmation = needsApproval("workspace_edit_file")) },
-    execute = { input ->
+    execute = editFile@{ input ->
         val params = input.jsonObject
         val path = workspaceFilePath(layout, params, "path", writing = true)
         val edits = params.workspaceEdits()
@@ -324,9 +324,18 @@ internal fun createEditFileTool(
             } catch (e: IllegalArgumentException) {
                 error("Edit ${index + 1} of ${edits.size}: ${e.message} (path: $path)")
             }
+            // Validate every edit, but never rewrite a fuzzy match for an identical pair.
+            if (edit.oldText == edit.newText || result.updated == updated) return@forEachIndexed
             updated = result.updated
             replacements += result.replacements
             if (result.strategy != ExactReplacer.name) strategies += result.strategy
+        }
+        if (updated == original) {
+            return@editFile listOf(UIMessagePart.Text(buildJsonObject {
+                put("path", path)
+                put("status", "no_change")
+                put("replacements", 0)
+            }.toString()))
         }
         // One diff against the original, never an intermediate result or a second write.
         val metadata = generateUnifiedDiff(original, updated, path)?.let { DiffMetadata(diff = it).toMetadata() }

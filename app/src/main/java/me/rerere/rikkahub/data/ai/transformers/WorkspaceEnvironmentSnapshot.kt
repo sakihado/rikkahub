@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
+import me.rerere.rikkahub.data.repository.TurnEnvironmentFiles
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
@@ -35,6 +36,8 @@ internal data class WorkspaceInstruction(val path: String, val text: String)
 internal class WorkspaceEnvironmentReader(
     private val remoteEnvironments: RemoteEnvironmentCache = RemoteEnvironmentCache(),
 ) {
+    private val localFiles = TurnEnvironmentFiles()
+
     suspend fun capture(
         repository: WorkspaceRepository,
         workspaceId: String,
@@ -51,7 +54,7 @@ internal class WorkspaceEnvironmentReader(
             readText = { path, maxBytes ->
                 // Missing, oversized and unreadable files do not affect the rest of the reminder.
                 try {
-                    repository.environmentText(workspace, path, maxBytes)
+                    repository.environmentText(workspace, path, maxBytes, localFiles)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

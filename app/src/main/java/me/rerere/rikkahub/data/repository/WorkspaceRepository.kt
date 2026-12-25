@@ -45,6 +45,10 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import kotlin.uuid.Uuid
 
 class WorkspaceRepository(
@@ -396,14 +400,16 @@ class WorkspaceRepository(
         readFromBackend(workspace, hostAccess = false) { it.shell() }
 
     /** Prompt probes never inherit the tool table's per-conversation host mount. */
-    internal suspend fun environmentText(workspace: WorkspaceEntity, path: String, maxBytes: Long): String? =
-        readFromBackend(workspace, hostAccess = false) { backend ->
-            require(backend.absoluteFileSize(path) <= maxBytes) { "$path exceeds $maxBytes bytes" }
-            ByteArrayOutputStream().use { output ->
-                backend.exportAbsoluteFile(path, output)
-                output.toString(Charsets.UTF_8.name()).takeIf { it.isNotBlank() }
-            }
+    internal suspend fun environmentText(
+        workspace: WorkspaceEntity, path: String, maxBytes: Long, localFiles: TurnEnvironmentFiles,
+    ): String? = readFromBackend(workspace, hostAccess = false) { backend ->
+        backend.localAbsoluteFile(path)?.let { return@readFromBackend localFiles.read(it, maxBytes) }
+        require(backend.absoluteFileSize(path) <= maxBytes) { "$path exceeds $maxBytes bytes" }
+        ByteArrayOutputStream().use { output ->
+            backend.exportAbsoluteFile(path, output)
+            output.toString(Charsets.UTF_8.name()).takeIf { it.isNotBlank() }
         }
+    }
 
     /** 按环境内绝对路径写入文本；本地普通工作区文件原子替换，其余路径由后端解析。 */
     suspend fun writeAbsoluteText(
@@ -703,4 +709,31 @@ internal fun writeLocalWorkspaceDebugFile(
     target.parentFile?.mkdirs()
     target.writeText(content, Charsets.UTF_8)
     return rootfsPath
+}
+
+/** One local turn, at most the distro and instruction paths. Never memoize grants or failed reads. */
+internal class TurnEnvironmentFiles {
+    private data class Stamp(val key: Any?, val size: Long, val modified: FileTime)
+    private val entries = mutableMapOf<File, Pair<Stamp, String>>()
+
+    fun read(file: File, limit: Long): String? {
+        val path = file.toPath()
+        fun stamp(): Stamp? {
+            val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!attrs.isRegularFile || attrs.size() > limit || !file.canRead()) return null
+            return Stamp(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime())
+        }
+        if (!file.exists()) {
+            entries.remove(file)
+            return null
+        }
+        val before = stamp() ?: return null
+        entries[file]?.let { (previous, text) -> if (previous == before) return text }
+        val bytes = ByteArray(before.size.toInt())
+        java.io.DataInputStream(Files.newInputStream(path, NOFOLLOW_LINKS)).use { it.readFully(bytes) }
+        if (stamp() != before) return null
+        val text = bytes.decodeToString().takeIf { it.isNotBlank() } ?: return null
+        if (before.key != null) entries[file] = before to text
+        return text
+    }
 }

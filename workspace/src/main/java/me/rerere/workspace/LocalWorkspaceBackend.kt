@@ -1,6 +1,9 @@
 package me.rerere.workspace
 
+import android.os.Build
+import androidx.annotation.Keep
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
@@ -144,8 +147,12 @@ class LocalWorkspaceBackend(
             val modified = attributes.readAttributes().lastModifiedTime().toMillis()
             if (overwrite) {
                 Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                // Android can deny hard links even in app-private storage. Never replace a racing creator.
+                val error = WorkspaceRename.publish(temp.toString().encodeToByteArray(), target.toString().encodeToByteArray())
+                if (error != 0) throw IOException("Cannot create $path without replacing it (errno $error)")
             } else {
-                // ATOMIC_MOVE alone can clobber a racing creator. Publish only if still absent.
+                // Older Android and host JVM: hard linking also fails if the destination exists.
                 Files.createLink(target, temp)
             }
             return WorkspaceFileEntry(path, target.fileName.toString(), false, bytes.size.toLong(), modified)
@@ -234,4 +241,11 @@ class LocalWorkspaceBackend(
             updatedAt = (mtime.toLongOrNull() ?: error("Invalid file mtime: $mtime")) * 1_000L,
         )
     }
+}
+
+@Keep
+private object WorkspaceRename {
+    init { System.loadLibrary("workspace") }
+
+    external fun publish(source: ByteArray, target: ByteArray): Int
 }

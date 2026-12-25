@@ -13,24 +13,16 @@ internal fun WorkspaceEnvironmentSnapshot.staticPrompt(): String {
 }
 
 internal fun WorkspaceEnvironmentSnapshot.dynamicPrompt(): String = buildString {
-    if (shellEnvironment == null) return@buildString
+    if (shellEnvironment == null || cwd.isNullOrBlank()) return@buildString
     appendLine("<workspace_state>")
-    if (type == WorkspaceType.LOCAL) {
-        appendLine("- Read-only Android host access: ${if (hostAccess) "enabled" else "disabled"}.")
-        appendMounts(this@dynamicPrompt)
-    }
-    if (!cwd.isNullOrBlank()) {
-        appendLine("- Current working directory: `$cwd`. Use this as the default context for file operations and shell commands.")
-    }
+    appendLine("- Current working directory: `$cwd`. Use this as the default context for file operations and shell commands.")
     append("</workspace_state>")
-    if (type == WorkspaceType.LOCAL) append(buildAgentsPrompt(instructions))
 }
 
-private fun buildAgentsPrompt(instructions: List<WorkspaceInstruction>): String {
-    if (instructions.isEmpty()) return ""
+/** File contents are user context, never system instructions. */
+internal fun WorkspaceEnvironmentSnapshot.instructionPrompt(): String? {
+    if (type != WorkspaceType.LOCAL || shellEnvironment == null || instructions.isEmpty()) return null
     return buildString {
-        appendLine()
-        appendLine()
         appendLine("<workspace_instructions>")
         appendLine("Follow the AGENTS.md instructions below.")
         instructions.forEach { (path, content) ->
@@ -63,6 +55,8 @@ private fun buildWorkspacePrompt(
         )
     }
     appendShellLine(shell)
+    appendLine("- Read-only Android host access: ${if (workspace.hostAccess) "enabled" else "disabled"}.")
+    appendMounts(workspace)
     appendLine("- Available tools:")
     appendLine("  - `workspace_list_files` / `workspace_search`: prefer these for local /workspace file discovery and literal text search.")
     appendLine("  - `workspace_read_file`: read file contents.")

@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
+import me.rerere.rikkahub.data.ai.transformers.RemoteEnvironmentCache
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
 import me.rerere.rikkahub.data.ai.transformers.renderBook
 import me.rerere.rikkahub.data.datastore.Settings
@@ -99,7 +100,7 @@ class ChatRequestFactory(
     private val workspaceRepository: WorkspaceRepository,
 ) {
     private val mediaSaver = GeneratedMediaSaver(filesManager)
-    private val environments = WorkspaceEnvironmentReader()
+    private val remoteEnvironments = RemoteEnvironmentCache()
 
     internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
         chatToolFactory.options(settings, chat, switchable)
@@ -192,6 +193,7 @@ class ChatRequestFactory(
         val executorTools = turn.tools.filterNot {
             it.name in excludedToolNames || (it.delegation != null && excludedToolNames.isNotEmpty())
         }
+        val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         val request = AgentRequest(
             provider = usageRecorder.wrap(

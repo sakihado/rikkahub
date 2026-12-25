@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.transformers
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
+import me.rerere.rikkahub.data.repository.TurnEnvironmentFiles
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceShellStatus
@@ -13,6 +14,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 class WorkspaceReminderTransformerTest {
 
@@ -84,6 +87,25 @@ class WorkspaceReminderTransformerTest {
     }
 
     @Test
+    fun `same size replacement with preserved timestamp refreshes local instructions`() {
+        val files = TurnEnvironmentFiles()
+        val dir = Files.createTempDirectory("turn-files").toFile()
+        try {
+            val guide = dir.resolve("AGENTS.md").apply { writeText("one") }
+            assertEquals("one", files.read(guide, 3))
+            val next = dir.resolve("new").apply { writeText("two") }
+            Files.setLastModifiedTime(next.toPath(), Files.getLastModifiedTime(guide.toPath()))
+            Files.move(next.toPath(), guide.toPath(), REPLACE_EXISTING)
+            assertEquals("two", files.read(guide, 3))
+            assertNull(files.read(guide, 2))
+            Files.delete(guide.toPath())
+            assertNull(files.read(guide, 3))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `local snapshot keeps host mount state and re-reads current directory instructions`() = runTest {
         val reader = WorkspaceEnvironmentReader()
         val workspace = WorkspaceEntity(
@@ -110,11 +132,11 @@ class WorkspaceReminderTransformerTest {
                 "/workspace/project/AGENTS.md" to 65_536L,
             ), reads,
         )
-        val firstPrompt = first.staticPrompt() + first.dynamicPrompt()
+        val firstPrompt = first.staticPrompt() + first.instructionPrompt() + first.dynamicPrompt()
         assertTrue(firstPrompt.contains("Ubuntu Fixture"))
-        assertEquals(first.staticPrompt(), first.copy(cwd = "other", hostAccess = false, instructions = emptyList()).staticPrompt())
+        assertEquals(first.staticPrompt(), first.copy(cwd = "other", instructions = emptyList()).staticPrompt())
         assertFalse(first.staticPrompt().contains("instructions for"))
-        assertTrue(first.dynamicPrompt().contains("Read-Only Phone Storage"))
+        assertTrue(first.staticPrompt().contains("Read-Only Phone Storage"))
         assertTrue(firstPrompt.contains("Read-Only Phone Storage"))
         assertTrue(firstPrompt.contains("Current working directory: `project`"))
         assertTrue(firstPrompt.contains("instructions for /workspace/project/AGENTS.md"))
@@ -125,7 +147,8 @@ class WorkspaceReminderTransformerTest {
         assertFalse(switched.hostAccess)
         assertNull(switched.cwd)
         assertEquals(listOf("/etc/os-release", "/root/.agents/AGENTS.md", "/workspace/AGENTS.md"), reads.map { it.first })
-        val switchedPrompt = switched.staticPrompt() + switched.dynamicPrompt()
+        assertEquals("", switched.dynamicPrompt())
+        val switchedPrompt = switched.staticPrompt() + switched.instructionPrompt()
         assertFalse(switchedPrompt.contains("Read-Only Phone Storage"))
         assertFalse(switchedPrompt.contains("/workspace/project"))
     }

@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
 import me.rerere.rikkahub.data.ai.transformers.applyTimeReminder
 import me.rerere.rikkahub.data.ai.transformers.dynamicPrompt
+import me.rerere.rikkahub.data.ai.transformers.instructionPrompt
 import me.rerere.rikkahub.data.ai.transformers.omitAttachments
 import me.rerere.rikkahub.data.ai.transformers.staticPrompt
 
@@ -44,27 +45,27 @@ internal class PromptCompiler(
             toolPrompts = params.tools.map { it.systemPrompt(params.model, visible) },
             book = view.book,
             history = history,
-            workspace = workspace?.staticPrompt(),
+            workspace = workspace,
         )
         val messages = assembled.withWorkspaceTail(workspace?.dynamicPrompt()).expandNotices()
         return StepRequest(messages, params)
     }
 }
 
-/** 0: system; 1: optional visual book; 2: handoff and visible evidence. Never expand data as a template. */
+/** System, user-level workspace instructions, optional visual book, then visible history. Never expand data as a template. */
 internal fun assembleChatInput(
     resolvedPrompt: String,
     memory: String?,
     toolPrompts: List<String>,
     book: UIMessage?,
     history: List<UIMessage>,
-    workspace: String? = null,
+    workspace: WorkspaceEnvironmentSnapshot? = null,
 ): List<UIMessage> = buildList {
     val system = buildString {
         if (resolvedPrompt.isNotBlank()) append(resolvedPrompt)
         if (memory != null) appendLine().append(memory)
         for (prompt in toolPrompts) appendLine().append(prompt)
-        if (workspace != null) append("\n\n").append(workspace)
+        if (workspace != null) append("\n\n").append(workspace.staticPrompt())
     }
     if (system.isNotBlank()) {
         val origin = history.firstOrNull() ?: book
@@ -72,12 +73,13 @@ internal fun assembleChatInput(
             id = Uuid.fromLongs(0, 0), role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text(system)),
             createdAt = LocalDateTime(1970, 1, 1, 0, 0), isSynthetic = true,
         ))
+        workspace?.instructionPrompt()?.let { add(first().requestNote("workspace-instructions", it)) }
     }
     if (book != null) add(book)
     addAll(history)
 }
 
-/** 3: one request-only note. Never turn an assistant prefill into a new user turn or split its signed batch. */
+/** One request-only note. Never turn an assistant prefill into a new user turn or split its signed batch. */
 private fun List<UIMessage>.withWorkspaceTail(state: String?): List<UIMessage> {
     val last = lastOrNull() ?: return this
     if (state.isNullOrBlank()) return this

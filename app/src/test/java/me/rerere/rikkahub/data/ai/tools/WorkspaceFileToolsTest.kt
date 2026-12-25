@@ -212,6 +212,16 @@ class WorkspaceFileToolsTest {
         )
         for (input in invalid) assertTrue(runCatching { tool.execute(input) }.isFailure)
         assertEquals(0, writes)
+        val cancelOut = buildJsonObject {
+            put("path", path)
+            put("edits", JsonArray(listOf(edit("a a", "b"), edit("b", "a a"))))
+        }
+        for (request in listOf(cancelOut, JsonObject(pair + ("new_text" to pair.getValue("old_text"))))) {
+            val unchanged = tool.execute(request).single() as UIMessagePart.Text
+            assertEquals("no_change", JsonInstant.parseToJsonElement(unchanged.text).jsonObject.getValue("status").jsonPrimitive.content)
+            assertNull(unchanged.metadata)
+        }
+        assertEquals(0, writes)
         val result = tool.execute(pair).single() as UIMessagePart.Text
         assertEquals(2, JsonInstant.parseToJsonElement(result.text).jsonObject.getValue("replacements").jsonPrimitive.int)
         assertEquals("x x", file)
