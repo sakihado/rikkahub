@@ -16,6 +16,10 @@ data class TokenUsage(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val partial: Boolean = false,
 ) {
+    /** Only for a single request, never for a turn total. A cache subtotal is not the input. */
+    val reportedInput: Int? get() = (if (details == null) promptTokens else details.input)
+        ?.takeIf { !partial && it > 0 }
+
     val completeRequest: Boolean get() = !partial && promptTokens > 0 &&
         (completionTokens > 0 || details?.output == 0) && (details == null || details.input != null && details.output != null)
 
@@ -63,6 +67,7 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         totalTokens = total,
         cachedTokens = merged?.cacheRead ?: other.cachedTokens.takeIf { it > 0 } ?: this?.cachedTokens ?: 0,
         details = merged,
+        partial = this?.partial == true || other.partial,
     )
 }
 

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.HostAccess
@@ -307,9 +308,9 @@ internal fun ContextMaintenanceSection(
     onOpenTrimHistory: () -> Unit,
 ) {
     val window = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, conversation, chatModel?.contextLength,
+        null, conversation, chatModel?.inputCapacity()?.window,
     ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        conversation.usageSummary(chatModel?.contextLength)
+        conversation.usageSummary(chatModel?.inputCapacity()?.window)
     } }.value
     val contextTokens = window?.window
     val contextLength = window?.limit

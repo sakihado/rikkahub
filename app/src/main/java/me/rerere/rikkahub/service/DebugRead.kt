@@ -50,7 +50,30 @@ internal fun StepRequest.debugShape(
     put("turn", turn)
     put("modelId", params.model.id.toString())
     put("estimatedInputTokens", budget.inputTokens)
-    put("inputLimit", budget.inputLimit)
+    put("inputLimit", budget.inputLimit.takeUnless { it == Int.MAX_VALUE })
+    budget.capacity?.let { limits ->
+        put("windowSource", limits.source.name)
+        put("windowTokens", limits.window)
+        put("providerInputLimit", limits.providerInputLimit)
+        put("strictInputLimit", limits.strictInputLimit)
+        put("outputReserve", limits.outputReserve)
+        put("inputHeadroom", budget.inputLimit.takeUnless { it == Int.MAX_VALUE }?.minus(budget.inputTokens))
+    }
+    put("reportedBase", budget.reportedBase)
+    budget.costs?.let { costs ->
+        put("localInputCosts", buildJsonObject {
+            put("body", costs.body)
+            put("promptsAndMemory", costs.promptsAndMemory)
+            put("toolDefinitions", costs.toolDefinitions)
+            put("toolInput", costs.toolInput)
+            put("toolOutput", costs.toolOutput)
+            put("references", costs.references)
+            put("summaries", costs.summaries)
+            put("attachments", costs.attachments)
+            put("framing", costs.framing)
+            put("mediaMargin", costs.mediaMargin)
+        })
+    }
     put("estimatedBodyBytes", budget.bodyBytes)
     put("bodyLimit", budget.bodyLimit)
     put("messageCount", messages.size)

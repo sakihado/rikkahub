@@ -273,6 +273,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 Model(
                     modelId = id,
                     displayName = displayName,
+                    providerInputLimit = (modelObj["max_input_tokens"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
                 )
             }
         }

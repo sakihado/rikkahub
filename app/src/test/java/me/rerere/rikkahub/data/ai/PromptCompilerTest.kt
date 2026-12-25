@@ -13,7 +13,9 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
@@ -28,7 +30,9 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.encodeBase64
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.forChat
 import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.observation
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceInstruction
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceShellEnvironment
@@ -52,7 +56,7 @@ import kotlin.uuid.Uuid
 
 class PromptCompilerTest {
     @get:Rule val root = TemporaryFolder()
-    private val model = Model(modelId = "test", requestSizeLimitMb = 8)
+    private val model = Model(modelId = "test", abilities = listOf(ModelAbility.TOOL), requestSizeLimitMb = 8)
     private val setting = ProviderSetting.OpenAI(visualBookMode = VisualBookMode.IMAGE)
     private val params = TextGenerationParams(model, tools = listOf(
         Tool("tool", "fixture", systemPrompt = { _, _ -> "guide {{user}}" }) { error("not called") },
@@ -155,6 +159,13 @@ class PromptCompilerTest {
         val changed = compiler.compile(projection, params, workspace.copy(cwd = "new"))
         assertEquals(first.messages.dropLast(1), changed.messages.dropLast(1))
         val messages = first.messages
+        val budget = first.measure(setting, trackPrefix = true).budget
+        val costs = budget.costs!!
+        assertTrue(costs.promptsAndMemory > 0 && costs.body > 0 && costs.summaries > 0)
+        assertTrue(costs.toolDefinitions > 0 && costs.toolInput > 0 && costs.toolOutput > 0)
+        assertTrue(costs.attachments > 0 && costs.mediaMargin > 0)
+        assertEquals(costs.total, budget.inputTokens.toLong())
+        assertEquals(null, budget.observation(TokenUsage(123, 3)))
         assertEquals(8, messages.size)
         assertEquals(MessageRole.SYSTEM, messages[0].role)
         assertTrue(messages[0].toText().startsWith("resolved\nmemory {{user}}\nguide {{user}}\n\n<workspace>"))
@@ -256,5 +267,34 @@ class PromptCompilerTest {
         assertEquals(first, compiler.compile(empty, params, noCwd))
         assertTrue(first.messages.all { it.isSynthetic })
         assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), first.messages.map { it.role })
+    }
+
+    @Test
+    fun `compare compiled input not history identity and do not count the parsed document twice`() = runTest {
+        val doc = document("text.txt")
+        val input = UIMessage.user("q").copy(parts = listOf(doc, UIMessagePart.Text("q")))
+        val projection = ContextProjection(null, listOf(input))
+        val compiled = compiler.compile(projection, params, null)
+        val budget = compiled.measure(setting, trackPrefix = true).budget
+        val withoutFile = compiled.copy(messages = compiled.messages.map { m -> m.copy(parts = m.parts - doc) })
+        assertEquals(withoutFile.measure(setting).budget.bodyBytes, budget.bodyBytes)
+        assertEquals(withoutFile.measure(setting).budget.inputTokens, budget.inputTokens)
+        assertTrue(budget.costs!!.attachments > 0 && budget.costs.mediaMargin == 0L)
+        val base = budget.observation(TokenUsage(910, 4))!!
+        val appended = projection.copy(messages = listOf(input, UIMessage.assistant("four"), UIMessage.user("more")))
+        suspend fun compare(step: StepRequest, route: ProviderSetting = setting) =
+            step.measure(route, trackPrefix = true).budget.forChat(null, base)
+        val next = compiler.compile(appended, params, null)
+        assertEquals(924, compare(next).inputTokens)
+        assertEquals(null, compare(next, setting.copy(useResponseApi = true)).reportedBase)
+        val newTools = params.copy(tools = params.tools.map { it.copy(description = "changed") })
+        assertEquals(null, compare(compiler.compile(appended, newTools, null)).reportedBase)
+        val newMemory = PromptCompiler("resolved", "new memory", null, TurnAttachments(
+            ProviderCapabilities.resolve(setting, model), { _, _, _, _ -> null }, { error("no OCR") },
+            read = { _, file -> file.readText() },
+        ))
+        assertEquals(null, compare(newMemory.compile(appended, params, null)).reportedBase)
+        java.io.File(java.net.URI(doc.url)).appendText("updated")
+        assertEquals(null, compare(compiler.compile(appended, params, null)).reportedBase)
     }
 }

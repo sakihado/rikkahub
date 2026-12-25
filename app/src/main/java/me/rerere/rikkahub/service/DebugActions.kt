@@ -16,7 +16,6 @@ import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.restoreAttachment
@@ -135,7 +134,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
             text = if ("text" in args) string("text") else "",
             trimTools = "trimTools" in args && bool("trimTools"),
         ))
-        DebugOperation.POLICY -> ConversationAction.Policy(ConversationContextPolicy(
+        DebugOperation.POLICY -> ConversationAction.Policy(chat.contextState.policy.copy(
             enabled = bool("enabled"),
             triggerTokens = int("triggerTokens").also { require(it in 1000..2_000_000) },
             keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 1..1000) },

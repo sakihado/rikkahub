@@ -133,7 +133,7 @@ internal class ContextHistory(
         }
         val parts = selected.mapNotNull { unit ->
             when {
-                unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim()
+                unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim().from(ProjectedText.SUMMARY)
                 verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
                 unit.representation == Representation.SUMMARY -> null
                 unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.Tool && !unit.part.incomplete &&

@@ -5,13 +5,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
-import me.rerere.ai.util.estimateServerToolBytes
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
+import me.rerere.rikkahub.utils.JsonInstant
 
 // Request-only metadata. Historical evidence is not an assistant template or a placeholder expression.
 internal fun UIMessagePart.Text.verbatim() = copy(metadata = JsonObject(metadata.orEmpty() +
@@ -37,7 +39,7 @@ internal data class ContextProjection(
             id = summary.id,
             createdAt = messages.firstOrNull()?.createdAt ?: LocalDateTime(1970, 1, 1, 0, 0),
             isSynthetic = true,
-            parts = listOf(UIMessagePart.Text(text).verbatim()),
+            parts = listOf(UIMessagePart.Text(text).verbatim().from(ProjectedText.SUMMARY)),
         )
         return listOf(handoff) + messages
     }
@@ -50,6 +52,10 @@ internal data class RequestBudget(
     val inputLimit: Int,
     val bodyBytes: Long,
     val bodyLimit: Long,
+    val capacity: InputCapacity? = null,
+    val costs: InputCosts? = null,
+    val prefix: InputPrefix? = null,
+    val reportedBase: Int? = null,
 ) {
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
 
@@ -57,17 +63,20 @@ internal data class RequestBudget(
         if (bodyBytes > bodyLimit) {
             throw ContextStateException(
                 "REQUEST_BODY_TOO_LARGE",
-                "Request body exceeds the configured limit. Reduce attachments or tool outputs.",
+                "Estimated body ($bodyBytes bytes) exceeds the request budget ($bodyLimit bytes). " +
+                    "Reduce attachments or tool outputs.",
             )
         }
-        if (inputTokens > inputLimit) {
-            throw ContextStateException(
-                "INPUT_WINDOW_EXCEEDED",
-                "Estimated input ($inputTokens tokens) exceeds the available window ($inputLimit). " +
-                    "Check protected content and one-time restores, reduce this request or compact older history.",
-            )
-        }
+        requireAvailableInput(inputTokens, inputLimit)
     }
+}
+
+internal fun requireAvailableInput(input: Int, limit: Int?) {
+    if (limit != null && input > limit) throw ContextStateException(
+        "INPUT_WINDOW_EXCEEDED",
+        "Estimated input ($input tokens) exceeds the input budget ($limit) by ${input - limit}. " +
+            "Check protected content and one-time restores, reduce this request or compact older history.",
+    )
 }
 
 /** Measure the same transformed StepRequest the provider will consume, not the UI transcript.
@@ -77,19 +86,36 @@ internal suspend fun StepRequest.measure(
     provider: ProviderSetting?,
     // A local output reservation does not require the endpoint to support a wire-level token cap.
     outputReserve: Int? = params.maxTokens,
+    strictInputTokens: Int? = null,
+    trackPrefix: Boolean = false,
 ): PreparedModelRequest {
     val model = params.model
-    val schema = params.tools.joinToString("\n") { "${it.name} ${it.description} ${it.parameters()}" }
-    val body = messages.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size
+    val capabilities = ProviderCapabilities.resolve(provider, model)
+    val functions = params.tools.takeIf { ModelAbility.TOOL in model.abilities }.orEmpty()
+    val schema = buildString {
+        for (tool in functions) {
+            append(JsonPrimitive(tool.name)).append(' ').append(JsonPrimitive(tool.description)).append(' ')
+            appendLine(JsonInstant.encodeToString(tool.parameters()))
+        }
+        if (capabilities.allowsBuiltInTools(functions.isNotEmpty()) &&
+            (provider !is ProviderSetting.OpenAI || provider.useResponseApi)) {
+            model.tools.forEach { appendLine(it) }
+        }
+    }
+    val payload = messages.payloads(provider, capabilities.pdf)
+    val body = payload.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size +
+        params.customBody.sumOf { it.key.toByteArray().size.toLong() + it.value.toString().toByteArray().size + 4 }
     val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
-    val window = model.contextLength.takeIf { it > 0 } ?: Int.MAX_VALUE
-    val reserve = outputReserve?.takeIf { it > 0 } ?: minOf(4096, window / 8)
-    val tokens = messages.messageTokens() + estimateText(schema) + 128
+    val capacity = model.inputCapacity(outputReserve, strictInputTokens)
+    val costs = payload.inputCosts(schema)
     return PreparedModelRequest(this, RequestBudget(
-        inputTokens = tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-        inputLimit = (window - reserve).coerceAtLeast(0),
+        inputTokens = costs.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        inputLimit = capacity.available,
         bodyBytes = body,
         bodyLimit = byteLimit,
+        capacity = capacity,
+        costs = costs,
+        prefix = if (trackPrefix && provider != null && costs.mediaMargin == 0L) inputPrefix(provider, schema) else null,
     ))
 }
 
@@ -107,15 +133,4 @@ internal fun ContextProjection.historyTokens(): Int = render().requestHistory().
 internal fun estimateText(text: String): Long {
     val ascii = text.count { it.code < 128 }
     return (ascii + 3L) / 4 + (text.length - ascii)
-}
-
-internal fun estimateParts(parts: List<UIMessagePart>): Long = parts.sumOf { part ->
-    when (part) {
-        is UIMessagePart.Text -> estimateText(part.text)
-        is UIMessagePart.Reasoning -> estimateText(part.reasoning)
-        is UIMessagePart.Tool -> 12L + estimateText(part.toolName) + estimateText(part.input) + estimateParts(part.output)
-        is UIMessagePart.ServerTool -> part.estimateServerToolBytes() / 3L
-        is UIMessagePart.Image, is UIMessagePart.Audio, is UIMessagePart.Video, is UIMessagePart.Document -> 1024L
-        else -> 0L
-    }
 }

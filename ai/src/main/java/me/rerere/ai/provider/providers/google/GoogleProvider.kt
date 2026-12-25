@@ -210,6 +210,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         modelId = modelId,
                         displayName = displayName,
                         type = type,
+                        providerInputLimit = (modelObject["inputTokenLimit"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
                     )
                 }
             } else {

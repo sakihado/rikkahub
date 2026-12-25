@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.context.elapsed
 import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.ai.context.observation
 import me.rerere.rikkahub.data.ai.context.requireConfirmed
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
@@ -61,6 +62,7 @@ internal class SessionContext(
 ) {
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
+    private var preparedBudget: RequestBudget? = null
     private var stageObserver: (String) -> Unit = {}
     private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = { history ->
         history.requireCurrent(session.committed.value, fullBranch = false)
@@ -82,7 +84,7 @@ internal class SessionContext(
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
         var history = ContextHistory(messages, session.committed.value.contextState)
-        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, project)
+        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation, project)
         val prepared = try {
             try {
                 prepareCurrent()
@@ -116,6 +118,7 @@ internal class SessionContext(
                 (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
         }
         previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
+        preparedBudget = prepared.budget
         onPrepared(prepared.request, prepared.budget, live)
         return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
     }
@@ -124,7 +127,9 @@ internal class SessionContext(
     suspend fun onDurableStep(message: UIMessage) {
         if ((message.stepCount ?: 0) <= previousSteps) return
         previousSteps = message.stepCount ?: 0
-        message.lastUsage?.promptTokens?.let { trace("provider_input", it) }
+        session.inputObservation = preparedBudget?.observation(message.lastUsage)
+        preparedBudget = null
+        message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return
         val history = ContextHistory(session.committed.value)
         val used = pending.intersect(history.liveRetain.toSet())

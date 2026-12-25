@@ -1478,6 +1478,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_memory_dream_removed">已移除 %s</string>
   <string name="memory_file_page_title">标题</string>
   <string name="memory_file_page_edit_warning">尽量避免手动编辑记忆，推荐在聊天界面让 AI 替你记住或者更改记忆</string>
+  <string name="setting_provider_page_effective_limits">有效窗口：%1$s · 渠道输入上限：%2$s</string>
   <string name="setting_provider_page_context_length">上下文长度</string>
   <string name="setting_provider_page_context_length_custom">自定义</string>
   <string name="setting_media_page_asset_storage">素材存储</string>
@@ -1782,6 +1783,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="auto_trim_keep_steps">保留最近 Agent 步骤</string>
   <string name="auto_trim_keep_steps_desc">最近这么多个模型请求步骤里的工具输出保持完整；同一步调用的多个工具算作一组。</string>
   <string name="auto_trim_keep_steps_value">%1$d 个 Agent 步骤</string>
+  <string name="context_strict_limit">严格限制输入</string>
+  <string name="context_strict_input">输入上限</string>
+  <string name="context_strict_desc">每次聊天和交接摘要请求分别检查。关闭自动维护后仍生效，预计超限时不会发送。</string>
   <string name="auto_trim_context">触发阈值</string>
   <string name="auto_trim_context_desc">按预计输入 token 数触发，1K = 1,000。模型窗口或请求体积限制较小时会提前维护。</string>
   <string name="auto_trim_context_value">%1$dK token</string>

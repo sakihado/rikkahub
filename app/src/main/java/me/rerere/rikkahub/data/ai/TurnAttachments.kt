@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.ai.context.ProjectedText
+import me.rerere.rikkahub.data.ai.context.from
 import java.io.File
 import java.net.URI
 import kotlinx.coroutines.CancellationException
@@ -69,14 +71,14 @@ internal class TurnAttachments(
                 for (part in message.parts) {
                     when {
                         part is UIMessagePart.Image && !capabilities.acceptsImages && !part.isOmitted() &&
-                            !part.isVisualBookImagePart() && part.url.startsWith("file:") -> body += recognize(part, progress)
+                            !part.isVisualBookImagePart() && part.url.startsWith("file:") -> body += recognize(part, progress).from(ProjectedText.ATTACHMENT)
                         part is UIMessagePart.Document && !part.isOmitted() && !part.isVisualBookPdfPart() -> {
                             val file = localFile(part.url)
                             val path = file?.takeIf { it.parentFile?.name == "upload" }?.let { " path=\"/upload/${it.name}\"" }.orEmpty()
                             val tag = "<UploadFile name=\"${part.fileName}\"$path"
                             if (capabilities.pdf != ProviderCapabilities.Pdf.TEXT &&
                                 (part.mime.equals("application/pdf", true) || part.fileName.endsWith(".pdf", true))) {
-                                if (path.isNotEmpty()) prefix += UIMessagePart.Text("$tag note=\"Attached natively via Gemini File API\" />")
+                                if (path.isNotEmpty()) prefix += UIMessagePart.Text("$tag note=\"Attached natively via Gemini File API\" />").from(ProjectedText.ATTACHMENT)
                                 body += part
                                 continue
                             }
@@ -88,7 +90,7 @@ internal class TurnAttachments(
                                 if (origin == null) origin = message
                                 pinned[checkNotNull(key)] = result.pages
                             } else {
-                                prefix += UIMessagePart.Text("$tag>\n```\n${result.text}\n```\n</UploadFile>")
+                                prefix += UIMessagePart.Text("$tag>\n```\n${result.text}\n```\n</UploadFile>").from(ProjectedText.ATTACHMENT)
                                 body += part
                             }
                         }

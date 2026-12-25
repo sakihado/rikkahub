@@ -56,6 +56,19 @@ class UsageRecorderTest {
     }
 
     @Test
+    fun `compression records cache categories separately from the chat attempt`() = runTest {
+        val details = me.rerere.ai.core.TokenDetails(input = 10, uncached = 3, cacheRead = 5, cacheWrite = 2, output = 1)
+        val provider = FakeProvider(result = TokenUsage(10, 1, 5, 11, details))
+        val recorder = recorder()
+        for (source in listOf(UsageSource.CHAT, UsageSource.COMPRESSION)) {
+            recorder.wrap(provider, tag.copy(source = source)).generateText(setting, emptyList(), params)
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("CHAT", "COMPRESSION"), dao.records.map { it.source })
+        assertEquals(me.rerere.rikkahub.utils.JsonInstant.encodeToString(details), dao.records.last().details)
+    }
+
+    @Test
     fun `stream records the merged usage once`() = runTest {
         val provider = FakeProvider(
             chunks = flow {

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -84,6 +85,8 @@ class OpenAIProvider(
                 Model(
                     modelId = id,
                     displayName = id,
+                    providerContextLength = (modelObj["context_length"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
+                    providerInputLimit = (modelObj["max_input_tokens"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
                 )
             }
         }

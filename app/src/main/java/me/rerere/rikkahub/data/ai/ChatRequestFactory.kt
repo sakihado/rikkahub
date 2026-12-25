@@ -29,7 +29,9 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
+import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.requireAvailableInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
@@ -83,6 +85,7 @@ class ChatTurnContext internal constructor(
     val tools: List<Tool>,
     val options: ConversationOptions? = null,
     internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent() },
+    internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
 ) {
     val conversationId get() = inputSource.id
     val assistant get() = scope.assistant
@@ -133,6 +136,7 @@ class ChatRequestFactory(
             settings = settings,
             scope = scope,
             bindingIsCurrent = bindingIsCurrent,
+            strictInputLimit = { live().second.contextState.policy.strictInputTokens },
             workspaceCurrent = {
                 val expected = options?.environment?.workspaceKey
                 expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&
@@ -202,6 +206,7 @@ class ChatRequestFactory(
         }
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
+        var estimatedInput: Int? = null
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
@@ -213,6 +218,7 @@ class ChatRequestFactory(
             stream = turn.target.stream,
             retry = turn.settings.retryPolicy(),
             checkBinding = {
+                estimatedInput?.let { requireAvailableInput(it, turn.strictInputLimit()) }
                 check((!includesWorkspace || turn.workspaceCurrent()) && turn.bindingIsCurrent()) { "Conversation environment changed" }
             },
         )
@@ -229,8 +235,10 @@ class ChatRequestFactory(
             check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             try {
                 prepareContext(history) { projection ->
-                    compiler.compile(projection, params, snapshot) { processingStatus.value = it }.measure(turn.providerSetting)
+                    compiler.compile(projection, params, snapshot) { processingStatus.value = it }
+                        .measure(turn.providerSetting, trackPrefix = true)
                 }.also {
+                    estimatedInput = it.estimatedInput
                     // Attachment processing and context maintenance can suspend after the snapshot was read.
                     check(turn.bindingIsCurrent() && (snapshot == null || turn.workspaceCurrent())) { "Conversation environment changed" }
                 }
@@ -277,6 +285,7 @@ class ChatRequestFactory(
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
             check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+            requireAvailableInput(prepared.budget.inputTokens, turn.strictInputLimit())
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
@@ -312,6 +321,7 @@ class ChatRequestFactory(
     ): PreparedModelRequest {
         return prepareCompressionStep(
             compressionMessages(messages, compressPrompt), turn.assistant, turn.model, turn.providerSetting, turn.conversationId,
+            turn.strictInputLimit(),
         )
     }
 }
@@ -347,7 +357,7 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
     }.requestHistory().expandNotices()
 }
 
-internal fun Model.compressionReserve(): Int = contextLength.takeIf { it > 0 }
+internal fun Model.compressionReserve(): Int = inputCapacity().window
     ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
 
 /** 摘要的本地预留与服务端输出上限分开：部分 OpenAI 兼容网关拒绝聊天请求中本来没有的上限字段。 */
@@ -357,6 +367,7 @@ internal suspend fun prepareCompressionStep(
     model: Model,
     provider: ProviderSetting,
     conversationId: Uuid,
+    strictInputTokens: Int? = null,
 ): PreparedModelRequest {
     val reserve = model.compressionReserve()
     val params = TextGenerationParams(
@@ -374,7 +385,7 @@ internal suspend fun prepareCompressionStep(
         customBody = (assistant.customBodies + model.customBodies).filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
         sessionId = conversationId.toString(),
     )
-    return StepRequest(messages, params).measure(provider, outputReserve = reserve)
+    return StepRequest(messages, params).measure(provider, outputReserve = reserve, strictInputTokens = strictInputTokens)
 }
 
 /** 兼容只支持流式的 OpenAI 网关；预览仍只交付完整结果，不向会话写入增量。 */

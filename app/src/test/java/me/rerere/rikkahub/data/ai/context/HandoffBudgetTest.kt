@@ -36,6 +36,9 @@ class HandoffBudgetTest {
             UIMessage.assistant("证".repeat(3000)), UIMessage.user("last"), recent, current)
         val history = ContextHistory(messages, state).manualTrim(null, 1)
         assertTrue(history.state.trimmed.single().foldCall)
+        val payload = ContextProjection(history).render().requestHistory()
+        val costs = StepRequest(payload, TextGenerationParams(model)).measure(null).budget.costs!!
+        assertTrue(costs.references > 0 && costs.toolInput < 100 && costs.toolOutput < 100)
         val chat = RequestBudget(1100, 8000, 0, Long.MAX_VALUE)
         val window = ProtectionWindow(history, chat)
         val plan = requireNotNull(history.handoffPlan(window, budget = HandoffBudget(model, chat = chat, target = window.target)))
@@ -86,6 +89,23 @@ class HandoffBudgetTest {
         assertEquals("INPUT_WINDOW_EXCEEDED", (error as DiagnosticErrorCode).errorCode)
         assertEquals(1, calls)
         assertTrue(h.checkpoints.isEmpty())
+    }
+
+    @Test
+    fun `summary uses its own reservation and independently enforces both strict and channel input caps`() = runTest {
+        val limited = model.copy(providerInputLimit = 5000)
+        val provider = ProviderSetting.OpenAI()
+        val step = prepareCompressionStep(listOf(current), Assistant(maxTokens = 6200), limited, provider, Uuid.random(), 4800)
+        assertEquals(2048, step.budget.capacity?.outputReserve)
+        assertEquals(4800, step.budget.inputLimit)
+        assertEquals(1992, StepRequest(listOf(current), TextGenerationParams(limited, maxTokens = 6200))
+            .measure(provider).budget.inputLimit)
+        val history = ContextHistory(listOf(UIMessage.user("old"), UIMessage.assistant("字".repeat(2000)), current),
+            state.copy(policy = state.policy.copy(strictInputTokens = 1500)))
+        val blocked = runCatching {
+            ContextManager(provider, manualModel = limited) { _, _ -> error("must not dispatch") }.compact(history, 1, "")
+        }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (blocked as DiagnosticErrorCode).errorCode)
     }
 
     @Test

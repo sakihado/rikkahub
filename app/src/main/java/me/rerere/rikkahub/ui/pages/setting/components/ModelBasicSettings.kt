@@ -22,6 +22,8 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.context.configuredWindow
+import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
@@ -81,7 +83,18 @@ internal fun ModelBasicSettings(model: Model, isEdit: Boolean, onModelChange: (M
                 ModelAbilitySelector(model.abilities) { onModelChange(model.copy(abilities = it)) }
             }
             formItem {
-                ModelContextLengthSelector(model.contextLength) { onModelChange(model.copy(contextLength = it)) }
+                ModelContextLengthSelector(model.configuredWindow) { value ->
+                    onModelChange(model.copy(
+                        contextLength = value.takeIf { it > 0 } ?: model.providerContextLength ?: Model.DEFAULT_CONTEXT_LENGTH,
+                        contextLengthExplicit = value > 0,
+                    ))
+                }
+                val limits = model.inputCapacity()
+                Text(
+                    stringResource(R.string.setting_provider_page_effective_limits,
+                        limits.window?.formatNumber() ?: "—", limits.providerInputLimit?.formatNumber() ?: "—"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             formItem {
                 ModelRequestSizeSelector(model.requestSizeLimitMb) { onModelChange(model.copy(requestSizeLimitMb = it)) }
@@ -178,12 +191,12 @@ private val ContextLengthPresets = listOf(128_000, 200_000, 1_000_000)
 
 @Composable
 private fun ModelContextLengthSelector(
-    contextLength: Int,
+    contextLength: Int?,
     onUpdateContextLength: (Int) -> Unit
 ) {
-    var custom by remember { mutableStateOf(contextLength !in ContextLengthPresets) }
+    var custom by remember { mutableStateOf(contextLength != null && contextLength !in ContextLengthPresets) }
     // 输入过程中允许为空，只有合法的正整数才写回模型
-    var customText by remember { mutableStateOf(contextLength.toString()) }
+    var customText by remember { mutableStateOf(contextLength?.toString().orEmpty()) }
 
     Text(
         stringResource(R.string.setting_provider_page_context_length),
@@ -191,8 +204,8 @@ private fun ModelContextLengthSelector(
     )
     // null 表示自定义
     ConnectedChoiceButtons(
-        options = ContextLengthPresets + null,
-        selected = if (custom) null else contextLength,
+        options = listOf(0) + ContextLengthPresets + null,
+        selected = if (custom) null else contextLength ?: 0,
         onSelect = { preset ->
             custom = preset == null
             if (preset != null) {
@@ -202,7 +215,11 @@ private fun ModelContextLengthSelector(
         },
     ) { preset, selected ->
         ConnectedChoiceLabel(
-            text = preset?.formatNumber() ?: stringResource(R.string.setting_provider_page_context_length_custom),
+            text = when (preset) {
+                0 -> stringResource(R.string.reasoning_auto)
+                null -> stringResource(R.string.setting_provider_page_context_length_custom)
+                else -> preset.formatNumber()
+            },
             selected = selected,
         )
     }

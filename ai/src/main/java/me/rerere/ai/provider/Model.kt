@@ -18,10 +18,18 @@ data class Model(
     val tools: Set<BuiltInTools> = emptySet(),
     val providerOverwrite: ProviderSetting? = null,
     // 上下文窗口大小(token)
-    val contextLength: Int = 1_000_000,
+    val contextLength: Int = DEFAULT_CONTEXT_LENGTH,
     // 单次请求体上限（MB），0 表示不限制
     val requestSizeLimitMb: Int = 0,
-)
+    // Keep channel constraints separate: editing the local window must never widen either limit.
+    val providerContextLength: Int? = null,
+    val providerInputLimit: Int? = null,
+    val contextLengthExplicit: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_CONTEXT_LENGTH = 1_000_000
+    }
+}
 
 /**
  * 按空格分隔的关键词筛选模型：忽略大小写，每个关键词都要命中模型 ID 或显示名称的一部分，

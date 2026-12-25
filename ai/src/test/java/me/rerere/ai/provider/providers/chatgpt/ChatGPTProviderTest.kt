@@ -149,6 +149,7 @@ class ChatGPTProviderTest {
         assertEquals(listOf(Modality.TEXT, Modality.IMAGE), full.inputModalities)
         assertEquals(listOf(ModelAbility.TOOL, ModelAbility.REASONING), full.abilities)
         assertEquals(272000, full.contextLength)
+        assertEquals(272000, full.copy(contextLength = 500000).providerContextLength)
         val mini = models[1]
         assertEquals(listOf(Modality.TEXT), mini.inputModalities)
         assertEquals(listOf(ModelAbility.TOOL), mini.abilities)

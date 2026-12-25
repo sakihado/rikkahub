@@ -1497,6 +1497,7 @@
   <string name="chat_message_tool_list_memory">Listed memories</string>
   <string name="memory_file_page_title">Title</string>
   <string name="memory_file_page_edit_warning">Try not to edit memories by hand. Ask the AI in chat to remember or change things for you instead.</string>
+  <string name="setting_provider_page_effective_limits">Effective window: %1$s · Provider input limit: %2$s</string>
   <string name="setting_provider_page_context_length">Context Length</string>
   <string name="setting_provider_page_context_length_custom">Custom</string>
   <string name="setting_media_page_asset_storage">Asset Storage</string>
@@ -1795,6 +1796,9 @@
   <string name="auto_trim_keep_steps">Keep recent Agent steps</string>
   <string name="auto_trim_keep_steps_desc">Tool outputs from this many recent model-request steps stay intact; multiple tools called in one step count as a group.</string>
   <string name="auto_trim_keep_steps_value">%1$d Agent steps</string>
+  <string name="context_strict_limit">Strict input limit</string>
+  <string name="context_strict_input">Maximum input</string>
+  <string name="context_strict_desc">Applies to each chat and handoff request, even with automatic maintenance off. Requests estimated to exceed this limit will not be sent.</string>
   <string name="auto_trim_context">Start at</string>
   <string name="auto_trim_context_desc">Estimated input tokens (1K = 1,000). The model window or request size limit may require earlier maintenance.</string>
   <string name="auto_trim_context_value">%1$dK tokens</string>

@@ -1,0 +1,61 @@
+package me.rerere.rikkahub.data.ai.context
+
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.utils.JsonInstant
+
+/** Session-local only. One boundary per message and per part, including a growing assistant reply.
+ * Do not retain the request, credentials, tool closures, message bodies or file contents. */
+internal data class InputPrefix(val protocol: String, val boundaries: List<String>) {
+    fun extends(previous: InputPrefix): Boolean = protocol == previous.protocol &&
+        boundaries.size >= previous.boundaries.size && previous.boundaries.indices.all {
+            boundaries[it] == previous.boundaries[it]
+        }
+}
+
+internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String): InputPrefix {
+    val model = params.model
+    val protocol = fingerprint(buildString {
+        appendLine(LocalExecutionTarget(model, provider, false).routeKey())
+        appendLine(when (provider) {
+            is ProviderSetting.OpenAI -> provider.includeHistoryReasoning
+            is ProviderSetting.Google -> listOf(provider.useNativeFileUpload, provider.useInlineFileUpload,
+                provider.crossChannelThoughtPolicy, provider.builtInToolCompatMode)
+            is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl)
+            is ProviderSetting.Account -> Unit
+        })
+        appendLine(listOf(model.abilities, model.inputModalities, model.outputModalities, params.reasoningLevel))
+        appendLine(JsonInstant.encodeToString(params.customHeaders))
+        appendLine(JsonInstant.encodeToString(params.customBody))
+        append(schema)
+    })
+    return InputPrefix(protocol, buildList {
+        for (message in messages) {
+            add("${message.role}:${message.id}:${message.modelId}:${message.ignoreGoogleThoughtSignatures}")
+            message.parts.forEach { add(it.version()) }
+        }
+    })
+}
+
+internal data class InputObservation(val prefix: InputPrefix, val local: Long, val reported: Int)
+
+/** Call only for the chosen request after its provider step is committed. Missing input clears the anchor. */
+internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
+    val input = usage?.reportedInput ?: return null
+    return InputObservation(prefix ?: return null, costs?.total ?: return null, input)
+}
+
+internal fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBudget {
+    val limits = capacity?.copy(strictInputLimit = strict?.takeIf { it > 0 } ?: capacity.strictInputLimit)
+    val limit = limits?.available ?: minOf(inputLimit, strict?.takeIf { it > 0 } ?: Int.MAX_VALUE)
+    // Always subtract the uncorrected estimate. The delta already contains all replayed output,
+    // including completed tool results, not necessarily the provider's billed completion tokens.
+    val base = previous?.takeIf { costs != null && prefix?.extends(it.prefix) == true }
+    val next = if (base == null) inputTokens else {
+        (base.reported + checkNotNull(costs).total - base.local).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    }
+    return copy(inputLimit = limit, capacity = limits, inputTokens = next, reportedBase = base?.reported)
+}

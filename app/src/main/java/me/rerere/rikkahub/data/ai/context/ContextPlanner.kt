@@ -205,7 +205,7 @@ internal suspend fun ContextHistory.handoffPlan(
         // Trim flags are not the payload. Count only visible content and do not credit a retained
         // message's envelope or the interruption note added specifically for the summarizer.
         val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
-        val visible = listOf(counted).requestHistory().expandNotices()
+        val visible = listOf(counted).requestHistory().expandNotices().payloads(budget.provider, budget.pdf)
         if (visible.isEmpty()) return
         val partial = selected.size < units(message.id).count { !it.covered }
         tokens += visible.messageTokens() - if (partial) 6L else 0L

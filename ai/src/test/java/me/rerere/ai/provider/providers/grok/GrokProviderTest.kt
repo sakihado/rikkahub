@@ -108,6 +108,7 @@ class GrokProviderTest {
         assertEquals(1_000_000, grok43.contextLength)
         assertFalse(ModelAbility.REASONING in models[1].abilities)
         assertEquals(512_000, models[1].contextLength)
+        assertEquals(512_000, models[1].providerContextLength)
     }
 
     @Test

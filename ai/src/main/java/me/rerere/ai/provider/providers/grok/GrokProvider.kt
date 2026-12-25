@@ -189,7 +189,8 @@ internal fun parseGrokModels(cliCatalog: JsonObject?, apiCatalog: JsonObject?): 
                 } else {
                     listOf(ModelAbility.TOOL, ModelAbility.REASONING)
                 },
-                contextLength = contextWindow ?: Model().contextLength,
+                contextLength = contextWindow ?: Model.DEFAULT_CONTEXT_LENGTH,
+                providerContextLength = contextWindow,
             )
         }
     }

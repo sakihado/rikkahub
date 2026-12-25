@@ -14,6 +14,8 @@ internal data class ConversationUsage(
     val limit: Int?,
     val turn: TokenUsage?,
     val branch: TokenUsage?,
+    val lastRequest: TokenUsage?,
+    val estimatedNext: Int,
 )
 
 /** Stable across restart. Omit the growing reply; its input prefix is already in the step budget. */
@@ -44,14 +46,13 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
     val report = tail?.lastRequestUsage()?.takeUnless {
         output.any { it is UIMessagePart.Tool && it.isExecuted || it is UIMessagePart.Notice }
     }
-    val input = tail?.lastUsage?.let { usage ->
-        usage.details?.input ?: usage.promptTokens.takeIf { it > 0 && usage.details == null }
-    } ?: tail?.estimatedInput
-    val window = when {
-        report != null -> report.promptTokens + report.completionTokens
-        input != null -> (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        else -> ContextProjection(history).historyTokens()
-    }
+    // Display-only approximation. Only prepareStep sees the compiled prompt and can validate a prefix.
+    val last = tail?.lastUsage ?: tail?.lastRequestUsage()
+    val input = last?.reportedInput ?: tail?.estimatedInput
+    val estimate = if (input != null) {
+        (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    } else ContextProjection(history).historyTokens()
+    val window = report?.let { it.promptTokens + it.completionTokens } ?: estimate
     val total = replies.fold(null as TokenUsage?) { sum, message -> sum.sum(message.usage) }
     val missing = replies.any { message ->
         (message.usage == null && (message.stepCount ?: 0) > 0) ||
@@ -61,5 +62,6 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
         window, report != null, limit?.takeIf { it > 0 && config?.acp == null },
         history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.usage,
         if (missing) total?.copy(partial = true, details = null) else total,
+        last, estimate,
     )
 }

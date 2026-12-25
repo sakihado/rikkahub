@@ -149,6 +149,23 @@ fun ContextPolicyPicker(
                         )
                     }
                 }
+                switchItem(
+                    checked = config.strictInputTokens != null,
+                    onCheckedChange = { onUpdateConfig(config.copy(strictInputTokens = if (it) config.triggerTokens else null)) },
+                    headlineContent = { Text(stringResource(R.string.context_strict_limit)) },
+                )
+                config.strictInputTokens?.let { limit ->
+                    formItem {
+                        TrimSlider(
+                            title = stringResource(R.string.context_strict_input),
+                            desc = stringResource(R.string.context_strict_desc),
+                            ticks = contextKTicks,
+                            index = contextKTicks.indexOfNearest(limit / 1000),
+                            label = { stringResource(R.string.auto_trim_context_value, it) },
+                            onSelect = { onUpdateConfig(config.copy(strictInputTokens = it * 1000)) },
+                        )
+                    }
+                }
             }
             ContextLinks(onDismissRequest)
         }

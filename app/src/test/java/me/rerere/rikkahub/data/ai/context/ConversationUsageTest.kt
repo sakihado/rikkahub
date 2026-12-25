@@ -1,6 +1,16 @@
 package me.rerere.rikkahub.data.ai.context
 
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.TokenDetails
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -26,6 +36,8 @@ class ConversationUsageTest {
         val first = chat.usageSummary(128)
         assertTrue(first.reported)
         assertEquals(47, first.window)
+        assertEquals(45, first.lastRequest?.promptTokens)
+        assertEquals(46, first.estimatedNext)
         assertEquals(95, first.turn?.totalTokens)
         assertEquals(110, first.branch?.totalTokens)
         val other = chat.copy(messageNodes = chat.messageNodes.dropLast(1) + siblings.copy(selectIndex = 1))
@@ -61,5 +73,64 @@ class ConversationUsageTest {
         val next = measured.copy(messageNodes = measured.messageNodes + UIMessage.user("next").toMessageNode())
         assertEquals(null, next.usageSummary(256).turn)
         assertFalse(next.usageSummary(256).reported)
+    }
+
+    @Test
+    fun `use a single durable input plus only replayed additions and forget a missing step`() = runTest {
+        val provider = ProviderSetting.OpenAI(includeHistoryReasoning = false)
+        val params = TextGenerationParams(Model(modelId = "chat"))
+        val question = UIMessage.user("a".repeat(100))
+        val reply = UIMessage.assistant("one").copy(stepCount = 3, usage = TokenUsage(9900, 30))
+        val state = ConversationContext(policy = ConversationContextPolicy(enabled = false))
+        val manager = ContextManager(provider) { _, _ -> error("disabled") }
+        suspend fun prepare(answer: UIMessage, base: InputObservation? = null, user: UIMessage = question,
+                            model: Model = params.model): RequestBudget {
+            val history = ContextHistory(listOf(user, answer), state)
+            return manager.prepare(history, { throw it }, base) { projection ->
+                StepRequest(projection.render(), params.copy(model = model)).measure(provider, trackPrefix = true)
+            }.budget
+        }
+        val first = prepare(reply)
+        val tool = UIMessagePart.Tool("1", "read", "{}", output = listOf(UIMessagePart.Text("result")))
+        val next = reply.copy(parts = reply.parts + UIMessagePart.Reasoning("hidden".repeat(200)) + tool,
+            lastUsage = TokenUsage(700, 1000, details = TokenDetails(input = 700, cacheRead = 600)))
+        val observation = first.observation(next.lastUsage)!!
+        val corrected = prepare(next, observation)
+        assertEquals(700 + estimateParts(listOf(tool)), corrected.inputTokens.toLong())
+        assertEquals(700, corrected.reportedBase)
+        val third = prepare(next.copy(parts = next.parts + UIMessagePart.Text("done")),
+            corrected.observation(TokenUsage(800, 2)))
+        assertEquals(801, third.inputTokens)
+        assertEquals(null, corrected.observation(null))
+        assertEquals(null, corrected.observation(TokenUsage(999, 3, details = TokenDetails(output = 3))))
+        assertEquals(null, prepare(next, observation, model = params.model.copy(modelId = "different")).reportedBase)
+        assertEquals(null, prepare(next, observation, question.copy(parts = listOf(UIMessagePart.Text("b".repeat(100))))).reportedBase)
+        assertEquals(null, prepare(next.copy(parts = listOf(UIMessagePart.Text("two"), tool)), observation).reportedBase)
+    }
+
+    @Test
+    fun `capacity provenance and strict input are independent of the soft trigger and output reserve`() = runTest {
+        val legacy = JsonInstant.decodeFromString<Model>("""{"contextLength":1000000}""")
+        assertEquals(WindowSource.UNKNOWN, legacy.inputCapacity().source)
+        assertEquals(null, legacy.inputCapacity().window)
+        assertEquals(WindowSource.USER, legacy.copy(contextLengthExplicit = true).inputCapacity().source)
+        val catalog = Model(modelId = "claude-sonnet-5")
+        assertEquals(WindowSource.CATALOG, catalog.inputCapacity().source)
+        val channel = catalog.copy(contextLength = 32000, providerContextLength = 12000, providerInputLimit = 10000)
+        assertEquals(WindowSource.PROVIDER, channel.inputCapacity().source)
+        assertEquals(10000, channel.inputCapacity(1000).available)
+        assertEquals(8000, channel.inputCapacity(4000).available)
+        assertEquals(6500, channel.inputCapacity(4000, strict = 6500).available)
+        assertEquals(10000, catalog.copy(providerInputLimit = 10000).inputCapacity(4000).available)
+        val policy = readContext("""{"policy":{"enabled":false,"triggerTokens":8000}}""", emptyList()).policy
+        assertEquals(null, policy.strictInputTokens)
+        val history = ContextHistory(listOf(UIMessage.user("z".repeat(6000))),
+            ConversationContext(policy = policy.copy(strictInputTokens = 1200)))
+        val blocked = runCatching {
+            ContextManager(null) { _, _ -> error("no paid fallback") }.prepare(history, { throw it }) {
+                StepRequest(it.render(), TextGenerationParams(channel)).measure(null)
+            }
+        }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (blocked as ContextStateException).errorCode)
     }
 }

@@ -15,6 +15,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
@@ -211,6 +212,16 @@ class DebugActionsTest {
         assertFalse(shape.toString().contains("first"))
         assertFalse(shape.toString().contains("private.png"))
         assertEquals("500", shape.getValue("estimatedInputTokens").jsonPrimitive.content)
+        val measured = StepRequest(listOf(UIMessage.user("private-message")),
+            TextGenerationParams(model.copy(providerContextLength = 8192)))
+            .measure(settings.providers.first(), strictInputTokens = 2000, trackPrefix = true)
+        val budget = measured.step.debugShape("turn", measured.budget)
+        assertEquals("PROVIDER", budget.getValue("windowSource").jsonPrimitive.content)
+        assertEquals("2000", budget.getValue("inputLimit").jsonPrimitive.content)
+        assertTrue("body" in budget.getValue("localInputCosts").jsonObject)
+        assertFalse(budget.toString().contains("private-message"))
+        assertFalse(budget.toString().contains("never-expose-this"))
+        assertFalse(budget.toString().contains(measured.budget.prefix!!.protocol))
         assertFalse(read(""""view":"config"""").toString().contains("never-expose-this"))
         d.publishShape(chat.id, shape)
         d.authorize(observer, chat.id, DebugTargetSnapshot(chat.id, ""))

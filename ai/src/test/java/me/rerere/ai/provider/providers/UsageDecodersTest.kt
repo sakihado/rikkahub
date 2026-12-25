@@ -28,6 +28,19 @@ class UsageDecodersTest {
     }
 
     @Test
+    fun `input anchor includes cache reads and writes but never estimates missing counters from totals`() {
+        val cached = parse("""{"input_tokens":7,"cache_creation_input_tokens":3,"cache_read_input_tokens":10}""").claudeUsage()
+        assertEquals(20, cached.reportedInput)
+        assertEquals(7, cached.details?.uncached)
+        assertNull(cached.copy(partial = true).merge(cached).reportedInput)
+        assertNull(parse("""{"input_tokens":7,"cache_read_input_tokens":10}""").claudeUsage().reportedInput)
+        assertNull(parse("""{"total_tokens":100,"completion_tokens":10}""").openAiUsage(false).reportedInput)
+        val hit = parse("""{"prompt_tokens":100,"prompt_cache_hit_tokens":80}""").openAiUsage(false)
+        assertEquals(100, hit.reportedInput)
+        assertEquals(20, hit.details?.uncached)
+    }
+
+    @Test
     fun `reasoning is included once in each dialect`() {
         val usage = parse("""{"prompt_tokens":9,"completion_tokens":11,"completion_tokens_details":{"reasoning_tokens":8}}""")
             .openAiUsage(false)

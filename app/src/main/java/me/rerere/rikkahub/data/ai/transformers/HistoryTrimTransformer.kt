@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import me.rerere.rikkahub.data.ai.context.ProjectedText
+import me.rerere.rikkahub.data.ai.context.from
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.rikkahub.data.ai.history.executionFacts
@@ -60,9 +62,9 @@ private fun trimHistoryPart(
             } else {
                 "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
             }
-            if (part.metadata?.get("fold_call") == JsonPrimitive(true)) return listOf(UIMessagePart.Text(text))
+            if (part.metadata?.get("fold_call") == JsonPrimitive(true)) return listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE))
             val retained = part.metadata?.let { JsonObject(it - "trimmed" - "trimmed_bytes" - "context_ref") }
-            listOf(part.copy(output = listOf(UIMessagePart.Text(text)), metadata = retained))
+            listOf(part.copy(output = listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE)), metadata = retained))
         }
 
         is UIMessagePart.ServerTool -> {
@@ -73,7 +75,7 @@ private fun trimHistoryPart(
             listOf(
                 UIMessagePart.Text(
                     text = "[历史服务端工具结果已裁剪: $name$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取]"
-                )
+                ).from(ProjectedText.REFERENCE)
             )
         }
 

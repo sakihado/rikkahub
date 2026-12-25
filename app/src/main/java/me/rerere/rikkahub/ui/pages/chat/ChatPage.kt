@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -223,7 +226,7 @@ private fun ChatPageContent(
     val hazeState = rememberHazeState()
     var showUsage by remember { mutableStateOf(false) }
     if (showUsage) {
-        ConversationUsageDialog(conversation, currentChatModel?.contextLength) { showUsage = false }
+        ConversationUsageDialog(conversation, currentChatModel?.inputCapacity()?.window) { showUsage = false }
     }
     var showControlSheet by remember { mutableStateOf(false) }
     var showContextPolicy by remember(conversation.id) { mutableStateOf(false) }
@@ -530,9 +533,10 @@ private fun ConversationUsageDialog(chat: me.rerere.rikkahub.data.model.Conversa
         onDismissRequest = dismiss,
         title = { androidx.compose.material3.Text("Token 用量") },
         text = { androidx.compose.material3.Text(stats?.let {
-            "窗口（${if (it.reported) "上次报告" else "估算"}） ${it.window} / ${it.limit ?: "—"}\n\n" +
+            "下次输入粗估 ${it.estimatedNext} · 总窗口 ${it.limit ?: "—"}\n\n" +
+                "上次请求\n${describe(it.lastRequest)}\n\n" +
                 "本轮\n${describe(it.turn)}\n\n当前分支累计\n${describe(it.branch)}"
-        } ?: "…") },
+        } ?: "…", modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("关闭") } },
     )
 }

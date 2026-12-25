@@ -140,13 +140,15 @@ internal fun parseCodexModels(body: String): List<Model> {
             }
             ?.ifEmpty { null }
             ?: listOf(Modality.TEXT, Modality.IMAGE)
+        val window = model["context_window"]?.jsonPrimitiveOrNull?.intOrNull?.takeIf { it > 0 }
         val reasoning = model["supported_reasoning_levels"]?.jsonArray?.isNotEmpty() == true
         Model(
             modelId = slug,
             displayName = model.stringOrNull("display_name") ?: slug,
             inputModalities = inputModalities,
             abilities = if (reasoning) listOf(ModelAbility.TOOL, ModelAbility.REASONING) else listOf(ModelAbility.TOOL),
-            contextLength = model["context_window"]?.jsonPrimitiveOrNull?.intOrNull ?: Model().contextLength,
+            contextLength = window ?: Model.DEFAULT_CONTEXT_LENGTH,
+            providerContextLength = window,
         )
     }
 }

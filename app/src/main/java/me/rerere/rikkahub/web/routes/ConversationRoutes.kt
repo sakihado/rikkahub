@@ -235,7 +235,8 @@ fun Route.conversationRoutes(
         post("/{id}/context-policy") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val policy = call.receive<ConversationContextPolicy>()
-            if (policy.triggerTokens !in 1000..2_000_000 || policy.keepRecentAgentSteps !in 1..1000) {
+            if (policy.triggerTokens !in 1000..2_000_000 || policy.keepRecentAgentSteps !in 1..1000 ||
+                policy.strictInputTokens?.let { it <= 0 } == true) {
                 throw BadRequestException("Invalid maintenance limits")
             }
             chatService.perform(uuid, ConversationAction.Policy(policy))

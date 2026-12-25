@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.rikkahub.data.ai.compressionMessages
@@ -16,7 +17,9 @@ internal class HandoffBudget(
     previous: ContextCheckpoint? = null,
     chat: RequestBudget? = null,
     target: Int = 0,
+    private val strictInputTokens: Int? = null,
 ) {
+    val pdf = ProviderCapabilities.resolve(provider, model).pdf
     private val reserve = model.compressionReserve()
     private val previousText = previous?.let { HANDOFF_HEADER + it.handoff }
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER) -
@@ -52,7 +55,8 @@ internal class HandoffBudget(
                 low = index + 1
             } else {
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
-                val budget = StepRequest(messages, TextGenerationParams(model)).measure(provider, reserve).budget
+                val budget = StepRequest(messages, TextGenerationParams(model.copy(tools = emptySet())))
+                    .measure(provider, reserve, strictInputTokens).budget
                 if (budget.fits) {
                     val measured = plan.copy(
                         inputTokens = budget.inputTokens,

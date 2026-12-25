@@ -16,7 +16,7 @@ internal fun ContextHistory.maintenanceVersion(model: Model?, provider: Provider
     val route = if (model != null && provider != null) LocalExecutionTarget(model, provider, false).routeKey() else null
     return fingerprint(buildString {
         append(branchVersion).append(':').append(state.policy).append(':').append(route).append(':').append(model?.id)
-        append(':').append(model?.contextLength).append(':').append(model?.requestSizeLimitMb)
+        append(':').append(model?.inputCapacity()).append(':').append(model?.requestSizeLimitMb)
         for (message in branch) {
             append(':').append(message.version()).append(':').append(message.committedPartCount)
             append(':').append(message.stopReason).append(':').append(message.ignoreGoogleThoughtSignatures)
@@ -97,7 +97,7 @@ internal suspend fun ContextHistory.planMaintenance(
 ): MaintenancePlan {
     val initial = budget ?: RequestBudget(
         if (intent == MaintenanceIntent.SMART) ContextProjection(this).historyTokens() else 0,
-        model.contextLength.takeIf { it > 0 } ?: Int.MAX_VALUE, 0, Long.MAX_VALUE,
+        model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
     )
     val window = ProtectionWindow(this, initial, keep)
     val smart = intent == MaintenanceIntent.SMART
@@ -148,10 +148,12 @@ internal suspend fun ContextHistory.planMaintenance(
     var skipReason: String? = null
     var handoff: HandoffPlan? = null
     if (intent == MaintenanceIntent.HANDOFF) {
-        handoff = handoffPlan(window, explicit = true, budget = HandoffBudget(model, provider, checkpoint), instructions = instructions)
+        handoff = handoffPlan(window, explicit = true, budget = HandoffBudget(
+            model, provider, checkpoint, strictInputTokens = state.policy.strictInputTokens,
+        ), instructions = instructions)
     } else if (smart && window.needsHandoffAfterTrim(current)) {
         try {
-            fun capacity() = HandoffBudget(model, provider, checkpoint, current, window.target)
+            fun capacity() = HandoffBudget(model, provider, checkpoint, current, window.target, state.policy.strictInputTokens)
             val normal = capacity()
             handoff = candidate.handoffPlan(window, budget = normal, instructions = instructions)
             if (!current.fits && (handoff == null || !normal.canRelieveLimits(handoff, current))) {

@@ -86,13 +86,17 @@ internal class ContextManager(
     suspend fun prepare(
         history: ContextHistory,
         onFailure: (Exception) -> Unit,
+        previous: InputObservation? = null,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         val start = System.nanoTime()
         val policy = history.state.policy
         suspend fun measure(value: ContextHistory): PreparedModelRequest {
             val t = System.nanoTime()
-            return project(ContextProjection(value)).also { trace("projection_ms", elapsed(t).toInt()) }
+            val prepared = project(ContextProjection(value))
+            val budget = prepared.budget.forChat(policy.strictInputTokens, previous)
+            trace("projection_ms", elapsed(t).toInt())
+            return prepared.copy(budget = budget)
         }
         var request = measure(history)
         val initial = request.budget

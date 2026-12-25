@@ -10,6 +10,10 @@ data class ConversationContextPolicy(
     val enabled: Boolean = true,
     val triggerTokens: Int = 272_000,
     val keepRecentAgentSteps: Int = 8,
+    // Independent of the soft trigger, even with automatic maintenance disabled.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val strictInputTokens: Int? = null,
 )
 
 @Serializable
