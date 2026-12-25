@@ -144,6 +144,22 @@ class SessionWorkTest {
         assertNull(host.committed(current, history()))
     }
 
+    @Test
+    fun `a rejected session change tells the agent how to retry without replaying the stack or the patch`() {
+        fun receipt(message: String): UIMessagePart.Tool {
+            val error = "[java.lang.IllegalArgumentException] $message\nprivate stack"
+            val result = JsonInstant.encodeToString(mapOf("error" to error))
+            val call = UIMessagePart.Tool("s", SESSION_STATE, """{"action":"activate","ref":"private draft"}""",
+                listOf(UIMessagePart.Text(result)))
+            val h = ContextHistory(listOf(question, UIMessage.assistant("").copy(parts = listOf(call))), initial.state)
+            return h.active.last().getTools().single()
+        }
+        val full = receipt("Release an older reference first")
+        assertTrue("Release an older reference first" in full.output.toString())
+        assertFalse("private" in full.toString())
+        assertFalse("private" in receipt("private failure").toString())
+    }
+
     private fun ContextHistory.change(patch: WorkPatch): ContextHistory {
         val count = branch.last().parts.size
         val entry = WorkChange(ids, count, checkNotNull(workSources.version(count)), patch)

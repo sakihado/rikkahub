@@ -82,9 +82,11 @@ class ConversationHistoryReaderTest {
         assertEquals(JsonPrimitive("RETURNED"), last["state"])
         assertEquals(JsonPrimitive("call"), last["call_id"])
         assertEquals(JsonPrimitive(7), last["step_index"])
-        assertEquals(JsonPrimitive("ERROR last\n"), execute(buildJsonObject {
+        val legacyPage = execute(buildJsonObject {
             put("action", "read"); put("ref", legacy); put("limit", 11); put("tail", true)
-        })["content"])
+        })
+        assertEquals(JsonPrimitive("ERROR last\n"), legacyPage["content"])
+        assertEquals(last["ref"], legacyPage["ref"])
         val callRef = last.getValue("call_ref").jsonPrimitive.content
         assertTrue(reader.read(callRef).content.contains(args))
         assertEquals(ref, reader.read(callRef).source.outputRef)
@@ -108,7 +110,9 @@ class ConversationHistoryReaderTest {
             result.append(page.content)
         } while (page.hasMore)
         assertEquals(middle, result.toString())
-        assertEquals("last", reader.read("history://message/${message.id}", startLine = 3).content)
+        val legacy = reader.read("history://message/${message.id}", startLine = 3)
+        assertEquals("last", legacy.content)
+        assertEquals(ref, legacy.ref)
         assertEquals("", reader.read(ref, startLine = 4).content)
         assertTrue(runCatching { reader.read(ref, startLine = 3, endLine = 2) }.isFailure)
         assertTrue(runCatching { reader.read(ref, offset = 1, tail = true) }.isFailure)

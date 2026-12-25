@@ -101,7 +101,9 @@ class ConversationHistoryReader(
         }
         // Reading a large archive can suspend. Re-check the live selection and exclusions before releasing data.
         check(currentMessages() == messages) { "History changed during read" }
-        return ConversationHistoryRead(ref, item.source(), total, page.offset, page.content, page.hasMore)
+        // Accept legacy coordinates, but bind the returned copy to a versioned, replayable alias.
+        val canonical = if (outputOnly) checkNotNull(item.outputRef) else item.ref
+        return ConversationHistoryRead(canonical, item.source(), total, page.offset, page.content, page.hasMore)
     }
 }
 

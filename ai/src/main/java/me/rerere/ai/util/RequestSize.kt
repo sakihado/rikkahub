@@ -87,7 +87,11 @@ suspend fun List<UIMessage>.estimateRequestBytes(
         }
     }
 
-    forEach { message -> walk(message.renderHistoryTrim({ SIZING_REF }).parts) }
+    forEach { message ->
+        val sent = message.renderHistoryTrim({ SIZING_REF })
+        if (provider is ProviderSetting.Google) bytes += sent.googlePartSignatureBytes(provider)
+        walk(sent.parts)
+    }
 
     RequestSizeEstimate(
         bytes = bytes,

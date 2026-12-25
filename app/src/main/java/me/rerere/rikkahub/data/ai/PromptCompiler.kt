@@ -11,6 +11,8 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.ProjectedText
+import me.rerere.rikkahub.data.ai.context.from
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
 import me.rerere.rikkahub.data.ai.transformers.applyTimeReminder
@@ -84,7 +86,10 @@ private fun List<UIMessage>.withWorkspaceTail(state: String?): List<UIMessage> {
     val last = lastOrNull() ?: return this
     if (state.isNullOrBlank()) return this
     val at = if (last.isPrefill()) lastIndex else size
-    return toMutableList().apply { add(at, last.requestNote("workspace", state)) }
+    val note = last.requestNote("workspace", state).copy(
+        parts = listOf(UIMessagePart.Text(state).from(ProjectedText.MOVING_NOTE)),
+    )
+    return toMutableList().apply { add(at, note) }
 }
 
 internal fun UIMessage.isPrefill(): Boolean {

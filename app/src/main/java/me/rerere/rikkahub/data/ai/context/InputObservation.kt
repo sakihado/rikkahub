@@ -9,8 +9,8 @@ import me.rerere.rikkahub.utils.JsonInstant
 
 /** Session-local only. One boundary per message and per part, including a growing assistant reply.
  * Do not retain the request, credentials, tool closures, message bodies or file contents. */
-internal data class InputPrefix(val protocol: String, val boundaries: List<String>) {
-    fun extends(previous: InputPrefix): Boolean = protocol == previous.protocol &&
+internal data class InputPrefix(val protocol: String, val boundaries: List<String>, val notes: List<String>) {
+    fun extends(previous: InputPrefix): Boolean = protocol == previous.protocol && notes == previous.notes &&
         boundaries.size >= previous.boundaries.size && previous.boundaries.indices.all {
             boundaries[it] == previous.boundaries[it]
         }
@@ -32,12 +32,34 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String):
         appendLine(JsonInstant.encodeToString(params.customBody))
         append(schema)
     })
-    return InputPrefix(protocol, buildList {
+    // A compiler note can follow a growing reply. Count its payload, compare it separately,
+    // and never infer mobility from user text or skip other synthetic messages (e.g. handoffs).
+    val notes = mutableListOf<String>()
+    val boundaries = buildList {
         for (message in messages) {
+            val note = if (message.isSynthetic) message.parts.singleOrNull() else null
+            if (note != null && note.projectedSource == ProjectedText.MOVING_NOTE.name) {
+                notes += "${message.role}:${note.version()}"
+                continue
+            }
             add("${message.role}:${message.id}:${message.modelId}:${message.ignoreGoogleThoughtSignatures}")
             message.parts.forEach { add(it.version()) }
         }
-    })
+    }
+    return InputPrefix(protocol, boundaries, notes)
+}
+
+/** A maintenance rewrite breaks exact-prefix calibration. Within this preparation only, carry a
+ * proportional margin for an observed underestimate. Never discount a different projection or
+ * carry the entire error of a huge transcript into a small summary. The next report starts fresh. */
+internal fun RequestBudget.forRewriteOf(initial: RequestBudget): RequestBudget {
+    if (initial.reportedBase == null || reportedBase != null || prefix == null ||
+        prefix.protocol != initial.prefix?.protocol) return this
+    val local = initial.localTokens.toLong()
+    val gap = initial.inputTokens - local
+    if (local <= 0 || gap <= 0) return this
+    val margin = (gap * minOf(local, localTokens.toLong()) + local - 1) / local
+    return copy(inputTokens = (inputTokens + margin).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
 }
 
 /** Hints for the next step, never discounts against a provider or user limit. */

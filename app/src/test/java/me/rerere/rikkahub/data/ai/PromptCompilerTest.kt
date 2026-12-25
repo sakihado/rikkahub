@@ -22,6 +22,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.ui.AttachmentBudgetMetadata
+import me.rerere.ai.ui.GoogleInteractionsMetadata
+import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolExecutionOwner
@@ -310,6 +312,27 @@ class PromptCompilerTest {
     }
 
     @Test
+    fun `transport counts only replayed Google tool and text signatures and does not rewrite them`() = runTest {
+        val google = ProviderSetting.Google(useInteractionsApi = false,
+            crossChannelThoughtPolicy = me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy.PASSTHROUGH)
+        val signature = "x".repeat(600_000)
+        val meta = GoogleThoughtMetadata(signature).toMetadata()
+        val call = UIMessagePart.Tool("x", "tool", "{}", listOf(UIMessagePart.Text("done")), metadata = meta)
+        val message = UIMessage.assistant("").copy(parts = listOf(call, UIMessagePart.Text("", meta)))
+        suspend fun measure(source: UIMessage, route: ProviderSetting.Google) = StepRequest(listOf(source),
+            params.copy(model = model.copy(requestSizeLimitMb = 1))).measure(route)
+        val sent = measure(message, google)
+        val ignored = measure(message.copy(ignoreGoogleThoughtSignatures = true), google)
+        assertSame(message, sent.step.messages.single())
+        assertFalse(sent.budget.fits)
+        assertTrue(ignored.budget.fits)
+        assertEquals(1_200_000L, sent.budget.bodyBytes - ignored.budget.bodyBytes)
+        val interactions = google.copy(useInteractionsApi = true)
+        val other = message.copy(parts = listOf(call.copy(metadata = GoogleInteractionsMetadata(signature).toMetadata())))
+        assertEquals(600_000L, measure(other, interactions).budget.bodyBytes - measure(other, google).budget.bodyBytes)
+    }
+
+    @Test
     fun `empty visible history still produces a repeatable synthetic request`() = runTest {
         val empty = ContextProjection(null, emptyList())
         val noCwd = workspace.copy(cwd = null)
@@ -317,6 +340,27 @@ class PromptCompilerTest {
         assertEquals(first, compiler.compile(empty, params, noCwd))
         assertTrue(first.messages.all { it.isSynthetic })
         assertEquals(listOf(MessageRole.SYSTEM, MessageRole.USER), first.messages.map { it.role })
+    }
+
+    @Test
+    fun `unchanged workspace tail can move past new tool results without losing the usage anchor`() = runTest {
+        val q = UIMessage.user("task")
+        val call = UIMessagePart.Tool("c", "tool", "{}", output = listOf(UIMessagePart.Text("done")))
+        val reply = UIMessage.assistant("").copy(parts = listOf(call))
+        suspend fun budget(messages: List<UIMessage>, env: WorkspaceEnvironmentSnapshot = workspace) =
+            compiler.compile(ContextProjection(null, messages), params, env).measure(setting, trackPrefix = true).budget
+        val before = budget(listOf(q))
+        val base = checkNotNull(before.observation(TokenUsage(1300, 4, cachedTokens = 1100)))
+        val after = budget(listOf(q, reply))
+        val calibrated = after.forChat(null, base)
+        assertEquals(1300, calibrated.reportedBase)
+        assertEquals(1300 + after.inputTokens - before.inputTokens, calibrated.inputTokens)
+        val hit = checkNotNull(calibrated.observation(TokenUsage(1400, 4, cachedTokens = 1100)))
+        val more = reply.copy(parts = reply.parts + call.copy(toolCallId = "d"))
+        assertTrue(budget(listOf(q, more)).forChat(null, hit).trend.warm)
+        assertEquals(null, budget(listOf(q, more), workspace.copy(cwd = "other")).forChat(null, hit).reportedBase)
+        val edit = q.copy(parts = listOf(UIMessagePart.Text("changed")))
+        assertEquals(null, budget(listOf(edit, more)).forChat(null, hit).reportedBase)
     }
 
     @Test

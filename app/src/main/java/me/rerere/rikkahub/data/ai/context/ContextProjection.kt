@@ -59,7 +59,8 @@ private fun ContextHistory.withWorkSnapshot(): List<UIMessage> {
         val after = if (anchor == null) 0 else active.indexOfLast { position(it) <= position(anchor) } + 1
         val at = if (after == active.size && active.lastOrNull()?.isPrefill() == true) after - 1 else after
         val content = notes[at]?.let { it.bodyText + "\n" + text } ?: text
-        notes[at] = origin.requestNote(kind, content).copy(parts = listOf(UIMessagePart.Text(content).verbatim()))
+        val note = UIMessagePart.Text(content).verbatim().from(ProjectedText.MOVING_NOTE)
+        notes[at] = origin.requestNote(kind, content).copy(parts = listOf(note))
     }
     // Agent progress must not move the stable user agreement down the transcript on every update.
     insert(byId[work.agreement?.branch?.lastOrNull()], "agreement", work.prompt(agent = false))
@@ -81,6 +82,8 @@ internal data class RequestBudget(
     val reportedBase: Int? = null,
     val trend: InputTrend = InputTrend(),
 ) {
+    // Compare two alternative projections in the same units, even when only one has an exact usage anchor.
+    val localTokens get() = costs?.total?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: inputTokens
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
 
     fun requireFits() {

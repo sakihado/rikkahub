@@ -13,11 +13,15 @@ import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.replayPayload
 
 /** Provenance on generated request text only. Never infer a category from a user-supplied string. */
-internal enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY }
+internal enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY, MOVING_NOTE }
+
+private const val CONTEXT_SOURCE = "context_source"
 
 internal fun UIMessagePart.Text.from(source: ProjectedText) = copy(
-    metadata = JsonObject(metadata.orEmpty() + ("context_source" to JsonPrimitive(source.name))),
+    metadata = JsonObject(metadata.orEmpty() + (CONTEXT_SOURCE to JsonPrimitive(source.name))),
 )
+
+internal val UIMessagePart.projectedSource get() = (metadata?.get(CONTEXT_SOURCE) as? JsonPrimitive)?.content
 
 // A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
 // and visual books add another payload. Use the same view for transport and token estimates.
@@ -58,7 +62,7 @@ internal data class InputCosts(
         for (part in parts) when (part) {
             is UIMessagePart.Text -> {
                 val tokens = estimateText(part.text)
-                when ((part.metadata?.get("context_source") as? JsonPrimitive)?.content) {
+                when (part.projectedSource) {
                     ProjectedText.ATTACHMENT.name -> attachments += tokens
                     ProjectedText.REFERENCE.name -> references += tokens
                     ProjectedText.SUMMARY.name -> summaries += tokens

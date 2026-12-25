@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.committedForRecall
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.utils.JsonInstant
@@ -19,25 +20,55 @@ internal fun ContextHistory.stage(ref: String) = checkNotNull(stages.singleOrNul
     "Stage unavailable or ambiguous on this branch"
 }
 
-/** Stored lookups can outlive the source. Preserve protocol pairing, not a stale summary or index. */
-internal fun UIMessagePart.Tool.stageReceipt(visible: Set<String>): UIMessagePart.Tool {
-    if (!isExecuted || !isLocallyOwned) return this
-    val args = inputAsJson() as? JsonObject ?: return this
-    val ref = (args["stage"] as? JsonPrimitive)?.content
-    val valid = when {
-        ref != null && ref != "index" -> ref in visible
-        args["action"] != JsonPrimitive("handoff") -> true
-        else -> {
-            val text = (output.singleOrNull() as? UIMessagePart.Text)?.text ?: return this
-            val page = runCatching { JsonInstant.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return this
-            val rows = (page["records"] ?: page["results"]) as? JsonArray ?: return this
-            rows.none { row ->
-                val stage = ((row as? JsonObject)?.get("stage") as? JsonPrimitive)?.content
-                stage != null && stage !in visible
-            }
+/** A stored lookup is a copy, not a new source. Recheck it against the request's visible originals,
+ * including non-stage reads and search hits. Keep the protocol pair; never edit the transcript. */
+internal class HistoryReceipts(private val history: ContextHistory) {
+    private val stages by lazy { history.stages.mapTo(mutableSetOf()) { it.stageRef } }
+    private val visible by lazy {
+        val refs = mutableSetOf<String>()
+        val ambiguous = mutableSetOf<String>()
+        for (item in history.modelBranch.evidence(textParts = true)) {
+            if (item.name == "conversation_history") continue
+            if (!refs.add(item.ref)) ambiguous += item.ref
+            item.outputRef?.let { if (!refs.add(it)) ambiguous += it }
+        }
+        refs.apply { removeAll(ambiguous) }
+    }
+
+    private fun JsonObject.field(name: String) = (this[name] as? JsonPrimitive)?.content
+
+    private fun hasStage(ref: String?) = ref == null || ref == "index" || ref in stages
+
+    private fun valid(row: JsonObject): Boolean {
+        if (!hasStage(row.field("stage"))) return false
+        row.field("ref")?.let { if (it !in visible) return false }
+        row.field("call_ref")?.let { if (it !in visible) return false }
+        // These handoff excerpts have no versioned ref of their own.
+        fun message() = history.modelBranch.firstOrNull { it.id.toString() == row.field("message") }
+        fun matches(value: String?, key: String = "text"): Boolean {
+            val text = row.field(key) ?: return false
+            return value != null && (value == text || text.endsWith('…') && value.startsWith(text.dropLast(1)))
+        }
+        return when (row.field("kind")) {
+            "checkpoint" -> "stage" in row || matches(history.baseline?.handoff)
+            "summary" -> matches(message()?.let { history.summary(it)?.text })
+            "document" -> message()?.committedForRecall()?.parts?.any {
+                it is UIMessagePart.Document && matches(it.fileName.substringAfterLast('/').substringAfterLast('\\'), "name")
+            } == true
+            else -> true
         }
     }
-    return if (valid) this else copy(output = listOf(UIMessagePart.Text("[Historical stage no longer available.]")))
+
+    fun project(call: UIMessagePart.Tool): UIMessagePart.Tool {
+        if (!call.isExecuted || !call.isLocallyOwned) return call
+        val stage = (call.inputAsJson() as? JsonObject)?.field("stage")
+        val text = (call.output.singleOrNull() as? UIMessagePart.Text)?.text
+        val page = text?.let { runCatching { JsonInstant.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val rows = page?.let { (it["records"] ?: it["results"]) as? JsonArray }
+        if (hasStage(stage) && (page == null || valid(page)) &&
+            rows.orEmpty().all { it is JsonObject && valid(it) }) return call
+        return call.copy(output = listOf(UIMessagePart.Text("[Historical lookup no longer available.]")))
+    }
 }
 
 /** A title is derived from the current summary, never a second persisted copy of a user's text. */

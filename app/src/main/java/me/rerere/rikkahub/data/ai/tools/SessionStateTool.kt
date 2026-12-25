@@ -19,21 +19,40 @@ import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.WorkChange
 import me.rerere.rikkahub.data.model.WorkPatch
+import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
 internal const val SESSION_STATE = "session_state"
 private const val ACCEPTED = "Session change accepted."
 private const val VIEW = "See current session snapshot."
 private const val EMPTY = "No current session notes."
+private const val FULL = "Release an older reference first"
+private const val MISSING = "Unavailable or ambiguous ref"
+private const val DECISION = "Use a user decision source, or proposed instead"
+private const val INVALID = "No confirmed session change. Check action, short fields and visible source refs."
+
+// The executor stores errors with a stack trace. Forward only known validation hints, never the
+// raw error, arguments or prior note contents. Unknown and interrupted operations stay uncertain.
+private fun rejectionHint(text: String?): String {
+    if (text == null || !text.startsWith('{')) return INVALID
+    val payload = runCatching { JsonInstant.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    val error = (payload?.get("error") as? JsonPrimitive)?.content ?: return INVALID
+    return when (error.substringBefore('\n').removePrefix("[java.lang.IllegalArgumentException] ")) {
+        FULL -> "Not changed. $FULL (limit $ACTIVE_LIMIT)."
+        MISSING -> "Not changed. $MISSING; search conversation_history for a current ref."
+        DECISION -> "Not changed. $DECISION."
+        else -> INVALID
+    }
+}
 
 /** Keep the protocol pair, not a second copy of a superseded or invalid note. Never echo arbitrary output. */
 internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
     if (this !is UIMessagePart.Tool || toolName != SESSION_STATE) return this
-    val receipt = when ((output.singleOrNull() as? UIMessagePart.Text)?.text) {
+    val receipt = when (val text = (output.singleOrNull() as? UIMessagePart.Text)?.text) {
         ACCEPTED -> ACCEPTED
         VIEW -> VIEW
         EMPTY -> EMPTY
-        else -> "No confirmed session change. Check action, short fields and visible source refs."
+        else -> rejectionHint(text)
     }
     return copy(input = "{}", output = if (isExecuted) listOf(UIMessagePart.Text(receipt)) else emptyList())
 }
@@ -134,7 +153,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
             it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
         }?.bodyRef() else value
         require(!ref.isNullOrBlank()) { "An evidence ref is required" }
-        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull { it.matches(ref) }) { "Unavailable or ambiguous ref" }
+        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull { it.matches(ref) }) { MISSING }
         val source = item.source()
         val message = byId.getValue(source.messageId)
         val part = source.partIndex?.let { message.parts[it] }
@@ -142,7 +161,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         if (decision) require(part == null && message.role == MessageRole.USER && !message.isNoticeOnly ||
             part is UIMessagePart.Tool && part.isLocallyOwned && part.toolName == "ask_user" &&
                 part.approvalState is ToolApprovalState.Answered
-        ) { "Use a user decision source, or proposed instead" }
+        ) { DECISION }
         return item.ref
     }
     return when (field("action")) {
@@ -158,7 +177,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         }
         "activate" -> {
             val ref = resolve(field("ref"))
-            require(ref in work.active || work.active.size < ACTIVE_LIMIT) { "Release an older reference first" }
+            require(ref in work.active || work.active.size < ACTIVE_LIMIT) { FULL }
             WorkPatch(activate = ref)
         }
         "release" -> WorkPatch(release = resolve(field("ref")))

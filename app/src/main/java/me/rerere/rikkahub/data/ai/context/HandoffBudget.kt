@@ -13,7 +13,7 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 internal class HandoffBudget(
     private val model: Model = Model(),
     val provider: ProviderSetting? = null,
-    chat: RequestBudget? = null,
+    private val chat: RequestBudget? = null,
     target: Int = 0,
     private val strictInputTokens: Int? = null,
 ) {
@@ -30,8 +30,18 @@ internal class HandoffBudget(
 
     /** Do not relax protection just because the reserved output might be larger than the actual summary. */
     fun canRelieveLimits(plan: HandoffPlan, chat: RequestBudget): Boolean =
-        plan.estimatedTokens - headerTokens >= chat.inputTokens.toLong() - chat.inputLimit &&
-            (needBytes == 0L || plan.estimatedBytes - headerBytes >= chat.bodyBytes - chat.bodyLimit)
+        canRelieveLimits(plan.estimatedTokens.toLong(), plan.estimatedBytes, chat)
+
+    private fun canRelieveLimits(tokens: Long, bytes: Long, budget: RequestBudget) =
+        tokens - headerTokens >= budget.inputTokens.toLong() - budget.inputLimit &&
+            (needBytes == 0L || bytes - headerBytes >= budget.bodyBytes - budget.bodyLimit)
+
+    /** Do not keep proposing the same small phase that the automatic planner must reject. */
+    fun viablePhase(tokens: Long, bytes: Long): Boolean = when {
+        chat == null -> true
+        !chat.fits -> canRelieveLimits(tokens, bytes, chat)
+        else -> tokens > headerTokens + reserve
+    }
 
     /** Turns already stop at the target. For a single reply, bisect verified batches to avoid overshooting.
      * If the target cannot fit in a summary request, use the largest safe prefix instead. */
@@ -45,8 +55,9 @@ internal class HandoffBudget(
         while (low <= high) {
             val plan = candidate(index)
             if (plan == null) {
-                // Shorter prefixes may still consist entirely of protected parts.
-                low = index + 1
+                // Whole-turn candidates are non-null. A batch prefix with a protected hole
+                // cannot be extended, but a shorter prefix before the hole may still be complete.
+                high = index - 1
             } else {
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
                 val budget = StepRequest(messages, TextGenerationParams(model.copy(tools = emptySet())))

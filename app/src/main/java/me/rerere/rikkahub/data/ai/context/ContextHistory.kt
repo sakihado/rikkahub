@@ -76,7 +76,7 @@ internal class ContextHistory(
             { positions.getValue(it.anchorId) }, { it.batch?.throughParts ?: Int.MAX_VALUE },
         ))
     }
-    private val stageRefs by lazy { stages.mapTo(mutableSetOf()) { it.stageRef } }
+    private val receipts by lazy { HistoryReceipts(this) }
     private val start by lazy {
         val visited = checkpoints.filter { it.applied }.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
@@ -167,7 +167,7 @@ internal class ContextHistory(
         val marked = display(message)
         if (marked.getTools().none { it.toolName == SESSION_STATE || it.toolName == "conversation_history" }) return marked
         return marked.copy(parts = marked.parts.map { part ->
-            if (part is UIMessagePart.Tool && part.toolName == "conversation_history") part.stageReceipt(stageRefs)
+            if (part is UIMessagePart.Tool && part.toolName == "conversation_history") receipts.project(part)
             else part.sessionReceipt()
         })
     }

@@ -113,7 +113,7 @@ internal class SessionContext(
         // A dynamic tail or new local estimate alone is not a recovery. Returning the rejected
         // request makes the loop surface the original provider error without another dispatch.
         if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
-            prepared.budget.inputTokens >= checkNotNull(preparedBudget).inputTokens)) return rejected
+            prepared.budget.localTokens >= checkNotNull(preparedBudget).localTokens)) return rejected
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state

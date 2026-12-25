@@ -138,7 +138,8 @@ internal class ProtectionWindow(
 
     fun usefulBatch(savings: Long) = savings >= 1024 && worthwhile(savings)
 
-    fun tight(now: RequestBudget) = now.inputTokens > now.inputLimit - runway
+    fun remaining(now: RequestBudget) = now.inputLimit - runway - now.inputTokens
+    fun tight(now: RequestBudget) = remaining(now) < 0
 
     fun pressure(now: RequestBudget): String? = when {
         now.bodyBytes > now.bodyLimit -> "bytes"

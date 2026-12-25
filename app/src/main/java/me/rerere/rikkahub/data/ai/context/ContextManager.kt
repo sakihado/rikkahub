@@ -101,6 +101,10 @@ internal class ContextManager(
         }
         var request = measure(history)
         val initial = request.budget
+        suspend fun remeasure(value: ContextHistory): PreparedModelRequest {
+            val next = measure(value)
+            return next.copy(budget = next.budget.forRewriteOf(initial))
+        }
         trace("initial_tokens", initial.inputTokens)
         trace("version", history.checkpoints.size)
         if (!policy.enabled) {
@@ -111,7 +115,7 @@ internal class ContextManager(
         }
         val plan = history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, budget = initial, remeasure = ::measure, rejected = rejected, onFailure = onFailure,
+            model = request.step.params.model, budget = initial, remeasure = ::remeasure, rejected = rejected, onFailure = onFailure,
         )
         validate(history)
         if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
@@ -143,7 +147,7 @@ internal class ContextManager(
         if (plan.requiresModel) {
             try {
                 val compressed = summarize(plan)
-                val next = measure(compressed)
+                val next = remeasure(compressed)
                 if (next.budget.fits && next.budget.improves(request.budget)) {
                     request = next
                     candidate = compressed
@@ -160,11 +164,11 @@ internal class ContextManager(
         }
         currentCoroutineContext().ensureActive()
         trace("trimmed_results", trimmed)
-        trace("net_tokens", initial.inputTokens - request.budget.inputTokens)
+        trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
         request.budget.requireFits()
         return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
-            System.currentTimeMillis(), reason, result, initial.inputTokens, request.budget.inputTokens,
+            System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             plan.afterTrim, plan.candidateGroups, plan.relaxed, plan.attempted,
         ))

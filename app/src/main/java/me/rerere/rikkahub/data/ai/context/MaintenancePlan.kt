@@ -151,7 +151,7 @@ internal suspend fun ContextHistory.planMaintenance(
             val tested = if (smart) remeasure?.invoke(next) else null
             if (tested != null && !tested.budget.improves(current)) break
             if (spare) {
-                val gain = tested?.let { current.inputTokens.toLong() - it.budget.inputTokens }
+                val gain = tested?.let { current.localTokens.toLong() - it.budget.localTokens }
                 if (gain != null && !window.usefulBatch(gain)) break
                 reason = "redundancy"
             }
@@ -176,7 +176,7 @@ internal suspend fun ContextHistory.planMaintenance(
             val reused = candidate.reuseStages(window, relax = borrow)
             if (reused === candidate) continue
             val tested = remeasure(reused)
-            val gain = current.inputTokens.toLong() - tested.budget.inputTokens
+            val gain = current.localTokens.toLong() - tested.budget.localTokens
             if (!tested.budget.improves(current) || window.pressure(current) == "preference" && !window.worthwhile(gain)) break
             candidate = reused
             current = tested.budget
@@ -235,7 +235,7 @@ internal suspend fun ContextHistory.planMaintenance(
     }
     if (smart && !rejected && !relaxed && handoff == null && remeasure != null && initial.fits &&
         current.fits && !window.tight(current)) {
-        val restored = candidate.restoreActive(window)
+        val restored = candidate.restoreActive(window, window.remaining(current))
         if (restored !== candidate) {
             val tested = try {
                 remeasure(restored)
@@ -256,10 +256,12 @@ internal suspend fun ContextHistory.planMaintenance(
     currentCoroutineContext().ensureActive()
     val saved = if (measured == null) {
         targets.sumOf { it.savedTokens }
-    } else initial.inputTokens.toLong() - current.inputTokens
+    } else initial.localTokens.toLong() - current.localTokens
     return MaintenancePlan(origin, intent, window, stats, targets, candidate, measured, handoff,
-        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.inputTokens, relaxed, attempted, skipReason, attachments, reason)
+        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.localTokens, relaxed, attempted, skipReason, attachments, reason)
 }
 
-internal fun RequestBudget.improves(previous: RequestBudget) =
-    if (previous.bodyBytes > previous.bodyLimit) bodyBytes < previous.bodyBytes else inputTokens < previous.inputTokens
+internal fun RequestBudget.improves(previous: RequestBudget): Boolean {
+    if (previous.fits && !fits) return false
+    return if (previous.bodyBytes > previous.bodyLimit) bodyBytes < previous.bodyBytes else localTokens < previous.localTokens
+}

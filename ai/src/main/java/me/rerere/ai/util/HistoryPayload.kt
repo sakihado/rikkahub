@@ -50,6 +50,28 @@ fun UIMessagePart.ServerTool.replayPayload(): Pair<String, String> {
     return sent?.toString().orEmpty() to (meta?.result ?: output)?.toString().orEmpty()
 }
 
+/** Count transport-only signatures carried outside reasoning and server blocks. Their presence
+ * depends on the selected protocol and message, not on the length of the visible tool result. */
+internal fun UIMessage.googlePartSignatureBytes(provider: ProviderSetting.Google): Long {
+    if (ignoreGoogleThoughtSignatures || parts.none { !it.metadata.isNullOrEmpty() }) return 0L
+    val interactions = provider.usesInteractionsApi()
+    val replay = ThoughtReplayContext(provider.thoughtSignatureOrigin(), provider.crossChannelThoughtPolicy)
+    var bytes = 0L
+    for (part in parts) {
+        if (part.metadata.isNullOrEmpty()) continue
+        val signature = if (interactions) {
+            if (part !is UIMessagePart.Tool) continue
+            part.metadataAs<GoogleInteractionsMetadata>()?.signature
+        } else {
+            if (part !is UIMessagePart.Tool && part !is UIMessagePart.Text && part !is UIMessagePart.Image) continue
+            val meta = part.metadataAs<GoogleThoughtMetadata>() ?: continue
+            meta.thoughtSignature?.takeUnless { replay.isForeignOrUnknown(meta.signatureOrigin) }
+        }
+        if (signature != null) bytes += signature.toByteArray().size
+    }
+    return bytes
+}
+
 /** Measurement only. Never send these copies, persist them, or turn opaque data into chat text. */
 fun UIMessage.historyPayloads(provider: ProviderSetting?): List<UIMessagePart> {
     if (provider == null || parts.none { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }) return parts

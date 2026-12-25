@@ -87,6 +87,20 @@ class AdaptiveContextTest {
     }
 
     @Test
+    fun `a single small redundant page cannot qualify for cleanup from calibration drift alone`() = runTest {
+        val source = pages(true, 2)
+        val reply = source.original.last()
+        val smaller = reply.copy(parts = reply.getTools().map { tool ->
+            val content = (tool.output.single() as UIMessagePart.Text).text.replace("书".repeat(1600), "书".repeat(350))
+            tool.copy(output = listOf(UIMessagePart.Text(content)))
+        })
+        val h = ContextHistory(source.original.dropLast(1) + smaller, state)
+        val raw = prepare(h)
+        val anchor = raw.budget.observation(TokenUsage(raw.budget.inputTokens + 5000, 20))
+        assertNull(prepare(h, previous = anchor).record)
+    }
+
+    @Test
     fun `hot comparable reads postpone small edits until a miss or hard pressure`() = runTest {
         val source = pages(true, 2)
         val padded = ContextHistory(listOf(UIMessage.user("序".repeat(15_000)), UIMessage.assistant("ok")) + source.original, state)
@@ -109,6 +123,26 @@ class AdaptiveContextTest {
     }
 
     @Test
+    fun `a lost correction is not a saving and cannot clear a strict budget on its own`() = runTest {
+        val history = pages(true, 2)
+        val off = ContextHistory(history.original, state.copy(policy = state.policy.copy(enabled = false)))
+        val raw = prepare(off).budget
+        val reported = raw.inputTokens + 3000
+        val previous = checkNotNull(raw.observation(TokenUsage(reported, 1)))
+        val localResult = prepare(history)
+        val saved = raw.inputTokens - localResult.budget.inputTokens
+        val corrected = prepare(history, previous = previous)
+        val record = checkNotNull(corrected.record)
+        assertEquals(saved, record.before - record.after)
+        assertEquals(record.after, record.afterTrim)
+        val limited = ContextHistory(history.original, state.copy(policy = state.policy.copy(
+            strictInputTokens = localResult.budget.inputTokens + 1,
+        )))
+        val failure = runCatching { prepare(limited, previous = previous) }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (failure as? ContextStateException)?.errorCode)
+    }
+
+    @Test
     fun `small model can borrow active pages and large model restores only automatic choices`() = runTest {
         val book = pages(false)
         val full = prepare(book)
@@ -116,7 +150,12 @@ class AdaptiveContextTest {
         assertTrue(small.budget.fits && small.state.trimmed.isNotEmpty())
         assertEquals(book.original.last().parts.last(), small.request.messages.last().parts.last())
         val saved = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(small.state))
-        val back = prepare(ContextHistory(book.original, saved))
+        val medium = prepare(ContextHistory(book.original, saved), Model(modelId = "medium", providerInputLimit = 6100))
+        assertTrue(medium.budget.fits)
+        assertTrue(medium.state.trimmed.size in 1 until saved.trimmed.size)
+        val stable = prepare(ContextHistory(book.original, medium.state), Model(modelId = "medium", providerInputLimit = 6100))
+        assertEquals(medium.state.trimmed, stable.state.trimmed)
+        val back = prepare(ContextHistory(book.original, medium.state))
         assertEquals(full.request.messages, back.request.messages)
         assertEquals("restored", back.record?.result)
         assertTrue(back.state.trimmed.isEmpty())
@@ -174,6 +213,30 @@ class AdaptiveContextTest {
         assertEquals("closed_phase", result.record?.reason)
         assertTrue(result.state.checkpoints.single().reversible)
         assertEquals("continue", result.request.messages.last().toText())
+    }
+
+    @Test
+    fun `tiny closed phase cannot starve a later large turn under pressure`() = runTest {
+        val small = listOf(UIMessage.user("hello"), UIMessage.assistant("ready"))
+        val largeTurn = listOf(UIMessage.user("next task"), UIMessage.assistant("证".repeat(12_000)))
+        val recent = listOf(UIMessage.user("later"), UIMessage.assistant("近".repeat(6000)), UIMessage.user("continue"))
+        val raw = ContextHistory(small + largeTurn + recent, state)
+        val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(endPhase = true))
+        val source = ContextHistory(raw.original, state.copy(work = listOf(change), policy = state.policy.copy(triggerTokens = 8000)))
+        var calls = 0
+        val manager = ContextManager(provider) { projection, _ ->
+            calls++
+            assertEquals(largeTurn, projection.messages)
+            "next task complete"
+        }
+        for (cap in listOf(128_000, 16_000)) {
+            val result = prepare(source, large.copy(providerInputLimit = cap), manager)
+            assertEquals("handoff", result.record?.result)
+            assertEquals(small + recent, ContextHistory(source.original, result.state).active)
+        }
+        assertEquals(2, calls)
+        val manual = source.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider)
+        assertEquals(small, manual.handoff?.projection?.messages)
     }
 
     @Test

@@ -178,6 +178,54 @@ class StageHandoffTest {
     }
 
     @Test
+    fun `an active middle batch still permits a shorter complete prefix but never a different explicit range`() = runTest {
+        fun call(i: Int) = UIMessagePart.Tool("c$i", "read", "{}", stepIndex = i,
+            output = listOf(UIMessagePart.Text("result $i")))
+        val parts = (1..5).map(::call)
+        val reply = UIMessage.assistant("").copy(parts = parts, committedPartCount = parts.size)
+        val raw = ContextHistory(listOf(current, reply), state)
+        val mark = WorkChange(raw.ids, 4, checkNotNull(raw.workSources.version(4)),
+            WorkPatch(activate = historyRef(reply.id, parts[2])))
+        val h = ContextHistory(raw.branch, state.copy(work = listOf(mark)))
+        val window = ProtectionWindow(h, RequestBudget(1000, 5000, 0, Long.MAX_VALUE))
+        assertEquals(2, h.handoffPlan(window, explicit = true)?.batch?.throughParts)
+        assertNull(h.handoffPlan(window, explicit = true, range = HandoffRange.Batches(reply.id, 4)))
+    }
+
+    @Test
+    fun `history lookup results cannot reintroduce excluded or edited evidence into later requests`() = runTest {
+        val h = ContextHistory(messages, state)
+        val source = a.first()
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), Uuid.random()) { h.modelBranch }
+        val tool = createConversationHistoryTool(reader) { h.chat().conversationHandoff() }
+        suspend fun lookup(action: String) = buildJsonObject {
+            put("action", action)
+            if (action == "read") put("ref", source.bodyRef())
+            if (action == "search") put("query", "苹果")
+        }.let { args -> UIMessagePart.Tool(action, tool.name, args.toString(), tool.execute(args)) }
+        val calls = listOf("read", "search", "handoff").map { lookup(it) }
+        val reply = UIMessage.assistant("").copy(parts = calls, committedPartCount = calls.size)
+        val visible = ContextHistory(messages + reply, state)
+        assertEquals(calls, visible.active.last().getTools())
+        val excluded = visible.applyCommand(ContextCommand(source.id,
+            visible.statusFor(source.id)!!.version, ContextAction.EXCLUDE), null)
+        val edited = source.copy(parts = listOf(UIMessagePart.Text("updated")))
+        // The compressor already suppresses these copies, so an independent card that skipped
+        // the original source must remain usable even when the source is later excluded.
+        assertFalse("青色" in compressionMessages(listOf(reply), "handoff").toString())
+        val copied = visible.compacted(1, "lookup completed", offset = messages.size)
+        val hidden = ContextHistory(visible.original, copied.state.copy(excludedMessages = setOf(source.id)))
+        assertEquals(copied.stages, hidden.stages)
+        assertFalse("青色" in hidden.sent())
+        for (view in listOf(excluded, ContextHistory(listOf(edited) + messages.drop(1) + reply, state))) {
+            val replay = view.active.last().getTools()
+            assertEquals(calls.map { it.toolCallId }, replay.map { it.toolCallId })
+            assertFalse(replay.any { "青色" in it.output.toString() })
+            assertEquals(calls, view.original.last().getTools())
+        }
+    }
+
+    @Test
     fun `phase end in a parallel batch is rounded once and cannot consume a later step`() = runTest {
         fun tool(id: String, step: Int) = UIMessagePart.Tool(id, id, "{}", stepIndex = step,
             output = listOf(UIMessagePart.Text("ok")))
