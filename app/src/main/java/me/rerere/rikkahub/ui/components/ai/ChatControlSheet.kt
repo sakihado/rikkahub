@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +34,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +43,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.listAttachments
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -119,7 +123,6 @@ internal fun ChatControlSheet(
     val acp = conversation.config?.acp
     val acpAvailable = options?.canEnableAcp == true
 
-    var preview by remember { mutableStateOf<PresetPreview?>(null) }
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
@@ -182,22 +185,13 @@ internal fun ChatControlSheet(
                     TextButton(enabled = options?.canReapply == true, onClick = { onChoice(Choice.ReapplyTools) }) { Text("重新应用预设默认工具") }
                     AssistantLocalToolContent(PaddingValues(0.dp), assistant, onChoice = onChoice)
                 }
-                ControlSheetPage.PRESET -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    TextButton(onClick = { page = ControlSheetPage.MAIN }) { Text("返回") }
-                    preview?.let { plan ->
-                        Text("切换至 ${plan.name} · 保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP。跨会话记忆和检索停用。")
-                        Text("本地工具 ${plan.tools.size} · 搜索 ${if (plan.search) "开" else "关"} · MCP ${plan.servers.size} · Skills ${plan.skills.size}")
-                        TextButton(onClick = {
-                            preview = null
-                            onPreset(ConversationAction.ApplyPreset(plan)) { page = ControlSheetPage.MAIN }
-                        }) { Text("确认切换") }
-                    }
-                    settings.assistants.filterNot { it.id == assistant.id }.forEach { option ->
-                        TextButton(onClick = { onPreset(ConversationAction.PreviewPreset(option.id)) { preview = it } }) {
-                            Text(option.name.ifBlank { "默认预设" })
-                        }
-                    }
-                }
+                ControlSheetPage.PRESET -> PresetPickerPage(
+                    currentId = conversation.assistantId,
+                    presets = settings.assistants,
+                    canSwitch = if (busy) false else options?.canSwitch,
+                    onPreset = onPreset,
+                    onBack = { page = ControlSheetPage.MAIN },
+                )
                 ControlSheetPage.SEARCH -> SearchPickerPage(
                     enableSearch = assistant.enableWebSearch,
                     settings = settings,
@@ -289,8 +283,9 @@ internal fun ChatControlSheet(
                     if (!options?.restore.isNullOrEmpty()) {
                         TextButton(onClick = { page = ControlSheetPage.RESTORE }) { Text("查看并恢复手动选择") }
                     }
-                    TextButton(enabled = options?.canSwitch == true, onClick = { preview = null; page = ControlSheetPage.PRESET }) {
-                        Text("切换预设 · ${assistant.name.ifBlank { "默认预设" }}")
+                    TextButton(enabled = options?.canSwitch == true, onClick = { page = ControlSheetPage.PRESET }) {
+                        val name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+                        Text("${stringResource(R.string.chat_page_switch_preset)} · $name")
                     }
                     WorkEnvironmentSection(
                         conversation = conversation,
@@ -379,6 +374,45 @@ internal fun ChatControlSheet(
             onDismiss = { showTrimDialog = false },
             onConfirm = onTrimHistory,
         )
+    }
+}
+
+@Composable
+internal fun PresetPickerPage(
+    currentId: Uuid,
+    presets: List<Assistant>,
+    canSwitch: Boolean?,
+    onPreset: (ConversationAction, (PresetPreview?) -> Unit) -> Unit,
+    onBack: () -> Unit,
+) {
+    var preview by remember(currentId, canSwitch) { mutableStateOf<PresetPreview?>(null) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(preview) { if (preview != null) scroll.scrollTo(0) }
+    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(16.dp)) {
+        TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
+        val choices = presets.filterNot { it.id == currentId }
+        when {
+            choices.isEmpty() -> Text(stringResource(R.string.chat_page_no_other_presets))
+            canSwitch == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            !canSwitch -> Text(stringResource(R.string.chat_page_switch_preset_busy))
+            else -> {
+                val defaultName = stringResource(R.string.assistant_page_default_assistant)
+                preview?.let { plan ->
+                    Text(stringResource(R.string.chat_page_switch_preset_preview, plan.name.ifBlank { defaultName }))
+                    val search = stringResource(if (plan.search) R.string.chat_page_search_on else R.string.chat_page_search_off)
+                    Text(stringResource(R.string.chat_page_preset_tools, plan.tools.size, search, plan.servers.size, plan.skills.size))
+                    TextButton(onClick = {
+                        preview = null
+                        onPreset(ConversationAction.ApplyPreset(plan)) { onBack() }
+                    }) { Text(stringResource(R.string.chat_page_confirm_preset)) }
+                }
+                choices.forEach { option ->
+                    TextButton(onClick = { onPreset(ConversationAction.PreviewPreset(option.id)) { preview = it } }) {
+                        Text(option.name.ifBlank { defaultName })
+                    }
+                }
+            }
+        }
     }
 }
 

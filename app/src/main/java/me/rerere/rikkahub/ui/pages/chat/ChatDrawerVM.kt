@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -34,7 +36,9 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.service.ConversationFacade
+import me.rerere.rikkahub.service.PresetPreview
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.utils.navigateToChatPage
 import org.koin.androidx.compose.koinViewModel
@@ -142,6 +146,36 @@ class ChatDrawerVM(
 
     fun move(id: Uuid, projectId: Uuid?) {
         viewModelScope.launch { chatService.moveConversationToFolder(id, projectId) }
+    }
+
+    internal data class PresetTarget(val assistantId: Uuid, val canSwitch: Boolean)
+
+    internal fun presetTarget(id: Uuid) = flow {
+        // Keep an off-screen conversation loaded: confirmation checks the exact revision previewed.
+        chatService.addConversationReference(id)
+        try {
+            chatService.getGenerationJobStateFlow(id).collect {
+                val options = checkNotNull(chatService.perform(id, ConversationAction.Options).options)
+                val current = chatService.observeCommitted(id).value
+                emit(PresetTarget(current.assistantId, options.canSwitch))
+            }
+        } finally {
+            chatService.removeConversationReference(id)
+        }
+    }
+
+    internal fun preset(id: Uuid, action: ConversationAction, onResult: (Result<PresetPreview?>) -> Unit) {
+        require(action is ConversationAction.PreviewPreset || action is ConversationAction.ApplyPreset)
+        viewModelScope.launch {
+            val result: Result<PresetPreview?> = try {
+                Result.success(chatService.perform(id, action).preset)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            onResult(result)
+        }
     }
 
     fun togglePinned(id: Uuid) {

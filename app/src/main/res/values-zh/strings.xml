@@ -1965,6 +1965,14 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_subagent_model">子代理模型（默认跟随当前对话）</string>
   <string name="chat_page_project_all">全部对话</string>
   <string name="chat_page_project_all_presets">全部预设</string>
+  <string name="chat_page_switch_preset">切换预设</string>
+  <string name="chat_page_no_other_presets">暂无其他预设，可在「助手预设」中添加。</string>
+  <string name="chat_page_switch_preset_busy">会话忙碌，请先结束生成、审批、队列及子任务再切换。</string>
+  <string name="chat_page_switch_preset_preview">切换至「%1$s」？将保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP，同时停用跨会话记忆和检索。</string>
+  <string name="chat_page_preset_tools">本地工具 %1$d · %2$s · MCP %3$d · 技能 %4$d</string>
+  <string name="chat_page_search_on">搜索开</string>
+  <string name="chat_page_search_off">搜索关</string>
+  <string name="chat_page_confirm_preset">确认切换</string>
   <string name="chat_page_project_prompt">空间补充提示词</string>
   <string name="chat_page_project_defaults_hint">默认配置仅用于此空间中新建的对话。</string>
   <string name="chat_page_project_follow_preset">跟随预设工作区</string>

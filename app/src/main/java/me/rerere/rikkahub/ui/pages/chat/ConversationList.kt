@@ -50,6 +50,7 @@ import androidx.paging.map
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
+import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.Pin
 import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.hugeicons.stroke.Refresh01
@@ -156,6 +157,7 @@ internal fun ConversationDirectory(
             listState.scrollToItem(0)
         }
     }
+    var switchingPreset by remember { mutableStateOf<ConversationSummary?>(null) }
     var pendingDelete by remember { mutableStateOf<Uuid?>(null) }
     var moving by remember { mutableStateOf<Pair<Uuid, Uuid?>?>(null) }
     val controls: @Composable () -> Unit = {
@@ -222,6 +224,7 @@ internal fun ConversationDirectory(
                             onTogglePinned = { vm.togglePinned(item.conversation.id) },
                             onRegenerateTitle = { vm.regenerateTitle(item.conversation.id) },
                             onMove = { moving = item.conversation.id to item.conversation.folderId },
+                            onSwitchPreset = { switchingPreset = item.conversation },
                             onDelete = { pendingDelete = item.conversation.id },
                             modifier = Modifier.animateItem(),
                         )
@@ -231,6 +234,14 @@ internal fun ConversationDirectory(
                 }
             }
         }
+    }
+    switchingPreset?.let { target ->
+        DirectoryPresetSheet(
+            vm = vm,
+            conversation = target,
+            presets = settings.assistants,
+            onDismiss = { switchingPreset = null },
+        )
     }
     moving?.let { (id, source) ->
         ProjectMoveDialog(
@@ -297,6 +308,7 @@ private fun ConversationRow(
     onTogglePinned: () -> Unit,
     onRegenerateTitle: () -> Unit,
     onMove: () -> Unit,
+    onSwitchPreset: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -389,6 +401,7 @@ private fun ConversationRow(
             onTogglePinned = onTogglePinned,
             onRegenerateTitle = onRegenerateTitle,
             onMove = onMove,
+            onSwitchPreset = onSwitchPreset,
             onDelete = onDelete,
         )
     }
@@ -402,6 +415,7 @@ private fun ConversationMenu(
     onTogglePinned: () -> Unit,
     onRegenerateTitle: () -> Unit,
     onMove: () -> Unit,
+    onSwitchPreset: () -> Unit,
     onDelete: () -> Unit,
 ) {
     DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {
@@ -409,7 +423,7 @@ private fun ConversationMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(if (pinned) R.string.unpin_chat else R.string.pin_chat)) },
                 leadingIcon = { Icon(if (pinned) HugeIcons.PinOff else HugeIcons.Pin, null) },
-                shape = MenuDefaults.itemShape(index = 0, count = 3).shape,
+                shape = MenuDefaults.itemShape(index = 0, count = 4).shape,
                 onClick = {
                     onDismiss()
                     onTogglePinned()
@@ -418,7 +432,7 @@ private fun ConversationMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_page_regenerate_title)) },
                 leadingIcon = { Icon(HugeIcons.Refresh01, null) },
-                shape = MenuDefaults.itemShape(index = 1, count = 3).shape,
+                shape = MenuDefaults.itemShape(index = 1, count = 4).shape,
                 onClick = {
                     onDismiss()
                     onRegenerateTitle()
@@ -427,10 +441,19 @@ private fun ConversationMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_page_move_to_folder)) },
                 leadingIcon = { Icon(HugeIcons.Folder01, null) },
-                shape = MenuDefaults.itemShape(index = 2, count = 3).shape,
+                shape = MenuDefaults.itemShape(index = 2, count = 4).shape,
                 onClick = {
                     onDismiss()
                     onMove()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_page_switch_preset)) },
+                leadingIcon = { Icon(HugeIcons.LookTop, null) },
+                shape = MenuDefaults.itemShape(index = 3, count = 4).shape,
+                onClick = {
+                    onDismiss()
+                    onSwitchPreset()
                 },
             )
         }
