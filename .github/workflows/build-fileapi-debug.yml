@@ -1,24 +1,26 @@
 name: Build APKs
 
 # One decision for the run title, cancellation group and packaging gate.
-# Manual input wins; for a push only the tip commit is considered.
+# Manual input wins; pushes build a release APK unless marked [verify] or [no-apk].
 run-name: &lane >-
   RikkaHub / ${{ github.ref_name }} / ${{ inputs.mode ||
   contains(github.event.head_commit.message, '[both]') && 'both' ||
-  contains(github.event.head_commit.message, '[apk]') && 'release' || 'verify' }}
+  contains(github.event.head_commit.message, '[apk]') && 'release' ||
+  (contains(github.event.head_commit.message, '[verify]') || contains(github.event.head_commit.message, '[no-apk]')) && 'verify' ||
+  'release' }}
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Verify, exercise the timeline on an emulator, or package after tests pass
+        description: Package after tests pass, verify only, or exercise the timeline on an emulator
         type: choice
         required: true
-        default: verify
+        default: release
         options:
+          - release
           - verify
           - compose
-          - release
           - both
   push:
     branches: [main]

@@ -4,7 +4,7 @@
 - 按任务读代码，自主选择实现和批次。按职责拆分，行数只是提示。日常无需施工单、验收卡和交接报告。
 - 不熟悉的 Kotlin 需求先用 `python3 tools/code-nav.py locate "关键词"`（[功能表](docs/code-navigation.md)），`symbol 名称` 查定义，`impact 名称` 查引用候选和测试。大文件先看 `ast-grep outline`，定点读实现，避免反复整页读取；候选不代替依赖核查与验证。
 - 迭代跑 `./tools/fast-check.sh <scope>`，新代码交付前跑一次无过滤 `pre-push`。纯文档只审 diff。按需查[检查与交付](tools/FAST_CHECK.md)或设备的 `../LOCAL_BUILD.md`；跨工作树串行构建，长任务放后台。
-- 除非另有要求，验证后提交并推 `origin main`。普通推送只验证；需装机才在末次提交标 `[apk]` 或 `[both]` 并按交付说明导出。简报结果和未验风险，诊断工具按需用。
+- 除非另有要求，验证后提交并推 `origin main`。符合路径规则的 `main` 推送默认构建 Release APK 并按交付说明导出；未完结的中间批次、纯工具/CI 或仅测试改动在末次提交标 `[verify]`（或 `[no-apk]`）只跑验证，需同时打 Debug 包标 `[both]`。简报结果和未验风险，诊断工具按需用。
 
 ## 五条架构底线
 

@@ -27,7 +27,7 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 ## CI 和装机
 
-[工作流](../.github/workflows/build-fileapi-debug.yml)只对符合路径规则的 `main` 推送触发。末次提交无标记为 `verify`；`[apk]` 为 ARM64 Release；`[both]` 同时构建 Release 和 Debug。打包依赖测试成功。纯文档路径可能不触发。
+[工作流](../.github/workflows/build-fileapi-debug.yml)只对符合路径规则的 `main` 推送触发。末次提交默认走 `release`（测试通过后构建 ARM64 Release APK，显式标 `[apk]` 同效）；中间过渡批次、纯工具/CI 或仅测试改动标 `[verify]`（或 `[no-apk]`）只跑测试不打包；标 `[both]` 同时构建 Release 和 Debug。纯文档路径不触发。
 
 ```bash
 gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "$(git rev-parse HEAD)" --json databaseId,headSha,event,displayTitle,status,url
@@ -35,6 +35,6 @@ gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "$(git re
 gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=release
 ```
 
-核对目标提交与模式。仅打包任务在后台运行 `python3 /workspace/watch_ci_download.py <run_id>`，成功后用 `workspace_export_file` 导出 `RELEASE_APK` 到 `Download/RikkaHub`。`verify` 和可选的 `compose`（模拟器时间线测试）都不交付 APK。失败直接说明原因。
+核对目标提交与模式。打包任务（`release` / `both`）在后台运行 `python3 /workspace/watch_ci_download.py <run_id>`，成功后用 `workspace_export_file` 导出 `RELEASE_APK` 到 `Download/RikkaHub`。`verify` 和可选的 `compose`（模拟器时间线测试）都不交付 APK，无需挂下载监听。失败直接说明原因。
 
 装机里程碑让用户顺手用一两分钟，核心路径正常、体验满意即可。不要求固定 trace、截图或签字。仅出现异常时按需用 `debug_render`、`debug_trace` 等定位。体感不能替代迁移、权限等正确性测试；没测的设备或在线行为不要宣称验证过。
