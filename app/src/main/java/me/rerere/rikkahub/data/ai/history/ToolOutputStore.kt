@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.toMetadata
 import java.io.File
+import java.io.IOException
 import kotlin.uuid.Uuid
 
 /** A durable, conversation-scoped archive for large tool outputs. */
@@ -46,40 +47,25 @@ class ToolOutputStore private constructor(
         conversationId: Uuid,
         archiveId: String,
         offset: Int = 0,
-        limit: Int = DEFAULT_READ_LIMIT,
-    ): String = withContext(Dispatchers.IO) {
-        readCharacterRange(archiveFile(conversationId.toString(), archiveId), offset, limit)
+        limit: Int = 8_000,
+    ): String = withArchive(conversationId, archiveId) {
+        page(offset.coerceAtLeast(0), limit.coerceIn(1, MAX_READ_CHARS)).content
     }
 
-    /** Only open archives referenced by the active branch. Never resolve paths from tool text. */
-    suspend fun search(
+    /** The reader resolves a visible metadata record first. Never interpret a ref or a tool path as a file. */
+    internal suspend fun <T> withArchive(
         conversationId: Uuid,
         archiveId: String,
-        query: String,
-    ): ToolOutputSearchHit? = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext null
+        expectedBytes: Long? = null,
+        prefix: String = "",
+        block: suspend HistoryText.() -> T,
+    ): T = withContext(Dispatchers.IO) {
+        if (!isValidArchiveId(archiveId)) throw IOException("Invalid archive id")
         val file = archiveFile(conversationId.toString(), archiveId)
-        if (!file.isFile) return@withContext null
-        file.bufferedReader().use { reader ->
-            val buffer = CharArray(16_384)
-            var overlap = ""
-            var offset = 0
-            while (true) {
-                ensureActive()
-                val count = reader.read(buffer)
-                if (count <= 0) break
-                val chunk = overlap + String(buffer, 0, count)
-                val index = chunk.indexOf(query, ignoreCase = true)
-                if (index >= 0) {
-                    val start = (index - SNIPPET_RADIUS).coerceAtLeast(0)
-                    val end = (index + query.length + SNIPPET_RADIUS).coerceAtMost(chunk.length)
-                    return@withContext ToolOutputSearchHit(offset - overlap.length + start, chunk.substring(start, end))
-                }
-                offset += count
-                overlap = chunk.takeLast(query.length + SNIPPET_RADIUS)
-            }
+        if (!file.isFile || expectedBytes != null && expectedBytes != file.length()) {
+            throw IOException("Tool output archive is missing or damaged")
         }
-        null
+        file.bufferedReader().use { HistoryText(prefix, it).block() }
     }
 
     /** Keep refs stable, but make the fork independent of the source conversation's lifetime. */
@@ -130,27 +116,6 @@ class ToolOutputStore private constructor(
             .toSet()
     }
 
-    private fun readCharacterRange(file: File, offset: Int, limit: Int): String {
-        require(file.isFile) { "tool output archive not found" }
-        val start = offset.coerceAtLeast(0)
-        val buffer = CharArray(limit.coerceIn(1, MAX_READ_LIMIT))
-        return file.bufferedReader().use { reader ->
-            var skipped = 0L
-            while (skipped < start) {
-                val count = reader.skip((start - skipped).toLong())
-                if (count <= 0L) return@use ""
-                skipped += count
-            }
-            var length = 0
-            while (length < buffer.size) {
-                val count = reader.read(buffer, length, buffer.size - length)
-                if (count <= 0) break
-                length += count
-            }
-            if (length <= 0) "" else String(buffer, 0, length)
-        }
-    }
-
     private fun conversationDirectory(conversationId: String): File {
         require(isSafeSegment(conversationId)) { "Invalid conversation id" }
         return File(root, conversationId)
@@ -166,13 +131,9 @@ class ToolOutputStore private constructor(
 
     companion object {
         internal const val DIRECTORY = "conversation_tool_archives"
-        private const val DEFAULT_READ_LIMIT = 8_000
-        private const val MAX_READ_LIMIT = 16_000
         internal fun inDirectory(root: File) = ToolOutputStore(root)
         internal fun isValidArchiveId(value: String): Boolean =
             value.isNotBlank() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
-
-        private const val SNIPPET_RADIUS = 240
     }
 }
 
@@ -181,9 +142,4 @@ data class ToolOutputArchive(
     val totalChars: Int,
     val totalBytes: Long,
     val metadata: kotlinx.serialization.json.JsonObject,
-)
-
-data class ToolOutputSearchHit(
-    val offset: Int,
-    val snippet: String,
 )

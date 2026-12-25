@@ -20,6 +20,7 @@ import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.model.ConversationContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,8 +78,8 @@ class HistoryTrimTransformerTest {
 
         assertTrue(placeholder.contains("workspace_read_file"))
         assertTrue(placeholder.contains("/workspace/App.kt"))
-        assertTrue(placeholder.contains("conversation_history"))
-        assertTrue(placeholder.contains("history://message/${trimmedMsg.id}/tool/call_1"))
+        assertFalse(placeholder.contains("conversation_history") || placeholder.contains("history://"))
+        assertTrue(placeholder.contains(historyRef(message.id, message.parts[1])))
         assertTrue(placeholder.length < 400)
         assertEquals("sig-gemini-123", transformedRead.metadataAs<GoogleThoughtMetadata>()?.thoughtSignature)
         assertEquals("sig-claude-abc", transformed.parts[0].metadataAs<ClaudeReasoningMetadata>()?.signature)

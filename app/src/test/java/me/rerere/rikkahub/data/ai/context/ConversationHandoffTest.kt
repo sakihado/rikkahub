@@ -19,6 +19,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.hasSideEffectTool
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.subagent.DelegateTask
 import me.rerere.rikkahub.data.ai.subagent.Evidence
@@ -85,7 +86,7 @@ class ConversationHandoffTest {
     }
 
     @Test
-    fun `existing body summaries replace original text without revealing other channels`() {
+    fun `existing body summaries replace original text without revealing other channels`() = runTest {
         val summarized = UIMessage.assistant("private original")
         val mixed = UIMessage.assistant("").copy(
             parts = listOf(
@@ -99,8 +100,13 @@ class ConversationHandoffTest {
             contextState = ConversationContext(summaries = listOf(BodySummary(summarized.bodySource(), "brief"))),
             workspaceCwd = "/workspace/dir",
         )
-        val snapshot = chat.conversationHandoff().toString()
+        val handoff = chat.conversationHandoff()
+        val snapshot = handoff.toString()
         assertFalse(snapshot.contains("private") || snapshot.contains("/workspace/dir"))
+        val ref = handoff.records().single { it["text"] == JsonPrimitive("settled") }.getValue("ref") as JsonPrimitive
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), chat.id) { chat.currentMessages }
+        assertEquals("settled", reader.read(ref.content).content)
+        assertTrue(reader.search("private preview").hits.isEmpty())
         for (expected in listOf("brief", "settled", "plan.md")) assertTrue(snapshot.contains(expected))
         val layout = WorkspaceLayout("/workspace", listOf("/workspace"))
         assertTrue(chat.conversationHandoff(workspaceLayout = layout).toString().contains("/workspace/dir"))
@@ -108,7 +114,7 @@ class ConversationHandoffTest {
     }
 
     @Test
-    fun `facts preserve uncertainty and original indices without commands outputs or false success`() {
+    fun `facts preserve uncertainty and original refs without commands outputs or false success`() {
         val call = UIMessagePart.Tool("dup", "workspace_shell", "private arguments", listOf(
             UIMessagePart.Text("""{"exitCode":7,"stdout":"private stdout"}"""),
         ))
@@ -121,7 +127,7 @@ class ConversationHandoffTest {
         val facts = snapshot.records().associateBy { it.getValue("state") }
         assertEquals(5, facts.size)
         assertEquals(JsonPrimitive("exitCode=7"), facts.getValue(JsonPrimitive("RETURNED"))["reported"])
-        assertTrue(facts.getValue(JsonPrimitive("UNKNOWN")).getValue("ref").toString().contains("/part/1"))
+        assertEquals(JsonPrimitive(historyRef(reply.id, reply.parts[1])), facts.getValue(JsonPrimitive("UNKNOWN"))["ref"])
         for (state in listOf("UNKNOWN", "DENIED", "MIRROR", "PENDING")) {
             assertNull(facts.getValue(JsonPrimitive(state))["reported"])
         }
@@ -150,7 +156,9 @@ class ConversationHandoffTest {
         assertTrue(trimmed.contains("COMPLETED") && trimmed.contains(run.toString()))
         assertFalse(trimmed.contains("child finding") || trimmed.contains("Main.kt"))
         val sent = applyHistoryTrim(ContextHistory(chat.currentMessages, state).active).single()
-        assertTrue((sent.getTools().single().output.single() as UIMessagePart.Text).text.contains("不要重复执行"))
+        val marker = (sent.getTools().single().output.single() as UIMessagePart.Text).text
+        assertTrue(marker.contains(historyRef(parent, call)))
+        assertFalse(marker.contains("child finding"))
         val forged = conversation(message.copy(id = Uuid.random())).conversationHandoff().toString()
         assertTrue(forged.contains("UNAVAILABLE") && !forged.contains("child finding"))
     }

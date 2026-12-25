@@ -4,6 +4,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.historyRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -91,6 +92,7 @@ class ConversationForkTest {
         assertEquals(remote, (parts[1] as UIMessagePart.Image).url)
         // 两个会话各删各的附件，工具结果里的文件也不能共用
         assertEquals("$nested.copy", ((parts[2] as UIMessagePart.Tool).output.single() as UIMessagePart.Image).url)
+        assertEquals(historyRef(message.id, message.parts[2]), historyRef(message.id, parts[2]))
     }
 
     @Test

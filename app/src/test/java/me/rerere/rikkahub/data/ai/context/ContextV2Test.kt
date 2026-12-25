@@ -343,7 +343,7 @@ class ContextV2Test {
                 conversationId = Uuid.random(),
                 currentMessages = { omitted.state.modelHistory(messages) },
             )
-            assertTrue(reader.search("private excluded body").isEmpty())
+            assertTrue(reader.search("private excluded body").hits.isEmpty())
             assertTrue(runCatching { reader.read(historyRef(excluded.id, "excluded-tool", 1)) }.isFailure)
         } finally {
             dir.deleteRecursively()
@@ -472,7 +472,7 @@ class ContextV2Test {
             state.copy(policy = policy.copy(keepRecentAgentSteps = 1))).manualTrim(null, 0)
         assertTrue(old.state.trimmed.single().foldCall)
         assertTrue(old.sent()[1].parts.single() is UIMessagePart.Text)
-        assertTrue(old.sent()[1].bodyText.contains("history://message/"))
+        assertTrue(old.sent()[1].bodyText.contains(historyRef(reply.id, large)))
         assertEquals(large, old.original[1].parts.single())
     }
 

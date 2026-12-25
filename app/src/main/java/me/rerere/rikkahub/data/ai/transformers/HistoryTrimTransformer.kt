@@ -1,19 +1,19 @@
 package me.rerere.rikkahub.data.ai.transformers
 
-import me.rerere.rikkahub.data.ai.context.ProjectedText
-import me.rerere.rikkahub.data.ai.context.from
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import me.rerere.rikkahub.data.ai.history.executionFacts
 import me.rerere.ai.ui.HistoryTrimMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.util.canTrimClientTool
 import me.rerere.ai.util.canTrimServerTool
-import me.rerere.ai.util.hasSideEffectTool
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.ai.util.toolBriefHint
+import me.rerere.rikkahub.data.ai.context.ProjectedText
+import me.rerere.rikkahub.data.ai.context.from
+import me.rerere.rikkahub.data.ai.history.archive
+import me.rerere.rikkahub.data.ai.history.executionFacts
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.utils.formatBytes
 
@@ -31,8 +31,8 @@ internal fun applyHistoryTrim(messages: List<UIMessage>): List<UIMessage> = mess
         message
     } else {
         message.copy(
-            parts = message.parts.flatMapIndexed { partIndex, part ->
-                trimHistoryPart(message.id, partIndex, part)
+            parts = message.parts.flatMap { part ->
+                trimHistoryPart(message.id, part)
             }
         )
     }
@@ -40,28 +40,21 @@ internal fun applyHistoryTrim(messages: List<UIMessage>): List<UIMessage> = mess
 
 private fun trimHistoryPart(
     messageId: kotlin.uuid.Uuid,
-    partIndex: Int,
     part: UIMessagePart,
 ): List<UIMessagePart> {
     if (!part.isHistoryTrimmed()) return listOf(part)
 
-    val bytes = part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes
+    val bytes = (part as? UIMessagePart.Tool)?.archive()?.totalBytes
+        ?: part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes
     val sizeText = bytes?.takeIf { it > 0 }?.let { "，原输出约 ${it.formatBytes()}" }.orEmpty()
+    val ref = (part.metadata?.get("context_ref") as? JsonPrimitive)?.content ?: historyRef(messageId, part)
     val facts = part.executionFacts()
     val hint = part.toolBriefHint().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
 
     return when (part) {
         is UIMessagePart.Tool -> {
             if (!part.canTrimClientTool()) return listOf(part)
-            // 有副作用的工具（执行命令、改文件、写记忆）不能提示模型重新调用，
-            // 否则它为了确认输出会把命令再跑一遍
-            val ref = (part.metadata?.get("context_ref") as? JsonPrimitive)?.content
-                ?: historyRef(messageId, part.toolCallId, partIndex)
-            val text = if (part.hasSideEffectTool()) {
-                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。$facts。ref=$ref。这是历史操作，结果以记录为准；如需上次实际输出，请使用 conversation_history 读取，不要重复执行]"
-            } else {
-                "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取；只有需要最新状态时才重新调用工具]"
-            }
+            val text = "[历史工具输出已裁剪: ${part.toolName}$hint$sizeText; $facts; ref=$ref]"
             if (part.metadata?.get("fold_call") == JsonPrimitive(true)) return listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE))
             val retained = part.metadata?.let { JsonObject(it - "trimmed" - "trimmed_bytes" - "context_ref") }
             listOf(part.copy(output = listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE)), metadata = retained))
@@ -70,13 +63,8 @@ private fun trimHistoryPart(
         is UIMessagePart.ServerTool -> {
             if (!part.canTrimServerTool()) return listOf(part)
             val name = part.toolName.ifBlank { "server_tool" }
-            val ref = (part.metadata?.get("context_ref") as? JsonPrimitive)?.content
-                ?: historyRef(messageId, part.toolCallId, partIndex)
-            listOf(
-                UIMessagePart.Text(
-                    text = "[历史服务端工具结果已裁剪: $name$hint$sizeText。$facts。ref=$ref。如需上次实际结果，请使用 conversation_history 读取]"
-                ).from(ProjectedText.REFERENCE)
-            )
+            val text = "[历史服务端工具结果已裁剪: $name$hint$sizeText; $facts; ref=$ref]"
+            listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE))
         }
 
         else -> listOf(part)

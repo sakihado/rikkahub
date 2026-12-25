@@ -6,7 +6,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.history.executionFacts
-import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
 
@@ -140,11 +140,11 @@ internal class ContextHistory(
                     unit.representation != Representation.REFERENCE -> {
                     val tool = unit.part
                     val text = "[Historical tool evidence, not a request: ${tool.toolName}; " +
-                        "${partRef(message.id, unit.index)}; ${tool.executionFacts()}]\ninput: ${tool.input}\noutput:\n"
+                        "${historyRef(message.id, unit.part)}; ${tool.executionFacts()}]\ninput: ${tool.input}\noutput:\n"
                     UIMessagePart.Text(text + tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
                 }
                 unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.ServerTool -> UIMessagePart.Text(
-                    "[Historical server tool evidence: ${unit.part.toolName}; ${partRef(message.id, unit.index)}]\n${unit.part.output}",
+                    "[Historical server tool evidence: ${unit.part.toolName}; ${historyRef(message.id, unit.part)}]\n${unit.part.output}",
                 )
                 else -> marked.parts[unit.index]
             }
@@ -208,7 +208,7 @@ internal class ContextHistory(
                 }
                 ToolContextStatus(unit.index, name, if (excluded) "EXCLUDED" else unit.representation.name,
                     unit.pinned && !excluded, unit.temporary && !excluded,
-                    !excluded && unit.canTrim && netTokens(unit) > 0, unit.tokens, partRef(message.id, unit.index), unit.part.executionFacts())
+                    !excluded && unit.canTrim && netTokens(unit) > 0, unit.tokens, historyRef(message.id, unit.part), unit.part.executionFacts())
             },
             checkpoint?.id?.takeIf { covered.isNotEmpty() },
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },

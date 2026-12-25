@@ -3,11 +3,22 @@ package me.rerere.rikkahub.data.ai.history
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
-import kotlin.uuid.Uuid
 
-internal fun partRef(id: Uuid, index: Int) = "history://message/$id/part/$index"
+internal fun UIMessagePart.executionState(): String = when (this) {
+    is UIMessagePart.ServerTool -> if (isFinished) status.name else "UNKNOWN"
+    is UIMessagePart.Tool -> when {
+        outcomeUnknown || isInterrupted -> "UNKNOWN"
+        !isLocallyOwned -> "MIRROR"
+        approvalState is ToolApprovalState.Denied -> "DENIED"
+        approvalState == ToolApprovalState.Pending -> "PENDING"
+        !isExecuted -> "UNFINISHED"
+        else -> "RETURNED"
+    }
+    else -> error("Not a tool")
+}
 
 /** Bounded, explicit result fields only. Do not infer success from a return or parse console prose. */
 internal fun structuredFacts(text: String): String {

@@ -8,6 +8,7 @@ import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.ai.context.trimPreview
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import org.junit.Assert.assertEquals
@@ -109,10 +110,12 @@ class AutoHistoryTrimTest {
         val readText = (transformed.parts[1] as UIMessagePart.Tool)
             .output.single().let { it as UIMessagePart.Text }.text
 
-        // 有副作用的命令不能被提示“重新调用”，只读工具才允许
-        assertFalse(shellText.contains("重新执行"))
-        assertTrue(shellText.contains("conversation_history"))
-        assertTrue(readText.contains("conversation_history"))
-        assertTrue(readText.contains("history://message/"))
+        // Both markers are receipts. Recovery guidance belongs in the tool description, not every result.
+        assertTrue(shellText.contains(historyRef(message.id, message.parts[0])))
+        assertTrue(readText.contains(historyRef(message.id, message.parts[1])))
+        for (marker in listOf(shellText, readText)) {
+            assertFalse(marker.contains("重新执行") || marker.contains("conversation_history"))
+            assertTrue(marker.contains("status=unknown"))
+        }
     }
 }

@@ -16,6 +16,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.SystemPromptVariables
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.archiveRef
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
@@ -130,6 +132,39 @@ class LocalTurnScopeTest {
         assertTrue(scope.history(::latest, node, reply).isEmpty())
         assertFalse(scope.handoff(::latest, node, { reply }) { _, _ -> layout }.toString().contains("first answer"))
         assertTrue(temp.root.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `both ref formats and search obey regeneration alternatives and live exclusions even with archive on disk`() = runTest {
+        val store = ToolOutputStore.inDirectory(temp.root)
+        val saved = store.write(chat.id, "committed error")
+        val call = UIMessagePart.Tool("call", "test", "{}", listOf(UIMessagePart.Text("preview", saved.metadata)))
+        val original = answer.copy(parts = listOf(call))
+        val node = chat.messageNodes[1].copy(messages = listOf(original, UIMessage.assistant("other")))
+        val selected = chat.copy(messageNodes = listOf(chat.messageNodes.first(), node, chat.messageNodes.last()))
+        var live = selected
+        var replyId: Uuid? = original.id
+        val scope = LocalTurnScope(settings, selected)
+        val reader = ConversationHistoryReader(store, chat.id) {
+            scope.history({ settings to live }, node.id, replyId)
+        }
+        val refs = listOf(archiveRef(saved.archiveId), "history://archive/${saved.archiveId}",
+            historyRef(original.id, call), historyRef(original.id, call.toolCallId, 0))
+        suspend fun assertHidden() {
+            for (ref in refs) assertTrue(runCatching { reader.read(ref) }.isFailure)
+            assertTrue(reader.search("committed error").hits.isEmpty())
+        }
+        for (ref in refs) assertTrue(reader.read(ref).content.endsWith("committed error"))
+        assertTrue(reader.search("future question").hits.isEmpty())
+        replyId = null
+        assertHidden()
+        replyId = node.messages.last().id
+        live = selected.copy(messageNodes = listOf(chat.messageNodes.first(), node.copy(selectIndex = 1)))
+        assertHidden()
+        replyId = original.id
+        live = selected.copy(contextState = selected.contextState.copy(excludedMessages = setOf(original.id)))
+        assertHidden()
+        assertEquals(setOf(saved.archiveId), store.listArchiveIds(chat.id))
     }
 
     @Test

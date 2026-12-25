@@ -64,10 +64,7 @@ internal class HistoryArchive(
         val preview = retain(fullText, { structuredFacts(fullText) }) { archive ->
             if (shell != null) return@retain shell.preview(archive).toString()
             buildString {
-                appendLine("[Tool output truncated: $totalChars characters total]")
-                appendLine("History ref: history://archive/${archive.archiveId}")
-                appendLine("Use conversation_history to read the previous result without re-running the tool")
-                appendLine()
+                appendLine("[Tool output preview: ${archive.totalChars} UTF-16 units; ref=${archiveRef(archive.archiveId)}]")
                 append(fullText.headTail(TOOL_OUTPUT_PREVIEW_CHARS))
             }
         }
@@ -119,8 +116,8 @@ private fun JsonObject.preview(archive: ToolOutputArchive): JsonObject {
 }
 
 private fun JsonObjectBuilder.putArchiveRef(archive: ToolOutputArchive) {
-    put("archiveRef", "history://archive/${archive.archiveId}")
-    put("archiveNote", "stdout/stderr previews. Read the full captured result with conversation_history using archiveRef.")
+    put("archiveRef", archiveRef(archive.archiveId))
+    put("archiveNote", "stdout/stderr previews")
 }
 
 private fun shellJson(

@@ -69,8 +69,9 @@ class ToolOutputStoreTest {
             assertEquals("true", json.getValue("timedOut").jsonPrimitive.content)
             assertEquals(err.isNotEmpty(), "truncated" in json)
             val ref = json.getValue("archiveRef").jsonPrimitive.content
-            assertEquals("history://archive/${tool.archive()?.archiveId}", ref)
-            val reader = ConversationHistoryReader(store, conversation) { listOf(UIMessage.assistant("").copy(parts = listOf(tool))) }
+            assertEquals(archiveRef(checkNotNull(tool.archive()?.archiveId)), ref)
+            val message = UIMessage.assistant("").copy(parts = listOf(tool))
+            val reader = ConversationHistoryReader(store, conversation) { listOf(message) }
             assertEquals(full.takeLast(100), reader.read(ref, full.length - 100).content)
             assertEquals(1, calls)
         }
@@ -136,7 +137,7 @@ class ToolOutputStoreTest {
         assertFalse(previewPart.text.contains("/tool_outputs/"))
         val id = checkNotNull(call.archive()?.archiveId)
         val ref = preview.getValue("archiveRef").jsonPrimitive.content
-        assertEquals("history://archive/$id", ref)
+        assertEquals(archiveRef(id), ref)
         assertEquals(setOf(id), store.listArchiveIds(source))
         assertTrue(root.resolve("$source/$id.txt").isFile)
 
@@ -164,7 +165,12 @@ class ToolOutputStoreTest {
         assertTrue(store.deleteConversation(source))
         val after = ConversationHistoryReader(ToolOutputStore.inDirectory(root), fork.id) { fork.currentMessages }
         assertEquals(setOf(id), store.listArchiveIds(fork.id))
-        assertEquals(assembled.takeLast(128).toString(), after.read(ref, assembled.length - 128, 128).content)
+        val tail = after.read(ref, limit = 128, tail = true)
+        assertEquals(assembled.takeLast(128).toString(), tail.content)
+        assertEquals(tail.content, after.read("history://archive/$id", assembled.length - 128, 128).content)
+        val callRef = historyRef(message.id, call)
+        assertEquals(callRef, tail.source.callRef)
+        assertEquals(tail.content, after.read(callRef, limit = 128, tail = true).content)
         assertTrue(runCatching { after.read("history://archive/${future.archiveId}") }.isFailure)
         assertTrue(runCatching { before.read(ref) }.isFailure)
         assertEquals(1, executions)
@@ -205,7 +211,10 @@ class ToolOutputStoreTest {
 
         assertEquals("header\nneedle\nfooter", store.read(conversationId, archive.archiveId, 0, 100))
         assertEquals("needle", store.read(conversationId, archive.archiveId, 7, 6))
-        assertTrue(store.search(conversationId, archive.archiveId, "needle")!!.snippet.contains("needle"))
+        val tool = UIMessagePart.Tool("1", "test", "{}", listOf(UIMessagePart.Text("preview", metadata = archive.metadata)))
+        val message = UIMessage.assistant("").copy(parts = listOf(tool))
+        val reader = ConversationHistoryReader(store, conversationId) { listOf(message) }
+        assertTrue(reader.search("needle").hits.single().snippet.contains("needle"))
 
         val large = "a".repeat(20_000) + "needle" + "z".repeat(20_000)
         val largeArchive = store.write(conversationId, large)
@@ -234,17 +243,17 @@ class ToolOutputStoreTest {
         val reopened = ToolOutputStore.inDirectory(temporary.root)
         val reader = ConversationHistoryReader(reopened, id) { selected }
         assertTrue(createConversationHistoryTool(reader).isReadOnly)
-        val hit = reader.search("uniqueneedle").single()
-        assertEquals("history://archive/${archive.archiveId}", hit.ref)
-        assertEquals(tool.owner, hit.owner)
+        val hit = reader.search("uniqueneedle").hits.single()
+        assertEquals(archiveRef(archive.archiveId), hit.ref)
+        assertEquals(tool.owner, hit.source.owner)
         val archivePage = reader.read(hit.ref, hit.offset)
-        assertEquals(tool.owner, archivePage.owner)
+        assertEquals(tool.owner, archivePage.source.owner)
         assertTrue(archivePage.content.contains("UniqueNeedle"))
         val ref = historyRef(original.id, tool.toolCallId, 0)
         val pages = StringBuilder()
         do {
             val page = reader.read(ref, pages.length, 12_000)
-            assertEquals(tool.owner, page.owner)
+            assertEquals(tool.owner, page.source.owner)
             pages.append(page.content)
             assertTrue(page.content.isNotEmpty())
         } while (page.hasMore)
@@ -252,7 +261,7 @@ class ToolOutputStoreTest {
         val fakePath = "/tool_outputs/$id/${archive.archiveId}.txt"
         val other = original.copy(id = Uuid.random(), parts = listOf(tool.copy(output = listOf(UIMessagePart.Text(fakePath)))))
         selected = listOf(other)
-        assertTrue(reader.search("UniqueNeedle").isEmpty())
+        assertTrue(reader.search("UniqueNeedle").hits.isEmpty())
         assertTrue(reader.read(historyRef(other.id, tool.toolCallId, 0)).content.endsWith(fakePath))
         assertTrue(runCatching { reader.read(hit.ref) }.isFailure)
         assertTrue(runCatching { reader.read(ref) }.isFailure)
@@ -270,14 +279,15 @@ class ToolOutputStoreTest {
         val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("old reply"), tool))
         val history = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0)
         val marker = applyHistoryTrim(history.active).single().parts[1] as UIMessagePart.Tool
-        val ref = historyRef(message.id, "", 1)
+        val ref = historyRef(message.id, tool)
         assertTrue((marker.output.single() as UIMessagePart.Text).text.contains(ref))
         val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temporary.root), Uuid.random()) {
             history.compacted(1, "handoff").original
         }
-        assertEquals(ref, reader.search("saved result").single().ref)
+        assertEquals(ref, reader.search("saved result").hits.first().ref)
+        assertEquals(reader.read(partRef(message.id, 1)).content, reader.read(ref).content)
         assertTrue(reader.read(ref).content.endsWith(output))
-        assertEquals("old reply", reader.read(reader.search("old reply").single().ref).content)
+        assertEquals("old reply", reader.read(reader.search("old reply").hits.single().ref).content)
     }
 
     @Test

@@ -9,8 +9,11 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.MAX_TOOL_OUTPUT_CHARS
+import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.history.committedForRecall
 import me.rerere.rikkahub.data.ai.history.executionFacts
-import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.ai.history.executionState
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.subagent.TaskStatus
 import me.rerere.rikkahub.data.ai.subagent.subagentTask
 import me.rerere.rikkahub.data.model.Conversation
@@ -100,20 +103,18 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
                 continue
             }
             scanned += message.parts.size
-            val count = message.committedPartCount ?: message.parts.size
-            if (count != message.parts.size) {
-                truncated = true
-                if (count !in 1..message.parts.size) continue
-            }
+            val committed = message.committedForRecall()
+            if (committed !== message) truncated = true
+            if (committed == null) continue
             var summarySeen = false
             for (unit in history.units(message.id).asReversed()) {
-                if (unit.index >= count || unit.covered) continue
+                if (unit.index >= committed.parts.size || unit.covered) continue
                 if (unit.representation == Representation.SUMMARY) {
                     if (summarySeen) continue
                     summarySeen = true
                 }
                 if (unit.part is UIMessagePart.Tool && unit.part.toolName == "conversation_history") continue
-                units += message to unit
+                units += committed to unit
             }
         }
         // Preserve uncertainty before spending the budget on completed work or prose.
@@ -164,6 +165,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         put("kind", if (summary) "summary" else "message")
         put("role", message.role.name)
         put("message", message.id.toString())
+        put("ref", message.bodyRef())
         message.stopReason?.takeIf { it in TERMINAL_INTERRUPTED_STOPS }?.let { put("interrupted", it.name) }
         val body = if (summary) history.summary(message)?.text.orEmpty() else (unit.part as UIMessagePart.Text).text
         put("text", excerpt(body, cap))
@@ -171,26 +173,18 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
 
     private fun operation(message: UIMessage, unit: ContextUnit) = buildJsonObject {
         put("kind", "operation")
-        put("ref", partRef(message.id, unit.index))
+        put("ref", historyRef(message.id, unit.part))
         val part = unit.part
+        val state = part.executionState()
+        put("state", state)
         if (part is UIMessagePart.ServerTool) {
             put("owner", "provider")
             put("name", excerpt(part.toolName, 96))
-            put("state", if (part.isFinished) part.status.name else "UNKNOWN")
             return@buildJsonObject
         }
         val call = part as UIMessagePart.Tool
         put("name", excerpt(call.toolName, 96))
         put("owner", call.owner.name)
-        val state = when {
-            call.outcomeUnknown || call.isInterrupted -> "UNKNOWN"
-            !call.isLocallyOwned -> "MIRROR"
-            call.approvalState is ToolApprovalState.Denied -> "DENIED"
-            call.approvalState == ToolApprovalState.Pending -> "PENDING"
-            !call.isExecuted -> "UNFINISHED"
-            else -> "RETURNED"
-        }
-        put("state", state)
         if (state != "RETURNED") return@buildJsonObject
         if (call.toolName == "delegate_task") {
             val task = message.subagentTask(unit.index)
