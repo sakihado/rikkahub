@@ -19,7 +19,7 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 ./tools/fast-check.sh :speech:test                # 涉及时补跑未覆盖的模块
 ```
 
-`--tests` 会替换默认过滤，不能用来代替交付检查。新增测试确认实际入组；改 wrapper 可跑 `python3 -m unittest discover -s tools/tests -p 'test_fast_check.py'`。`--help` 查参数，`--plan` 和 dry run 不算验证。
+`--tests` 会替换默认过滤，不能用来代替交付检查。新增测试确认实际入组；改 wrapper 或[代码导航](../docs/code-navigation.md)跑 `python3 -m unittest discover -s tools/tests -p 'test_*.py'`（和 CI 一致）。`--help` 查参数，`--plan` 和 dry run 不算验证。
 
 - 只调 CI 或只改文档不用 Gradle；文档审 diff 和 `git diff --check`。`src/` 下打包的内容按代码处理。
 - 已验证的相同 Git tree、检查范围和构建输入可复用结果。纯分支晋升仅在原目标为源的祖先、结果树与源相同且工作树干净时免重跑。无法确认就跑检查，不能把跳过说成通过。

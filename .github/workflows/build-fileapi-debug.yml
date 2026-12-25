@@ -50,8 +50,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test local verification wrapper
-        run: python3 -m unittest discover -s tools/tests -p 'test_fast_check.py' -v
+      - name: Test repository tools
+        run: python3 -m unittest discover -s tools/tests -p 'test_*.py' -v
 
       - name: Set up JDK
         uses: actions/setup-java@v4
