@@ -5,6 +5,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
@@ -34,7 +35,7 @@ internal enum class MaintenanceOrigin { AUTOMATIC, USER, AGENT, DEBUG }
 internal enum class MaintenanceIntent { SMART, TRIM_ONLY, HANDOFF }
 
 internal enum class MaintenanceDecision {
-    TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
+    TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, ACTIVE, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
 }
 
 /** One transient proposal, including the already measured trim fallback. No session, tools or model client. */
@@ -53,12 +54,14 @@ internal class MaintenancePlan(
     val relaxed: Boolean,
     val attempted: String?,
     val skipReason: String?,
+    val attachments: List<AttachmentSize>,
 ) {
     val requiresModel get() = handoff != null
 
     // Materialize only when inspecting a plan. Never localize a part via filtered indices or provider call IDs.
     val decisions by lazy {
         val trims = targets.mapTo(mutableSetOf()) { it.messageId to it.partIndex }
+        trims += attachments.map { it.messageId to it.partIndex }
         val covered = handoff?.slices.orEmpty().associate { it.messageId to it.parts.toSet() }
         val history = window.history
         val current = history.modelBranch.drop(window.current).mapTo(mutableSetOf()) { it.id }
@@ -72,6 +75,7 @@ internal class MaintenancePlan(
                 unit.part.incomplete -> MaintenanceDecision.INCOMPLETE
                 unit.covered -> MaintenanceDecision.COVERED
                 unit.messageId in window.kept -> MaintenanceDecision.KEEP
+                window.material(unit) == MaterialUse.ACTIVE -> MaintenanceDecision.ACTIVE
                 unit.hard || unit.canTrim && !window.permitsTrim(unit) -> MaintenanceDecision.PROTOCOL
                 unit.batch in window.batches -> MaintenanceDecision.RECENT_BATCH
                 unit.messageId in current -> MaintenanceDecision.CURRENT
@@ -93,6 +97,7 @@ internal suspend fun ContextHistory.planMaintenance(
     model: Model = Model(),
     budget: RequestBudget? = null,
     remeasure: (suspend (ContextHistory) -> PreparedModelRequest)? = null,
+    attachmentsOnly: Boolean = false,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     val initial = budget ?: RequestBudget(
@@ -101,8 +106,10 @@ internal suspend fun ContextHistory.planMaintenance(
     )
     val window = ProtectionWindow(this, initial, keep)
     val smart = intent == MaintenanceIntent.SMART
-    val stats = if (intent == MaintenanceIntent.HANDOFF) HistoryTrimStats.Empty else trimStats(provider)
-    val groups = if (intent == MaintenanceIntent.HANDOFF) emptyList() else ContextPlanner.trim(window, trimCandidates(stats))
+    require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
+    val attachments = if (attachmentsOnly) window.attachmentTargets(provider, model) else emptyList()
+    val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF) HistoryTrimStats.Empty else trimStats(provider)
+    val groups = ContextPlanner.trim(window, trimCandidates(stats))
     val targets = mutableListOf<TrimmableStepSize>()
     var candidate = this
     var measured: PreparedModelRequest? = null
@@ -119,9 +126,7 @@ internal suspend fun ContextHistory.planMaintenance(
             var bytes = (current.bodyBytes - current.bodyLimit).coerceAtLeast(0)
             do {
                 for (step in remaining.next()) {
-                    val gain = netTokens(units(step.messageId)[step.partIndex])
-                    if (gain <= 0 && (!smart || bytes <= 0)) continue
-                    tokens -= gain
+                    tokens -= step.savedTokens
                     bytes -= step.savedBytes
                     selected += step
                 }
@@ -142,7 +147,6 @@ internal suspend fun ContextHistory.planMaintenance(
         }
     }
     if (intent != MaintenanceIntent.HANDOFF) trim(false)
-    val afterTrim = current.inputTokens
     var relaxed = false
     var attempted: String? = null
     var skipReason: String? = null
@@ -183,10 +187,10 @@ internal suspend fun ContextHistory.planMaintenance(
     }
     currentCoroutineContext().ensureActive()
     val saved = if (measured == null) {
-        targets.sumOf { netTokens(units(it.messageId)[it.partIndex]).toLong() }
+        targets.sumOf { it.savedTokens }
     } else initial.inputTokens.toLong() - current.inputTokens
     return MaintenancePlan(origin, intent, window, stats, targets, candidate, measured, handoff,
-        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, afterTrim, relaxed, attempted, skipReason)
+        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.inputTokens, relaxed, attempted, skipReason, attachments)
 }
 
 internal fun RequestBudget.improves(previous: RequestBudget) =

@@ -85,9 +85,8 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
             })
     }
     suspend fun trim(owner: Uuid?) {
-        val targets = trimCandidates(provider).filter {
-            it.messageId == message.id && (command.index < 0 || it.partIndex == command.index) &&
-                netTokens(units(message.id)[it.partIndex]) > 0
+        val targets = trimCandidates(trimStats(provider, command.index.takeIf { it >= 0 })).filter {
+            it.messageId == message.id && (command.index < 0 || it.partIndex == command.index)
         }
         if (owner == null && targets.isEmpty()) {
             throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")

@@ -38,6 +38,7 @@ import me.rerere.ui.components.RikkaConfirmDialog
 fun CompactAttachmentsDialog(
     // 按出现顺序（旧 → 新）
     attachments: List<AttachmentSize>,
+    totalMessages: Int,
     currentBytes: Long,
     limitMb: Int,
     onDismiss: () -> Unit,
@@ -55,14 +56,9 @@ fun CompactAttachmentsDialog(
         currentJob = null
     }
 
-    val messageIndexes = remember(attachments) { attachments.map { it.messageIndex }.distinct() }
-    val keepSet = remember(messageIndexes, keepRecentMessages) {
-        messageIndexes.takeLast(keepRecentMessages).toSet()
-    }
-    val targets = remember(attachments, keepSet) {
-        attachments.filter { it.messageIndex !in keepSet && !it.omitted }
-    }
-    val freedBytes = remember(targets) { targets.sumOf { it.bytes } }
+    val cutoff = totalMessages - keepRecentMessages
+    val targets = remember(attachments, cutoff) { attachments.filter { it.messageIndex < cutoff } }
+    val freedBytes = if (targets.any { it.savedBytes == null }) null else targets.sumOf { checkNotNull(it.savedBytes) }
 
     RikkaConfirmDialog(
         show = true,
@@ -106,11 +102,11 @@ fun CompactAttachmentsDialog(
                     )
                     if (targets.isNotEmpty()) {
                         Text(
-                            text = stringResource(
-                                R.string.chat_compact_attachments_preview,
-                                targets.size,
-                                freedBytes.formatBytes(),
-                            ),
+                            text = if (freedBytes == null) {
+                                stringResource(R.string.chat_compact_attachments_unknown, targets.size)
+                            } else {
+                                stringResource(R.string.chat_compact_attachments_preview, targets.size, freedBytes.formatBytes())
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

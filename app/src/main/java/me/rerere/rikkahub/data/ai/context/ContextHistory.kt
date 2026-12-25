@@ -5,7 +5,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.TrimmableStepSize
-import me.rerere.rikkahub.data.ai.history.executionFacts
+import me.rerere.ai.util.canReferenceServer
+import me.rerere.ai.util.executionFacts
+import me.rerere.ai.util.foldableBatches
+import me.rerere.ai.util.inspectToolPayloads
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.model.*
 import kotlin.uuid.Uuid
@@ -84,7 +87,7 @@ internal class ContextHistory(
         val marked = trims[message.id].orEmpty().associateBy { it.partIndex }
         val hasIntent = state.pins.isNotEmpty() || temporary.isNotEmpty()
         val body = if (hasIntent) message.bodySource() else null
-        return message.parts.mapIndexed { index, part ->
+        val items = message.parts.mapIndexed { index, part ->
             val key = message.id to index
             val text = part is UIMessagePart.Text
             val source = when {
@@ -103,10 +106,21 @@ internal class ContextHistory(
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
                 !once && ref != null && part.callId == ref.toolCallId && part.recoverable &&
+                    (part !is UIMessagePart.ServerTool || message.canReferenceServer()) &&
                     (ref.version == null || ref.version == part.version()) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
             }
             ContextUnit(message.id, index, part, pin, once, first[key], representation)
+        }
+        if (marked.values.none { it.foldCall }) return items
+        // Re-check membership on every new snapshot. A pin, edit, restore or changed prefix may break a batch.
+        val valid = message.foldableBatches(message.id == modelBranch.lastOrNull()?.id) { i ->
+            marked[i]?.foldCall == true && items[i].representation == Representation.REFERENCE
+        }.flatMapTo(mutableSetOf()) { it }
+        return items.map { unit ->
+            if (unit.representation == Representation.REFERENCE && marked[unit.index]?.foldCall == true && unit.index !in valid) {
+                unit.copy(representation = unit.part.normalRepresentation())
+            } else unit
         }
     }
 
@@ -127,6 +141,8 @@ internal class ContextHistory(
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
         if (replace == null && selected.size == message.parts.size && !verbatim) return marked
         val fragment = selected.size != message.parts.size && units(message.id).any { it.covered }
+        val absentBatches = if (fragment) units(message.id).filter { it.covered }.mapNotNullTo(mutableSetOf()) { it.batch }
+            else emptySet()
         val unsafeReplay = fragment && message.parts.any {
             !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning ||
                 it is UIMessagePart.ServerTool || it is UIMessagePart.Tool && it.followingPartCount > 0
@@ -136,7 +152,8 @@ internal class ContextHistory(
                 unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim().from(ProjectedText.SUMMARY)
                 verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
                 unit.representation == Representation.SUMMARY -> null
-                unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
+                (unsafeReplay || unit.batch in absentBatches) && unit.firstCoverage != null &&
+                    unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
                     unit.representation != Representation.REFERENCE -> {
                     val tool = unit.part
                     val text = "[Historical tool evidence, not a request: ${tool.toolName}; " +
@@ -190,6 +207,11 @@ internal class ContextHistory(
                 me.rerere.ai.ui.AssistantStopReason.AWAITING_APPROVAL,
             ) &&
             message.parts.none { it.incomplete } && !message.hasUncommittedParts
+        val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
+        val trimmable = if (excluded) emptySet() else message.inspectToolPayloads(
+            provider = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
+            include = { items[it].canTrim }, allowFold = { parallel[items[it].batch] == 1 },
+        ).steps.mapTo(mutableSetOf()) { it.partIndex }
         val body = when {
             excluded -> "EXCLUDED"
             texts.isEmpty() -> "NONE"
@@ -208,7 +230,7 @@ internal class ContextHistory(
                 }
                 ToolContextStatus(unit.index, name, if (excluded) "EXCLUDED" else unit.representation.name,
                     unit.pinned && !excluded, unit.temporary && !excluded,
-                    !excluded && unit.canTrim && netTokens(unit) > 0, unit.tokens, historyRef(message.id, unit.part), unit.part.executionFacts())
+                    unit.index in trimmable, unit.tokens, historyRef(message.id, unit.part), unit.part.executionFacts())
             },
             checkpoint?.id?.takeIf { covered.isNotEmpty() },
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
@@ -242,19 +264,12 @@ internal class ContextHistory(
             val unit = units(target.messageId).getOrNull(target.partIndex) ?: return@mapNotNull null
             if (!unit.canTrim || unit.part.callId != target.toolCallId) return@mapNotNull null
             TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, unit.part.version(), manual, owner,
-                foldCall = canFold(unit))
+                foldCall = target.foldCall)
         }
         if (refs.isEmpty()) return this
-        return ContextHistory(original, state.copy(trimmed = state.trimmed + refs))
-    }
-
-    fun canFold(unit: ContextUnit): Boolean {
-        val part = unit.part as? UIMessagePart.Tool ?: return false
-        val message = byId.getValue(unit.messageId)
-        return part.input.length >= 2048 && part.stepIndex != null && part.followingPartCount == 0 &&
-            message.parts.none { !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning || it.incomplete || it is UIMessagePart.ServerTool } &&
-            message.getTools().count { it.stepIndex == part.stepIndex } == 1 &&
-            modelBranch.lastOrNull()?.id != unit.messageId && unit.canTrim
+        val updated = refs.mapTo(mutableSetOf()) { it.messageId to it.partIndex }
+        val retained = state.trimmed.filterNotTo(mutableSetOf()) { (it.messageId to it.partIndex) in updated }
+        return ContextHistory(original, state.copy(trimmed = retained + refs))
     }
 
     fun compacted(

@@ -8,10 +8,10 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.executionFacts
 import me.rerere.rikkahub.data.ai.history.MAX_TOOL_OUTPUT_CHARS
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.committedForRecall
-import me.rerere.rikkahub.data.ai.history.executionFacts
 import me.rerere.rikkahub.data.ai.history.executionState
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.subagent.TaskStatus

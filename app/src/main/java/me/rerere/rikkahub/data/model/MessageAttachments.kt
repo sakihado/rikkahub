@@ -1,40 +1,39 @@
 package me.rerere.rikkahub.data.model
 
+import java.io.File
+import java.net.URI
 import kotlinx.serialization.json.JsonObject
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
-import me.rerere.ai.util.estimateAttachmentBytes
+import me.rerere.ai.util.AttachmentSize
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 
 private const val OMITTED_KEY = "omitted"
 private const val OMITTED_BYTES_KEY = "omitted_bytes"
 
-/** 这条消息里还有没有被省略的附件 */
-fun UIMessage.hasRestorableAttachments(): Boolean =
-    parts.any { it.isAttachmentPart() && !it.isOmitted() }
+/** Never drop an external link, an unavailable local original or a signed media part. */
+internal fun UIMessagePart.canOmitAttachment(): Boolean {
+    val uri = when (this) {
+        is UIMessagePart.Image -> url
+        is UIMessagePart.Video -> url
+        is UIMessagePart.Audio -> url
+        is UIMessagePart.Document -> url
+        else -> return false
+    }
+    if (!metadata.isNullOrEmpty()) return false
+    return uri.startsWith("data:") || uri.startsWith("file:") && runCatching { File(URI(uri)).isFile }.getOrDefault(false)
+}
 
 fun UIMessage.hasOmittedAttachments(): Boolean =
     parts.any { it.isAttachmentPart() && it.isOmitted() }
 
-/**
- * 把这这条消息里的所有附件标记为「已省略」，记录各自估算体积用于界面展示。
- *
- * 原文件不动，只是之后构建请求时会被替换成占位文本。
- */
-suspend fun UIMessage.omitAttachments(provider: ProviderSetting?): UIMessage {
-    var changed = false
-    val newParts = parts.map { part ->
-        if (!part.isAttachmentPart() || part.isOmitted()) {
-            part
-        } else {
-            changed = true
-            part.withOmission(bytes = part.estimateAttachmentBytes(provider))
-        }
-    }
-    return if (changed) copy(parts = newParts) else this
+/** Apply an explicit omission only at the original coordinates selected by the plan. */
+internal fun UIMessage.omitAttachments(targets: List<AttachmentSize>): UIMessage {
+    val sizes = targets.associate { it.partIndex to it.bytes }
+    return copy(parts = parts.mapIndexed { index, part -> sizes[index]?.let { part.withOmission(it) } ?: part })
 }
 
 /** 清除某个部件上的省略标记（点单张恢复） */
@@ -50,12 +49,6 @@ fun UIMessagePart.restoreAttachment(): UIMessagePart {
         else -> this
     }
 }
-
-private fun UIMessagePart.isAttachmentPart(): Boolean =
-    this is UIMessagePart.Image ||
-        this is UIMessagePart.Video ||
-        this is UIMessagePart.Audio ||
-        this is UIMessagePart.Document
 
 private fun UIMessagePart.withOmission(bytes: Long): UIMessagePart {
     val extra = AttachmentBudgetMetadata(omitted = true, omittedBytes = bytes).toMetadata()

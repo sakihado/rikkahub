@@ -21,6 +21,7 @@ import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.ContextResponse
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.ContextTrace
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestBudget
@@ -29,6 +30,7 @@ import me.rerere.rikkahub.data.ai.context.elapsed
 import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.ai.context.observation
+import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.requireConfirmed
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
@@ -43,7 +45,6 @@ import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.RetainOnce
 import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.model.hasRestorableAttachments
 import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.data.model.updateMessageById
@@ -275,34 +276,30 @@ internal class ConversationContextController(
         }
     }
 
-    suspend fun compactAttachments(session: ConversationSession, keepRecentMessages: Int = 6) {
-        check(!session.isGenerating) {
-            context.getString(R.string.chat_compact_attachments_blocked_generating)
-        }
+    suspend fun compactAttachments(
+        session: ConversationSession,
+        keepRecentMessages: Int,
+        version: String?,
+        debugRequestId: String?,
+    ) {
+        check(!session.isGenerating) { context.getString(R.string.chat_compact_attachments_blocked_generating) }
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
-        val nodes = conversation.messageNodes
-        val active = ContextHistory(conversation).active.mapTo(mutableSetOf()) { it.id }
-        val window = nodes.filter { it.currentMessage.id in active }
-        val keep = keepRecentMessages.coerceAtLeast(0)
-        val targets = window.dropLast(keep).filter { it.currentMessage.hasRestorableAttachments() }
-        if (targets.isEmpty()) {
-            throw IllegalStateException(context.getString(R.string.chat_compact_attachments_nothing))
-        }
-        val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
-        val replacements = mutableMapOf<Uuid, UIMessage>()
-        for (node in targets) {
-            val message = node.currentMessage
-            val updated = message.omitAttachments(provider)
-            if (updated != message) replacements[message.id] = updated
-        }
+        val history = ContextHistory(conversation)
+        val model = settings.getChatModelOf(conversation)
+        val provider = model?.findProvider(settings.providers)
+        history.requireConfirmed(version, model, provider)
+        val plan = history.planMaintenance(maintenanceOrigin(debugRequestId), MaintenanceIntent.TRIM_ONLY,
+            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = true)
+        val targets = plan.attachments.groupBy { it.messageId }
+        check(targets.isNotEmpty()) { context.getString(R.string.chat_compact_attachments_nothing) }
+        currentCoroutineContext().ensureActive()
         session.update { latest ->
-            latest.copy(
-                messageNodes = latest.messageNodes.map { node ->
-                    val replaced = node.messages.map { message -> replacements[message.id] ?: message }
-                    if (replaced == node.messages) node else node.copy(messages = replaced)
-                }
-            )
+            check(session.getJob() == null) { context.getString(R.string.chat_compact_attachments_blocked_generating) }
+            history.requireCurrent(latest, fullBranch = true)
+            latest.updateCurrentMessages(latest.currentMessages.map { message ->
+                targets[message.id]?.let { message.omitAttachments(it) } ?: message
+            })
         }
         session.flush()
     }

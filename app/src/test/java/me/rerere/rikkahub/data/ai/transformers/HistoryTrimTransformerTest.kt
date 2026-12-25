@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.HistoryTrimMetadata
@@ -132,6 +133,50 @@ class HistoryTrimTransformerTest {
         assertEquals(2, transformed.parts.size)
         assertTrue(transformed.parts[0] is UIMessagePart.Text)
         assertTrue((transformed.parts[0] as UIMessagePart.Text).text.contains("kotlin multiplatform"))
+    }
+
+    @Test
+    fun `foreign or interleaved server blocks and unsent parsed output do not fund trims`() = runTest {
+        val raw = buildJsonObject { put("type", "web_search_call"); put("id", "s") }
+        val large = buildJsonObject { put("content", "x".repeat(6000)) }
+        val item = UIMessagePart.ServerTool("s", "web_search", output = large, status = ServerToolStatus.COMPLETED,
+            metadata = ServerToolMetadata(ServerToolProtocol.OPENAI_RESPONSES, call = raw).toMetadata())
+        val anthropic = item.copy(metadata = ServerToolMetadata(ServerToolProtocol.ANTHROPIC_MESSAGES,
+            call = raw, result = large).toMetadata())
+        val google = item.copy(metadata = ServerToolMetadata(ServerToolProtocol.GOOGLE_INTERACTIONS,
+            call = raw, result = large).toMetadata())
+        fun history(vararg parts: UIMessagePart) = listOf(UIMessage.assistant("").copy(parts = parts.toList()))
+        val responses = ProviderSetting.OpenAI(useResponseApi = true)
+        assertTrue(history(item).inspectHistoryTrim(responses).steps.isEmpty())
+        assertTrue(history(anthropic).inspectHistoryTrim(responses).steps.isEmpty())
+        assertTrue(history(google).inspectHistoryTrim(null).steps.isEmpty())
+        val claude = ProviderSetting.Claude()
+        assertEquals(1, history(anthropic).inspectHistoryTrim(claude).totalCount)
+        assertTrue(history(anthropic, anthropic.copy(toolCallId = "other")).inspectHistoryTrim(claude).steps.isEmpty())
+        val thought = UIMessagePart.Reasoning("", metadata = ClaudeReasoningMetadata(redactedData = "sealed").toMetadata())
+        assertTrue(history(thought, anthropic).inspectHistoryTrim(claude).steps.isEmpty())
+    }
+
+    @Test
+    fun `large signed input is not credited when only output can shrink`() = runTest {
+        val tool = UIMessagePart.Tool("call", "workspace_edit_file", """{"text":"${"x".repeat(9000)}"}""",
+            stepIndex = 1, metadata = GoogleThoughtMetadata("signed").toMetadata(),
+            output = listOf(UIMessagePart.Text("""{"error":"${"z".repeat(800)}"}""")))
+        val message = UIMessage.assistant("").copy(parts = listOf(tool))
+        val history = listOf(message, UIMessage.user("next"))
+        val step = history.inspectHistoryTrim(null).steps.single()
+        assertFalse(step.foldCall)
+        assertTrue(step.savedBytes in 1..800)
+        val marked = message.copy(parts = listOf(tool.copy(metadata = buildJsonObject {
+            put("trimmed", true)
+            put("thoughtSignature", "signed")
+            put("context_ref", historyRef(message.id, tool))
+        })))
+        val sent = applyHistoryTrim(listOf(marked)).single()
+        assertEquals(tool.input, sent.getTools().single().input)
+        assertEquals(step.savedBytes, listOf(message).estimateRequestBytes(null).bytes - listOf(sent).estimateRequestBytes(null).bytes)
+        val noGain = tool.copy(output = listOf(UIMessagePart.Text("""{"error":"${"错".repeat(170)}"}""")))
+        assertTrue(listOf(message.copy(parts = listOf(noGain))).inspectHistoryTrim(null).steps.isEmpty())
     }
 
     @Test

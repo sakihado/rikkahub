@@ -916,10 +916,11 @@
   <string name="chat_compact_attachments">Compact attachments</string>
   <string name="chat_compact_attachments_count">%1$d attachments · %2$d omitted</string>
   <string name="chat_compact_attachments_preview">Will omit %1$d attachments, freeing about %2$s</string>
+  <string name="chat_compact_attachments_unknown">Will omit %1$d attachments. Savings are unknown.</string>
   <string name="chat_compact_attachments_nothing">No attachments to compact in the current context</string>
   <string name="chat_compact_attachments_blocked_generating">Stop generating before compacting attachments</string>
   <string name="chat_compact_attachments_keep">Keep recent %1$d messages</string>
-  <string name="chat_compact_attachments_desc">Older images and documents are replaced with a text placeholder so each request stays under the model limit. Original files are kept and can be restored one by one.</string>
+  <string name="chat_compact_attachments_desc">Replace recoverable local attachments with placeholders. Originals can be restored individually. Savings are unknown for attachments requiring conversion or OCR.</string>
   <string name="chat_compact_attachments_confirm">Compact</string>
   <string name="chat_attachment_omitted">Omitted</string>
   <string name="chat_attachment_restored">Restored, it counts toward the request size again</string>
@@ -927,10 +928,10 @@
   <string name="error_title_compact_attachments">Compact attachments</string>
   <string name="chat_trim_history">Trim history</string>
   <string name="chat_trim_history_count">%1$d tool outputs · %2$d trimmed</string>
-  <string name="chat_trim_history_preview">Will trim %1$d tool and search outputs, freeing about %2$s</string>
+  <string name="chat_trim_history_preview">Will trim %1$d tool records, freeing about %2$s</string>
   <string name="chat_trim_history_nothing">No tool or search outputs to trim in the current context</string>
   <string name="chat_trim_history_blocked_generating">Stop generating before trimming history</string>
-  <string name="chat_trim_history_desc">Replaces older large tool outputs (file reads, terminal output, web search and scrapes) with a compact placeholder while keeping all conversation messages and tool call records intact. Original outputs remain locally viewable and can be restored per step.</string>
+  <string name="chat_trim_history_desc">Replace older tool results with facts and references. Large arguments are also removed when a whole batch can safely be folded. Chat text stays intact and local originals can be restored.</string>
   <string name="chat_trim_history_confirm">Trim</string>
   <string name="chat_history_trimmed_badge">Trimmed</string>
   <string name="error_title_trim_history">Trim history</string>

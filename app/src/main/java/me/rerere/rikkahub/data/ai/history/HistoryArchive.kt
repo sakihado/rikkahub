@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.structuredFacts
 import me.rerere.rikkahub.data.ai.tools.local.ANDROID_SHELL_TOOL_NAME
 import me.rerere.rikkahub.hostshell.HostShellResult
 import me.rerere.rikkahub.utils.JsonInstant

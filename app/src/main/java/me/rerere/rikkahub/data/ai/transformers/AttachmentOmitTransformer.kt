@@ -31,10 +31,9 @@ private fun omit(part: UIMessagePart): List<UIMessagePart> {
     if (!part.isOmitted()) return listOf(part)
 
     val size = part.metadataAs<AttachmentBudgetMetadata>()?.omittedBytes
-    val sizeText = size?.takeIf { it > 0 }?.let { "，约 ${it.formatBytes()}" }.orEmpty()
     return listOf(
         UIMessagePart.Text(
-            text = "[附件已省略: ${part.attachmentLabel()}$sizeText]",
+            text = attachmentMarker(part.attachmentLabel(), size),
             // 保留标记，界面据此渲染「可恢复」的占位
             metadata = part.metadata,
         )
@@ -44,4 +43,9 @@ private fun omit(part: UIMessagePart): List<UIMessagePart> {
 private fun UIMessagePart.hasOmittedAttachment(): Boolean = when (this) {
     is UIMessagePart.Tool -> output.any { it.hasOmittedAttachment() }
     else -> isOmitted()
+}
+
+internal fun attachmentMarker(label: String, size: Long?): String {
+    val sizeText = size?.takeIf { it > 0 }?.let { "，约 ${it.formatBytes()}" }.orEmpty()
+    return "[附件已省略: $label$sizeText]"
 }

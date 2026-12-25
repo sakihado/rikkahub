@@ -38,6 +38,7 @@ import me.rerere.ai.ui.hasGoogleThoughtSignatures
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
+import me.rerere.ai.util.renderHistoryTrim
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -118,6 +119,25 @@ class GoogleSignatureRecoveryTest {
         assertEquals("tail", first[2].jsonObject["thoughtSignature"]!!.jsonPrimitive.content)
         assertEquals(2, contents[2].jsonObject["parts"]!!.jsonArray.size)
         assertEquals("sig-c", contents[3].jsonObject["parts"]!!.jsonArray.single().jsonObject["thoughtSignature"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `trimmed parallel results retain signed calls and their protocol tail on wire`() {
+        val marked = buildJsonObject { put("trimmed", true) }
+        val first = UIMessagePart.Tool("a", "read", "{\"offset\":2}", stepIndex = 1,
+            metadata = JsonObject(metadata("first") + marked), output = listOf(UIMessagePart.Text("long output")))
+        val second = first.copy(toolCallId = "b", metadata = marked, followingPartCount = 1)
+        val tail = UIMessagePart.Text("", metadata("tail", signatureOnly = true))
+        val old = UIMessage.assistant("").copy(parts = listOf(first, second, tail))
+        val sent = old.renderHistoryTrim({ "t:${(it as UIMessagePart.Tool).toolCallId}" })
+        fun contents(reply: UIMessage) = build(listOf(UIMessage.user("q"), reply))["contents"]!!.jsonArray
+        val body = contents(sent)
+        assertEquals(contents(old)[1], body[1])
+        val responses = body[2].jsonObject["parts"]!!.jsonArray.map { it.jsonObject["functionResponse"]!!.jsonObject }
+        assertEquals(listOf("a", "b"), responses.map { it["id"]!!.jsonPrimitive.content })
+        assertTrue(responses[0].toString().contains("ref=t:a"))
+        assertTrue(responses[1].toString().contains("ref=t:b"))
+        assertFalse(body.toString().contains("long output"))
     }
 
     @Test

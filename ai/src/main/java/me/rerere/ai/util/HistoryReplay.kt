@@ -1,0 +1,112 @@
+package me.rerere.ai.util
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+
+/** Step boundaries are recorded by AgentLoop, not inferred from runs of adjacent calls. */
+fun UIMessage.hasReliableSteps(): Boolean {
+    var step = -1
+    var next = 0
+    for ((index, part) in parts.withIndex()) {
+        if (part is UIMessagePart.ServerTool) return false
+        if (part !is UIMessagePart.Tool) continue
+        val current = part.stepIndex ?: return false
+        if (current < 0 || current < step || index < next || part.toolCallId.isBlank() ||
+            part.followingPartCount !in 0 until parts.size - index) return false
+        step = current
+        next = index + 1 + part.followingPartCount
+    }
+    return true
+}
+
+private val presentationKeys = setOf("trimmed", "trimmed_bytes", "context_ref", "fold_call", "source")
+private val textKeys = setOf("source", "context_source", "context_verbatim")
+private val serverKeys = presentationKeys + setOf("server_tool_protocol", "server_tool_call", "server_tool_call_index",
+    "server_tool_result", "server_tool_result_index")
+
+private fun UIMessagePart.plainText() = this is UIMessagePart.Text && metadata.orEmpty().keys.all { it in textKeys }
+
+/** Only replace a complete plain batch. Thinking, signatures and protocol tails belong to their own step. */
+fun UIMessage.foldableBatches(tail: Boolean, eligible: (Int) -> Boolean): List<IntRange> {
+    if (role != MessageRole.ASSISTANT || committedPartCount != null && committedPartCount != parts.size ||
+        !hasReliableSteps()) return emptyList()
+    val calls = parts.indices.filter { parts[it] is UIMessagePart.Tool }
+    fun tool(i: Int) = parts[i] as UIMessagePart.Tool
+    val groups = calls.groupBy { tool(it).stepIndex }.values.toList()
+    val live = tail || stopReason == AssistantStopReason.RUNNING || stopReason == AssistantStopReason.AWAITING_APPROVAL
+    var start = 0
+    return buildList {
+        for ((n, group) in groups.withIndex()) {
+            val first = group.first()
+            val last = group.last()
+            val prefix = start until first
+            start = last + 1 + tool(last).followingPartCount
+            if (live && (committedPartCount == null || last == calls.last())) continue
+            // Keep ordinary thinking verbatim; it is not a saving. Opaque reasoning metadata
+            // (signatures, encrypted reasoning or structured details) locks its own step.
+            if (last - first + 1 != group.size || prefix.any { i ->
+                    val part = parts[i]
+                    !part.plainText() && !(part is UIMessagePart.Reasoning && part.metadata.isNullOrEmpty())
+                }) continue
+            // Removing the result boundary would prepend receipt text to the next assistant
+            // block. Do not put anything in front of a signed thought or a protocol-only part.
+            val next = groups.getOrNull(n + 1)
+            if ((start until (next?.first() ?: parts.size)).any { !parts[it].plainText() }) continue
+            if (next?.any { i -> tool(i).followingPartCount != 0 ||
+                    tool(i).metadata.orEmpty().keys.any { it !in presentationKeys } } == true) continue
+            if (group.any { i ->
+                    val part = tool(i)
+                    !eligible(i) || !part.canTrimClientTool() || part.followingPartCount != 0 ||
+                        part.metadata.orEmpty().keys.any { it !in presentationKeys }
+                }) continue
+            add(first..last)
+        }
+    }
+}
+
+/** No standalone rewrite in an interleaved server transcript, an open step or a signed chain. */
+fun UIMessage.canReferenceServer(): Boolean = role == MessageRole.ASSISTANT &&
+    stopReason != AssistantStopReason.RUNNING && stopReason != AssistantStopReason.AWAITING_APPROVAL &&
+    (committedPartCount == null || committedPartCount == parts.size) &&
+    parts.count { it is UIMessagePart.ServerTool } == 1 && parts.all {
+        it.plainText() || it is UIMessagePart.ServerTool && it.canTrimServerTool() &&
+            it.metadata.orEmpty().keys.all { key -> key in serverKeys }
+    }
+
+internal val UIMessagePart.foldRequested get() = isHistoryTrimmed() && metadata?.get("fold_call") == JsonPrimitive(true)
+
+/** One line per original, one historical text block per folded step. Never orphan a parallel result. */
+fun UIMessage.renderHistoryTrim(
+    fallback: (UIMessagePart) -> String,
+    reference: (String) -> UIMessagePart.Text = { UIMessagePart.Text(it) },
+): UIMessage {
+    if (parts.none { it.isHistoryTrimmed() }) return this
+    val folds = foldableBatches(tail = false) { parts[it].foldRequested }.associateBy { it.first }
+    val rendered = buildList {
+        var index = 0
+        while (index < parts.size) {
+            val group = folds[index]
+            if (group != null) {
+                add(reference(group.joinToString("\n") { parts[it].historyMarker(fallback) }))
+                index = group.last + 1
+                continue
+            }
+            val part = parts[index++]
+            when {
+                !part.isHistoryTrimmed() || part.foldRequested -> add(part)
+                part is UIMessagePart.Tool && part.canTrimClientTool() -> {
+                    val retained = part.metadata?.minus(setOf("trimmed", "trimmed_bytes", "context_ref", "fold_call"))
+                    add(part.copy(output = listOf(reference(part.historyMarker(fallback))),
+                        metadata = retained?.takeIf { it.isNotEmpty() }?.let(::JsonObject)))
+                }
+                part is UIMessagePart.ServerTool && canReferenceServer() -> add(reference(part.historyMarker(fallback)))
+                else -> add(part)
+            }
+        }
+    }
+    return copy(parts = rendered, committedPartCount = committedPartCount?.let { rendered.size })
+}

@@ -22,6 +22,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.ui.AttachmentBudgetMetadata
+import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
@@ -257,6 +258,22 @@ class PromptCompilerTest {
         assertEquals(raw, project(newTurn()).toText())
         assertEquals(3, ocr)
         assertSame(image, original.parts.last())
+    }
+
+    @Test
+    fun `measure only replayed reasoning without rewriting the signed step`() = runTest {
+        val thought = UIMessagePart.Reasoning("hidden".repeat(5000),
+            metadata = OpenAIReasoningMetadata("rs_1", "sealed!!").toMetadata())
+        val message = UIMessage.assistant("").copy(parts = listOf(thought, thought, UIMessagePart.Text("done")))
+        val step = StepRequest(listOf(message), params)
+        val responses = step.measure(setting.copy(useResponseApi = true))
+        val disabled = step.measure(setting.copy(includeHistoryReasoning = false))
+        assertEquals(3L, responses.budget.costs!!.body)
+        assertEquals(1L, disabled.budget.costs!!.body)
+        assertEquals(8L, responses.budget.bodyBytes - disabled.budget.bodyBytes)
+        assertEquals(7501L, step.measure(setting).budget.costs!!.body)
+        assertSame(step, responses.step)
+        assertSame(thought, responses.step.messages.single().parts.first())
     }
 
     @Test

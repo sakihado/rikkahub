@@ -11,6 +11,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
+import me.rerere.ai.util.estimateTextTokens
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.utils.JsonInstant
@@ -130,7 +131,4 @@ internal fun ContextProjection.historyTokens(): Int = render().requestHistory().
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.
-internal fun estimateText(text: String): Long {
-    val ascii = text.count { it.code < 128 }
-    return (ascii + 3L) / 4 + (text.length - ascii)
-}
+internal fun estimateText(text: String): Long = estimateTextTokens(text)

@@ -883,10 +883,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_compact_attachments">压缩附件</string>
   <string name="chat_compact_attachments_count">%1$d 个附件 · %2$d 个已省略</string>
   <string name="chat_compact_attachments_preview">将省略 %1$d 个附件，释放约 %2$s</string>
+  <string name="chat_compact_attachments_unknown">将省略 %1$d 个附件，暂无法估算节省量</string>
   <string name="chat_compact_attachments_nothing">当前上下文没有可省略的附件</string>
   <string name="chat_compact_attachments_blocked_generating">请先停止生成再压缩附件</string>
   <string name="chat_compact_attachments_keep">保留最近 %1$d 条消息</string>
-  <string name="chat_compact_attachments_desc">较早的图片与文档会被替换成一行占位文本，让每次请求都留在模型上限之内。原文件会保留，可以随时单张恢复。</string>
+  <string name="chat_compact_attachments_desc">用占位文本代替可恢复的本地附件，原文件可单独恢复。需识别或转换的附件不预估节省量。</string>
   <string name="chat_compact_attachments_confirm">压缩</string>
   <string name="chat_attachment_omitted">已省略</string>
   <string name="chat_attachment_restored">已恢复，将重新计入请求体积</string>
@@ -894,10 +895,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="error_title_compact_attachments">压缩附件</string>
   <string name="chat_trim_history">裁剪历史</string>
   <string name="chat_trim_history_count">%1$d 步工具输出 · %2$d 步已裁剪</string>
-  <string name="chat_trim_history_preview">将裁剪 %1$d 步工具与搜索输出，释放约 %2$s</string>
+  <string name="chat_trim_history_preview">将精简 %1$d 项工具记录，释放约 %2$s</string>
   <string name="chat_trim_history_nothing">当前上下文没有可裁剪的工具或搜索输出</string>
   <string name="chat_trim_history_blocked_generating">请先停止生成再裁剪历史</string>
-  <string name="chat_trim_history_desc">将较早的工具输出（文件读取、终端结果、网页搜索与抓取等）替换为一行占位说明，完整保留对话正文与操作记录。本地原始输出不受影响，点击步骤右侧「已裁剪」可单项恢复。</string>
+  <string name="chat_trim_history_desc">将较早的工具结果替换为执行事实和引用。可安全合并的整批调用还会省去大段参数。保留聊天正文，本地原件可恢复。</string>
   <string name="chat_trim_history_confirm">裁剪</string>
   <string name="chat_history_trimmed_badge">已裁剪</string>
   <string name="error_title_trim_history">裁剪历史</string>

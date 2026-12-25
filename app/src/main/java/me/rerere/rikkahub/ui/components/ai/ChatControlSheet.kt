@@ -42,12 +42,14 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.estimateRequestBytes
-import me.rerere.ai.util.listAttachments
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceVersion
+import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.trimPreview
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -91,7 +93,7 @@ internal fun ChatControlSheet(
     onStartVoiceMode: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
     onCompressContext: (additionalPrompt: String, keepRecentMessages: Int, version: String) -> Unit,
-    onCompactAttachments: (keepRecentMessages: Int) -> Job,
+    onCompactAttachments: (keepRecentMessages: Int, version: String) -> Job,
     onTrimHistory: (keepRecentMessages: Int, version: String) -> Job,
     onChoice: (Choice) -> Unit,
     onUpdateWorkspaceCwd: (String?) -> Unit,
@@ -142,7 +144,8 @@ internal fun ChatControlSheet(
             val messages = history.active
             RequestAttachmentStats(
                 estimate = ContextProjection(history).render().estimateRequestBytes(provider),
-                attachments = messages.listAttachments(provider),
+                attachments = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY,
+                    provider, model = chatModel ?: Model(), attachmentsOnly = true).attachments,
                 trimStats = history.trimPreview(provider),
                 windowMessageCount = messages.size,
                 maintenanceVersion = history.maintenanceVersion(chatModel, provider),
@@ -363,13 +366,15 @@ internal fun ChatControlSheet(
             onConfirm = { prompt, keep -> onCompressContext(prompt, keep, confirmed) },
         )
     }
-    if (showCompactDialog) {
+    if (showCompactDialog && version != null) {
+        val preview = remember { attachmentStats }
         CompactAttachmentsDialog(
-            attachments = attachmentStats.attachments,
-            currentBytes = attachmentStats.estimate?.bytes ?: 0L,
+            attachments = preview.attachments,
+            totalMessages = preview.windowMessageCount,
+            currentBytes = preview.estimate?.bytes ?: 0L,
             limitMb = chatModel?.requestSizeLimitMb ?: 0,
             onDismiss = { showCompactDialog = false },
-            onConfirm = onCompactAttachments,
+            onConfirm = { keep -> onCompactAttachments(keep, checkNotNull(preview.maintenanceVersion)) },
         )
     }
     if (showTrimDialog && version != null) {

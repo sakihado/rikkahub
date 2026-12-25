@@ -558,7 +558,7 @@ class ChatService(
                 contextController.compressConversation(it, action.instructions, action.keep, requestId, action.version)
             }
             is ConversationAction.CompactAttachments -> withLoadedSession(id) {
-                contextController.compactAttachments(it, action.keep)
+                contextController.compactAttachments(it, action.keep, action.version, requestId)
             }
             is ConversationAction.RestoreAttachment -> withLoadedSession(id) {
                 contextController.restoreAttachment(it, action.messageId, action.index)

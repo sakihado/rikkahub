@@ -1,0 +1,175 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.estimateRequestBytes
+import me.rerere.ai.util.inspectHistoryTrim
+import me.rerere.ai.util.isOmitted
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.requestHistory
+import me.rerere.rikkahub.data.ai.tools.workspaceTextPage
+import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.omitAttachments
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.uuid.Uuid
+
+class HistoryMaterialsTest {
+    @get:Rule val root = TemporaryFolder()
+    private val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))
+    private val path = "/workspace/book.txt"
+    private val draft = "old draft\n".repeat(400)
+    private val write = UIMessagePart.Tool("write", "workspace_write_file", buildJsonObject {
+        put("path", path)
+        put("text", draft)
+    }.toString(), output = listOf(UIMessagePart.Text("""{"success":true}""")), stepIndex = 1)
+
+    private fun read(step: Int, text: String = draft, start: Int = 1) = UIMessagePart.Tool(
+        "read-$step", "workspace_read_file", """{"path":"$path","offset":$start}""",
+        output = listOf(UIMessagePart.Text(workspaceTextPage(path, text, start, 200))), stepIndex = step,
+    )
+
+    @Test
+    fun `large write and duplicate page shrink the compiled step by the measured amount and recall the old draft`() = runTest {
+        val read = read(2)
+        val reply = UIMessage.assistant("").copy(parts = listOf(write, read, read(3)), committedPartCount = 3)
+        val messages = listOf(UIMessage.user("go"), reply)
+        val h = ContextHistory(messages, state.copy(policy = state.policy.copy(triggerTokens = 1800)))
+        val preview = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, null)
+        assertEquals(listOf(1, 0), preview.targets.map { it.partIndex })
+        val before = h.active.estimateRequestBytes(null).bytes
+        val after = preview.candidate.active.requestHistory().estimateRequestBytes(null).bytes
+        assertEquals(before - after, preview.targets.sumOf { it.savedBytes })
+        assertEquals(after, preview.candidate.active.estimateRequestBytes(null).bytes)
+        assertEquals(before - after, preview.stats.activeBytes - preview.candidate.trimStats(null).activeBytes)
+        assertEquals(2, preview.candidate.active.inspectHistoryTrim(null).trimmedCount)
+        val params = TextGenerationParams(Model(contextLength = 16000))
+        val result = ContextManager(null) { _, _ -> error("unexpected handoff") }.prepare(h, { throw it }) {
+            StepRequest(it.render().requestHistory(), params).measure(null)
+        }
+        val record = requireNotNull(result.record)
+        assertEquals(2, record.trimmed)
+        assertEquals(record.after, record.afterTrim)
+        assertEquals(preview.estimatedNetTokens, (record.before - record.after).toLong())
+        val sent = result.request.messages.last()
+        assertTrue(sent.bodyText.contains("success=true"))
+        assertTrue(sent.bodyText.contains(historyRef(reply.id, write)))
+        assertFalse(sent.bodyText.contains("old draft"))
+        val receipt = (sent.getTools().first().output.single() as UIMessagePart.Text).text
+        assertTrue(receipt.contains("endLine=200") && receipt.contains(historyRef(reply.id, read)))
+        assertEquals(read(3), sent.getTools().last())
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(root.root), Uuid.random()) { h.branch }
+        assertTrue(reader.read(historyRef(reply.id, write)).content.contains(write.input))
+        assertTrue(reader.read(historyRef(reply.id, read)).content.contains("old draft"))
+        assertEquals(messages, h.active)
+    }
+
+    @Test
+    fun `folding a plain step keeps its reasoning but never credits it or crosses a signed boundary`() = runTest {
+        val thought = UIMessagePart.Reasoning("unchanged".repeat(2000))
+        val signed = thought.copy(metadata = GoogleThoughtMetadata("signed").toMetadata())
+        val provider = ProviderSetting.OpenAI(includeHistoryReasoning = false)
+        fun source(vararg parts: UIMessagePart) = ContextHistory(listOf(
+            UIMessage.assistant("").copy(parts = parts.toList()), UIMessage.user("next"),
+        ), state)
+        val plain = source(thought, write, read(2))
+        val trimmed = plain.manualTrim(provider, 0)
+        val sent = trimmed.active.requestHistory().first()
+        assertEquals(thought, sent.parts.first())
+        assertTrue(sent.bodyText.contains(historyRef(sent.id, write)))
+        assertEquals(source(write, read(2)).trimPreview(provider).steps.single().savedTokens,
+            plain.trimPreview(provider).steps.single().savedTokens)
+        assertTrue(source(signed, write, read(2)).trimPreview(provider).steps.isEmpty())
+        assertTrue(source(write, signed, read(2)).trimPreview(provider).steps.isEmpty())
+    }
+
+    @Test
+    fun `only matching observed pages supersede earlier reads and a comparison retains distinct versions`() = runTest {
+        val edit = write.copy(toolName = "workspace_edit_file", stepIndex = 6)
+        val reply = UIMessage.assistant("").copy(parts = listOf(
+            read(1), read(2), read(3, start = 201), read(4).copy(executionScope = "other"),
+            read(5, "revised\n".repeat(400)), edit,
+            read(7).copy(output = listOf(UIMessagePart.Text("""{"error":"not found"}"""))),
+        ))
+        fun source(task: String) = ContextHistory(listOf(UIMessage.user("first"), reply, UIMessage.user(task)), state)
+        val h = source("continue")
+        val plan = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, null)
+        assertEquals(listOf(MaterialUse.DUPLICATE, MaterialUse.SUPERSEDED, MaterialUse.ORDINARY,
+            MaterialUse.ORDINARY, MaterialUse.ORDINARY, MaterialUse.ORDINARY, MaterialUse.ORDINARY),
+            h.units(reply.id).map(plan.window::material))
+        val comparison = source("通读并对比新旧稿").manualTrim(null, 0)
+        assertEquals(setOf(0), comparison.state.trimmed.map { it.partIndex }.toSet())
+        val excluded = ContextHistory(h.original, state.copy(excludedMessages = setOf(reply.id)))
+        assertTrue(excluded.materialUses().isEmpty())
+    }
+
+    @Test
+    fun `plain parallel batch folds atomically beside a signed step and partial restore replays both calls`() = runTest {
+        val signed = write.copy(metadata = GoogleThoughtMetadata("sealed").toMetadata())
+        val failure = write.copy(toolCallId = "failure", stepIndex = 2, output = listOf(UIMessagePart.Text("""{"error":"full"}""")))
+        val tiny = write.copy(toolCallId = "tiny", stepIndex = 2, input = "{}", output = listOf(UIMessagePart.Text("ok")))
+        val reply = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("reason"), signed, failure, tiny, read(3)))
+        val h = ContextHistory(listOf(reply, UIMessage.user("next")), state)
+        val trimmed = h.manualTrim(null, 0)
+        assertEquals(setOf(2, 3), trimmed.state.trimmed.map { it.partIndex }.toSet())
+        assertTrue(trimmed.state.trimmed.all { it.foldCall })
+        val sent = trimmed.active.requestHistory().first()
+        assertEquals(listOf(signed, read(3)), sent.getTools())
+        assertEquals(reply.parts.first(), sent.parts.first())
+        assertEquals(4, sent.parts.size)
+        assertTrue(sent.bodyText.contains("error=full") && sent.bodyText.contains("status=unknown"))
+        assertTrue(sent.bodyText.contains(historyRef(reply.id, failure)) && sent.bodyText.contains(historyRef(reply.id, tiny)))
+        val restored = ContextHistory(h.original, trimmed.state.restore(reply.id, "tiny"))
+        assertEquals(reply, restored.active.requestHistory().first())
+        val pinned = ContextHistory(h.original, trimmed.state.copy(pins = setOf(ContextSource(reply.id, 3, tiny.version()))))
+        assertEquals(reply, pinned.active.requestHistory().first())
+        val changed = reply.copy(parts = reply.parts.toMutableList().apply { set(3, tiny.copy(input = "{\"x\":1}")) })
+        assertEquals(changed, ContextHistory(listOf(changed, h.original.last()), trimmed.state).active.requestHistory().first())
+    }
+
+    @Test
+    fun `only explicit omission selects recoverable visible attachments at canonical coordinates`() = runTest {
+        val image = UIMessagePart.Image("data:image/png;base64," + "A".repeat(2048))
+        val remote = image.copy(url = "https://example.invalid/photo")
+        val old = UIMessage.user("").copy(parts = listOf(UIMessagePart.Text("look"), image, remote))
+        val current = UIMessage.user("").copy(parts = listOf(UIMessagePart.Text("now"), image))
+        val tool = write.copy(output = listOf(image))
+        val messages = listOf(old, UIMessage.assistant("").copy(parts = listOf(tool)), current)
+        val h = ContextHistory(messages, state)
+        assertTrue(h.manualTrim(null, 0).state.trimmed.isEmpty())
+        val handoff = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, null)
+        assertEquals(MaterialUse.ACTIVE, handoff.window.material(h.units(old.id)[1]))
+        assertFalse(handoff.handoff?.slices.orEmpty().any { it.messageId == old.id && 1 in it.parts })
+        val plan = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY,
+            ProviderSetting.OpenAI(), keep = 1, attachmentsOnly = true)
+        assertFalse(plan.requiresModel)
+        val target = plan.attachments.single()
+        assertEquals(old.id, target.messageId)
+        assertEquals(1, target.partIndex)
+        val omitted = old.omitAttachments(plan.attachments)
+        assertTrue(omitted.parts[1].isOmitted())
+        assertEquals(remote, omitted.parts[2])
+        assertFalse(listOf(omitted).requestHistory().single().bodyText.contains("AAAA"))
+        val pinned = ContextHistory(messages, state.copy(pins = setOf(old.bodySource())))
+        assertTrue(pinned.planMaintenance(MaintenanceOrigin.DEBUG, MaintenanceIntent.TRIM_ONLY,
+            null, keep = 1, attachmentsOnly = true).attachments.isEmpty())
+        assertEquals(messages, h.active)
+    }
+}

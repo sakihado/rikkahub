@@ -2,10 +2,7 @@ package me.rerere.ai.util
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.HistoryTrimMetadata
 import me.rerere.ai.ui.ServerToolMetadata
@@ -16,7 +13,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import kotlin.uuid.Uuid
 
-/** 低于该字节数的工具输出本身已经足够短，裁剪收益微乎其微，原样保留 */
+/** 仅对实际可移出的载荷设下限（折叠整组时包含参数） */
 const val MIN_TRIMMABLE_TOOL_OUTPUT_BYTES = 512L
 
 private const val ASK_USER_TOOL_NAME = "ask_user"
@@ -31,16 +28,18 @@ data class TrimmableStepSize(
     /** AgentLoop 中一次模型请求的步号；同一步的多个工具结果必须作为一组处理 */
     val stepIndex: Int?,
     val toolName: String,
-    /** 工具输出原始体积（字节） */
+    /** 原始输出的请求体积（归档仅含已发送的预览） */
     val bytes: Long,
     /** 裁剪替换为占位文本后可节省的净体积（字节） */
     val savedBytes: Long,
     val trimmed: Boolean,
+    val foldCall: Boolean = false,
+    val savedTokens: Long = 0,
 )
 
 /** 当前上下文窗口内工具/搜索输出的体积汇总 */
 data class HistoryTrimStats(
-    /** 未裁剪的工具/搜索输出总字节（加上已裁剪项的占位开销） */
+    /** 当前可回放的工具输入、结构、输出或引用的估算字节 */
     val activeBytes: Long,
     val steps: List<TrimmableStepSize>,
 ) {
@@ -91,91 +90,6 @@ fun UIMessagePart.hasSideEffectTool(): Boolean {
 }
 
 /**
- * 列出这些消息中体积达到裁剪门槛的工具调用与服务端搜索步骤（按旧 → 新排序）。
- */
-suspend fun List<UIMessage>.inspectHistoryTrim(
-    provider: ProviderSetting?,
-    include: (Uuid, Int) -> Boolean = { _, _ -> true },
-): HistoryTrimStats =
-    withContext(Dispatchers.IO) {
-        val steps = mutableListOf<TrimmableStepSize>()
-        var activeBytes = 0L
-        val messages = this@inspectHistoryTrim
-
-        for (messageIndex in messages.indices) {
-            val message = messages[messageIndex]
-            for (partIndex in message.parts.indices) {
-                // Filter before estimating, without renumbering the remaining parts.
-                if (!include(message.id, partIndex)) continue
-                val part = message.parts[partIndex]
-                when (part) {
-                    is UIMessagePart.Tool -> {
-                        if (!part.canTrimClientTool()) continue
-                        val rawBytes = part.estimateToolOutputBytes(provider)
-                        val placeholder = part.trimmedPlaceholderBytes()
-                        val trimmed = part.isHistoryTrimmed()
-                        if (!trimmed && rawBytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) {
-                            activeBytes += rawBytes
-                            continue
-                        }
-                        val effectiveRaw = if (trimmed) {
-                            part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes?.takeIf { it > 0 } ?: rawBytes
-                        } else {
-                            rawBytes
-                        }
-                        val saved = (effectiveRaw - placeholder).coerceAtLeast(0L)
-                        activeBytes += if (trimmed) placeholder else rawBytes
-                        steps += TrimmableStepSize(
-                            messageId = message.id,
-                            messageIndex = messageIndex,
-                            partIndex = partIndex,
-                            toolCallId = part.toolCallId,
-                            stepIndex = part.stepIndex,
-                            toolName = part.toolName,
-                            bytes = effectiveRaw,
-                            savedBytes = saved,
-                            trimmed = trimmed,
-                        )
-                    }
-
-                    is UIMessagePart.ServerTool -> {
-                        if (!part.isFinished || !part.canTrimServerTool()) continue
-                        val rawBytes = part.estimateServerToolBytes()
-                        val placeholder = part.trimmedPlaceholderBytes()
-                        val trimmed = part.isHistoryTrimmed()
-                        if (!trimmed && rawBytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) {
-                            activeBytes += rawBytes
-                            continue
-                        }
-                        val effectiveRaw = if (trimmed) {
-                            part.metadataAs<HistoryTrimMetadata>()?.trimmedBytes?.takeIf { it > 0 } ?: rawBytes
-                        } else {
-                            rawBytes
-                        }
-                        val saved = (effectiveRaw - placeholder).coerceAtLeast(0L)
-                        activeBytes += if (trimmed) placeholder else rawBytes
-                        steps += TrimmableStepSize(
-                            messageId = message.id,
-                            messageIndex = messageIndex,
-                            partIndex = partIndex,
-                            toolCallId = part.toolCallId,
-                            stepIndex = null,
-                            toolName = part.toolName.ifBlank { "server_tool" },
-                            bytes = effectiveRaw,
-                            savedBytes = saved,
-                            trimmed = trimmed,
-                        )
-                    }
-
-                    else -> Unit
-                }
-            }
-        }
-
-        HistoryTrimStats(activeBytes = activeBytes, steps = steps)
-    }
-
-/**
  * 判断客户端工具调用输出是否允许被「裁剪历史」折叠。
  *
  * 仅对真正执行过的常规工具调用（[ToolApprovalState.Auto] / [ToolApprovalState.Approved]）生效：
@@ -184,7 +98,7 @@ suspend fun List<UIMessage>.inspectHistoryTrim(
  * - 排除 [ToolApprovalState.Denied]：其输出是用户拒绝执行及附带的指导原因，替换成“请重新调用工具”会误导模型再次触发被拒操作。
  */
 fun UIMessagePart.Tool.canTrimClientTool(): Boolean {
-    if (!isExecuted) return false
+    if (!isLocallyOwned || !isExecuted || isInterrupted || outcomeUnknown || output.any { it !is UIMessagePart.Text }) return false
     if (toolName == ASK_USER_TOOL_NAME) return false
     return when (approvalState) {
         ToolApprovalState.Auto,
@@ -205,70 +119,127 @@ fun UIMessagePart.Tool.canTrimClientTool(): Boolean {
 fun UIMessagePart.ServerTool.canTrimServerTool(): Boolean {
     if (!isFinished) return false
     val protocol = metadataAs<ServerToolMetadata>()?.protocol
+    if (protocol == null && metadata?.containsKey("server_tool_protocol") == true) return false
     return protocol == null ||
         protocol == ServerToolProtocol.ANTHROPIC_MESSAGES ||
         protocol == ServerToolProtocol.OPENAI_RESPONSES
 }
 
-// Archived bytes are on disk, not in the prompt. Only the transmitted preview can be freed.
-suspend fun UIMessagePart.Tool.estimateToolOutputBytes(provider: ProviderSetting?): Long =
-    output.sumOf { part ->
-        when (part) {
-            is UIMessagePart.Text -> part.text.toByteArray().size.toLong()
-            is UIMessagePart.Image,
-            is UIMessagePart.Video,
-            is UIMessagePart.Audio,
-            is UIMessagePart.Document -> {
-                if (part.isOmitted()) placeholderBytes(part)
-                else part.estimateAttachmentBytes(provider)
+// Same local units as StepRequest.measure. Provider adapters normalize arguments with inputAsJson().
+fun estimateTextTokens(text: String): Long {
+    val ascii = text.count { it.code < 128 }
+    return (ascii + 3L) / 4 + (text.length - ascii)
+}
+
+internal data class PayloadCost(val bytes: Long = 0, val tokens: Long = 0) {
+    operator fun plus(other: PayloadCost) = PayloadCost(bytes + other.bytes, tokens + other.tokens)
+    operator fun minus(other: PayloadCost) = PayloadCost(bytes - other.bytes, tokens - other.tokens)
+}
+
+private fun String.cost() = PayloadCost(toByteArray().size.toLong(), estimateTextTokens(this))
+
+// Approximate the call/result envelope separately from its normalized arguments.
+internal fun UIMessagePart.Tool.callCost() =
+    PayloadCost(48, 12) + toolName.cost() + toolCallId.cost() + inputAsJson().toString().cost()
+
+fun UIMessagePart.Tool.callTokens() = callCost().tokens
+
+internal fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
+    val (call, result) = replayPayload()
+    return call.cost() + result.cost()
+}
+
+/** No file reads: a non-text result is not recoverable in full through conversation_history. */
+fun UIMessage.inspectToolPayloads(
+    provider: ProviderSetting?,
+    messageIndex: Int,
+    tail: Boolean,
+    include: (Int) -> Boolean = { true },
+    allowFold: (Int) -> Boolean = { true },
+): HistoryTrimStats {
+    if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
+    val folds = foldableBatches(tail) { index ->
+        include(index) && if (parts[index].isHistoryTrimmed()) parts[index].foldRequested else allowFold(index)
+    }.filter { group ->
+        val marked = parts[group.first].foldRequested
+        group.all { parts[it].foldRequested == marked } &&
+            (marked || group.sumOf { (parts[it] as UIMessagePart.Tool).input.toByteArray().size.toLong() } >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES)
+    }.associateBy { it.first }
+    var active = 0L
+    val steps = mutableListOf<TrimmableStepSize>()
+    fun marker(index: Int) = parts[index].historyMarker { SIZING_REF }
+    fun result(tool: UIMessagePart.Tool) = tool.output.fold(PayloadCost()) { sum, part ->
+        sum + (part as UIMessagePart.Text).text.cost()
+    }
+    var index = 0
+    while (index < parts.size) {
+        val i = index++
+        if (!include(i)) continue
+        val part = parts[i]
+        val trimmed = part.isHistoryTrimmed()
+        val group = folds[i]
+        if (group != null) {
+            val after = group.joinToString("\n", transform = ::marker).cost()
+            val outputs = group.map { result(parts[it] as UIMessagePart.Tool) }
+            val before = group.fold(PayloadCost()) { sum, j ->
+                sum + (parts[j] as UIMessagePart.Tool).callCost() + outputs[j - i]
             }
-
-            else -> 0L
+            val gain = before - after
+            if (trimmed || before.bytes >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES && gain.bytes > 0 && gain.tokens > 0) {
+                // The group is indivisible: charge its net gain once, even for a tiny parallel sibling.
+                for (j in group) {
+                    val call = parts[j] as UIMessagePart.Tool
+                    val share = if (j == i) gain else PayloadCost()
+                    steps += TrimmableStepSize(id, messageIndex, j, call.toolCallId, call.stepIndex, call.toolName,
+                        outputs[j - i].bytes, share.bytes, trimmed, true, share.tokens)
+                }
+                active += if (trimmed) after.bytes else before.bytes
+                index = group.last + 1
+                continue
+            }
         }
+        val output: PayloadCost
+        val callId: String
+        val name: String
+        when (part) {
+            is UIMessagePart.Tool -> {
+                if (!part.canTrimClientTool()) continue
+                active += part.callCost().bytes
+                output = result(part)
+                callId = part.toolCallId
+                name = part.toolName
+            }
+            is UIMessagePart.ServerTool -> {
+                if (!part.replayedBy(provider) || !canReferenceServer()) continue
+                output = part.serverCost()
+                callId = part.toolCallId
+                name = part.toolName.ifBlank { "server_tool" }
+            }
+            else -> continue
+        }
+        active += output.bytes
+        if (part.foldRequested || !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
+        val gain = output - marker(i).cost()
+        if (!trimmed && (gain.bytes <= 0 || gain.tokens <= 0)) continue
+        if (trimmed) active -= gain.bytes
+        steps += TrimmableStepSize(id, messageIndex, i, callId, (part as? UIMessagePart.Tool)?.stepIndex,
+            name, output.bytes, gain.bytes, trimmed, false, gain.tokens)
     }
-
-fun UIMessagePart.ServerTool.estimateServerToolBytes(): Long {
-    val meta = metadataAs<ServerToolMetadata>()
-    var total = 0L
-    val callBytes = meta?.call?.toString()?.toByteArray()?.size?.toLong()
-        ?: input?.toString()?.toByteArray()?.size?.toLong()
-        ?: 0L
-    val resultBytes = meta?.result?.toString()?.toByteArray()?.size?.toLong()
-        ?: output?.toString()?.toByteArray()?.size?.toLong()
-        ?: 0L
-    total += callBytes + resultBytes
-    return total
+    return HistoryTrimStats(active, steps)
 }
 
-/** 提取工具入参里的核心标识（如 path / command / query），让占位文本保留操作线索 */
-fun UIMessagePart.toolBriefHint(): String {
-    val obj: JsonObject = when (this) {
-        is UIMessagePart.Tool -> runCatching { inputAsJson().jsonObject }.getOrNull()
-        is UIMessagePart.ServerTool -> (input as? JsonObject)
-        else -> null
-    } ?: return ""
-
-    val candidate = listOf("path", "query", "url", "command", "pattern", "q", "file_path")
-        .firstNotNullOfOrNull { key ->
-            obj[key]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
-                ?.takeIf { it.isNotBlank() }
-        } ?: return ""
-
-    val singleLine = candidate.replace('\n', ' ').trim()
-    return if (singleLine.length > 80) singleLine.take(77) + "..." else singleLine
-}
-
-internal fun UIMessagePart.trimmedPlaceholderBytes(): Long {
-    val name = when (this) {
-        is UIMessagePart.Tool -> toolName
-        is UIMessagePart.ServerTool -> toolName
-        else -> ""
+suspend fun List<UIMessage>.inspectHistoryTrim(
+    provider: ProviderSetting?,
+    allowFold: (Uuid, Int) -> Boolean = { _, _ -> true },
+    include: (Uuid, Int) -> Boolean = { _, _ -> true },
+): HistoryTrimStats = withContext(Dispatchers.Default) {
+    val steps = mutableListOf<TrimmableStepSize>()
+    var active = 0L
+    this@inspectHistoryTrim.forEachIndexed { index, message ->
+        val stats = message.inspectToolPayloads(provider, index, index == this@inspectHistoryTrim.lastIndex,
+            { include(message.id, it) }, { allowFold(message.id, it) })
+        active += stats.activeBytes
+        steps += stats.steps
     }
-    val id = when (this) {
-        is UIMessagePart.Tool -> toolCallId
-        is UIMessagePart.ServerTool -> toolCallId
-        else -> ""
-    }
-    // Includes the history ref, message UUID and recovery instructions.
-    return name.toByteArray().size.toLong() + toolBriefHint().toByteArray().size + id.toByteArray().size + 256L
+    HistoryTrimStats(active, steps)
 }

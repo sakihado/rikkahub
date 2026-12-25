@@ -84,7 +84,7 @@ internal val UIMessagePart.incomplete get() = when (this) {
     else -> false
 }
 internal val UIMessagePart.recoverable get() = when (this) {
-    is UIMessagePart.Tool -> !incomplete && canTrimClientTool() && output.all { it is UIMessagePart.Text }
+    is UIMessagePart.Tool -> canTrimClientTool()
     is UIMessagePart.ServerTool -> canTrimServerTool()
     else -> false
 }

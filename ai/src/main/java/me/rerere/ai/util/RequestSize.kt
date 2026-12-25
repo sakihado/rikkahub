@@ -34,6 +34,7 @@ data class AttachmentSize(
     val label: String,
     val bytes: Long,
     val omitted: Boolean,
+    val savedBytes: Long? = null,
 )
 
 // File API 只传一个 URI，加上 mimeType 之类的字段大约这么多
@@ -75,29 +76,18 @@ suspend fun List<UIMessage>.estimateRequestBytes(
                 }
 
                 is UIMessagePart.Tool -> {
-                    // 工具调用的入参与输出都会被回传；若输出已被「裁剪历史」标记，按占位文本计
-                    bytes += part.input.toByteArray().size.toLong()
-                    if (part.isHistoryTrimmed() && part.canTrimClientTool()) {
-                        bytes += part.trimmedPlaceholderBytes()
-                    } else {
-                        walk(part.output)
-                    }
+                    bytes += part.callCost().bytes
+                    walk(part.output)
                 }
 
-                is UIMessagePart.ServerTool -> {
-                    bytes += if (part.isHistoryTrimmed() && part.canTrimServerTool()) {
-                        part.trimmedPlaceholderBytes()
-                    } else {
-                        part.estimateServerToolBytes()
-                    }
-                }
+                is UIMessagePart.ServerTool -> if (part.replayedBy(provider)) bytes += part.serverCost().bytes
 
                 else -> Unit
             }
         }
     }
 
-    forEach { message -> walk(message.parts) }
+    forEach { message -> walk(message.renderHistoryTrim({ SIZING_REF }).parts) }
 
     RequestSizeEstimate(
         bytes = bytes,
@@ -110,7 +100,10 @@ suspend fun List<UIMessage>.estimateRequestBytes(
 /**
  * 列出这些消息里的附件（按出现顺序，即从旧到新），供「压缩附件」选择省略范围。
  */
-suspend fun List<UIMessage>.listAttachments(provider: ProviderSetting?): List<AttachmentSize> =
+suspend fun List<UIMessage>.listAttachments(
+    provider: ProviderSetting?,
+    include: (Uuid, Int) -> Boolean = { _, _ -> true },
+): List<AttachmentSize> =
     withContext(Dispatchers.IO) {
         val result = mutableListOf<AttachmentSize>()
         val messages = this@listAttachments
@@ -118,7 +111,7 @@ suspend fun List<UIMessage>.listAttachments(provider: ProviderSetting?): List<At
             val message = messages[messageIndex]
             for (partIndex in message.parts.indices) {
                 val part = message.parts[partIndex]
-                if (!part.isAttachmentPart()) continue
+                if (!part.isAttachmentPart() || !include(message.id, partIndex)) continue
                 result += AttachmentSize(
                     messageId = message.id,
                     messageIndex = messageIndex,
@@ -132,7 +125,7 @@ suspend fun List<UIMessage>.listAttachments(provider: ProviderSetting?): List<At
         result
     }
 
-private fun UIMessagePart.isAttachmentPart(): Boolean =
+fun UIMessagePart.isAttachmentPart(): Boolean =
     this is UIMessagePart.Image ||
         this is UIMessagePart.Video ||
         this is UIMessagePart.Audio ||
@@ -141,10 +134,12 @@ private fun UIMessagePart.isAttachmentPart(): Boolean =
 fun UIMessagePart.isOmitted(): Boolean =
     metadataAs<AttachmentBudgetMetadata>()?.omitted == true
 
+private fun String.mediaLabel(kind: String) = if (startsWith("data:")) kind else substringAfterLast('/').ifBlank { kind }
+
 fun UIMessagePart.attachmentLabel(): String = when (this) {
-    is UIMessagePart.Image -> url.substringAfterLast('/').ifBlank { "image" }
-    is UIMessagePart.Video -> url.substringAfterLast('/').ifBlank { "video" }
-    is UIMessagePart.Audio -> url.substringAfterLast('/').ifBlank { "audio" }
+    is UIMessagePart.Image -> url.mediaLabel("image")
+    is UIMessagePart.Video -> url.mediaLabel("video")
+    is UIMessagePart.Audio -> url.mediaLabel("audio")
     is UIMessagePart.Document -> fileName.ifBlank { "document" }
     else -> ""
 }

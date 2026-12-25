@@ -7,6 +7,7 @@ import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.executionFacts
 import me.rerere.ai.ui.metadataAs
 import me.rerere.rikkahub.data.ai.context.bodySource
 import me.rerere.rikkahub.data.ai.context.callId

@@ -371,10 +371,10 @@ class ChatVM(
         }
     }
 
-    fun handleCompactAttachments(keepRecentMessages: Int): Job {
+    fun handleCompactAttachments(keepRecentMessages: Int, version: String): Job {
         return viewModelScope.launch {
             runCatching {
-                chatService.perform(_conversationId, ConversationAction.CompactAttachments(keepRecentMessages))
+                chatService.perform(_conversationId, ConversationAction.CompactAttachments(keepRecentMessages, version))
             }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
             }

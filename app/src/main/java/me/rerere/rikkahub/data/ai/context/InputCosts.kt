@@ -5,11 +5,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isVisualBookPdfPart
-import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.util.callTokens
+import me.rerere.ai.util.historyPayloads
+import me.rerere.ai.util.replayPayload
 
 /** Provenance on generated request text only. Never infer a category from a user-supplied string. */
 internal enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY }
@@ -26,16 +27,13 @@ internal fun List<UIMessage>.payloads(provider: ProviderSetting?, pdf: ProviderC
             it.isVisualBookPdfPart() || pdf != ProviderCapabilities.Pdf.TEXT &&
                 (it.mime.equals("application/pdf", true) || it.fileName.endsWith(".pdf", true))
         }
-        is UIMessagePart.Reasoning -> part.takeUnless {
-            provider is ProviderSetting.OpenAI && !provider.useResponseApi && !provider.includeHistoryReasoning
-        }
         is UIMessagePart.Tool -> if (part.output.any { it is UIMessagePart.Document || it is UIMessagePart.Reasoning }) {
             part.copy(output = part.output.mapNotNull(::payload))
         } else part
         else -> part
     }
     return map { message ->
-        val parts = message.parts.mapNotNull(::payload)
+        val parts = message.historyPayloads(provider).mapNotNull(::payload)
         if (parts == message.parts) message else message.copy(parts = parts)
     }
 }
@@ -73,13 +71,13 @@ internal data class InputCosts(
             }
             is UIMessagePart.Reasoning -> body += estimateText(part.reasoning)
             is UIMessagePart.Tool -> {
-                toolInput += 12L + estimateText(part.toolName) + estimateText(part.input)
+                toolInput += part.callTokens()
                 count(part.output, output = true)
             }
             is UIMessagePart.ServerTool -> {
-                val meta = part.metadataAs<ServerToolMetadata>()
-                toolInput += estimateText((meta?.call ?: part.input)?.toString().orEmpty())
-                toolOutput += estimateText((meta?.result ?: part.output)?.toString().orEmpty())
+                val (call, result) = part.replayPayload()
+                toolInput += estimateText(call)
+                toolOutput += estimateText(result)
             }
             is UIMessagePart.Image, is UIMessagePart.Audio, is UIMessagePart.Video, is UIMessagePart.Document -> {
                 // No tokenizer or page count here. A file URI can be cheap to transmit but expensive to read.

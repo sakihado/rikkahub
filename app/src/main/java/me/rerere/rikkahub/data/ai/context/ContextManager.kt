@@ -6,7 +6,6 @@ import kotlinx.coroutines.ensureActive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.inspectHistoryTrim
@@ -168,35 +167,18 @@ internal class ContextManager(
 }
 
 /** Inspect canonical, marked parts once. A partial handoff must not renumber the surviving tools. */
-internal suspend fun ContextHistory.trimStats(provider: ProviderSetting?) =
-    modelBranch.map(::display).inspectHistoryTrim(provider) { id, index ->
+internal suspend fun ContextHistory.trimStats(provider: ProviderSetting?, single: Int? = null) =
+    modelBranch.map(::display).inspectHistoryTrim(provider, allowFold = { id, index ->
+        units(id)[index].canTrim && (single == null || index == single)
+    }) { id, index ->
         val unit = units(id)[index]
         !unit.covered && unit.part.recoverable
     }
 
 internal suspend fun ContextHistory.trimCandidates(provider: ProviderSetting?) = trimCandidates(trimStats(provider))
 
-/** Include completed, independently replayable large inputs even if the result itself was tiny. */
-internal fun ContextHistory.trimCandidates(stats: HistoryTrimStats): List<TrimmableStepSize> {
-    val measured = stats.steps.associateBy { it.messageId to it.partIndex }
-    return units.mapNotNull { unit ->
-        if (!unit.canTrim) return@mapNotNull null
-        val basic = measured[unit.messageId to unit.index]
-        if (!canFold(unit)) return@mapNotNull basic
-        val tool = unit.part as UIMessagePart.Tool
-        val bytes = tool.input.toByteArray().size.toLong()
-        basic?.copy(savedBytes = basic.savedBytes + bytes) ?: TrimmableStepSize(
-            unit.messageId, ids.indexOf(unit.messageId), unit.index, tool.toolCallId, tool.stepIndex,
-            tool.toolName, 0, bytes - 512, false,
-        )
-    }
-}
-
-internal fun ContextHistory.netTokens(unit: ContextUnit): Int {
-    val tool = unit.part as? UIMessagePart.Tool
-    val cost = if (tool == null || canFold(unit)) unit.tokens else estimateParts(tool.output).toInt()
-    return cost - 128
-}
+internal fun ContextHistory.trimCandidates(stats: HistoryTrimStats): List<TrimmableStepSize> =
+    stats.steps.filter { !it.trimmed && units(it.messageId)[it.partIndex].canTrim }
 
 internal suspend fun ContextHistory.manualTrim(
     provider: ProviderSetting?,
