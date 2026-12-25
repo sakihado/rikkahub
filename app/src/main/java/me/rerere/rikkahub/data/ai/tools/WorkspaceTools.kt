@@ -84,7 +84,7 @@ suspend fun createWorkspaceTools(
     // 后台命令按会话归属, 没有会话时不提供
     val background = backgroundShellManager
         ?.takeIf { workspace.capabilities().backgroundShell }
-        ?.let { manager -> conversationId?.let { BackgroundShell(manager, it) } }
+        ?.let { manager -> conversationId?.let { BackgroundShell(manager, it, bindingIsCurrent) } }
 
     val revoked = "The workspace binding or host access changed; request the tool again in the current workspace."
     suspend fun readText(path: String) = workspaceRepository.readTextInRootfs(workspaceId, path, hostAccess)
@@ -532,7 +532,11 @@ private fun resolveNonCollidingFile(dir: File, fileName: String, overwrite: Bool
         .first { !it.exists() }
 }
 
-private class BackgroundShell(val manager: BackgroundShellManager, val conversationId: Uuid)
+private class BackgroundShell(
+    val manager: BackgroundShellManager,
+    val conversationId: Uuid,
+    val current: () -> Boolean,
+)
 
 private fun createShellTool(
     workspaceId: String,
@@ -621,7 +625,12 @@ private fun createShellTool(
         val cwd = shellWorkingDirectory(layout, params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
-            background.manager.start(background.conversationId, workspaceId, command, cwd, hostAccess).toJson()
+            val task = background.manager.start(background.conversationId, workspaceId, command, cwd, hostAccess)
+            if (!background.current()) {
+                background.manager.kill(background.conversationId, task.id)
+                error("Workspace access revoked")
+            }
+            task.toJson()
         } else {
             val timeoutMillis = params.string("timeout")?.toLongOrNull()
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)

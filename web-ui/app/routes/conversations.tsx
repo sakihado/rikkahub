@@ -82,7 +82,7 @@ interface EditingSession {
 }
 
 function createHomeDraftId() {
-  return `home-${uuidv4()}`;
+  return uuidv4();
 }
 
 function truncatePreviewText(value: string, maxLength = 48): string {
@@ -276,7 +276,7 @@ function buildEditedParts(session: EditingSession, draftParts: UIMessagePart[]):
   return [...preservedParts, ...appendedAttachments];
 }
 
-function useConversationDetail(activeId: string | null, updateSummary: ConversationSummaryUpdater) {
+function useConversationDetail(activeId: string | null, updateSummary: ConversationSummaryUpdater, draftQuery = "") {
   const { t } = useTranslation("page");
   const [state, setState] = React.useState<ConversationState | null>(null);
   const [detailError, setDetailError] = React.useState<string | null>(null);
@@ -296,7 +296,7 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
         setState(next);
         if (event.type === "message_preview") return;
         useAppStore.getState().setClockOffset(event.serverTime);
-        updateSummary(toConversationSummaryUpdate(next.conversation));
+        if (!draftQuery) updateSummary(toConversationSummaryUpdate(next.conversation));
         setDetailError(null);
         if (event.failed) {
           toast.error(t("common:conversation_sidebar.action_failed_retry"));
@@ -308,8 +308,10 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
           error ? error.message || t("conversations.errors.load_detail_failed") : null,
         );
       },
+      undefined,
+      draftQuery,
     );
-  }, [activeId, resetDetail, t, updateSummary]);
+  }, [activeId, resetDetail, t, updateSummary, draftQuery]);
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
     if (!current) return [];
@@ -397,8 +399,7 @@ function useDraftInputController({
       return;
     }
 
-    const conversationId = uuidv4();
-    setHomeDraftId(createHomeDraftId());
+    const conversationId = draftKey;
 
     await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
       parts,
@@ -407,6 +408,7 @@ function useDraftInputController({
     });
     clearDraft(draftKey);
 
+    setHomeDraftId(createHomeDraftId());
     navigate(`/c/${conversationId}`);
     refreshList();
   }, [
@@ -629,7 +631,7 @@ function ConversationsPageInner() {
   const isMobile = useIsMobile();
   const { panel, closePanel } = useWorkbench();
 
-  const { settings, assistants, currentAssistant } = useCurrentAssistant();
+  const { settings, assistants } = useCurrentAssistant();
   const {
     folders,
     selectedFolderId,
@@ -643,10 +645,6 @@ function ConversationsPageInner() {
   const project = folders.find((item) => item.id === selectedFolderId);
   const [selectedPreset, setSelectedPreset] = React.useState<string | null>(null);
   const preset = assistants.find((item) => item.id === selectedPreset);
-  const draftPreset =
-    preset ??
-    assistants.find((item) => item.id === project?.defaultAssistantId) ??
-    currentAssistant;
   const {
     conversations,
     loading,
@@ -663,12 +661,16 @@ function ConversationsPageInner() {
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
   const [editingSession, setEditingSession] = React.useState<EditingSession | null>(null);
 
-  const { detail, detailLoading, detailError, selectedNodeMessages, resetDetail } =
-    useConversationDetail(activeId, updateConversationSummary);
-  const chatPreset = activeId
-    ? (assistants.find((item) => item.id === detail?.assistantId) ?? currentAssistant)
-    : draftPreset;
-  const { currentModel, currentProvider } = useCurrentModel(detail, chatPreset?.id);
+  const query = new URLSearchParams({ draft: "true" });
+  if (preset) query.set("preset", preset.id);
+  if (project) query.set("project", project.id);
+  const stream = useConversationDetail(
+    activeId ?? (settings ? homeDraftId : null), updateConversationSummary, activeId ? "" : `?${query}`,
+  );
+  const { detailLoading, detailError, selectedNodeMessages, resetDetail } = stream;
+  const detail = activeId ? stream.detail : null;
+  const chatPreset = assistants.find((item) => item.id === stream.detail?.assistantId);
+  const { currentModel, currentProvider } = useCurrentModel(stream.detail, chatPreset?.id);
 
   const {
     draftKey,
@@ -972,8 +974,8 @@ function ConversationsPageInner() {
         <ChatInput
           value={inputText}
           attachments={inputAttachments}
-          conversation={detail}
-          ready={draftKey !== null}
+          conversation={stream.detail}
+          ready={draftKey !== null && !!stream.detail && !!chatPreset}
           isGenerating={detail?.isGenerating ?? false}
           disabled={detailLoading || Boolean(detailError)}
           onValueChange={handleInputTextChange}
@@ -1001,7 +1003,7 @@ function ConversationsPageInner() {
   );
   const chatContent = (
     <ContextHost key={detail?.id} conversation={detail}>
-      <ChatPresetContext.Provider value={chatPreset?.id ?? null}>
+      <ChatPresetContext.Provider value={stream.detail?.assistantId ?? chatPreset?.id ?? null}>
         {chatPanel}
       </ChatPresetContext.Provider>
     </ContextHost>
@@ -1023,7 +1025,10 @@ function ConversationsPageInner() {
         assistants={assistants}
         presetFilter={preset?.id ?? null}
         onSelect={handleSelect}
-        onPresetFilter={setSelectedPreset}
+        onPresetFilter={(id) => {
+          setSelectedPreset(id);
+          if (!activeId && !inputText && !inputAttachments.length) setHomeDraftId(createHomeDraftId());
+        }}
         onPin={handleTogglePinConversation}
         onRegenerateTitle={handleRegenerateConversationTitle}
         onUpdateTitle={handleUpdateConversationTitle}
@@ -1032,7 +1037,10 @@ function ConversationsPageInner() {
         webAuthEnabled={settings?.webServerJwtEnabled === true}
         folders={folders}
         selectedFolderId={selectedFolderId}
-        onSelectFolder={setSelectedFolderId}
+        onSelectFolder={(id) => {
+          setSelectedFolderId(id);
+          if (!activeId && !inputText && !inputAttachments.length) setHomeDraftId(createHomeDraftId());
+        }}
         onCreateFolder={handleCreateFolder}
         onRenameFolder={handleRenameFolder}
         onDeleteFolder={handleDeleteFolder}

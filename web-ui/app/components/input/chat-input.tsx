@@ -206,7 +206,7 @@ function ChatInputInner({
   const { currentAssistant, settings } = useCurrentAssistant();
 
   const quickMessages = React.useMemo(() => {
-    const ids = currentAssistant?.quickMessageIds;
+    const ids = conversation?.config?.quickMessageIds;
     const allQuickMessages = settings?.quickMessages ?? [];
     if (!Array.isArray(ids) || ids.length === 0 || allQuickMessages.length === 0) {
       return [] as QuickMessageOption[];
@@ -219,7 +219,7 @@ function ChatInputInner({
         content: qm.content.trim(),
       }))
       .filter((item): item is QuickMessageOption => item.content.length > 0);
-  }, [currentAssistant?.quickMessageIds, settings?.quickMessages, t]);
+  }, [conversation?.config?.quickMessageIds, settings?.quickMessages, t]);
 
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -701,7 +701,7 @@ function ChatInputInner({
               </DropdownMenu>
               <SearchPickerButton disabled={!canSwitchModel} conversation={conversation} />
               <McpPickerButton disabled={!canSwitchModel} conversation={conversation} />
-              <QuickMessagePicker disabled={!canSwitchModel} />
+              {conversation && <QuickMessagePicker disabled={!canSwitchModel} conversation={conversation} />}
               <QuickMessageButton
                 quickMessages={quickMessages}
                 disabled={!canUseQuickMessage}

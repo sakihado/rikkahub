@@ -17,8 +17,8 @@ import java.time.LocalDate
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
-fun createSearchTools(settings: Settings): Set<Tool> {
-    val options = settings.searchServices.getOrElse(settings.searchServiceSelected) { SearchServiceOptions.DEFAULT }
+fun createSearchTools(settings: Settings, serviceId: Uuid? = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id): Set<Tool> {
+    val options = settings.searchServices.find { it.id == serviceId } ?: return emptySet()
     val service = SearchService.getService(options)
     // Only audited request-local implementations. Custom JS and new services stay exclusive.
     val parallel = options is SearchServiceOptions.BingLocalOptions || options is SearchServiceOptions.TavilyOptions

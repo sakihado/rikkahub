@@ -26,12 +26,12 @@ private const val DEFAULT_SAVE_DEBOUNCE_MS = 300L
 sealed interface DraftKey {
     val storageKey: String
 
-    /** 已经开始（已落库、正在生成或已有排队消息）的会话，按会话 ID 绑定 */
+    /** 从第一次输入到发送后始终按会话 ID 绑定 */
     data class Conversation(val conversationId: Uuid) : DraftKey {
         override val storageKey: String = "$CONV_PREFIX$conversationId"
     }
 
-    /** 尚未发出第一条消息的空白新对话，按助手 ID 各自独立保留（方案 1A） */
+    /** 仅用于读取旧版槽位。新草稿不再按预设寻址。 */
     data class NewChat(val assistantId: Uuid) : DraftKey {
         override val storageKey: String = "$NEW_PREFIX$assistantId"
     }
@@ -84,7 +84,7 @@ data class ChatDraft(
 
 @Serializable
 private data class PersistedDraftsPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val drafts: Map<String, ChatDraft> = emptyMap(),
 )
 
@@ -227,74 +227,31 @@ class ChatDraftManager(
         notifyOrphanAttachments(orphaned)
     }
 
-    /**
-     * 空白新对话首次发送消息时的槽位交接：
-     * 清空 `new:$assistantId` 槽位（附件已移交给消息，不作为孤儿删除），并将当前页面切换到 `conv:$conversationId`。
-     */
-    fun promoteOnFirstSend(
-        fromKey: DraftKey.NewChat,
-        toKey: DraftKey.Conversation,
-        ownerId: Uuid,
-        snapshotProvider: () -> ChatDraft = { ChatDraft() },
-        onDiscarded: () -> Unit = {},
-    ) {
-        var persistNeeded = false
-        synchronized(lock) {
+    /** Create the directory entry before moving text. A failed insert leaves the old owner intact.
+     * Derive a stable destination so a restart between the two writes can reuse the empty header. */
+    internal suspend fun migrateLegacy(retain: suspend (id: Uuid, presetId: Uuid) -> Boolean) {
+        val pending = synchronized(lock) {
             ensureLoadedLocked()
-            if (activeOwners[fromKey]?.ownerId == ownerId) {
-                activeOwners.remove(fromKey)
-            }
-            val removed = drafts.remove(fromKey)
-            if (removed?.isPersistable == true) {
-                persistNeeded = true
-            }
-            activeOwners[toKey] = ActiveOwner(
-                ownerId = ownerId,
-                snapshotProvider = snapshotProvider,
-                onDiscarded = onDiscarded,
-            )
+            drafts.keys.filterIsInstance<DraftKey.NewChat>().map { it to drafts.getValue(it).updatedAt }
         }
-        if (persistNeeded) requestSave()
+        for ((key, updated) in pending) {
+            val bytes = "rikkahub/draft/${key.assistantId}/$updated".toByteArray()
+            val id = Uuid.parse(java.util.UUID.nameUUIDFromBytes(bytes).toString())
+            if (retain(id, key.assistantId)) claimLegacy(key.assistantId, DraftKey.Conversation(id))
+        }
+        if (pending.isNotEmpty()) flushToDisk()
     }
 
-    /**
-     * 会话未通过输入框发送但已落库开始（例如语音模式发消息后），将当前未发草稿平滑迁移到正式会话槽位。
-     */
-    fun transferDraftKey(
-        fromKey: DraftKey,
-        toKey: DraftKey,
-        ownerId: Uuid,
-        currentDraft: ChatDraft,
-        snapshotProvider: () -> ChatDraft = { ChatDraft() },
-        onDiscarded: () -> Unit = {},
-    ) {
-        if (fromKey == toKey) {
-            update(toKey, ownerId, currentDraft)
-            return
-        }
-        var persistNeeded = false
-        val orphaned = mutableSetOf<String>()
+    /** Claim a legacy slot at most once, before attaching a new owner. Never replace an existing draft. */
+    internal fun claimLegacy(assistantId: Uuid, to: DraftKey.Conversation): Boolean {
         synchronized(lock) {
             ensureLoadedLocked()
-            if (activeOwners[fromKey]?.ownerId == ownerId) {
-                activeOwners.remove(fromKey)
-            }
-            val removed = drafts.remove(fromKey)
-            if (removed?.isPersistable == true) {
-                persistNeeded = true
-            }
-            activeOwners[toKey] = ActiveOwner(
-                ownerId = ownerId,
-                snapshotProvider = snapshotProvider,
-                onDiscarded = onDiscarded,
-            )
-            if (putOrRemoveLocked(toKey, currentDraft, orphaned)) {
-                persistNeeded = true
-            }
-            orphaned.removeAll(allReferencedUrlsLocked())
+            val key = DraftKey.NewChat(assistantId)
+            if (to in drafts || to in activeOwners || key in activeOwners) return false
+            drafts[to] = drafts.remove(key) ?: return false
         }
-        if (persistNeeded) requestSave()
-        notifyOrphanAttachments(orphaned)
+        requestSave()
+        return true
     }
 
     /**
@@ -339,7 +296,7 @@ class ChatDraftManager(
     }
 
     /**
-     * 删除会话或删除助手时彻底丢弃草稿，返回该草稿曾引用的本地文件 URL（已排除其他草稿仍在引用的文件）。
+     * 删除会话时彻底丢弃草稿，返回该草稿曾引用的本地文件 URL（已排除其他草稿仍在引用的文件）。
      */
     fun discard(key: DraftKey): Set<String> {
         var persistNeeded = false
@@ -433,6 +390,14 @@ class ChatDraftManager(
         }
     }
 
+    private fun preserveOriginal() {
+        val original = storageFile.resolveSibling("${storageFile.name}.original")
+        if (original.exists()) return
+        val temp = original.resolveSibling("${original.name}.tmp")
+        storageFile.copyTo(temp, overwrite = true)
+        check(temp.renameTo(original)) { "Could not retain original draft file" }
+    }
+
     private fun ensureLoadedLocked() {
         if (loaded) return
         loaded = true
@@ -441,6 +406,7 @@ class ChatDraftManager(
             val rawText = storageFile.readText(Charsets.UTF_8)
             if (rawText.isBlank()) return
             val payload = json.decodeFromString<PersistedDraftsPayload>(rawText)
+            if (payload.drafts.keys.any { DraftKey.parse(it) is DraftKey.NewChat }) preserveOriginal()
             payload.drafts.entries
                 .mapNotNull { (rawKey, draft) ->
                     val parsedKey = DraftKey.parse(rawKey) ?: return@mapNotNull null
@@ -453,6 +419,7 @@ class ChatDraftManager(
                     drafts[key] = draft
                 }
         } catch (e: Exception) {
+            preserveOriginal()
             logWarning("Failed to read chat drafts from ${storageFile.absolutePath}, resetting", e)
             drafts.clear()
         }

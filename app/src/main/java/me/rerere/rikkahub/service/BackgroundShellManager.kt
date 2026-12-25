@@ -222,17 +222,27 @@ class BackgroundShellManager(
         withTimeoutOrNull(KILL_EXIT_WAIT_MS) { handle.exited.await() }
     }
 
+    /** Remove handles synchronously so a new role cannot read an old task during termination. */
+    internal fun detachConversation(id: Uuid, scope: kotlinx.coroutines.CoroutineScope) {
+        val removed = detach { it.conversationId == id }
+        removed.forEach { handle -> scope.launch { terminate(handle) } }
+    }
+
     /** 删除会话时终止它的所有后台命令 */
     suspend fun killConversation(conversationId: Uuid) = killAll { it.conversationId == conversationId }
 
     /** 删除工作区前终止在其中运行的后台命令, 避免进程继续写入将被删除的目录 */
     suspend fun killWorkspace(workspaceId: String) = killAll { it.workspaceId == workspaceId }
 
-    private suspend fun killAll(predicate: (BackgroundShellTask) -> Boolean) {
+    private fun detach(predicate: (BackgroundShellTask) -> Boolean): List<Handle> {
         val ids = _tasks.value.values.filter(predicate).map { it.id }.toSet()
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) return emptyList()
         _tasks.update { it - ids }
-        val removed = ids.mapNotNull(handles::remove)
+        return ids.mapNotNull(handles::remove)
+    }
+
+    private suspend fun killAll(predicate: (BackgroundShellTask) -> Boolean) {
+        val removed = detach(predicate)
         coroutineScope {
             removed.forEach { handle -> launch { terminate(handle) } }
         }

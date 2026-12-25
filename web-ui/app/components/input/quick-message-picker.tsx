@@ -1,3 +1,4 @@
+import type { ConversationDto } from "~/types";
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle, PackageIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -12,19 +13,19 @@ import api from "~/services/api";
 
 import { PickerErrorAlert } from "./picker-error-alert";
 
-export function QuickMessagePicker({ disabled }: { disabled: boolean }) {
+export function QuickMessagePicker({ disabled, conversation }: { disabled: boolean; conversation: ConversationDto }) {
   const { t } = useTranslation("input");
   const { currentAssistant, settings } = useCurrentAssistant();
   const messages = settings?.quickMessages?.filter((item) => item.content.trim());
   const { popoverProps, error, setError } = usePickerPopover(!disabled && !!currentAssistant);
   const update = useMutation({
-    mutationFn: (body: { assistantId: string; quickMessageIds: string[] }) =>
-      api.post("settings/assistant/quick-messages", body),
+    mutationFn: (body: { quickMessageId: string; enabled: boolean }) =>
+      api.post(`conversations/${conversation.id}/config`, body),
     onError: (err) => setError(extractErrorMessage(err, t("quick_messages.update_failed"))),
     onSuccess: () => setError(null),
   });
   if (!currentAssistant || !messages?.length) return null;
-  const selected = new Set(currentAssistant.quickMessageIds);
+  const selected = new Set(conversation.config?.quickMessageIds);
   const title = t("quick_messages.title");
   return (
     <Popover {...popoverProps}>
@@ -58,10 +59,7 @@ export function QuickMessagePicker({ disabled }: { disabled: boolean }) {
               disabled={disabled || update.isPending}
               checked={selected.has(item.id)}
               onCheckedChange={(checked) => {
-                const next = new Set(selected);
-                if (checked) next.add(item.id);
-                else next.delete(item.id);
-                update.mutate({ assistantId: currentAssistant.id, quickMessageIds: [...next] });
+                update.mutate({ quickMessageId: item.id, enabled: checked === true });
               }}
             />
             <span className="truncate">{item.title.trim() || item.content}</span>

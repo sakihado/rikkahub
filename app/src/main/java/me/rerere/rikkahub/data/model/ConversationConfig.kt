@@ -4,168 +4,169 @@ import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.ai.tools.local.LenientLocalToolOptionListSerializer
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import kotlin.uuid.Uuid
 
-/**
- * 会话开始后固定在会话上的配置。
- *
- * 空间内新建会话时立即拍快照；普通草稿仍跟随助手，首次落库时固定，
- * 之后的切换只影响当前会话，别处的改动不会打乱它的上下文和缓存。
- * 模式注入和 Lorebook 同样随会话固定，沿用 [Conversation.modeInjectionIds] 与 [Conversation.lorebookIds]。
- */
+/** Existing wire fields are the baseline, never a second writable copy of the effective choices. */
 @Serializable
 data class ConversationConfig(
     val chatModelId: Uuid? = null,
     val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     val enableWebSearch: Boolean = false,
-    val builtInSearch: Boolean = false, // 模型内置搜索，覆盖模型自身的开关
+    val builtInSearch: Boolean = false,
     val mcpServers: Set<Uuid> = emptySet(),
     val workspaceId: Uuid? = null,
     val enabledSkills: Set<String> = emptySet(),
-    /** 当前会话是否开启本地工作区的宿主机只读存储 (/sdcard) 与只读状态探针 (host-sh)，默认关闭 */
     val workspaceHostAccess: Boolean = false,
     val acp: AcpConfig? = null,
     val projectPrompt: String? = null,
-)
+    // Null identifies a legacy snapshot. An empty list is an explicit empty baseline.
+    val defaults: PresetDefaults? = null,
+    val overrides: Overrides = Overrides(),
+    val androidShell: Boolean = false,
+    val defaultSearchService: Uuid? = null,
+) {
+    val searchService get() = overrides.searchService ?: defaultSearchService
+    val modelId get() = overrides.model ?: chatModelId
+    val reasoning get() = overrides.reasoning ?: reasoningLevel
+    val web get() = overrides.web ?: enableWebSearch
+    val builtIn get() = overrides.builtIn ?: builtInSearch
+    val servers get() = overrides.servers.applyTo(mcpServers)
+    val skills get() = overrides.skills.applyTo(enabledSkills)
+    val quickMessages get() = overrides.quickMessages.applyTo(defaults?.quickMessages.orEmpty())
+    val delegationTarget get() = if (overrides.target != null) overrides.target.id else defaults?.delegateModel
+    val localTools: List<LocalToolOption> get() = buildList {
+        for (key in overrides.local.applyTo(defaults?.local.orEmpty().mapTo(linkedSetOf()) { it.key })) {
+            if (key == LocalToolOption.AndroidShell) continue
+            add(if (key == LocalToolOption.Subagents()) LocalToolOption.Subagents(delegationTarget) else key)
+        }
+        if (androidShell && workspaceHostAccess && acp == null) add(LocalToolOption.AndroidShell)
+    }
+}
 
-// 内置搜索是模型的开关，不在助手上，由调用方另行填入
-private fun Assistant.toConversationConfig() = ConversationConfig(
-    chatModelId = chatModelId,
-    reasoningLevel = reasoningLevel,
-    enableWebSearch = enableWebSearch,
-    mcpServers = mcpServers,
-    workspaceId = workspaceId,
-    enabledSkills = enabledSkills,
-)
+@Serializable
+data class PresetDefaults(
+    @Serializable(with = LenientLocalToolOptionListSerializer::class)
+    val local: List<LocalToolOption>,
+    val quickMessages: Set<Uuid> = emptySet(),
+) {
+    val delegateModel get() = local.filterIsInstance<LocalToolOption.Subagents>().singleOrNull()?.modelId
+}
 
-private fun Assistant.withConversationConfig(config: ConversationConfig) = copy(
-    chatModelId = config.chatModelId,
-    reasoningLevel = config.reasoningLevel,
-    enableWebSearch = config.enableWebSearch,
-    mcpServers = config.mcpServers,
-    workspaceId = config.workspaceId,
-    enabledSkills = config.enabledSkills,
-)
-
-/** 会话视角下的助手：会话开始后，会话持有的字段覆盖助手自身的值。 */
-fun Assistant.withConversation(conversation: Conversation): Assistant {
-    val config = conversation.config ?: return this
-    return withConversationConfig(config).copy(
-        modeInjectionIds = conversation.modeInjectionIds,
-        lorebookIds = conversation.lorebookIds,
+@Serializable
+data class Selection<T>(val enabled: Set<T> = emptySet(), val disabled: Set<T> = emptySet()) {
+    fun applyTo(base: Set<T>) = (base + enabled) - disabled
+    fun set(key: T, value: Boolean?) = Selection(
+        if (value == true) enabled + key else enabled - key,
+        if (value == false) disabled + key else disabled - key,
     )
 }
 
-/** 聊天页改动助手后留在会话上的部分，[updated] 是会话视角下改动后的助手。 */
-fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Conversation {
-    val previous = settings.getAssistantOf(this)
-    val workspaceChanged = updated.workspaceId != previous.workspaceId
-    val effectiveHostAccess = if (workspaceChanged) false else workspaceHostAccess
-    val config = config
-    val conversation = if (config == null) {
-        this
-    } else {
-        copy(
-            config = updated.toConversationConfig().copy(
-                builtInSearch = if (updated.chatModelId == config.chatModelId) {
-                    config.builtInSearch
-                } else {
-                    // 内置搜索是模型自身的能力，换模型后跟随新模型的开关
-                    settings.findModelById(updated.chatModelId)?.tools?.contains(BuiltInTools.Search) == true
-                },
-                workspaceHostAccess = effectiveHostAccess,
-                acp = config.acp,
-                projectPrompt = config.projectPrompt,
-            ),
-            modeInjectionIds = updated.modeInjectionIds,
-            lorebookIds = updated.lorebookIds,
-        )
-    }
-    // 工作目录与本机只读存储挂载均属于原工作区的会话状态，换工作区后自动重置
-    return if (workspaceChanged) {
-        conversation.copy(workspaceCwd = null, workspaceHostAccess = false)
-    } else {
-        conversation
-    }
+@Serializable
+data class ModelReference(val id: Uuid?)
+
+@Serializable
+data class Overrides(
+    val model: Uuid? = null,
+    val searchService: Uuid? = null,
+    val reasoning: ReasoningLevel? = null,
+    val web: Boolean? = null,
+    val builtIn: Boolean? = null,
+    val local: Selection<LocalToolOption> = Selection(),
+    val target: ModelReference? = null,
+    val servers: Selection<Uuid> = Selection(),
+    val skills: Selection<String> = Selection(),
+    val quickMessages: Selection<Uuid> = Selection(),
+)
+
+internal val LocalToolOption.key get() = if (this is LocalToolOption.Subagents) LocalToolOption.Subagents() else this
+
+private fun Assistant.defaults() = PresetDefaults(localTools.filterNot { it == LocalToolOption.AndroidShell }, quickMessageIds)
+
+internal fun ConversationConfig.withoutPrivileges() = copy(workspaceHostAccess = false, androidShell = false, acp = null)
+
+internal fun ConversationConfig.applyDefaults(preset: Assistant, switch: Boolean, search: Boolean) = copy(
+    defaults = preset.defaults().let { if (switch) it else it.copy(quickMessages = defaults?.quickMessages.orEmpty()) },
+    enableWebSearch = preset.enableWebSearch,
+    builtInSearch = search,
+    mcpServers = preset.mcpServers,
+    enabledSkills = preset.enabledSkills,
+    overrides = if (switch) overrides else Overrides(
+        model = overrides.model, reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
+    ),
+)
+
+internal fun Conversation.rebind(settings: Settings, preset: Assistant): Conversation {
+    val base = bindConfig(settings)
+    val config = checkNotNull(base.config)
+    return base.copy(
+        assistantId = preset.id,
+        dataScopeId = base.dataScopeId.takeIf { preset.id == assistantId },
+        modeInjectionIds = preset.modeInjectionIds,
+        lorebookIds = preset.lorebookIds,
+        config = config.applyDefaults(preset, switch = true, search = config.builtInSearch).withoutPrivileges(),
+    )
 }
 
-/** 聊天页改动助手后写回助手设置的部分：会话持有的字段保持 [stored] 的原值。 */
-fun Assistant.withoutConversationFields(conversation: Conversation, stored: Assistant): Assistant =
-    if (conversation.config == null) {
-        this
-    } else {
-        withConversationConfig(stored.toConversationConfig()).copy(
-            modeInjectionIds = stored.modeInjectionIds,
-            lorebookIds = stored.lorebookIds,
-        )
-    }
+/** Display compatibility only; execution uses the original role and the resolved selections separately. */
+fun Assistant.withConversation(conversation: Conversation): Assistant {
+    val config = conversation.config ?: return this
+    return copy(
+        chatModelId = config.modelId, reasoningLevel = config.reasoning,
+        enableWebSearch = config.web, mcpServers = config.servers,
+        workspaceId = config.workspaceId, enabledSkills = config.skills,
+        localTools = config.localTools, quickMessageIds = config.quickMessages,
+        modeInjectionIds = conversation.modeInjectionIds, lorebookIds = conversation.lorebookIds,
+        enableMemory = enableMemory && conversation.dataScopeId == id,
+        enableRecentChatsReference = enableRecentChatsReference && conversation.dataScopeId == id,
+    )
+}
 
-/** 会话所属助手自身的设置，不含会话上固定的配置；助手被删除后退回当前助手。 */
 fun Settings.getStoredAssistantOf(conversation: Conversation): Assistant =
-    getAssistantById(conversation.assistantId) ?: getCurrentAssistant()
+    getAssistantById(conversation.assistantId) ?: Assistant(
+        id = conversation.assistantId, name = "预设已删除，请重新选择", localTools = emptyList(),
+    )
 
-/** 会话所属的助手（会话视角）。 */
 fun Settings.getAssistantOf(conversation: Conversation): Assistant {
     val assistant = getStoredAssistantOf(conversation).withConversation(conversation)
     if (conversation.config == null) return assistant
-    // 助手自身的失效引用在读取设置时已清理，会话上固定的这份在这里滤掉
     return assistant.copy(
         mcpServers = assistant.mcpServers.filterTo(mutableSetOf()) { id -> mcpServers.any { it.id == id } },
-        modeInjectionIds = assistant.modeInjectionIds
-            .filterTo(mutableSetOf()) { id -> modeInjections.any { it.id == id } },
+        modeInjectionIds = assistant.modeInjectionIds.filterTo(mutableSetOf()) { id -> modeInjections.any { it.id == id } },
         lorebookIds = assistant.lorebookIds.filterTo(mutableSetOf()) { id -> lorebooks.any { it.id == id } },
     )
 }
 
-/** 会话使用的聊天模型；会话开始后内置搜索以会话上固定的开关为准。 */
 fun Settings.getChatModelOf(conversation: Conversation): Model? {
-    val assistantModel = findModelById(getStoredAssistantOf(conversation).chatModelId ?: chatModelId)
-    val config = conversation.config ?: return assistantModel
-    // 固定的模型被删除后退回助手当前的模型，内置搜索也跟随该模型自身的开关
-    val model = findModelById(config.chatModelId) ?: return assistantModel
-    return model.copy(
-        tools = if (config.builtInSearch) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search
-    )
+    val config = conversation.config ?: return getAssistantById(conversation.assistantId)?.let {
+        findModelById(it.chatModelId ?: chatModelId)
+    }
+    val model = findModelById(config.modelId) ?: return null
+    return model.copy(tools = if (config.builtIn) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search)
 }
 
-/**
- * 把助手当前的配置固定到会话上。已经固定过的会话原样返回，
- * 只有固定的模型被删除或会话级宿主机访问状态尚未同步时才更新配置。
- */
+internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.tools?.contains(BuiltInTools.Search) == true
+
 fun Conversation.bindConfig(settings: Settings): Conversation {
-    val model = settings.getChatModelOf(this)
-    val builtInSearch = model != null && BuiltInTools.Search in model.tools
-    val config = config
-    if (config != null) {
-        val targetModelId = model?.id ?: config.chatModelId
-        val targetBuiltInSearch = if (model == null || model.id == config.chatModelId) config.builtInSearch else builtInSearch
-        if (targetModelId == config.chatModelId &&
-            targetBuiltInSearch == config.builtInSearch &&
-            config.workspaceHostAccess == workspaceHostAccess
-        ) {
-            return this
-        }
-        return copy(
-            config = config.copy(
-                chatModelId = targetModelId,
-                builtInSearch = targetBuiltInSearch,
-                workspaceHostAccess = workspaceHostAccess,
-            )
-        )
-    }
-    val assistant = settings.getAssistantOf(this)
+    val old = config
+    if (old?.defaults != null) return this
+    val preset = settings.getStoredAssistantOf(this)
+    val model = preset.chatModelId ?: settings.chatModelId
+    if (old != null) return copy(config = old.copy(
+        defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
+        defaults = preset.defaults(), chatModelId = old.chatModelId ?: model,
+        workspaceHostAccess = false, androidShell = false,
+    ))
     return copy(
-        config = assistant.toConversationConfig().copy(
-            chatModelId = model?.id,
-            builtInSearch = builtInSearch,
-            workspaceHostAccess = workspaceHostAccess,
-        ),
-        // 旧版本允许会话单独绑定注入，这类会话保留自己的绑定
-        modeInjectionIds = modeInjectionIds.ifEmpty { assistant.modeInjectionIds },
-        lorebookIds = lorebookIds.ifEmpty { assistant.lorebookIds },
+        config = ConversationConfig(
+            defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
+            chatModelId = model, reasoningLevel = preset.reasoningLevel, workspaceId = preset.workspaceId,
+        ).applyDefaults(preset, switch = true, search = settings.modelSearch(model)),
+        modeInjectionIds = modeInjectionIds.ifEmpty { preset.modeInjectionIds },
+        lorebookIds = lorebookIds.ifEmpty { preset.lorebookIds },
     )
 }

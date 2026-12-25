@@ -150,6 +150,7 @@ export function subscribeConversation(
   receive: (state: ConversationState, event: ConversationStreamEvent) => void,
   reset: (error?: Error) => void,
   open: OpenStream = sse,
+  draftQuery = "",
 ) {
   let controller: AbortController;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -168,7 +169,7 @@ export function subscribeConversation(
       retry = setTimeout(() => connect(true), delay);
     }
     void open(
-      `conversations/${id}/stream${reconnecting ? "?reconnect=true" : ""}`,
+      `conversations/${id}/stream${draftQuery || (reconnecting ? "?reconnect=true" : "")}`,
       {
         onMessage: ({ event, data }) => {
           if (signal.aborted) return;

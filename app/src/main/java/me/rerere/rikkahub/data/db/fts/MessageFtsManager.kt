@@ -171,7 +171,7 @@ class MessageFtsManager(private val database: AppDatabase) {
         forModel: Boolean = false,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<MessageSearchResult>()
-        if (assistantIds != null && assistantIds.isEmpty()) return@withContext results
+        if ((forModel && assistantIds == null) || assistantIds?.isEmpty() == true) return@withContext results
         val matchQuery = buildFtsMatchQuery(keyword, ::simpleQuery) ?: return@withContext results
         val assistantFilter = if (assistantIds != null) {
             "AND conversation.assistant_id IN (${assistantIds.joinToString { "?" }})"
@@ -181,6 +181,7 @@ class MessageFtsManager(private val database: AppDatabase) {
         // Keep user search complete. Hide excluded matches before ranking/limiting model results.
         // Empty context_state is the v36 legacy default; fail closed for malformed records.
         val visibility = if (forModel) """
+            AND conversation.data_scope_id = conversation.assistant_id
             AND CASE
                 WHEN conversation.context_state = '' THEN 1
                 WHEN json_valid(conversation.context_state) THEN NOT EXISTS (

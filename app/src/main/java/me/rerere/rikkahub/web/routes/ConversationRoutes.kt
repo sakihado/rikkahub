@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
+import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.ConversationAction
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
@@ -11,10 +12,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.first
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
@@ -47,7 +45,6 @@ fun Route.conversationRoutes(
     chatService: ConversationFacade,
     conversationRepo: ConversationRepository,
     projectRepo: ProjectRepository,
-    settingsStore: SettingsStore
 ) {
     route("/conversations") {
         // GET /api/conversations - Global directory
@@ -170,31 +167,25 @@ fun Route.conversationRoutes(
         post("/{id}/config") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             val request = call.receive<UpdateConversationConfigRequest>()
-            conversationRepo.requireConversation(uuid)
+            if (chatService.getConversation(uuid) == null) throw NotFoundException("Conversation not found")
 
-            val settings = settingsStore.awaitLoaded()
-            val chatModelId = request.chatModelId?.toUuid("chatModelId")?.also { modelId ->
-                val model = settings.findModelById(modelId)
-                    ?: throw NotFoundException("Model not found")
-                if (model.type != ModelType.CHAT) {
-                    throw BadRequestException("chatModelId must be a chat model")
-                }
+            val change = ConversationAction.Configure(
+                modelId = request.chatModelId?.toUuid("chatModelId"),
+                reasoning = request.reasoningLevel,
+                mcpServers = request.mcpServerIds?.map { it.toUuid("mcpServerIds") }?.toSet(),
+                web = request.enableWebSearch,
+                builtIn = request.builtInSearch,
+                searchService = request.searchServiceId?.toUuid("search service"),
+                quick = request.quickMessageId?.let { Choice.Quick(it.toUuid("quick message"), request.enabled) },
+                server = request.mcpServerId?.let { Choice.Server(it.toUuid("mcp server"), request.enabled) },
+            )
+            try {
+                chatService.perform(uuid, change)
+            } catch (_: IllegalArgumentException) {
+                throw BadRequestException("Invalid conversation choice")
             }
-            val mcpServers = request.mcpServerIds?.map { it.toUuid("mcpServerIds") }?.toSet()?.also { ids ->
-                if (!settings.mcpServers.map { it.id }.containsAll(ids)) {
-                    throw BadRequestException("mcpServerIds contains unknown server id")
-                }
-            }
-
-            if (chatModelId != null || request.reasoningLevel != null || mcpServers != null) {
-                chatService.perform(uuid, ConversationAction.Configure(chatModelId, request.reasoningLevel, mcpServers))
-            }
-            if (request.enableWebSearch != null || request.builtInSearch != null) {
-                chatService.perform(uuid, ConversationAction.Search(request.enableWebSearch, request.builtInSearch))
-            }
-
-            val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, chatService.observeCommitted(uuid).first().toDto(isGenerating))
+            // Clients already consume the acknowledged delta over SSE; never reparse the transcript here.
+            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 
         // POST /api/conversations/{id}/folder - Move conversation to a folder (null = unfiled)
@@ -341,7 +332,9 @@ fun Route.conversationRoutes(
             }
         }
 
-        conversationStreamRoute(chatService::observeStream)
+        conversationStreamRoute(initialize = { id, preset, project ->
+            chatService.initialize(id, preset, project)
+        }, observe = chatService::observeStream)
     }
 }
 

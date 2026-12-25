@@ -230,7 +230,7 @@ class ConversationHandoffTest {
         assertEquals(override.id, resolved.setting.id)
         assertFalse(resolved.stream || resolved.toString().contains("not-for-logs"))
         assertTrue(BuiltInTools.Search in resolved.model.tools)
-        assertEquals(original.id, settings.localTarget(chat.copy(config = ConversationConfig(chatModelId = Uuid.random())), true)?.model?.id)
+        assertNull(settings.localTarget(chat.copy(config = ConversationConfig(chatModelId = Uuid.random())), true)?.model?.id)
         assertNull(settings.localTarget(chat, true, Uuid.random()))
         val external = chat.copy(config = ConversationConfig(acp = AcpConfig()))
         assertNull(settings.localTarget(external, true))

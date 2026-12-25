@@ -32,14 +32,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
 import me.rerere.rikkahub.data.db.conversationReferences
-import me.rerere.rikkahub.data.model.Assistant
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -340,36 +338,5 @@ class SettingsStore internal constructor(
         update { it.copy(assistantId = assistantId) }
     }
 
-    private suspend fun updateAssistant(assistantId: Uuid, transform: (Assistant) -> Assistant) {
-        update { settings ->
-            settings.copy(
-                assistants = settings.assistants.map { assistant ->
-                    if (assistant.id == assistantId) transform(assistant) else assistant
-                }
-            )
-        }
-    }
 
-    suspend fun updateAssistantModel(assistantId: Uuid, modelId: Uuid) {
-        updateAssistant(assistantId) { it.copy(chatModelId = modelId) }
-    }
-
-    suspend fun updateAssistantReasoningLevel(assistantId: Uuid, reasoningLevel: ReasoningLevel) {
-        updateAssistant(assistantId) { it.copy(reasoningLevel = reasoningLevel) }
-    }
-
-    suspend fun updateAssistantWebSearch(assistantId: Uuid, enabled: Boolean) {
-        updateAssistant(assistantId) { it.copy(enableWebSearch = enabled) }
-    }
-
-    suspend fun updateAssistantMcpServers(assistantId: Uuid, mcpServers: Set<Uuid>) {
-        updateAssistant(assistantId) { it.copy(mcpServers = mcpServers) }
-    }
-
-    suspend fun updateAssistantQuickMessages(
-        assistantId: Uuid,
-        quickMessageIds: Set<Uuid>,
-    ) {
-        updateAssistant(assistantId) { it.copy(quickMessageIds = quickMessageIds) }
-    }
 }

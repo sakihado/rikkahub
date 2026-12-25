@@ -68,7 +68,8 @@ internal fun Conversation.fork(
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
-        config = config?.copy(acp = null),
+        config = config?.withoutPrivileges(),
+        dataScopeId = dataScopeId,
         contextState = contextState.copy(
             checkpoints = retained,
             pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
@@ -80,7 +81,6 @@ internal fun Conversation.fork(
             trimmed = contextState.trimmed.filterTo(mutableSetOf()) { it.messageId in copiedIds },
         ),
         workspaceCwd = workspaceCwd,
-        workspaceHostAccess = workspaceHostAccess,
         folderId = folderId,
     )
 }

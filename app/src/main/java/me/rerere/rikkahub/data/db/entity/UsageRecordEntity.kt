@@ -40,4 +40,6 @@ data class UsageRecordEntity(
     val completionTokens: Int,
     @ColumnInfo("cached_tokens")
     val cachedTokens: Int,
+    @ColumnInfo("details")
+    val details: String? = null,
 )

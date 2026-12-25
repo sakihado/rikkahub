@@ -120,7 +120,7 @@ export function SearchPickerButton({
   const searchEnabled = config
     ? config.enableWebSearch === true
     : (currentAssistant?.enableWebSearch ?? false);
-  const currentService = settings?.searchServices?.[settings.searchServiceSelected] ?? null;
+  const currentService = settings?.searchServices?.find((item) => item.id === config?.searchServiceId) ?? null;
   const checked = searchEnabled || builtInSearchEnabled;
 
   React.useEffect(() => {
@@ -130,15 +130,9 @@ export function SearchPickerButton({
   }, [canUse]);
 
   const toggleSearchEnabledMutation = useMutation({
-    mutationFn: ({ enabled }: { enabled: boolean }) =>
-      conversation
-        ? api.post<unknown>(`conversations/${conversation.id}/config`, {
-            enableWebSearch: enabled,
-          })
-        : api.post<unknown>("settings/search/enabled", {
-            assistantId: currentAssistant?.id,
-            enabled,
-          }),
+    mutationFn: async ({ enabled }: { enabled: boolean }) => {
+      if (conversation) await api.post(`conversations/${conversation.id}/config`, { enableWebSearch: enabled });
+    },
     onError: (toggleError) => {
       setError(extractErrorMessage(toggleError, t("search.update_search_failed")));
     },
@@ -146,8 +140,9 @@ export function SearchPickerButton({
   });
 
   const selectServiceMutation = useMutation({
-    mutationFn: ({ index }: { index: number }) =>
-      api.post<{ status: string }>("settings/search/service", { index }),
+    mutationFn: async (searchServiceId: string) => {
+      if (conversation) await api.post(`conversations/${conversation.id}/config`, { searchServiceId });
+    },
     onError: (serviceError) => {
       setError(extractErrorMessage(serviceError, t("search.switch_service_failed")));
     },
@@ -155,16 +150,9 @@ export function SearchPickerButton({
   });
 
   const toggleBuiltInSearchMutation = useMutation({
-    mutationFn: ({ modelId, enabled }: { modelId: string; enabled: boolean }) =>
-      conversation
-        ? api.post<unknown>(`conversations/${conversation.id}/config`, {
-            builtInSearch: enabled,
-          })
-        : api.post<unknown>("settings/model/built-in-tool", {
-            modelId,
-            tool: SEARCH_TOOL_NAME,
-            enabled,
-          }),
+    mutationFn: async ({ enabled }: { enabled: boolean }) => {
+      if (conversation) await api.post(`conversations/${conversation.id}/config`, { builtInSearch: enabled });
+    },
     onError: (toolError) => {
       setError(extractErrorMessage(toolError, t("search.update_builtin_failed")));
     },
@@ -229,7 +217,7 @@ export function SearchPickerButton({
                 disabled={disabled || loading}
                 onCheckedChange={(nextChecked) => {
                   if (!canUse || !currentModel) return;
-                  toggleBuiltInSearchMutation.mutate({ modelId: currentModel.id, enabled: nextChecked });
+                  toggleBuiltInSearchMutation.mutate({ enabled: nextChecked });
                 }}
               />
             </div>
@@ -260,11 +248,11 @@ export function SearchPickerButton({
               <div className="max-h-64 overflow-y-auto">
                 {settings?.searchServices?.length ? (
                   <div className="space-y-1">
-                    {settings.searchServices.map((service, index) => {
-                      const selected = index === settings.searchServiceSelected;
+                    {settings.searchServices.map((service) => {
+                      const selected = service.id === config?.searchServiceId;
                       const switching =
                         selectServiceMutation.isPending &&
-                        selectServiceMutation.variables?.index === index;
+                        selectServiceMutation.variables === service.id;
 
                       return (
                         <button
@@ -276,9 +264,9 @@ export function SearchPickerButton({
                           )}
                           disabled={disabled || loading}
                           onClick={() => {
-                            if (!canUse || !settings || index === settings.searchServiceSelected)
+                            if (!canUse || !settings || service.id === config?.searchServiceId)
                               return;
-                            selectServiceMutation.mutate({ index });
+                            selectServiceMutation.mutate(service.id);
                           }}
                         >
                           <AIIcon

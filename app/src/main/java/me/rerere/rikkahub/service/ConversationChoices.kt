@@ -1,0 +1,125 @@
+package me.rerere.rikkahub.service
+
+import me.rerere.ai.provider.ModelType
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ModelReference
+import me.rerere.rikkahub.data.model.applyDefaults
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.key
+import me.rerere.rikkahub.data.model.modelSearch
+import me.rerere.rikkahub.data.model.rebind
+import me.rerere.rikkahub.data.model.withoutPrivileges
+import kotlin.uuid.Uuid
+
+/** Null toggle = inherit. A Target(null) explicitly follows the parent model. */
+sealed interface Choice : ConversationAction {
+    data class Local(val option: LocalToolOption, val enabled: Boolean?) : Choice
+    data class Target(val model: Uuid?) : Choice
+    data class Server(val id: Uuid, val enabled: Boolean?) : Choice
+    data class Skill(val name: String, val enabled: Boolean?) : Choice
+    data class Quick(val id: Uuid, val enabled: Boolean?) : Choice
+    data class Workspace(val id: Uuid?) : Choice
+    data class Restore(val field: Field) : Choice
+    enum class Field { MODEL, REASONING, WEB, BUILT_IN, TARGET, SEARCH_SERVICE }
+    data object ReapplyTools : Choice
+    data class Shield(val mode: HostAccess, val workspace: Uuid?) : Choice
+}
+
+enum class HostAccess { OFF, PROBE, SHELL }
+val Conversation.hostAccess: HostAccess get() = when {
+    !workspaceHostAccess -> HostAccess.OFF
+    config?.androidShell == true -> HostAccess.SHELL
+    else -> HostAccess.PROBE
+}
+
+internal fun Conversation.choose(settings: Settings, change: Choice): Conversation {
+    val base = bindConfig(settings)
+    val config = checkNotNull(base.config)
+    val o = config.overrides
+    val next = when (change) {
+        is ConversationAction.Configure -> {
+            if (change.modelId != null) require(settings.findModelById(change.modelId)?.type == ModelType.CHAT) { "请选择聊天模型" }
+            var servers = o.servers
+            change.mcpServers?.let { ids ->
+                val known = settings.mcpServers.map { it.id }
+                require(known.containsAll(ids)) { "MCP 已失效" }
+                for (id in known) servers = servers.set(id, id in ids)
+            }
+            change.searchService?.let { id -> require(settings.searchServices.any { it.id == id }) }
+            change.server?.let { server ->
+                require(settings.mcpServers.any { it.id == server.id })
+                servers = servers.set(server.id, server.enabled)
+            }
+            val quick = change.quick?.let { message ->
+                require(settings.quickMessages.any { it.id == message.id })
+                o.quickMessages.set(message.id, message.enabled)
+            }
+            o.copy(searchService = change.searchService ?: o.searchService, quickMessages = quick ?: o.quickMessages,
+                model = change.modelId ?: o.model, reasoning = change.reasoning ?: o.reasoning,
+                servers = servers, web = change.web ?: o.web, builtIn = change.builtIn ?: o.builtIn)
+        }
+        is ConversationAction.Search -> o.copy(web = change.web ?: o.web, builtIn = change.builtIn ?: o.builtIn)
+        is Choice.Local -> {
+            require(change.option != LocalToolOption.AndroidShell) { "请使用盾牌选择宿主能力" }
+            o.copy(local = o.local.set(change.option.key, change.enabled))
+        }
+        is Choice.Server -> o.copy(servers = o.servers.set(change.id, change.enabled))
+        is Choice.Skill -> o.copy(skills = o.skills.set(change.name, change.enabled))
+        is Choice.Quick -> o.copy(quickMessages = o.quickMessages.set(change.id, change.enabled))
+        is Choice.Target -> o.copy(target = ModelReference(change.model))
+        is Choice.Restore -> when (change.field) {
+            Choice.Field.MODEL -> o.copy(model = null)
+            Choice.Field.REASONING -> o.copy(reasoning = null)
+            Choice.Field.SEARCH_SERVICE -> o.copy(searchService = null)
+            Choice.Field.WEB -> o.copy(web = null)
+            Choice.Field.BUILT_IN -> o.copy(builtIn = null)
+            Choice.Field.TARGET -> o.copy(target = null)
+        }
+        is Choice.Workspace -> return if (config.workspaceId == change.id) base else base.copy(
+            config = config.withoutPrivileges().copy(workspaceId = change.id), workspaceCwd = null,
+        )
+        is Choice.Shield -> {
+            val enabled = change.mode != HostAccess.OFF
+            check(!enabled || (config.acp == null && change.workspace != null && config.workspaceId == change.workspace)) {
+                "工作区已变更，或正在使用 ACP"
+            }
+            return base.copy(config = config.copy(workspaceHostAccess = enabled, androidShell = change.mode == HostAccess.SHELL))
+        }
+        Choice.ReapplyTools -> {
+            val preset = checkNotNull(settings.getAssistantById(assistantId)) { "预设已删除，请重新选择" }
+            return base.copy(config = config.applyDefaults(preset, false, settings.modelSearch(config.modelId))
+                .copy(defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id))
+        }
+    }
+    return base.copy(config = config.copy(overrides = next))
+}
+
+/** A preview is a local capability, not a client-supplied replacement conversation. */
+class PresetPreview internal constructor(
+    val id: Uuid,
+    val name: String,
+    val tools: List<LocalToolOption>,
+    val search: Boolean,
+    val servers: Set<Uuid>,
+    val skills: Set<String>,
+    private val matches: (Settings, Conversation) -> Boolean,
+) {
+    internal fun commit(settings: Settings, current: Conversation): Conversation {
+        check(matches(settings, current)) { "预览已过期，请重新确认" }
+        return current.rebind(settings, checkNotNull(settings.getAssistantById(id)))
+    }
+}
+
+internal fun Conversation.preview(settings: Settings, id: Uuid): PresetPreview {
+    val original = settings.getAssistantById(assistantId)
+    val target = checkNotNull(settings.getAssistantById(id)) { "预设已删除，请重新选择" }
+    val config = checkNotNull(rebind(settings, target).config)
+    return PresetPreview(id, target.name, config.localTools, config.web, config.servers, config.skills) { latest, current ->
+        current === this && latest.getAssistantById(id) == target &&
+            latest.getAssistantById(assistantId) == original
+    }
+}

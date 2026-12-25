@@ -16,6 +16,7 @@ import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderCapabilities
@@ -99,6 +100,9 @@ class ChatRequestFactory(
     private val mediaSaver = GeneratedMediaSaver(filesManager)
     private val environments = WorkspaceEnvironmentReader()
 
+    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
+        chatToolFactory.options(settings, chat, switchable)
+
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
     suspend fun createContext(
         settings: Settings,
@@ -113,7 +117,7 @@ class ChatRequestFactory(
         val assistant = scope.assistant
         val bindingIsCurrent = { live().let { (latest, current) -> scope.isCurrent(latest, current) } }
         val target = settings.localTarget(conversation, assistant.streamOutput)
-            ?: throw IllegalStateException("No local chat model or provider available")
+            ?: throw IllegalStateException("当前模型或供应商不可用，请重新选择聊天模型")
         val model = target.model
         val capabilities = ProviderCapabilities.resolve(target.setting, model)
         return ChatTurnContext(
@@ -126,7 +130,7 @@ class ChatRequestFactory(
             compiler = if (forCompression) null else PromptCompiler(
                 prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
                     .resolve(assistant, conversation.customSystemPrompt, scope.projectPrompt),
-                memory = if (assistant.enableMemory) buildMemoryPrompt(memoryRepository.getFiles(assistant.memoryId)) else null,
+                memory = scope.memoryId?.let { buildMemoryPrompt(memoryRepository.getFiles(it)) },
                 reminderMinutes = assistant.timeReminderIntervalMinutes.takeIf { assistant.enableTimeReminder },
                 attachments = TurnAttachments(
                     capabilities = capabilities,
@@ -134,7 +138,7 @@ class ChatRequestFactory(
                     ocr = ImageOcr(settings, providerManager, usageRecorder)::read,
                 ),
             ),
-            tools = if (forCompression) emptyList() else chatToolFactory.createTools(
+            tools = if (forCompression || ModelAbility.TOOL !in model.abilities) emptyList() else chatToolFactory.createTools(
                 currentMessages = { scope.history(live, regenerateNodeId, replyId()) },
                 currentHandoff = {
                     scope.handoff(live, regenerateNodeId, replyId) { id, host ->
@@ -144,12 +148,10 @@ class ChatRequestFactory(
                     }
                 },
                 settings = settings,
-                assistant = assistant,
+                scope = scope,
                 capabilities = capabilities,
                 conversationId = conversation.id,
-                workspaceCwd = scope.cwd,
-                workspaceHostAccess = scope.hostAccess,
-                workspaceBindingIsCurrent = bindingIsCurrent,
+                bindingIsCurrent = { live().let { (latest, current) -> scope.toolsCurrent(latest, current) } },
             ).let { tools ->
                 val delegate = if (allowDelegation) {
                     bindDelegation(
@@ -199,12 +201,13 @@ class ChatRequestFactory(
             tools = executorTools,
             stream = turn.target.stream,
             retry = turn.settings.retryPolicy(),
+            checkBinding = { check(turn.bindingIsCurrent()) { "Conversation environment changed" } },
         )
-        val params = chatParams(turn, executorTools)
+        val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
         val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history ->
             Log.i(TAG, "prepareStep: ${turn.model.id}")
-            val snapshot = turn.assistant.workspaceId?.let { id ->
+            val snapshot = turn.scope.choices.workspaceId?.let { id ->
                 check(turn.bindingIsCurrent()) { "Workspace binding changed" }
                 environments.capture(workspaceRepository, id.toString(), turn.scope.cwd, turn.scope.hostAccess)
             }
@@ -258,6 +261,7 @@ class ChatRequestFactory(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
+            check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
@@ -295,27 +299,26 @@ class ChatRequestFactory(
             compressionMessages(messages, compressPrompt), turn.assistant, turn.model, turn.providerSetting, turn.conversationId,
         )
     }
+}
 
-    private fun chatParams(turn: ChatTurnContext, stepTools: List<Tool>): TextGenerationParams {
-        val assistant = turn.assistant
-        return TextGenerationParams(
-            model = turn.model,
-            temperature = assistant.temperature,
-            topP = assistant.topP,
-            maxTokens = assistant.maxTokens,
-            tools = stepTools,
-            reasoningLevel = assistant.reasoningLevel,
-            customHeaders = buildList {
-                addAll(assistant.customHeaders)
-                addAll(turn.model.customHeaders)
-            },
-            customBody = buildList {
-                addAll(assistant.customBodies)
-                addAll(turn.model.customBodies)
-            },
-            sessionId = turn.conversationId.toString(),
-        )
-    }
+internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationParams {
+    return TextGenerationParams(
+        model = model,
+        temperature = assistant.temperature,
+        topP = assistant.topP,
+        maxTokens = assistant.maxTokens,
+        tools = stepTools,
+        reasoningLevel = scope.choices.reasoning,
+        customHeaders = buildList {
+            addAll(assistant.customHeaders)
+            addAll(model.customHeaders)
+        },
+        customBody = buildList {
+            addAll(assistant.customBodies)
+            addAll(model.customBodies)
+        },
+        sessionId = conversationId.toString(),
+    )
 }
 
 /** Shared by planning and dispatch. No chat tools, OCR, workspace reminders or attachment parsing. */

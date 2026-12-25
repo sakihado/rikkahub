@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
+import me.rerere.rikkahub.service.Choice
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,12 +36,10 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ClipboardPaste
 import me.rerere.hugeicons.stroke.Clock01
-import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.MessageQuestion
 import me.rerere.hugeicons.stroke.Tap01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.hugeicons.stroke.VolumeHigh
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -102,10 +101,11 @@ fun AssistantLocalToolPage(id: String) {
 }
 
 @Composable
-private fun AssistantLocalToolContent(
+internal fun AssistantLocalToolContent(
     innerPadding: PaddingValues,
     assistant: Assistant,
-    onUpdate: (Assistant) -> Unit
+    onUpdate: (Assistant) -> Unit = {},
+    onChoice: ((Choice) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -171,10 +171,9 @@ private fun AssistantLocalToolContent(
                 }
             }
         }
-        if (enabled && option == LocalToolOption.AndroidShell) {
-            scope.launch {
-                hostPrivilegeManager.ensurePrivilegedAccess(interactive = true)
-            }
+        if (onChoice != null) {
+            onChoice(Choice.Local(option, enabled))
+            return
         }
         val newLocalTools = if (enabled) {
             (assistant.localTools + option).distinct()
@@ -256,7 +255,8 @@ private fun AssistantLocalToolContent(
                         allowClear = true,
                     ) { selected ->
                         val updated = delegation.copy(modelId = selected.id.takeIf { selected.modelId.isNotBlank() })
-                        onUpdate(assistant.copy(localTools = assistant.localTools.map { if (it == delegation) updated else it }))
+                        if (onChoice != null) onChoice(Choice.Target(updated.modelId))
+                        else onUpdate(assistant.copy(localTools = assistant.localTools.map { if (it == delegation) updated else it }))
                     }
                 }
             }
@@ -337,39 +337,7 @@ private fun AssistantLocalToolContent(
                     },
                 )
             }
-            if (!BuildConfig.IS_PLAY_STORE) {
-                toolItem(
-                    option = LocalToolOption.AndroidShell,
-                    icon = HugeIcons.ComputerTerminal01,
-                    title = { Text(stringResource(R.string.assistant_page_local_tools_android_shell_title)) },
-                    description = {
-                        Column {
-                            Text(stringResource(R.string.assistant_page_local_tools_android_shell_desc))
-                            when (backendState) {
-                                HostBackendType.SUI_ROOT -> Text(
-                                    text = stringResource(R.string.assistant_page_local_tools_android_shell_status_sui),
-                                    color = DiffAddedColor,
-                                )
-                                HostBackendType.SHIZUKU_SHELL -> Text(
-                                    text = stringResource(R.string.assistant_page_local_tools_android_shell_status_shizuku),
-                                    color = DiffAddedColor,
-                                )
-                                HostBackendType.SU_ROOT -> Text(
-                                    text = stringResource(R.string.assistant_page_local_tools_android_shell_status_su),
-                                    color = DiffAddedColor,
-                                )
-                                HostBackendType.UNPRIVILEGED -> if (LocalToolOption.AndroidShell in assistant.localTools) {
-                                    Text(
-                                        text = stringResource(R.string.assistant_page_local_tools_android_shell_status_unprivileged),
-                                        color = MaterialTheme.colorScheme.tertiary,
-                                    )
-                                }
-                                HostBackendType.UNKNOWN -> Unit
-                            }
-                        }
-                    },
-                )
-            }
+
         }
     }
 }

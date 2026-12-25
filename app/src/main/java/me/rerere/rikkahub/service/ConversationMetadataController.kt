@@ -2,17 +2,12 @@ package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import me.rerere.ai.provider.BuiltInTools
+import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.bindConfig
-import me.rerere.rikkahub.data.model.getAssistantOf
-import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.model.getStoredAssistantOf
-import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
-import me.rerere.rikkahub.data.model.withoutConversationFields
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
@@ -29,79 +24,34 @@ internal class ConversationMetadataController(
     private val conversationRepo: ConversationRepository,
     private val projectRepository: ProjectRepository,
     private val hostPrivilegeManager: HostPrivilegeManager?,
+    private val workspaceRepository: WorkspaceRepository?,
+    private val revoke: (Uuid, Boolean) -> Unit,
     private val sessionManager: ConversationSessionManager,
     private val withLoadedSession: suspend (Uuid, Boolean, suspend (ConversationSession) -> Unit) -> Unit,
 ) {
-    suspend fun updateChatAssistant(conversationId: Uuid, update: (Assistant) -> Assistant) {
-        withLoadedSession(conversationId, true) { session ->
-            val settings = settingsStore.awaitLoaded()
-            val conversation = session.committed.value
-            val stored = settings.getStoredAssistantOf(conversation)
-            val updated = update(settings.getAssistantOf(conversation))
-            val assistant = updated.withoutConversationFields(conversation, stored)
-            session.updateMetadata(
-                transform = { it.withAssistantUpdate(updated, settings) },
-                persist = conversationRepo::updateConversationConfig,
-            )
-            if (assistant != stored) {
-                settingsStore.update { latest ->
-                    latest.copy(assistants = latest.assistants.map { if (it.id == assistant.id) assistant else it })
+    suspend fun configure(id: Uuid, choice: Choice) {
+        withLoadedSession(id, true) { session ->
+            val incarnation = session.incarnation
+            val source = session.committed.value
+            if (choice is Choice.Shield && choice.mode > source.hostAccess) {
+                check(!BuildConfig.IS_PLAY_STORE && source.config?.acp == null && source.config?.workspaceId == choice.workspace)
+                val workspace = choice.workspace?.let { workspaceRepository?.getById(it.toString()) }
+                check(workspace != null && !workspace.isSsh() && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
+                    "需要可用的本地工作区"
                 }
+                check(hostPrivilegeManager?.ensurePrivilegedAccess(interactive = true) == true) { "设备未授予宿主访问" }
+                check(workspaceRepository?.getById(workspace.id) == workspace) { "工作区已变更，请重新确认" }
             }
-        }
-    }
-
-    suspend fun updateChatSearch(
-        conversationId: Uuid,
-        enableWebSearch: Boolean? = null,
-        builtInSearch: Boolean? = null,
-    ) {
-        withLoadedSession(conversationId, true) { session ->
-            val conversation = session.committed.value
-            if (conversation.config != null) {
-                session.updateMetadata(
-                    transform = {
-                        it.copy(
-                            config = it.config?.let { config ->
-                                config.copy(
-                                    enableWebSearch = enableWebSearch ?: config.enableWebSearch,
-                                    builtInSearch = builtInSearch ?: config.builtInSearch,
-                                )
-                            }
-                        )
-                    },
-                    persist = conversationRepo::updateConversationConfig,
-                )
-                return@withLoadedSession
-            }
-            settingsStore.update { settings ->
-                val assistant = settings.getAssistantOf(conversation)
-                val model = settings.getChatModelOf(conversation)
-                settings.copy(
-                    assistants = if (enableWebSearch == null) {
-                        settings.assistants
-                    } else {
-                        settings.assistants.map {
-                            if (it.id == assistant.id) it.copy(enableWebSearch = enableWebSearch) else it
-                        }
-                    },
-                    providers = if (builtInSearch == null || model == null) {
-                        settings.providers
-                    } else {
-                        settings.providers.map { provider ->
-                            provider.editModel(
-                                model.copy(
-                                    tools = if (builtInSearch) {
-                                        model.tools + BuiltInTools.Search
-                                    } else {
-                                        model.tools - BuiltInTools.Search
-                                    }
-                                )
-                            )
-                        }
-                    },
-                )
-            }
+            check(session.updateMetadata(transform = { current ->
+                if (choice is Choice.Shield && choice.mode != HostAccess.OFF) {
+                    check(source.assistantId == current.assistantId && source.hostAccess == current.hostAccess) { "请重新确认授权" }
+                }
+                val next = current.choose(settingsStore.settingsFlow.value, choice)
+                val detached = next.config?.workspaceId != current.config?.workspaceId || next.hostAccess < current.hostAccess
+                if (detached || next.config?.localTools != current.config?.localTools) revoke(id, detached)
+                next
+            }, persist = conversationRepo::updateConversationConfig, expectedIncarnation = incarnation)) { "会话已变更" }
+            session.retainDraft()
         }
     }
 
@@ -111,29 +61,7 @@ internal class ConversationMetadataController(
                 transform = { it.copy(workspaceCwd = workspaceCwd) },
                 persist = conversationRepo::updateConversationConfig,
             )
-        }
-    }
-
-    suspend fun updateWorkspaceHostAccess(conversationId: Uuid, enabled: Boolean) {
-        if (enabled) {
-            hostPrivilegeManager?.ensurePrivilegedAccess(interactive = true)
-        }
-        withLoadedSession(conversationId, true) { session ->
-            val settings = settingsStore.awaitLoaded()
-            session.updateMetadata(
-                transform = { current ->
-                    val base = if (session.existsInDatabase && current.config == null) {
-                        current.bindConfig(settings)
-                    } else {
-                        current
-                    }
-                    base.copy(
-                        workspaceHostAccess = enabled,
-                        config = base.config?.copy(workspaceHostAccess = enabled),
-                    )
-                },
-                persist = conversationRepo::updateConversationConfig,
-            )
+            session.retainDraft()
         }
     }
 
@@ -204,7 +132,7 @@ internal class ConversationMetadataController(
     ) {
         withLoadedSession(conversationId, true) { session ->
             session.updateMetadata(transform, persist = { persist() })
-            if (!session.existsInDatabase) session.flush()
+            session.retainDraft()
         }
     }
 

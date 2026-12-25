@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ui
 
+import me.rerere.rikkahub.service.Choice
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +47,7 @@ fun QuickMessagesAndSkills(
     modifier: Modifier = Modifier,
     assistant: Assistant,
     settings: Settings,
-    onUpdate: (Assistant) -> Unit,
+    onUpdate: (Choice) -> Unit,
     onNavigateToQuickMessages: () -> Unit = {},
     onNavigateToSkills: () -> Unit = {},
 ) {
@@ -84,12 +85,7 @@ fun QuickMessagesAndSkills(
                             quickMessages = settings.quickMessages,
                             selectedIds = assistant.quickMessageIds,
                             onToggle = { id, checked ->
-                                val newIds = if (checked) {
-                                    assistant.quickMessageIds + id
-                                } else {
-                                    assistant.quickMessageIds - id
-                                }
-                                onUpdate(assistant.copy(quickMessageIds = newIds))
+                                onUpdate(Choice.Quick(id, checked))
                             },
                             onManage = onNavigateToQuickMessages,
                         )
@@ -109,12 +105,7 @@ fun QuickMessagesAndSkills(
                             skills = skills,
                             enabledSkills = assistant.enabledSkills,
                             onToggle = { name, checked ->
-                                val newSkills = if (checked) {
-                                    assistant.enabledSkills + name
-                                } else {
-                                    assistant.enabledSkills - name
-                                }
-                                onUpdate(assistant.copy(enabledSkills = newSkills))
+                                onUpdate(Choice.Skill(name, checked))
                             },
                             onManage = onNavigateToSkills,
                         )

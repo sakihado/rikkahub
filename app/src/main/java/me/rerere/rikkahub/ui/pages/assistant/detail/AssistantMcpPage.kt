@@ -87,7 +87,9 @@ fun AssistantMcpPage(id: String) {
             ),
             assistant = assistant,
             servers = mcpServerConfigs,
-            onUpdateAssistant = { vm.update(it) }
+            onToggle = { id, checked ->
+                vm.update(assistant.copy(mcpServers = if (checked) assistant.mcpServers + id else assistant.mcpServers - id))
+            }
         )
     }
 }

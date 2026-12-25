@@ -16,9 +16,14 @@ import me.rerere.rikkahub.web.dto.toDto
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
-internal fun Route.conversationStreamRoute(observe: (Uuid) -> Flow<ConversationStreamState>) {
+internal fun Route.conversationStreamRoute(
+    initialize: suspend (Uuid, Uuid?, Uuid?) -> Unit = { _, _, _ -> },
+    observe: (Uuid) -> Flow<ConversationStreamState>,
+) {
     sse("/{id}/stream") {
         val id = call.parameters["id"]?.let { Uuid.parseOrNull(it) } ?: return@sse
+        val query = call.request.queryParameters
+        if (query["draft"] == "true") initialize(id, query["preset"]?.toUuid("preset"), query["project"]?.toUuid("project"))
         heartbeat { period = 1.seconds }
         observe(id).conversationEvents().collect { send(data = it.json, event = it.event) }
     }

@@ -38,12 +38,14 @@ class UsageRecorderTest {
 
     @Test
     fun `generateText records the usage with its tag`() = runTest {
-        val provider = FakeProvider(result = TokenUsage(promptTokens = 10, completionTokens = 2, cachedTokens = 4))
+        val details = me.rerere.ai.core.TokenDetails(input = 10, cacheRead = 4, output = 2)
+        val provider = FakeProvider(result = TokenUsage(promptTokens = 10, completionTokens = 2, cachedTokens = 4, details = details))
 
         recorder().wrap(provider, tag).generateText(setting, emptyList(), params)
         testScheduler.advanceUntilIdle()
 
         val record = dao.records.single()
+        assertEquals(me.rerere.rikkahub.utils.JsonInstant.encodeToString(details), record.details)
         assertEquals(UsageSource.CHAT.name, record.source)
         assertEquals(setting.id.toString(), record.providerId)
         assertEquals(model.id.toString(), record.modelId)

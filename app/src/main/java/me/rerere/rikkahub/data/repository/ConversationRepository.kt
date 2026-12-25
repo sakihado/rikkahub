@@ -108,9 +108,6 @@ class ConversationRepository(
             conversationEntityToConversation(entity, emptyList())
         }
 
-    suspend fun getIdsOfAssistant(assistantId: Uuid): List<Uuid> =
-        conversationDAO.getIdsOfAssistant(assistantId.toString()).map(Uuid::parse)
-
     suspend fun getTitlesOfAssistant(assistantId: Uuid): Set<String> =
         conversationDAO.getTitlesOfAssistant(assistantId.toString()).toSet()
 
@@ -331,7 +328,6 @@ class ConversationRepository(
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
-        val syncedConfig = conversation.config?.copy(workspaceHostAccess = conversation.workspaceHostAccess)
         return ConversationEntity(
             id = conversation.id.toString(),
             title = conversation.title,
@@ -339,6 +335,8 @@ class ConversationRepository(
             createAt = conversation.createAt.toEpochMilli(),
             updateAt = conversation.updateAt.toEpochMilli(),
             assistantId = conversation.assistantId.toString(),
+            dataScopeId = conversation.dataScopeId?.toString(),
+            originalConfig = conversation.originalConfig,
             chatSuggestions = JsonInstant.encodeToString(conversation.chatSuggestions).replaceLoneSurrogates(),
             isPinned = conversation.isPinned,
             customSystemPrompt = conversation.customSystemPrompt ?: "",
@@ -346,8 +344,8 @@ class ConversationRepository(
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
-            // [FORK-MERGE-POLICY: HOST-SHELL] Persist syncedConfig (keeps workspaceHostAccess in sync) + upstream surrogate sanitization.
-            config = syncedConfig?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
+            // [FORK-MERGE-POLICY: HOST-SHELL] Persist the sole host selection inside config + upstream surrogate sanitization.
+            config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
             contextState = JsonInstant.encodeToString(conversation.contextState).replaceLoneSurrogates(),
             preview = conversation.computePreview().replaceLoneSurrogates(),
         )
@@ -364,10 +362,12 @@ class ConversationRepository(
      * 只更新会话持有的配置（含注入绑定和工作目录），不重写消息节点。
      */
     suspend fun updateConversationConfig(conversation: Conversation) {
-        val syncedConfig = conversation.config?.copy(workspaceHostAccess = conversation.workspaceHostAccess)
         conversationDAO.updateConfig(
+            assistantId = conversation.assistantId.toString(),
+            dataScopeId = conversation.dataScopeId?.toString(),
+            originalConfig = conversation.originalConfig,
             id = conversation.id.toString(),
-            config = syncedConfig?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
+            config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             workspaceCwd = conversation.workspaceCwd ?: "",
@@ -452,8 +452,11 @@ internal fun conversationEntityToConversation(
     conversationEntity: ConversationEntity,
     messageNodes: List<MessageNode>
 ): Conversation {
-    val parsedConfig = conversationEntity.config.ifEmpty { null }
-        ?.let { JsonInstant.decodeFromString<me.rerere.rikkahub.data.model.ConversationConfig>(it) }
+    val raw = conversationEntity.config
+    val parsedConfig = raw.takeIf { it.isNotBlank() }?.let {
+        runCatching { JsonInstant.decodeFromString<ConversationConfig>(it) }.getOrNull()
+    }
+    val damaged = raw.isNotBlank() && parsedConfig == null
     return Conversation(
         id = Uuid.parse(conversationEntity.id),
         title = conversationEntity.title,
@@ -461,15 +464,17 @@ internal fun conversationEntityToConversation(
         createAt = Instant.ofEpochMilli(conversationEntity.createAt),
         updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
         assistantId = Uuid.parse(conversationEntity.assistantId),
+        dataScopeId = conversationEntity.dataScopeId?.let(Uuid::parseOrNull)?.takeUnless { damaged },
+        originalConfig = conversationEntity.originalConfig ?: raw.takeIf { damaged },
         chatSuggestions = JsonInstant.decodeFromString(conversationEntity.chatSuggestions),
         isPinned = conversationEntity.isPinned,
         customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
         modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
         lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
         workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
-        workspaceHostAccess = parsedConfig?.workspaceHostAccess ?: false,
         folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
-        config = parsedConfig,
+        // Keep the transcript readable but never redirect a malformed selection to a default model.
+        config = if (damaged) ConversationConfig(defaults = me.rerere.rikkahub.data.model.PresetDefaults(emptyList())) else parsedConfig,
         contextState = readContext(conversationEntity.contextState, messageNodes),
         preview = conversationEntity.preview,
     )

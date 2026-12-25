@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.HostAccess
+import me.rerere.rikkahub.service.ConversationAction
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -25,7 +29,6 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.toMessageNode
-import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.workspace.WorkspaceLayout
 import org.junit.Assert.assertEquals
@@ -79,7 +82,7 @@ class LocalTurnScopeTest {
         assertEquals(other.id, changed.assistantId)
         val forkScope = LocalTurnScope(changed, fork)
         assertEquals(preset.id, forkScope.assistant.id)
-        assertEquals(project.workspaceId, forkScope.assistant.workspaceId)
+        assertEquals(project.workspaceId, forkScope.choices.workspaceId)
         assertEquals(original.id, changed.localTarget(fork, true)?.model?.id)
         assertEquals(original.id, changed.childTarget(fork)?.model?.id)
         val variables = SystemPromptVariables("role", "m", "date", "en", "UTC", "phone", "os", "user")
@@ -132,9 +135,9 @@ class LocalTurnScopeTest {
 
     @Test
     fun `changed environment or host revocation during suspended lookup rejects stale access`() = runTest {
-        val granted = chat.copy(workspaceHostAccess = true).bindConfig(settings)
+        val granted = chat.choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
         val scope = LocalTurnScope(settings, granted)
-        val rebound = granted.withAssistantUpdate(settings.getAssistantOf(granted).copy(workspaceId = Uuid.random()), settings)
+        val rebound = granted.choose(settings, Choice.Workspace(Uuid.random()))
         assertNull(rebound.workspaceCwd)
         assertFalse(rebound.workspaceHostAccess)
         assertEquals(project.systemPrompt, rebound.config?.projectPrompt)
@@ -161,7 +164,7 @@ class LocalTurnScopeTest {
             assertFalse(export(chat.copy(workspaceCwd = path), layout).contains("\"cwd\""))
         }
         val plain = settings.newConversation(Uuid.random(), null, null)
-        assertNull(plain.config)
+        assertTrue(plain.config != null)
         val scope = LocalTurnScope(settings, plain)
         assertTrue(scope.isCurrent(settings, plain.bindConfig(settings)))
         assertFalse(scope.handoff({ settings to plain }, null, { null }) { _, _ -> error("no workspace") }

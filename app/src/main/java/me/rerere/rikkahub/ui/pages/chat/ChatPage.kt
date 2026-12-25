@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.context.usageSummary
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
@@ -223,6 +224,10 @@ private fun ChatPageContent(
     }
     var showDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
     val hazeState = rememberHazeState()
+    var showUsage by remember { mutableStateOf(false) }
+    if (showUsage) {
+        ConversationUsageDialog(conversation, currentChatModel?.contextLength) { showUsage = false }
+    }
     var showControlSheet by remember { mutableStateOf(false) }
     var showContextPolicy by remember(conversation.id) { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
@@ -343,6 +348,7 @@ private fun ChatPageContent(
                     }
                     ChatInput(
                         contextPolicy = conversation.contextState.policy,
+                        onUsage = { showUsage = true },
                         onUpdateContextPolicy = vm::updateContextPolicy,
                         onStartVoiceMode = onStartVoiceMode,
                         voiceState = voiceState,
@@ -357,7 +363,7 @@ private fun ChatPageContent(
                         onShowBackgroundTasks = { showBackgroundTasks = true },
                         acpLabel = acpStatusLabel,
                         workspaceHostAccess = conversation.workspaceHostAccess,
-                        onDisableWorkspaceHostAccess = { vm.updateWorkspaceHostAccess(false) },
+                        onDisableWorkspaceHostAccess = { vm.disableHost() },
                         loading = loadingJob != null,
                         settings = setting,
                         assistant = assistant,
@@ -367,7 +373,7 @@ private fun ChatPageContent(
                         onSendClick = { submitInput(ChatSubmitMode.SEND) },
                         onLongSendClick = { submitInput(ChatSubmitMode.APPEND_ONLY) },
                         onUpdateChatModel = vm::setChatModel,
-                        onUpdateAssistant = vm::updateAssistant,
+                        onChoice = vm::choose,
                         onMoreClick = { showControlSheet = true },
                     )
                 },
@@ -483,18 +489,16 @@ private fun ChatPageContent(
                     onCompressContext = vm::handleCompressContext,
                     onCompactAttachments = vm::handleCompactAttachments,
                     onTrimHistory = vm::handleTrimHistory,
-                    onUpdateAssistant = vm::updateAssistant,
+                    onChoice = vm::choose,
                     onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
-                    onUpdateWorkspaceHostAccess = vm::updateWorkspaceHostAccess,
+                    onPreset = vm::preset,
+                    queryOptions = vm::options,
                     onConfigureAcp = vm::configureAcp,
                     onUpdateSearchMode = { mode ->
                         vm.updateSearch(
                             enableWebSearch = mode == SearchMode.LOCAL,
                             builtInSearch = mode == SearchMode.BUILT_IN,
                         )
-                    },
-                    onUpdateSearchService = { index ->
-                        vm.updateSettings { it.copy(searchServiceSelected = index) }
                     },
                     onDismiss = { showControlSheet = false },
                 )
@@ -505,4 +509,28 @@ private fun ChatPageContent(
             }
         }
     }
+}
+
+@Composable
+private fun ConversationUsageDialog(chat: me.rerere.rikkahub.data.model.Conversation, limit: Int?, dismiss: () -> Unit) {
+    val stats = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
+        null, chat.messageNodes, chat.contextState, limit,
+    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.usageSummary(limit) } }.value
+    fun describe(usage: me.rerere.ai.core.TokenUsage?): String {
+        if (usage == null) return "未上报"
+        val d = usage.details
+        val hit = usage.cacheHitRate?.let { "%.1f%%".format(it * 100) } ?: "—"
+        return "输入 ${usage.promptTokens} · 输出（含思考） ${usage.completionTokens}\n" +
+            "未缓存 ${d?.uncached ?: "—"} · 缓存读 ${d?.cacheRead ?: "—"} / 写 ${d?.cacheWrite ?: "—"}\n" +
+            "思考 ${d?.thinking ?: "—"} · 命中率 $hit"
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = dismiss,
+        title = { androidx.compose.material3.Text("Token 用量") },
+        text = { androidx.compose.material3.Text(stats?.let {
+            "窗口（${if (it.reported) "上次报告" else "估算"}） ${it.window} / ${it.limit ?: "—"}\n\n" +
+                "本轮\n${describe(it.turn)}\n\n当前分支累计\n${describe(it.branch)}"
+        } ?: "…") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("关闭") } },
+    )
 }

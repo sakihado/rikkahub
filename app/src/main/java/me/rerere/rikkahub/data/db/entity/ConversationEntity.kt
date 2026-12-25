@@ -39,4 +39,8 @@ data class ConversationEntity(
     // 最后一条消息的摘要，保存会话时从消息里算出来，会话列表直接读它，不用加载消息
     @ColumnInfo("preview", defaultValue = "")
     val preview: String = "",
+    @ColumnInfo("data_scope_id")
+    val dataScopeId: String? = null,
+    @ColumnInfo("original_config")
+    val originalConfig: String? = null,
 )

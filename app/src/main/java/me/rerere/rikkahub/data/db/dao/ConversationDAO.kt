@@ -37,14 +37,11 @@ interface ConversationDAO {
         sortByCreateTime: Boolean,
     ): PagingSource<Int, LightConversationEntity>
 
-    @Query("SELECT id FROM conversationentity WHERE assistant_id = :assistantId")
-    suspend fun getIdsOfAssistant(assistantId: String): List<String>
-
     @Query("SELECT title FROM conversationentity WHERE assistant_id = :assistantId")
     suspend fun getTitlesOfAssistant(assistantId: String): List<String>
 
     @Query(
-        "SELECT * FROM conversationentity WHERE assistant_id = :assistantId ORDER BY is_pinned DESC, update_at DESC LIMIT :limit"
+        "SELECT * FROM conversationentity WHERE data_scope_id = :assistantId AND assistant_id = data_scope_id ORDER BY is_pinned DESC, update_at DESC LIMIT :limit"
     )
     suspend fun getRecentConversationsOfAssistant(assistantId: String, limit: Int): List<ConversationEntity>
 
@@ -97,9 +94,12 @@ interface ConversationDAO {
     suspend fun updateChatSuggestions(id: String, chatSuggestions: String)
 
     @Query(
-        "UPDATE conversationentity SET config = :config, mode_injection_ids = :modeInjectionIds, lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"
+        "UPDATE conversationentity SET assistant_id = :assistantId, data_scope_id = :dataScopeId, original_config = :originalConfig, config = :config, mode_injection_ids = :modeInjectionIds, lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"
     )
     suspend fun updateConfig(
+        assistantId: String,
+        dataScopeId: String?,
+        originalConfig: String?,
         id: String,
         config: String,
         modeInjectionIds: String,

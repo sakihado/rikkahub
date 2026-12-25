@@ -252,25 +252,12 @@ export function ModelList({
         return;
       }
 
-      if (model.id === currentModelId) {
-        setOpen(false);
-        return;
-      }
-
       setUpdatingModelId(model.id);
       setError(null);
 
       try {
-        if (conversation) {
-          await api.post<ConversationDto>(`conversations/${conversation.id}/config`, {
-            chatModelId: model.id,
-          });
-        } else {
-          await api.post<{ status: string }>("settings/assistant/model", {
-            assistantId: currentAssistant.id,
-            modelId: model.id,
-          });
-        }
+        if (!conversation) return;
+        await api.post(`conversations/${conversation.id}/config`, { chatModelId: model.id });
         onChanged?.(model);
         setOpen(false);
       } catch (changeError) {

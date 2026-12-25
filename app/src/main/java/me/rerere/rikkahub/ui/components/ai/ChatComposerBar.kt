@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.Choice
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -139,7 +141,8 @@ internal fun ChatComposerBar(
     chatModel: Model?,
     modelListState: ModelListState,
     contextPolicy: ConversationContextPolicy,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onUsage: () -> Unit,
+    onChoice: (Choice) -> Unit,
     onUpdateContextPolicy: (ConversationContextPolicy) -> Unit,
     onMoreClick: () -> Unit,
     onSendMessage: () -> Unit,
@@ -185,7 +188,7 @@ internal fun ChatComposerBar(
                 ReasoningButton(
                     reasoningLevel = assistant.reasoningLevel,
                     onUpdateReasoningLevel = {
-                        onUpdateAssistant(assistant.copy(reasoningLevel = it))
+                        onChoice(ConversationAction.Configure(reasoning = it))
                     },
                     onlyIcon = true,
                 )
@@ -193,6 +196,7 @@ internal fun ChatComposerBar(
 
             ContextPolicyButton(
                 config = contextPolicy,
+                onUsage = onUsage,
                 onUpdateConfig = onUpdateContextPolicy,
                 onlyIcon = true,
             )

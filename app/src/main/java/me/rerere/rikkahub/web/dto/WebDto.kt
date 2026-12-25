@@ -61,7 +61,7 @@ data class UpdateConversationTitleRequest(
     val title: String
 )
 
-// 只更新传了值的字段；会话开始前这些修改落在助手上
+// 只更新传了值的字段；不允许写回角色或供应商
 @Serializable
 data class UpdateConversationConfigRequest(
     val chatModelId: String? = null,
@@ -69,6 +69,10 @@ data class UpdateConversationConfigRequest(
     val mcpServerIds: List<String>? = null,
     val enableWebSearch: Boolean? = null,
     val builtInSearch: Boolean? = null,
+    val searchServiceId: String? = null,
+    val quickMessageId: String? = null,
+    val mcpServerId: String? = null,
+    val enabled: Boolean? = null,
 )
 
 @Serializable
@@ -90,48 +94,6 @@ data class MoveConversationToFolderRequest(
 @Serializable
 data class UpdateAssistantRequest(
     val assistantId: String
-)
-
-@Serializable
-data class UpdateAssistantModelRequest(
-    val assistantId: String,
-    val modelId: String,
-)
-
-@Serializable
-data class UpdateAssistantReasoningLevelRequest(
-    val assistantId: String,
-    val reasoningLevel: ReasoningLevel,
-)
-
-@Serializable
-data class UpdateAssistantMcpServersRequest(
-    val assistantId: String,
-    val mcpServerIds: List<String>,
-)
-
-@Serializable
-data class UpdateAssistantQuickMessagesRequest(
-    val assistantId: String,
-    val quickMessageIds: List<String>,
-)
-
-@Serializable
-data class UpdateSearchEnabledRequest(
-    val assistantId: String,
-    val enabled: Boolean,
-)
-
-@Serializable
-data class UpdateSearchServiceRequest(
-    val index: Int,
-)
-
-@Serializable
-data class UpdateBuiltInToolRequest(
-    val modelId: String,
-    val tool: String,
-    val enabled: Boolean,
 )
 
 @Serializable
@@ -197,7 +159,7 @@ data class ConversationDto(
     val chatSuggestions: List<String>,
     val isPinned: Boolean,
     val customSystemPrompt: String? = null,
-    val config: ConversationConfig? = null,
+    val config: WebConversationConfig? = null,
     val workspaceCwd: String? = null,
     val folderId: String? = null,
     val createAt: Long,
@@ -394,7 +356,7 @@ internal fun Conversation.webView(
         chatSuggestions = chatSuggestions,
         isPinned = isPinned,
         customSystemPrompt = customSystemPrompt,
-        config = config?.copy(projectPrompt = null),
+        config = config?.let(::webConfig),
         workspaceCwd = workspaceCwd,
         folderId = folderId?.toString(),
         createAt = createAt.toEpochMilli(),
@@ -424,4 +386,22 @@ fun UIMessage.toDto() = MessageDto(
     lastUsage = lastUsage,
     stepCount = stepCount,
     translation = translation,
+)
+
+
+@Serializable
+data class WebConversationConfig(
+    val chatModelId: String?,
+    val reasoningLevel: me.rerere.ai.core.ReasoningLevel,
+    val enableWebSearch: Boolean,
+    val builtInSearch: Boolean,
+    val mcpServers: Set<String>,
+    val quickMessageIds: Set<String>,
+    val searchServiceId: String?,
+)
+
+internal fun webConfig(config: ConversationConfig) = WebConversationConfig(
+    config.modelId?.toString(), config.reasoning, config.web, config.builtIn,
+    config.servers.mapTo(linkedSetOf()) { it.toString() },
+    config.quickMessages.mapTo(linkedSetOf()) { it.toString() }, config.searchService?.toString(),
 )

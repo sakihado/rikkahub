@@ -102,7 +102,7 @@ class AcpTurnHostTest {
             { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(question.id))) },
             { it.copy(workspaceCwd = "/workspace/new") },
             { it.copy(config = it.config!!.copy(workspaceId = Uuid.random())) },
-            { it.copy(workspaceHostAccess = true) },
+            { it.copy(config = it.config!!.copy(workspaceHostAccess = true)) },
         )
         for (change in changes) {
             val store = FakeConversationStore(existing)

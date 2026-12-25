@@ -38,7 +38,7 @@ internal fun IsolatedServices.checkBindings(settings: Settings, references: Conv
         }
         if (providers.isNotEmpty() && config.isNotEmpty()) {
             val pinned = try {
-                JsonInstant.decodeFromString<ConversationConfig>(config).chatModelId
+                JsonInstant.decodeFromString<ConversationConfig>(config).modelId
             } catch (_: IllegalArgumentException) {
                 throw UnsafeServiceList("无法核对旧会话的模型配置")
             }

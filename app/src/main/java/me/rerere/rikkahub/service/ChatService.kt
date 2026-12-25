@@ -32,7 +32,7 @@ import me.rerere.rikkahub.data.ai.subagent.SourceSelection
 import me.rerere.rikkahub.data.ai.subagent.SourceLine
 import me.rerere.rikkahub.data.ai.subagent.readPreview
 import me.rerere.rikkahub.data.ai.subagent.subagentTask
-import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
@@ -44,7 +44,6 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ToolPartEditException
 import me.rerere.rikkahub.data.model.deleteMessage
@@ -78,7 +77,7 @@ class ChatService(
     // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; omit upstream ChatDraftStore.
     chatDraftManager: ChatDraftManager,
     hostPrivilegeManager: HostPrivilegeManager? = null,
-    shellApprovalStore: ShellApprovalStore? = null,
+    private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
     private val workspaceRepository: WorkspaceRepository? = null,
 ) : ConversationFacade {
@@ -172,6 +171,8 @@ class ChatService(
         conversationRepo = conversationRepo,
         projectRepository = projectRepository,
         hostPrivilegeManager = hostPrivilegeManager,
+        workspaceRepository = workspaceRepository,
+        revoke = ::revokeCapabilities,
         sessionManager = sessionManager,
         withLoadedSession = { id, createIfMissing, block ->
             withLoadedSession(id, createIfMissing = createIfMissing, block = block)
@@ -183,7 +184,6 @@ class ChatService(
         appEventBus = appEventBus,
         settingsStore = settingsStore,
         requestFactory = requestFactory,
-        mcpManager = mcpManager,
         sessionManager = sessionManager,
         conversationStore = conversationStore,
         turnEngine = TurnEngine(),
@@ -272,9 +272,8 @@ class ChatService(
                 val reply = conversation.messageNodes.lastOrNull { it.currentMessage.id == selection.parent }
                     ?.currentMessage ?: return@current null
                 val task = reply.subagentTask(selection.part) ?: return@current null
-                val assistant = settingsStore.settingsFlow.value.getAssistantOf(conversation)
-                if (assistant.id != conversation.assistantId) return@current null
-                task to (assistant.workspaceId ?: return@current null)
+                if (settingsStore.settingsFlow.value.getAssistantById(conversation.assistantId) == null) return@current null
+                task to (conversation.config?.workspaceId ?: return@current null)
             },
             load = repository::getById,
             read = repository::readDiscoveredText,
@@ -402,13 +401,8 @@ class ChatService(
     override fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
         sessionManager.getActivityFlow(conversationId)
 
-    /** 会话是否已开始（已落库、正在生成或已有待发消息），用于区分正式会话草稿与空白新对话草稿 */
-    override fun isConversationStarted(conversationId: Uuid): Boolean {
-        val session = sessionManager.get(conversationId) ?: return false
-        return session.existsInDatabase ||
-            session.isGenerating ||
-            session.submittingMessage != null ||
-            session.inbox.state.value.messages.isNotEmpty()
+    internal suspend fun retainDraft(id: Uuid) {
+        sessionManager.get(id)?.takeIf { it.isInitialized }?.retainDraft()
     }
 
     private fun launchGenerationJob(
@@ -436,9 +430,6 @@ class ChatService(
             }
         }
     }
-
-    override fun isConversationPersisted(conversationId: Uuid): Boolean =
-        sessionManager.snapshot().firstOrNull { it.id == conversationId }?.existsInDatabase ?: true
 
     override suspend fun initialize(conversationId: Uuid, assistantId: Uuid?, projectId: Uuid?) {
         withLoadedSession(conversationId, newConversationAssistantId = assistantId, projectId = projectId) {}
@@ -514,14 +505,24 @@ class ChatService(
             )
             is ConversationAction.SetTitle -> metadataController.updateTitle(id, action.title)
             is ConversationAction.SetPrompt -> metadataController.updateConversationSystemPrompt(id, action.text)
-            is ConversationAction.Configure -> updateChatAssistant(id) { assistant ->
-                assistant.copy(
-                    chatModelId = action.modelId ?: assistant.chatModelId,
-                    reasoningLevel = action.reasoning ?: assistant.reasoningLevel,
-                    mcpServers = action.mcpServers ?: assistant.mcpServers,
-                )
+            is Choice -> metadataController.configure(id, action)
+            ConversationAction.Options -> return withLoadedSession(id) { session ->
+                ActionResult(options = requestFactory.options(settingsStore.settingsFlow.value,
+                    session.committed.value, session.canSwitchPreset))
             }
-            is ConversationAction.Search -> metadataController.updateChatSearch(id, action.web, action.builtIn)
+            is ConversationAction.PreviewPreset -> return withLoadedSession(id) { session ->
+                synchronized(session) {
+                    session.requireSwitchable()
+                    ActionResult(preset = session.committed.value.preview(settingsStore.settingsFlow.value, action.id))
+                }
+            }
+            is ConversationAction.ApplyPreset -> withLoadedSession(id) { session ->
+                check(session.updateMetadata(transform = { current ->
+                    session.requireSwitchable()
+                    action.preview.commit(settingsStore.settingsFlow.value, current).also { revokeCapabilities(id) }
+                }, persist = conversationRepo::updateConversationConfig)) { "会话已变更" }
+                session.retainDraft()
+            }
             is ConversationAction.Context -> return ActionResult(
                 context = withLoadedSession(id, createIfMissing = false) { session ->
                     contextController.manageContext(session, action.command)
@@ -657,13 +658,15 @@ class ChatService(
             val source = session.committed.value.bindConfig(settings)
             if (enable) workspaceRepository.acpTarget(source)
             session.update { latest ->
-                check(session.getJob() == null && !latest.isAwaitingToolApproval) { "请先结束当前生成与审批" }
+                if (enable) session.requireSwitchable()
                 val base = latest.bindConfig(settings)
                 val config = checkNotNull(base.config)
                 check(!enable || (config.workspaceId == expectedWorkspace && !base.workspaceHostAccess &&
                     base.workspaceCwd == source.workspaceCwd)) { "工作区已变更，请重新选择" }
+                revokeCapabilities(id)
                 base.copy(config = config.copy(acp = if (enable) AcpConfig() else null))
             }
+            session.retainDraft()
             session.flush()
         }
     }
@@ -679,14 +682,14 @@ class ChatService(
     override suspend fun generateTitle(conversationId: Uuid, force: Boolean) =
         postTurnCoordinator.generateTitle(conversationId, force)
 
-    override suspend fun updateChatAssistant(conversationId: Uuid, update: (Assistant) -> Assistant) =
-        metadataController.updateChatAssistant(conversationId, update)
+    private fun revokeCapabilities(id: Uuid, detachWorkspace: Boolean = true) {
+        if (detachWorkspace) backgroundShellManager.detachConversation(id, appScope)
+        shellApprovalStore?.clearConversation(id.toString())
+        crossSessionCoordinator.revokeConversation(id)
+    }
 
     override suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) =
         metadataController.updateWorkspaceCwd(conversationId, workspaceCwd)
-
-    override suspend fun updateWorkspaceHostAccess(conversationId: Uuid, enabled: Boolean) =
-        metadataController.updateWorkspaceHostAccess(conversationId, enabled)
 
     override suspend fun toggleConversationPinned(conversationId: Uuid) =
         metadataController.toggleConversationPinned(conversationId)
@@ -702,12 +705,6 @@ class ChatService(
 
     override suspend fun deleteConversation(conversationId: Uuid) =
         conversationStore.deleteConversation(conversationId, crossSessionCoordinator::revokeConversation)
-
-    override fun discardAssistantNewChatDraft(assistantId: Uuid) =
-        conversationStore.discardAssistantNewChatDraft(assistantId)
-
-    override suspend fun deleteConversationsOfAssistant(assistantId: Uuid) =
-        conversationStore.deleteConversationsOfAssistant(assistantId, crossSessionCoordinator::revokeConversation)
 
     override fun translateMessage(conversationId: Uuid, message: UIMessage, targetLanguage: Locale) {
         postTurnCoordinator.translateMessage(conversationId, message, targetLanguage)

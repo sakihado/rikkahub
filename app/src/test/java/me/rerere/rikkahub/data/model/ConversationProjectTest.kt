@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.HostAccess
+import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.systemPromptSource
@@ -40,14 +44,14 @@ class ConversationProjectTest {
             .systemPromptSource("custom", config.projectPrompt))
         assertEquals(config, JsonInstant.decodeFromString<ConversationConfig>(JsonInstant.encodeToString(config)))
         assertFalse(JsonInstant.encodeToString(chat.toDto()).contains("private-extra"))
-        val edited = chat.withAssistantUpdate(settings.getAssistantOf(chat).copy(enableWebSearch = true), settings)
+        val edited = chat.choose(settings, ConversationAction.Search(true, null))
         assertEquals(config.projectPrompt, edited.config?.projectPrompt)
         assertEquals(config, chat.copy(folderId = null).bindConfig(settings).config)
         assertEquals(last.id, settings.assistantId)
     }
 
     @Test
-    fun `explicit preset wins then project default then last used and ordinary drafts stay unbound`() {
+    fun `explicit preset wins then project default then last used and ordinary drafts are bound too`() {
         val explicit = settings.newConversation(Uuid.random(), last.id, project)
         assertEquals(last.id, explicit.assistantId)
         assertEquals(project.workspaceId, explicit.config?.workspaceId)
@@ -57,6 +61,6 @@ class ConversationProjectTest {
         assertEquals(preset.workspaceId, fallback.config?.workspaceId)
         val plain = settings.newConversation(Uuid.random(), null, null)
         assertNull(plain.folderId)
-        assertNull(plain.config)
+        assertEquals(last.workspaceId, plain.config!!.workspaceId)
     }
 }

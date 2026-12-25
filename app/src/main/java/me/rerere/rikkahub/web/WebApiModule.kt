@@ -137,7 +137,7 @@ fun Application.configureWebApi(
 
             if (jwtEnabled) {
                 authenticate(WEB_AUTH_PROVIDER) {
-                    conversationRoutes(chatService, conversationRepo, projectRepo, settingsStore)
+                    conversationRoutes(chatService, conversationRepo, projectRepo)
                     folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
                     eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                     settingsRoutes(settingsStore)
@@ -145,7 +145,7 @@ fun Application.configureWebApi(
                     assetsRoutes(context)
                 }
             } else {
-                conversationRoutes(chatService, conversationRepo, projectRepo, settingsStore)
+                conversationRoutes(chatService, conversationRepo, projectRepo)
                 folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
                 eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                 settingsRoutes(settingsStore)

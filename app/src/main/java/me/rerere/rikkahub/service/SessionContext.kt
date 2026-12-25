@@ -315,7 +315,8 @@ internal class ConversationContextController(
             val settings = settingsStore.awaitLoaded()
             if (command.action == ContextAction.PREVIEW) {
                 val (messages, prompt) = history.summarySource(command)
-                val turn = requestFactory.createContext(settings, conversation, forCompression = true)
+                val turn = requestFactory.createContext(settings, conversation, forCompression = true,
+                    live = { settingsStore.settingsFlow.value to session.committed.value })
                 val text = requestFactory.generateCompressionSummary(turn, messages, prompt)
                 check(history.matches(session.committed.value)) { "预览期间会话已变化" }
                 return@withContext ContextResponse(text, estimateText(text).toInt())
@@ -328,6 +329,7 @@ internal class ConversationContextController(
 
     suspend fun updateContextPolicy(session: ConversationSession, policy: ConversationContextPolicy) {
         session.update { it.copy(contextState = it.contextState.copy(policy = policy)) }
+        session.retainDraft()
         session.flush()
     }
 
@@ -351,7 +353,8 @@ internal class ConversationContextController(
             startedBody = true
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), session.committed.value, forCompression = true)
+                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), session.committed.value, forCompression = true,
+                    live = { settingsStore.settingsFlow.value to session.committed.value })
                 runTrackedCompaction(
                     session = session,
                     provider = turn.providerSetting,

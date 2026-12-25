@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.HostAccess
+import me.rerere.rikkahub.service.ConversationAction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -338,7 +342,7 @@ class SubagentRuntimeTest {
             systemPrompt = "private project instructions",
         )
         val original = settings.newConversation(parent.id, null, project)
-            .copy(workspaceHostAccess = true).bindConfig(settings)
+            .choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
         var live = original
         var childRequests = 0
         suspend fun rebuild() = checkNotNull(bindDelegation(
@@ -380,7 +384,7 @@ class SubagentRuntimeTest {
         for (changed in listOf(
             approved.copy(config = config.copy(projectPrompt = "changed")),
             approved.copy(config = config.copy(workspaceId = Uuid.random())),
-            approved.copy(workspaceHostAccess = false).bindConfig(settings),
+            approved.choose(settings, Choice.Shield(HostAccess.OFF, null)),
             checkNotNull(approved.fork(waiting.message.id, emptySet()) { error("no attachments") }),
             checkNotNull(pendingFork.withToolApproval("tool", ToolApprovalState.Approved)),
         )) {

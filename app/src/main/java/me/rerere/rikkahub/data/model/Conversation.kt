@@ -30,13 +30,14 @@ data class Conversation(
     val customSystemPrompt: String? = null,
     val modeInjectionIds: Set<Uuid> = emptySet(),
     val lorebookIds: Set<Uuid> = emptySet(),
-    // 会话配置快照；空间内新建时即固定，null 表示仍跟随助手
+    // Mixed-role history is private. A null scope never means "all assistants".
+    val dataScopeId: Uuid? = assistantId,
+    @Transient internal val originalConfig: String? = null,
+    // Null only for uninitialized or legacy rows.
     val config: ConversationConfig? = null,
     val contextState: ConversationContext = ConversationContext(),
     // Absolute path inside the workspace rootfs
     val workspaceCwd: String? = null,
-    // 当前会话是否启用本地工作区的本机只读存储 (/sdcard) 与只读状态探针 (host-sh)，默认关闭
-    val workspaceHostAccess: Boolean = false,
     // 全局 Project 归属；沿用 folderId 线格式，null 表示未归档
     val folderId: Uuid? = null,
     @Transient
@@ -45,6 +46,8 @@ data class Conversation(
     @Transient
     val preview: String = "",
 ) {
+    val workspaceHostAccess get() = config?.workspaceHostAccess == true
+
     val files: List<Uri>
         get() = messageNodes
             .flatMap { node -> node.messages.flatMap { it.parts } }

@@ -26,9 +26,9 @@ export function useCurrentAssistant(): UseCurrentAssistantResult {
     }
 
     return (
-      assistants.find((assistant) => assistant.id === currentAssistantId) ?? assistants[0] ?? null
+      assistants.find((assistant) => assistant.id === currentAssistantId) ?? (chatPreset ? null : assistants[0] ?? null)
     );
-  }, [assistants, currentAssistantId]);
+  }, [assistants, currentAssistantId, chatPreset]);
 
   return {
     settings,

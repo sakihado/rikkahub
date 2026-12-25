@@ -64,6 +64,7 @@ class UsageRecorder(
             promptTokens = usage.promptTokens,
             completionTokens = usage.completionTokens,
             cachedTokens = usage.cachedTokens,
+            details = usage.details?.let { me.rerere.rikkahub.utils.JsonInstant.encodeToString(it) },
         )
         // Room 的 suspend 写入自己会切到后台线程
         scope.launch {

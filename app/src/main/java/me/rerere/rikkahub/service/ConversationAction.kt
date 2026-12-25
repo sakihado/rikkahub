@@ -30,8 +30,16 @@ sealed interface ConversationAction {
         val modelId: Uuid? = null,
         val reasoning: ReasoningLevel? = null,
         val mcpServers: Set<Uuid>? = null,
-    ) : ConversationAction
-    data class Search(val web: Boolean?, val builtIn: Boolean?) : ConversationAction
+        val web: Boolean? = null,
+        val builtIn: Boolean? = null,
+        val searchService: Uuid? = null,
+        val quick: Choice.Quick? = null,
+        val server: Choice.Server? = null,
+    ) : Choice
+    data class Search(val web: Boolean?, val builtIn: Boolean?) : Choice
+    data object Options : ConversationAction
+    data class PreviewPreset(val id: Uuid) : ConversationAction
+    data class ApplyPreset(val preview: PresetPreview) : ConversationAction
     data class Context(val command: ContextCommand) : ConversationAction
     data class Policy(val policy: ConversationContextPolicy) : ConversationAction
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
@@ -51,4 +59,6 @@ data class ActionResult(
     val context: ContextResponse? = null,
     val fork: Conversation? = null,
     val dump: JsonObject? = null,
+    val preset: PresetPreview? = null,
+    val options: ConversationOptions? = null,
 )

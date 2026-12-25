@@ -33,6 +33,27 @@ import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
     @Test
+    fun `an edited unsent draft persists once and queued or active work prevents rebinding`() = runBlocking {
+        val draft = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore()
+        val session = ConversationSession(draft.id, draft, this, store, {})
+        session.initialize(load = { null }, create = { draft })
+        session.retainDraft()
+        session.retainDraft()
+        assertEquals(1, store.writes.size)
+        assertEquals(draft.id, store.persisted?.id)
+        session.requireSwitchable()
+        val job = launch(start = CoroutineStart.LAZY) { awaitCancellation() }
+        session.setJob(job)
+        assertTrue(runCatching { session.requireSwitchable() }.isFailure)
+        job.cancel()
+        job.join()
+        session.requireSwitchable()
+        session.inbox.enqueue(listOf(UIMessagePart.Text("pending")))
+        assertTrue(runCatching { session.requireSwitchable() }.isFailure)
+    }
+
+    @Test
     fun `only interrupted tail can claim resume slot and double tap never replaces first job`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
@@ -92,25 +113,30 @@ class ConversationSessionTest {
     }
 
     @Test
-    fun `draft folder follows selection until the first save then stays fixed`() = runBlocking {
+    fun `folder moves use the same metadata path before and after first send and preserve the environment`() = runBlocking {
         val id = Uuid.random()
-        val firstFolder = Uuid.random()
-        val secondFolder = Uuid.random()
+        val first = Uuid.random()
+        val second = Uuid.random()
+        val config = me.rerere.rikkahub.data.model.ConversationConfig(workspaceId = Uuid.random(), projectPrompt = "original")
+        val draft = Conversation.ofId(id).copy(config = config, folderId = first)
         val store = FakeConversationStore()
-        val session = ConversationSession(id, Conversation.ofId(id), this, store, {})
-        session.initialize(load = { null }, create = { Conversation.ofId(id) })
-
-        assertTrue(session.updateDraft { it.copy(folderId = firstFolder) })
+        val session = ConversationSession(id, draft, this, store, {})
+        session.initialize(load = { null }, create = { draft })
+        suspend fun move(folder: Uuid) = session.updateMetadata(
+            transform = { it.copy(folderId = folder) },
+            persist = { store.persisted = store.persisted?.copy(folderId = it.folderId) },
+        )
+        assertTrue(move(second))
         session.flush()
-        assertTrue("An empty draft must not be saved just because its folder changed", store.writes.isEmpty())
-        assertTrue(session.updateDraft { it.copy(folderId = secondFolder) })
-
+        assertTrue("Moving an untouched draft should not insert a row", store.writes.isEmpty())
         session.update { it.updateCurrentMessages(listOf(UIMessage.user("hello"))) }
         session.flush()
-        assertEquals(secondFolder, store.persisted!!.folderId)
-
-        assertFalse(session.updateDraft { it.copy(folderId = firstFolder) })
-        assertEquals(secondFolder, session.committed.value.folderId)
+        assertEquals(second, store.persisted!!.folderId)
+        assertTrue(move(first))
+        assertEquals(first, store.persisted!!.folderId)
+        assertEquals(config, session.committed.value.config)
+        assertEquals(config, store.persisted!!.config)
+        assertEquals(1, store.writes.size)
     }
 
     @Test

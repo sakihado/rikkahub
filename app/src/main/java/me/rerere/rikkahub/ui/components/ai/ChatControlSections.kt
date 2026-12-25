@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.HostAccess
+import me.rerere.rikkahub.service.hostAccess
+import me.rerere.rikkahub.hostshell.HostPrivilegeManager
+import me.rerere.rikkahub.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +17,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -214,9 +221,10 @@ internal fun WorkEnvironmentSection(
     onOpenWorkspaceDetail: (String) -> Unit,
     onOpenWorkspaceTerminal: (String) -> Unit,
     onOpenCwd: () -> Unit,
-    onUpdateWorkspaceHostAccess: (Boolean) -> Unit,
+    onChoice: (Choice) -> Unit,
     onOpenAcpDialog: () -> Unit,
 ) {
+    val backend = org.koin.compose.koinInject<HostPrivilegeManager>().backendState.collectAsState().value
     val workspaceSubtitle = when {
         boundWorkspace == null -> stringResource(R.string.assistant_page_workspace_unbound)
         project != null && project.workspaceId == assistant.workspaceId ->
@@ -266,20 +274,21 @@ internal fun WorkEnvironmentSection(
             }
         }
 
-        if (showHostAccess) {
-            switchItem(
-                checked = conversation.workspaceHostAccess,
-                onCheckedChange = onUpdateWorkspaceHostAccess,
-                leadingContent = { Icon(HugeIcons.Database02, contentDescription = null) },
-                supportingContent = {
-                    Text(
-                        text = stringResource(R.string.chat_host_access_desc),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-            ) {
-                Text(stringResource(R.string.chat_host_access_title))
+        if ((showHostAccess && !BuildConfig.IS_PLAY_STORE) || conversation.workspaceHostAccess) {
+            for (level in HostAccess.entries) {
+                if (level != HostAccess.OFF && (!showHostAccess || BuildConfig.IS_PLAY_STORE)) continue
+                item(onClick = { onChoice(Choice.Shield(level, assistant.workspaceId)) }) {
+                    val label = when (level) {
+                        HostAccess.OFF -> "关闭宿主访问"
+                        HostAccess.PROBE -> "host-sh · 只读挂载 /sdcard"
+                        HostAccess.SHELL -> "Android Shell · host-sh + 只读挂载 /sdcard · " + when {
+                            backend.supportsUid0 -> "可请求 Root，仍需审批"
+                            backend.isPrivileged -> "仅 Shell"
+                            else -> "等待设备授权"
+                        }
+                    }
+                    Text(if (level == conversation.hostAccess) "✓ $label" else label)
+                }
             }
         }
 
@@ -316,10 +325,13 @@ internal fun ContextMaintenanceSection(
     onOpenCompactAttachments: () -> Unit,
     onOpenTrimHistory: () -> Unit,
 ) {
-    val contextTokens = remember(conversation.messageNodes, conversation.contextState) {
-        ContextHistory(conversation).active.lastOrNull { it.inputContextTokens() != null }?.inputContextTokens()
-    }
-    val contextLength = chatModel?.contextLength?.takeIf { it > 0 }
+    val window = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
+        null, conversation.messageNodes, conversation.contextState, chatModel?.contextLength,
+    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        conversation.usageSummary(chatModel?.contextLength)
+    } }.value
+    val contextTokens = window?.window
+    val contextLength = window?.limit
     val estimate = attachmentStats.estimate
     val limitMb = chatModel?.requestSizeLimitMb ?: 0
     val trimStats = attachmentStats.trimStats
@@ -345,7 +357,7 @@ internal fun ContextMaintenanceSection(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (contextTokens != null) {
                         Text(
-                            text = if (contextLength != null) {
+                            text = (if (window.reported) "报告 " else "估算 ") + if (contextLength != null) {
                                 "${contextTokens.formatNumber()} /${contextLength.formatNumber()}"
                             } else {
                                 contextTokens.formatNumber()

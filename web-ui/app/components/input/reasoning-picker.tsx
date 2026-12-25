@@ -197,19 +197,9 @@ export function ReasoningPickerButton({
   }, [open]);
 
   const updateReasoningLevelMutation = useMutation({
-    mutationFn: ({
-      assistantId,
-      reasoningLevel,
-    }: {
-      assistantId: string;
-      reasoningLevel: ReasoningLevel;
-    }) =>
-      conversation
-        ? api.post<unknown>(`conversations/${conversation.id}/config`, { reasoningLevel })
-        : api.post<unknown>("settings/assistant/thinking-budget", {
-            assistantId,
-            reasoningLevel,
-          }),
+    mutationFn: async ({ reasoningLevel }: { reasoningLevel: ReasoningLevel }) => {
+      if (conversation) await api.post(`conversations/${conversation.id}/config`, { reasoningLevel });
+    },
     onError: (updateError) => {
       setError(extractErrorMessage(updateError, t("reasoning.update_failed")));
       setLocalIndex(currentIndex);
@@ -265,7 +255,6 @@ export function ReasoningPickerButton({
           onValueCommit={(index) => {
             if (!currentAssistant) return;
             updateReasoningLevelMutation.mutate({
-              assistantId: currentAssistant.id,
               reasoningLevel: REASONING_LEVELS[index],
             });
           }}

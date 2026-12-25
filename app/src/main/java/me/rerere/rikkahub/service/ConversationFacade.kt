@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import java.util.Locale
 import kotlin.uuid.Uuid
@@ -59,9 +58,6 @@ interface ConversationFacade {
     fun observeStream(conversationId: Uuid): Flow<ConversationStreamState>
     suspend fun getConversation(conversationId: Uuid): Conversation?
 
-    fun isConversationStarted(conversationId: Uuid): Boolean
-    fun isConversationPersisted(conversationId: Uuid): Boolean
-
     fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String? = null)
     suspend fun perform(id: Uuid, action: ConversationAction, requestId: String? = null): ActionResult
 
@@ -93,9 +89,7 @@ interface ConversationFacade {
     fun translateMessage(conversationId: Uuid, message: UIMessage, targetLanguage: Locale)
     suspend fun clearTranslationField(conversationId: Uuid, messageId: Uuid)
 
-    suspend fun updateChatAssistant(conversationId: Uuid, update: (Assistant) -> Assistant)
     suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?)
-    suspend fun updateWorkspaceHostAccess(conversationId: Uuid, enabled: Boolean)
 
     suspend fun toggleConversationPinned(conversationId: Uuid)
     suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?)
@@ -103,7 +97,5 @@ interface ConversationFacade {
     suspend fun deleteFolder(folderId: Uuid)
 
     suspend fun deleteConversation(conversationId: Uuid)
-    suspend fun deleteConversationsOfAssistant(assistantId: Uuid)
-    fun discardAssistantNewChatDraft(assistantId: Uuid)
     suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean)
 }

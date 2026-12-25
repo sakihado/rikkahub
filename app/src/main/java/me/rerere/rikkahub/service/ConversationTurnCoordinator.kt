@@ -29,9 +29,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
-import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
-import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEvent
@@ -54,7 +52,6 @@ internal class ConversationTurnCoordinator(
     private val appEventBus: AppEventBus,
     private val settingsStore: SettingsStore,
     private val requestFactory: ChatRequestFactory,
-    private val mcpManager: McpManager,
     private val sessionManager: ConversationSessionManager,
     private val conversationStore: DatabaseConversationStore,
     private val turnEngine: TurnEngine,
@@ -552,7 +549,7 @@ internal class ConversationTurnCoordinator(
                 senderName = senderName,
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
-                    postTurnCoordinator.onTurnCompleted(conversationId, turn.assistant.enableMemory, committed)
+                    postTurnCoordinator.onTurnCompleted(conversationId, turn.scope.memoryId != null, committed)
                 },
             )
         }
@@ -561,8 +558,8 @@ internal class ConversationTurnCoordinator(
     // 模型不支持工具调用时，搜索和 MCP 工具都不会生效，提醒一下
     private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid) {
         if (ModelAbility.TOOL in turn.model.abilities) return
-        if (shouldUseExternalWebSearch(turn.assistant, turn.model) ||
-            mcpManager.getAllAvailableTools(turn.assistant).isNotEmpty()
+        if (turn.capabilities.needsExternalSearch(turn.scope.choices.web) ||
+            turn.scope.choices.localTools.isNotEmpty() || turn.scope.choices.servers.isNotEmpty()
         ) {
             addError(
                 IllegalStateException(context.getString(R.string.tools_warning)),

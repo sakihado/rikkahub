@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.web.dto.webConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -21,7 +22,7 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
@@ -252,8 +253,8 @@ internal suspend fun debugReadView(
             put("title", chat.title)
             put("customSystemPrompt", chat.customSystemPrompt)
             put("modelId", settings.getChatModelOf(chat)?.id?.toString())
-            put("config", JsonInstant.encodeToJsonElement(chat.config))
-            put("localTools", JsonInstant.encodeToJsonElement(settings.getAssistantOf(chat).localTools))
+            put("config", JsonInstant.encodeToJsonElement(chat.config?.let(::webConfig)))
+            put("localTools", JsonInstant.encodeToJsonElement(chat.bindConfig(settings).config?.localTools))
             val models = settings.providers.flatMap { it.models }.filter { it.type == ModelType.CHAT }
             if (models.size - offset > limit) put("nextOffset", offset + limit)
             putJsonArray("models") {

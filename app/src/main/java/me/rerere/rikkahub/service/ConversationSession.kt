@@ -70,7 +70,7 @@ internal suspend fun maintainCommittedConversation(
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
     /**
-     * 落库前对会话的补全（比如把助手配置固定到会话上），结果同样写回内存。
+     * 落库前对会话的补全（例如补齐旧消息模型快照），结果同样写回内存。
      * 返回的变换在最新状态上原子执行，不能挂起。
      */
     suspend fun prepareWrite(): (Conversation) -> Conversation
@@ -356,6 +356,11 @@ class ConversationSession(
      */
     suspend fun flush(): Conversation = flush(ConversationWriteReason.USER_EDIT)
 
+    // Make an edited draft addressable in the directory, but never create rows merely for visiting.
+    internal suspend fun retainDraft() {
+        if (!existsInDatabase) flush(ConversationWriteReason.USER_EDIT, retainDraft = true)
+    }
+
     internal suspend fun checkpoint(
         nodeId: Uuid,
         message: UIMessage,
@@ -389,6 +394,7 @@ class ConversationSession(
     internal suspend fun flush(
         reason: ConversationWriteReason,
         validate: (Conversation) -> Unit = {},
+        retainDraft: Boolean = false,
     ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
@@ -398,7 +404,7 @@ class ConversationSession(
         return writeMutex.withLock {
             val latest = committed.value
             // A preset on a new chat is not a committed baseline for the agent.
-            if (latest === lastWritten && (!checkpoint || existsInDatabase)) {
+            if (latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
                 val drained = synchronized(this@ConversationSession) {
                     inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
                 }
@@ -413,8 +419,7 @@ class ConversationSession(
                 if (!checkpoint) finishMaintenance(reason)
                 return@withLock latest
             }
-            // 还没内容的新会话不落库，也不能提前固定配置：会话开始前聊天页的修改要写回助手
-            if (!existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
+            if (!retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
                 check(!checkpoint) { "Cannot checkpoint an empty draft" }
                 return@withLock latest
             }
@@ -487,18 +492,6 @@ class ConversationSession(
             pendingMaintenance = null
         } else {
             pendingMaintenance = PendingMaintenance(pending.firstBaseline, effectiveRemoved)
-        }
-    }
-
-    /**
-     * 只修改还没落库的新会话，只改内存，首次落库时一并写入；会话已经落库时不修改，返回 false。
-     * 在 [flush] 的锁内判断，不会和首次落库交错
-     */
-    internal suspend fun updateDraft(transform: (Conversation) -> Conversation): Boolean {
-        return writeMutex.withLock {
-            if (existsInDatabase) return@withLock false
-            update(transform)
-            true
         }
     }
 
@@ -624,6 +617,15 @@ class ConversationSession(
      */
     val canStartNextTurn: Boolean
         get() = _generationJob.value == null && !committed.value.isAwaitingToolApproval
+
+    internal val canSwitchPreset: Boolean
+        @Synchronized get() = canStartNextTurn && activeReply?.settled != false && activeJobs.isEmpty() &&
+            remotePermission.value == null && submittingMessage == null && inbox.state.value.items.isEmpty() &&
+            subagents.state.value.values.none { it.durationMs == null }
+
+    internal fun requireSwitchable() {
+        check(canSwitchPreset) { "会话忙碌，请先结束生成、审批、队列及子任务" }
+    }
 
     val isInUse: Boolean
         get() = refCount.get() > 0 || _generationJob.value != null ||

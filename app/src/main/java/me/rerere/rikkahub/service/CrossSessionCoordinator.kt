@@ -33,7 +33,7 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
-import me.rerere.rikkahub.data.model.getAssistantOf
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.updateMessageById
@@ -556,7 +556,7 @@ internal class CrossSessionCoordinator(
 
         val settings = host.awaitSettings()
         val observerChat = host.getConversation(observerId)
-        val workspaceId = observerChat?.let { settings.getAssistantOf(it).workspaceId?.toString() }
+        val workspaceId = observerChat?.takeIf { settings.getAssistantById(it.assistantId) != null }?.config?.workspaceId?.toString()
         val workspacePath = if (!workspaceId.isNullOrBlank()) {
             runCatching { host.writeWorkspaceDebugFile(workspaceId, "$requestId.json", formatted) }.getOrNull()
         } else {

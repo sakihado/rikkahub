@@ -39,7 +39,8 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.rikkahub.R
-import me.rerere.ui.components.ToggleSurface
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.Surface
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -50,6 +51,7 @@ private val contextKTicks = listOf(4, 8, 16, 32, 64, 96, 128, 160, 200, 256, 272
 fun ContextPolicyButton(
     modifier: Modifier = Modifier,
     onlyIcon: Boolean = false,
+    onUsage: () -> Unit,
     config: ConversationContextPolicy,
     onUpdateConfig: (ConversationContextPolicy) -> Unit,
 ) {
@@ -63,10 +65,10 @@ fun ContextPolicyButton(
         )
     }
 
-    ToggleSurface(
-        checked = config.enabled,
-        onClick = { showPicker = true },
-        modifier = modifier,
+    Surface(
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = if (config.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        modifier = modifier.combinedClickable(onClick = { showPicker = true }, onLongClick = onUsage),
     ) {
         Row(
             modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),

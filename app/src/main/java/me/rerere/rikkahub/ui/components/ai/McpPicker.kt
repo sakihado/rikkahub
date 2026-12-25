@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.service.Choice
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,7 +52,7 @@ internal fun McpPickerPage(
     assistant: Assistant,
     servers: List<McpServerConfig>,
     mcpManager: McpManager,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onChoice: (Choice) -> Unit,
     onBack: () -> Unit,
 ) {
     val status by mcpManager.syncingStatus.collectAsStateWithLifecycle()
@@ -90,7 +91,7 @@ internal fun McpPickerPage(
         McpPicker(
             assistant = assistant,
             servers = servers,
-            onUpdateAssistant = onUpdateAssistant,
+            onToggle = { id, enabled -> onChoice(Choice.Server(id, enabled)) },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -106,7 +107,7 @@ fun McpPicker(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     colors: ListItemColors = ListItemDefaults.segmentedColors(),
-    onUpdateAssistant: (Assistant) -> Unit,
+    onToggle: (kotlin.uuid.Uuid, Boolean) -> Unit,
 ) {
     val mcpManager = koinInject<McpManager>()
     val enabledServers = servers.fastFilter { it.commonOptions.enable }
@@ -120,12 +121,7 @@ fun McpPicker(
             val checked = server.id in assistant.mcpServers
             SegmentedListItem(
                 checked = checked,
-                onCheckedChange = {
-                    val newServers = assistant.mcpServers.toMutableSet()
-                    if (it) newServers.add(server.id) else newServers.remove(server.id)
-                    newServers.removeIf { servers.none { s -> s.id == it } }
-                    onUpdateAssistant(assistant.copy(mcpServers = newServers.toSet()))
-                },
+                onCheckedChange = { onToggle(server.id, it) },
                 shapes = ListItemDefaults.segmentedShapes(index = index, count = enabledServers.size),
                 colors = colors,
                 leadingContent = {

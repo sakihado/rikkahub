@@ -79,6 +79,7 @@ class MemoryConsolidator(
 
     override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? =
         withContext(Dispatchers.IO) {
+            if (conversation.dataScopeId != conversation.assistantId) return@withContext null
             val assistant = settingsStore.awaitLoaded().getAssistantById(conversation.assistantId)
                 ?.takeIf { it.enableMemory } ?: return@withContext null
             val pending = loadPendingTurns(conversation)
@@ -159,7 +160,7 @@ class MemoryConsolidator(
 
         val batches = conversationIds
             .mapNotNull { conversationRepo.getConversationById(it) }
-            .filter { it.assistantId in assistantIds }
+            .filter { it.dataScopeId == it.assistantId && it.dataScopeId in assistantIds }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
                 val pending = loadPendingTurns(conversation)
@@ -177,9 +178,15 @@ class MemoryConsolidator(
             ?: error("No model available")
         val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
         // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
-        val tools = buildMemoryTools(memoryRepository, memoryId)
+        fun checkScope() {
+            val current = settingsStore.settingsFlow.value.assistants.filter { it.enableMemory && it.memoryId == memoryId }
+            check(current.map { it.id }.toSet().containsAll(assistantIds)) { "记忆授权已变更" }
+        }
+        val tools = (buildMemoryTools(memoryRepository, memoryId)
             .filter { fullReview || it.name != MemoryToolNames.DELETE } +
-            createMemoryConversationTools(conversationRepo, assistantIds)
+            createMemoryConversationTools(conversationRepo, assistantIds)).map { tool ->
+            tool.copy(execute = { args -> checkScope(); tool.execute(args) })
+        }
         val systemPrompt = buildMemoryConsolidationPrompt(fullReview)
         // 整次整理的每一步用同一个会话 ID，服务端才能命中前面几步的缓存
         val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
@@ -211,6 +218,7 @@ class MemoryConsolidator(
                 stream = false,
                 maxSteps = MAX_STEPS,
                 retry = settings.retryPolicy(),
+                checkBinding = ::checkScope,
             ),
             hooks = hooks,
         ).filterIsInstance<AgentEvent.Finished>().single()
@@ -298,7 +306,7 @@ private fun Settings.consolidationModel(
     fun toolModel(id: Uuid?) = id?.let { findModelById(it) }?.takeIf { ModelAbility.TOOL in it.abilities }
     val (model, reasoningLevel) = toolModel(memoryModelId)?.let { it to memoryModelReasoningLevel }
         ?: toolModel(fastModelId)?.let { it to fastModelReasoningLevel }
-        ?: (conversation?.let { getChatModelOf(it) } ?: findModelById(assistant.chatModelId ?: chatModelId))
+        ?: (if (conversation == null) findModelById(assistant.chatModelId ?: chatModelId) else getChatModelOf(conversation))
             ?.let { it to fastModelReasoningLevel }
         ?: return null
     return model.copy(tools = emptySet()) to reasoningLevel

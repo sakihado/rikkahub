@@ -16,26 +16,15 @@ export function useCurrentModel(
 ): UseCurrentModelResult {
   const { settings, currentAssistant } = useCurrentAssistant();
 
-  const conversationModelId = conversation?.config?.chatModelId ?? null;
   const presetId = conversation?.assistantId ?? draftAssistantId;
-  const preset = settings?.assistants.find((item) => item.id === presetId) ?? currentAssistant;
-  const assistantModelId = preset?.chatModelId ?? settings?.chatModelId ?? null;
+  const preset = presetId ? settings?.assistants.find((item) => item.id === presetId) : currentAssistant;
+  const modelId = conversation?.config ? conversation.config.chatModelId : preset?.chatModelId ?? settings?.chatModelId;
 
   return React.useMemo(() => {
-    if (settings) {
-      // 固定的模型被删除后退回助手当前的模型
-      for (const modelId of [conversationModelId, assistantModelId]) {
-        if (!modelId) continue;
-        for (const provider of settings.providers) {
-          const model = provider.models.find((item) => item.id === modelId);
-          if (model) {
-            return {
-              currentModelId: model.id,
-              currentModel: model,
-              currentProvider: provider,
-            };
-          }
-        }
+    if (settings && modelId) {
+      for (const provider of settings.providers) {
+        const model = provider.models.find((item) => item.id === modelId);
+        if (model) return { currentModelId: model.id, currentModel: model, currentProvider: provider };
       }
     }
 
@@ -44,5 +33,5 @@ export function useCurrentModel(
       currentModel: null,
       currentProvider: null,
     };
-  }, [assistantModelId, conversationModelId, settings]);
+  }, [modelId, settings]);
 }

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.bindConfig
 import java.security.MessageDigest
 import kotlinx.serialization.json.Json
 import me.rerere.ai.core.Tool
@@ -17,7 +19,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.search.SearchServiceOptions
 import me.rerere.workspace.WorkspaceShellStatus
@@ -26,14 +27,12 @@ import me.rerere.workspace.WorkspaceType
 /** Resolve only user settings. A missing explicit target must not silently send data elsewhere. */
 internal fun Settings.childTarget(conversation: Conversation): LocalExecutionTarget? {
     if (conversation.config?.acp != null) return null
-    val assistant = getAssistantOf(conversation)
-    if (assistant.id != conversation.assistantId) return null
-    val option = assistant.localTools.filterIsInstance<LocalToolOption.Subagents>().singleOrNull() ?: return null
+    val assistant = getAssistantById(conversation.assistantId) ?: return null
+    val config = checkNotNull(conversation.bindConfig(this).config)
+    val option = config.localTools.filterIsInstance<LocalToolOption.Subagents>().singleOrNull() ?: return null
     val target = localTarget(conversation, assistant.streamOutput, option.modelId) ?: return null
     val model = target.model
-    if (model.type != ModelType.CHAT || model.modelId.isBlank() || Modality.TEXT !in model.outputModalities) return null
-    if (model.findProvider(providers, checkOverwrite = false)?.enabled != true) return null
-    return target.takeIf { it.setting.enabled }
+    return target.takeIf { Modality.TEXT in model.outputModalities }
 }
 
 internal fun LocalExecutionTarget.displayLabel(): String = listOf(setting.name.bounded(72), model.modelId.bounded(128))
@@ -45,7 +44,7 @@ internal fun WorkspaceEntity.sourceRef(): String {
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(identity).toByteArray()).toHexString()
 }
 
-private fun Settings.childSearch() = searchServices.getOrNull(searchServiceSelected)?.takeIf {
+private fun Settings.childSearch(id: kotlin.uuid.Uuid?) = searchServices.find { it.id == id }?.takeIf {
     it is SearchServiceOptions.BingLocalOptions || it is SearchServiceOptions.TavilyOptions
 }
 
@@ -92,20 +91,20 @@ internal suspend fun bindDelegation(
     provider: (ProviderSetting) -> Provider<ProviderSetting>,
 ): Tool? {
     val target = settings.childTarget(conversation) ?: return null
-    val assistant = scope.assistant
+    val choices = scope.choices
     val canCall = ModelAbility.TOOL in target.model.abilities
     val names = parentTools.filter { it.isReadOnly }.mapTo(mutableSetOf()) { it.name }
     val fileAccess = canCall && names.containsAll(listOf("workspace_read_file", "workspace_list_files", "workspace_search"))
-    val workspace = if (fileAccess) assistant.workspaceId?.let { loadWorkspace(it.toString()) }?.takeIf {
-        it.id == assistant.workspaceId.toString() && it.type == WorkspaceType.LOCAL.name &&
+    val workspace = if (fileAccess) choices.workspaceId?.let { loadWorkspace(it.toString()) }?.takeIf {
+        it.id == choices.workspaceId.toString() && it.type == WorkspaceType.LOCAL.name &&
             it.shellStatus == WorkspaceShellStatus.READY.name
     } else null
-    val search = if (canCall && assistant.enableWebSearch && "search_web" in names) settings.childSearch() else null
-    val binding = target.bindingId(conversation, workspace, search, assistant.workspaceId)
+    val search = if (canCall && choices.web && "search_web" in names) settings.childSearch(choices.searchService) else null
+    val binding = target.bindingId(conversation, workspace, search, choices.workspaceId)
     fun current(): Boolean {
         val (latest, active) = live()
-        if (!scope.isCurrent(latest, active)) return false
-        if (search != null && (!latest.getAssistantOf(active).enableWebSearch || latest.childSearch() != search)) return false
+        if (!scope.toolsCurrent(latest, active)) return false
+        if (search != null && latest.childSearch(choices.searchService) != search) return false
         return latest.childTarget(active) == target
     }
     val files = workspace?.let { openFiles(it, ::current) }

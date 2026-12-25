@@ -1,5 +1,13 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.service.PresetPreview
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantLocalToolContent
+import me.rerere.rikkahub.service.Choice
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -54,6 +62,9 @@ import kotlin.uuid.Uuid
 
 private enum class ControlSheetPage {
     MAIN,
+    LOCAL,
+    PRESET,
+    RESTORE,
     SEARCH,
     SEARCH_PROVIDER,
     MCP,
@@ -81,21 +92,27 @@ internal fun ChatControlSheet(
     onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
     onCompactAttachments: (keepRecentMessages: Int) -> Job,
     onTrimHistory: (keepRecentMessages: Int) -> Job,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onChoice: (Choice) -> Unit,
     onUpdateWorkspaceCwd: (String?) -> Unit,
-    onUpdateWorkspaceHostAccess: (Boolean) -> Unit,
+    onPreset: (ConversationAction, (PresetPreview?) -> Unit) -> Unit,
+    queryOptions: suspend () -> ConversationOptions,
     onConfigureAcp: (Boolean, Uuid?) -> Unit,
     onUpdateSearchMode: (SearchMode) -> Unit,
-    onUpdateSearchService: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val settings = LocalSettings.current
-    val provider = chatModel?.findProvider(providers = settings.providers)
+    val global = LocalSettings.current
     val navController = LocalNavController.current
+    val settings = remember(global, conversation.config?.searchService) {
+        global.copy(searchServiceSelected = global.searchServices.indexOfFirst { it.id == conversation.config?.searchService })
+    }
+    val provider = chatModel?.findProvider(providers = settings.providers)
     val contextControls = LocalContextControls.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
 
+    val options by produceState<ConversationOptions?>(null, conversation.config, global, workspaces) {
+        value = queryOptions()
+    }
     val boundWorkspace = remember(workspaces, assistant.workspaceId) {
         workspaces.find { it.id == assistant.workspaceId?.toString() }
     }
@@ -106,6 +123,7 @@ internal fun ChatControlSheet(
     val acp = conversation.config?.acp
     val acpAvailable = boundWorkspace.supportsAcp() && !conversation.workspaceHostAccess
 
+    var preview by remember { mutableStateOf<PresetPreview?>(null) }
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
@@ -156,6 +174,34 @@ internal fun ChatControlSheet(
             label = "ChatControlSheetPage",
         ) { currentPage ->
             when (currentPage) {
+                ControlSheetPage.RESTORE -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    TextButton(onClick = { page = ControlSheetPage.MAIN }) { Text("返回") }
+                    Text("以下为手动选择，其余沿用创建或切换时的默认值。点击单项恢复。")
+                    options?.restore?.forEach { choice ->
+                        TextButton(onClick = { onChoice(choice) }) { Text(choice.restoreLabel(settings)) }
+                    }
+                }
+                ControlSheetPage.LOCAL -> Column {
+                    TextButton(onClick = { page = ControlSheetPage.MAIN }) { Text("返回") }
+                    TextButton(enabled = options?.canReapply == true, onClick = { onChoice(Choice.ReapplyTools) }) { Text("重新应用预设默认工具") }
+                    AssistantLocalToolContent(PaddingValues(0.dp), assistant, onChoice = onChoice)
+                }
+                ControlSheetPage.PRESET -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    TextButton(onClick = { page = ControlSheetPage.MAIN }) { Text("返回") }
+                    preview?.let { plan ->
+                        Text("切换至 ${plan.name} · 保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP。跨会话记忆和检索停用。")
+                        Text("本地工具 ${plan.tools.size} · 搜索 ${if (plan.search) "开" else "关"} · MCP ${plan.servers.size} · Skills ${plan.skills.size}")
+                        TextButton(onClick = {
+                            preview = null
+                            onPreset(ConversationAction.ApplyPreset(plan)) { page = ControlSheetPage.MAIN }
+                        }) { Text("确认切换") }
+                    }
+                    settings.assistants.filterNot { it.id == assistant.id }.forEach { option ->
+                        TextButton(onClick = { onPreset(ConversationAction.PreviewPreset(option.id)) { preview = it } }) {
+                            Text(option.name.ifBlank { "默认预设" })
+                        }
+                    }
+                }
                 ControlSheetPage.SEARCH -> SearchPickerPage(
                     enableSearch = assistant.enableWebSearch,
                     settings = settings,
@@ -169,7 +215,7 @@ internal fun ChatControlSheet(
                 ControlSheetPage.SEARCH_PROVIDER -> SearchProviderPicker(
                     settings = settings,
                     onUpdateSearchService = { index ->
-                        onUpdateSearchService(index)
+                        onChoice(ConversationAction.Configure(searchService = settings.searchServices[index].id))
                         page = ControlSheetPage.SEARCH
                     },
                     onBack = { page = ControlSheetPage.SEARCH },
@@ -179,14 +225,14 @@ internal fun ChatControlSheet(
                     assistant = assistant,
                     servers = settings.mcpServers,
                     mcpManager = mcpManager,
-                    onUpdateAssistant = onUpdateAssistant,
+                    onChoice = onChoice,
                     onBack = { page = ControlSheetPage.MAIN },
                 )
 
                 ControlSheetPage.EXTENSIONS -> ExtensionPickerPage(
                     assistant = assistant,
                     settings = settings,
-                    onUpdateAssistant = onUpdateAssistant,
+                    onChoice = onChoice,
                     onBack = { page = ControlSheetPage.MAIN },
                     onDismissAll = onDismiss,
                 )
@@ -197,7 +243,7 @@ internal fun ChatControlSheet(
                     onSelect = { workspaceId ->
                         val newId = workspaceId?.let(Uuid::parse)
                         if (newId != assistant.workspaceId) {
-                            onUpdateAssistant(assistant.copy(workspaceId = newId))
+                            onChoice(Choice.Workspace(newId))
                         }
                         page = ControlSheetPage.MAIN
                     },
@@ -240,11 +286,15 @@ internal fun ChatControlSheet(
                         onOpenSearch = { page = ControlSheetPage.SEARCH },
                         onOpenMcp = { page = ControlSheetPage.MCP },
                         onOpenExtensions = { page = ControlSheetPage.EXTENSIONS },
-                        onOpenLocalTools = {
-                            onDismiss()
-                            navController.navigate(Screen.AssistantLocalTool(assistant.id.toString()))
-                        },
+                        onOpenLocalTools = { page = ControlSheetPage.LOCAL },
                     )
+                    options?.unavailable?.forEach { Text(it) }
+                    if (!options?.restore.isNullOrEmpty()) {
+                        TextButton(onClick = { page = ControlSheetPage.RESTORE }) { Text("查看并恢复手动选择") }
+                    }
+                    TextButton(onClick = { preview = null; page = ControlSheetPage.PRESET }) {
+                        Text("切换预设 · ${assistant.name.ifBlank { "默认预设" }}")
+                    }
                     WorkEnvironmentSection(
                         conversation = conversation,
                         assistant = assistant,
@@ -272,7 +322,7 @@ internal fun ChatControlSheet(
                             navController.navigate(Screen.WorkspaceTerminal(id))
                         },
                         onOpenCwd = { page = ControlSheetPage.CWD },
-                        onUpdateWorkspaceHostAccess = onUpdateWorkspaceHostAccess,
+                        onChoice = onChoice,
                         onOpenAcpDialog = { showAcpDialog = true },
                     )
                     ContextMaintenanceSection(
@@ -335,4 +385,20 @@ internal fun ChatControlSheet(
             onConfirm = onTrimHistory,
         )
     }
+}
+
+private fun Choice.restoreLabel(settings: me.rerere.rikkahub.data.datastore.Settings) = when (this) {
+    is Choice.Restore -> when (field) {
+        Choice.Field.MODEL -> "模型"
+        Choice.Field.REASONING -> "推理级别"
+        Choice.Field.WEB -> "联网搜索"
+        Choice.Field.BUILT_IN -> "内置搜索"
+        Choice.Field.SEARCH_SERVICE -> "搜索服务"
+        Choice.Field.TARGET -> "委派目标"
+    }
+    is Choice.Local -> "本地工具 · ${option::class.simpleName}"
+    is Choice.Server -> "MCP · ${settings.mcpServers.find { it.id == id }?.commonOptions?.name ?: id}"
+    is Choice.Skill -> "技能 · $name"
+    is Choice.Quick -> "快捷消息 · ${settings.quickMessages.find { it.id == id }?.title ?: id}"
+    else -> error("Not a reset command")
 }

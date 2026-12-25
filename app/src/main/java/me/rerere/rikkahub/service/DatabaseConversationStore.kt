@@ -114,6 +114,29 @@ internal class DatabaseConversationStore(
 
     fun startStartupMaintenance() {
         chatDraftManager.setOrphanAttachmentHandler(::cleanupUnreferencedAttachmentUrls)
+        appScope.launch(Dispatchers.IO) {
+            try {
+                chatDraftManager.migrateLegacy { id, preset ->
+                    sessionLookup().withSession(id) { session ->
+                        session.initialize(
+                            load = { loadConversation(id) },
+                            create = {
+                                // A deleted preset remains an unresolved reference. Never adopt the current one.
+                                Conversation.ofId(id, preset).bindConfig(settingsStore.awaitLoaded())
+                            },
+                        )
+                        val chat = session.committed.value
+                        if (chat.assistantId != preset || chat.messageNodes.isNotEmpty()) return@withSession false
+                        session.retainDraft()
+                        true
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ChatDraft", "Legacy draft not imported; original retained", e)
+            }
+        }
         if (PendingReferenceCleanupStore.hasPendingFile(context.noBackupFilesDir)) {
             appScope.launch(Dispatchers.IO) {
                 try {
@@ -148,11 +171,6 @@ internal class DatabaseConversationStore(
             }
             reconcilePendingReferenceCleanups()
         }
-    }
-
-    fun discardAssistantNewChatDraft(assistantId: Uuid) {
-        val discardedUrls = chatDraftManager.discard(DraftKey.NewChat(assistantId))
-        cleanupUnreferencedAttachmentUrls(discardedUrls)
     }
 
     override suspend fun prepareWrite(): (Conversation) -> Conversation {
@@ -320,17 +338,6 @@ internal class DatabaseConversationStore(
         }
         shellApprovalStore?.clearConversation(conversationId.toString())
         appScope.launch { backgroundShellManager.killConversation(conversationId) }
-    }
-
-    suspend fun deleteConversationsOfAssistant(
-        assistantId: Uuid,
-        onRevokeDiagnostics: (Uuid) -> Unit,
-    ) {
-        val persisted = conversationRepo.getIdsOfAssistant(assistantId)
-        val loaded = sessionLookup().snapshot()
-            .filter { it.isInitialized && it.committed.value.assistantId == assistantId }
-            .map { it.id }
-        (persisted + loaded).distinct().forEach { deleteConversation(it, onRevokeDiagnostics) }
     }
 
     private fun collectAndDiscardQueuedMessages(session: ConversationSession): Set<String> {

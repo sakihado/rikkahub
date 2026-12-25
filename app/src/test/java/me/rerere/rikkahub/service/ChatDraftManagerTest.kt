@@ -39,6 +39,31 @@ class ChatDraftManagerTest {
     }
 
     @Test
+    fun `old unsent draft becomes a distinct directory entry even with its role deleted`() = runTest {
+        val file = File(tempFolder.root, "old.json")
+        val preset = Uuid.random()
+        val existing = DraftKey.Conversation(Uuid.random())
+        val raw = """{"version":1,"drafts":{"new:$preset":{"text":"unsent","updatedAt":123},"${existing.storageKey}":{"text":"keep"}}}"""
+        file.writeText(raw)
+        var target: Uuid? = null
+        createManager(file).migrateLegacy { id, role ->
+            assertEquals(preset, role)
+            target = id
+            false
+        }
+        assertEquals(raw, File(tempFolder.root, "old.json.original").readText())
+        createManager(file).migrateLegacy { id, _ ->
+            assertEquals(target, id)
+            true
+        }
+        val after = createManager(file)
+        after.migrateLegacy { _, _ -> error("duplicate") }
+        assertEquals("keep", after.getDraft(existing)?.text)
+        assertEquals("unsent", after.getDraft(DraftKey.Conversation(checkNotNull(target)))?.text)
+        assertNull(after.getDraft(DraftKey.NewChat(preset)))
+    }
+
+    @Test
     fun `conversation drafts and per-assistant new chat drafts are isolated`() = runTest {
         val manager = createManager()
         val assistantA = Uuid.random()
@@ -147,7 +172,11 @@ class ChatDraftManagerTest {
         assertTrue(storageFile.isFile)
 
         // 首次发送：清空新对话槽位并升级到正式会话槽位，附件已随消息发出，不能触发孤儿清理
-        manager.promoteOnFirstSend(fromKey = newKey, toKey = convKey, ownerId = ownerId)
+        manager.detach(newKey, ownerId, checkNotNull(manager.getDraft(newKey)))
+        assertTrue(manager.claimLegacy(assistantId, convKey))
+        assertFalse(manager.claimLegacy(assistantId, DraftKey.Conversation(Uuid.random())))
+        assertEquals("hello", manager.attachAndRestore(convKey, ownerId)?.text)
+        manager.clearOnSend(convKey, ownerId)
         assertTrue(orphaned.isEmpty())
         assertNull(manager.getDraft(newKey))
 

@@ -37,7 +37,7 @@ class Migration_38_39_Test {
     }
 
     // Only bridge Room's Android execSQL to JDBC. Execute the actual migration against SQLite.
-    private fun Connection.migrate() {
+    private fun Connection.migrate(migration: androidx.room.migration.Migration = Migration_38_39) {
         val db = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader, arrayOf(SupportSQLiteDatabase::class.java),
         ) { _, method, args ->
@@ -48,8 +48,8 @@ class Migration_38_39_Test {
         assertEquals(38, Migration_38_39.startVersion)
         assertEquals(39, Migration_38_39.endVersion)
         autoCommit = false
-        Migration_38_39.migrate(db)
-        createStatement().use { it.execute("PRAGMA user_version = ${Migration_38_39.endVersion}") }
+        migration.migrate(db)
+        createStatement().use { it.execute("PRAGMA user_version = ${migration.endVersion}") }
         commit()
         autoCommit = true
     }
@@ -135,6 +135,30 @@ class Migration_38_39_Test {
             assertEquals(listOf(ids[1]), db.directory(filter.copy(assistantId = assistants[1])))
             assertEquals(listOf(ids[0]), db.directory(filter, "chat0"))
             assertEquals(before, db.rows(history))
+            val snapshot = File.createTempFile("pre40", ".db")
+            try {
+                snapshot.delete()
+                db.createStatement().use { it.execute("VACUUM INTO '${snapshot.absolutePath}'") }
+                DriverManager.getConnection("jdbc:sqlite:${snapshot.absolutePath}").use { restored ->
+                    restored.migrate(Migration_39_40)
+                    assertEquals(before, restored.rows(history))
+                    assertEquals(nodes, restored.rows("SELECT * FROM message_node ORDER BY id"))
+                    assertEquals(roots, restored.rows("SELECT * FROM workspaces ORDER BY id"))
+                    assertTrue(restored.rows("SELECT id FROM ConversationEntity WHERE data_scope_id IS NOT assistant_id OR original_config IS NOT config").isEmpty())
+                    restored.createStatement().use { it.execute("UPDATE ConversationEntity SET data_scope_id=NULL, assistant_id='other', config='{}'") }
+                    assertTrue(restored.rows("SELECT id FROM ConversationEntity WHERE data_scope_id=assistant_id").isEmpty())
+                    assertEquals(before.map { it[4] }, restored.rows("SELECT original_config FROM ConversationEntity ORDER BY title").map { it.single() })
+                    DriverManager.getConnection("jdbc:sqlite::memory:").use { fresh ->
+                        fresh.installSchema(40)
+                        for (table in listOf("ConversationEntity", "usage_record")) {
+                            val query = "PRAGMA table_info($table)"
+                            assertEquals(fresh.rows(query), restored.rows(query))
+                        }
+                    }
+                }
+            } finally {
+                snapshot.delete()
+            }
         }
     }
 }

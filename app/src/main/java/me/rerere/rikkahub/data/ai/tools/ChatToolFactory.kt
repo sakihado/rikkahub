@@ -1,7 +1,13 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.phoneuse.PhoneUseManager
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.subagent.sourceRef
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.BuildConfig
 import android.content.Context
-import android.util.Log
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -12,7 +18,6 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ProviderCapabilities
-import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
@@ -22,20 +27,14 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.workspace.WorkspaceShellStatus
 import kotlin.uuid.Uuid
-
-private const val TAG = "ChatToolFactory"
-internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
-    return ProviderCapabilities.resolve(null, model).needsExternalSearch(assistant.enableWebSearch)
-}
 
 internal fun buildVisualBookPageTool(context: Context) = Tool(
     name = "book_read_page",
@@ -96,21 +95,33 @@ class ChatToolFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
 ) {
-    suspend fun createTools(
+    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val workspace = chat.config?.workspaceId?.let { workspaceRepository.getById(it.toString()) }
+            val ready = workspace?.shellStatus == WorkspaceShellStatus.READY.name
+            chat.options(settings, switchable, ready, ready && workspace?.isSsh() == false && !BuildConfig.IS_PLAY_STORE,
+                PhoneUseManager.isSupported, if (chat.config?.skills.isNullOrEmpty()) emptySet() else
+                    skillManager.listSkills().mapTo(hashSetOf()) { it.name })
+        }
+
+    internal suspend fun createTools(
         settings: Settings,
-        assistant: Assistant,
+        scope: LocalTurnScope,
         capabilities: ProviderCapabilities,
         conversationId: Uuid,
-        workspaceCwd: String? = null,
-        workspaceHostAccess: Boolean = false,
-        workspaceBindingIsCurrent: () -> Boolean = { true },
+        bindingIsCurrent: () -> Boolean,
         currentHandoff: (suspend () -> JsonObject)? = null,
         currentMessages: () -> List<UIMessage>,
     ): List<Tool> {
-        val workspaceTools = createWorkspaceToolsIfReady(
-            assistant.workspaceId?.toString(), workspaceCwd, conversationId, workspaceHostAccess, workspaceBindingIsCurrent,
+        val choices = scope.choices
+        val workspace = choices.workspaceId?.let { workspaceRepository.getById(it.toString()) }
+            ?.takeIf { it.shellStatus == WorkspaceShellStatus.READY.name }
+        val host = scope.hostAccess && workspace != null && !workspace.isSsh() && !BuildConfig.IS_PLAY_STORE
+        val options = choices.localTools.filterNot { it == LocalToolOption.AndroidShell && !host }
+        val workspaceTools = if (workspace == null) emptyList() else createWorkspaceToolsIfReady(
+            workspace, scope.cwd, conversationId, host, bindingIsCurrent,
         )
-        val useExternalSearch = capabilities.needsExternalSearch(assistant.enableWebSearch)
+        val useExternalSearch = capabilities.needsExternalSearch(choices.web)
         val archive = HistoryArchive(toolOutputStore, conversationId)
         val tools = buildList {
             // Always register this tool because auto trim/compression can happen after the AgentLoop starts.
@@ -125,27 +136,27 @@ class ChatToolFactory(
                     handoff = currentHandoff,
                 )
             )
-            if (assistant.enableMemory) {
-                addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
+            scope.memoryId?.let { memory ->
+                addAll(buildMemoryTools(memoryRepository, memory))
             }
             if (useExternalSearch) {
-                addAll(createSearchTools(settings))
+                addAll(createSearchTools(settings, choices.searchService))
             }
-            addAll(localTools.getTools(assistant.localTools, assistant.id, conversationId, archive))
-            if (assistant.enableRecentChatsReference) {
-                addAll(createConversationTools(conversationRepository, assistant.id))
+            addAll(localTools.getTools(options, conversationId, archive, bindingIsCurrent))
+            scope.historyScope?.let { id ->
+                addAll(createConversationTools(conversationRepository, id))
             }
             addAll(workspaceTools)
-            if (assistant.enabledSkills.isNotEmpty()) {
+            if (choices.skills.isNotEmpty()) {
                 addAll(
                     createSkillTools(
-                        enabledSkills = assistant.enabledSkills,
+                        enabledSkills = choices.skills,
                         allSkills = skillManager.listSkills(),
                     )
                 )
             }
 
-            val mcpTools = mcpManager.getAllAvailableTools(assistant)
+            val mcpTools = mcpManager.getAllAvailableTools(settings, choices.servers)
             val invalidNames = mcpTools
                 .map { it.second }
                 .distinct()
@@ -166,40 +177,38 @@ class ChatToolFactory(
             }
             // Google 兼容模式设置为 PREFER_FUNCTION_TOOLS 时，只要存在任意客户端函数工具，
             // GoogleProvider 会抑制内置 googleSearch；若助手同时开启了联网搜索，这里自动回退到外部搜索。
-            if (!useExternalSearch && capabilities.needsExternalSearch(assistant.enableWebSearch, isNotEmpty())) {
-                addAll(createSearchTools(settings))
+            if (!useExternalSearch && capabilities.needsExternalSearch(choices.web, isNotEmpty())) {
+                addAll(createSearchTools(settings, choices.searchService))
             }
         }
-        return tools.map(archive::wrap)
+        val scopeKey = scope.toolBinding(workspace?.let { it.sourceRef() + it.toolApprovals + it.updatedAt })
+        return tools.map(archive::wrap).map { tool ->
+            tool.copy(executionScope = scopeKey, execute = { input ->
+                if (workspace != null) {
+                    val live = workspaceRepository.getById(workspace.id)
+                    check(live?.copy(lastAccessAt = workspace.lastAccessAt) == workspace) { "工作区已变化" }
+                }
+                check(bindingIsCurrent()) { "工具授权已变更，请重新发起" }
+                tool.execute(input)
+            })
+        }
     }
 
     private suspend fun createWorkspaceToolsIfReady(
-        workspaceId: String?,
+        workspace: WorkspaceEntity,
         cwd: String?,
         conversationId: Uuid,
         hostAccess: Boolean,
         bindingIsCurrent: () -> Boolean,
     ): List<Tool> {
-        if (workspaceId.isNullOrBlank()) return emptyList()
-        val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            Log.d(
-                TAG,
-                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
-            )
-            return emptyList()
-        }
-        val effectiveHostAccess = !workspace.isSsh() && hostAccess
-        if (effectiveHostAccess) {
-            localTools.ensureHostPrivilegeIfNeeded()
-        }
+        if (hostAccess) localTools.ensureHostPrivilegeIfNeeded()
         return createWorkspaceTools(
-            workspaceId = workspaceId,
+            workspaceId = workspace.id,
             workspaceRepository = workspaceRepository,
             cwd = cwd,
             conversationId = conversationId,
             backgroundShellManager = backgroundShellManager,
-            hostAccess = effectiveHostAccess,
+            hostAccess = hostAccess,
             appContext = if (workspace.isSsh()) null else context,
             bindingIsCurrent = bindingIsCurrent,
         )

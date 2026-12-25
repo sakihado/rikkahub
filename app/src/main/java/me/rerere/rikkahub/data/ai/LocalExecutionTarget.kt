@@ -18,7 +18,7 @@ internal data class LocalExecutionTarget(
     override fun toString() = "LocalExecutionTarget(model=${model.id}, provider=${setting.id}, stream=$stream)"
 }
 
-/** A conversation follows its normal snapshot/fallback rules. An explicit override never falls back. */
+/** A missing or disabled selection never redirects history to another provider. */
 internal fun Settings.localTarget(
     conversation: Conversation,
     stream: Boolean,
@@ -27,6 +27,8 @@ internal fun Settings.localTarget(
     if (conversation.config?.acp != null) return null
     val model = if (explicitModelId == null) getChatModelOf(conversation) else findModelById(explicitModelId)
     model ?: return null
+    if (model.type != me.rerere.ai.provider.ModelType.CHAT || model.modelId.isBlank() ||
+        model.findProvider(providers, checkOverwrite = false)?.enabled != true) return null
     val setting = model.findProvider(providers) ?: return null
-    return LocalExecutionTarget(model, setting, stream)
+    return LocalExecutionTarget(model, setting, stream).takeIf { setting.enabled }
 }

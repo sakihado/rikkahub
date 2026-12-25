@@ -4,7 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.search.SearchServiceOptions
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,42 +23,42 @@ class ExternalWebSearchTest {
     }
 
     @Test
-    fun `external web search is disabled when assistant preference is disabled`() {
-        val assistant = Assistant(enableWebSearch = false)
+    fun `external web search is disabled when conversation preference is disabled`() {
+        val enabled = false
         val model = Model()
 
-        assertFalse(shouldUseExternalWebSearch(assistant, model))
+        assertFalse(ProviderCapabilities.resolve(null, model).needsExternalSearch(enabled))
     }
 
     @Test
-    fun `external web search is enabled when assistant preference is enabled`() {
-        val assistant = Assistant(enableWebSearch = true)
+    fun `external web search is enabled when conversation preference is enabled`() {
+        val enabled = true
         val model = Model()
 
-        assertTrue(shouldUseExternalWebSearch(assistant, model))
+        assertTrue(ProviderCapabilities.resolve(null, model).needsExternalSearch(enabled))
     }
 
     @Test
     fun `built-in search suppresses enabled external web search`() {
-        val assistant = Assistant(enableWebSearch = true)
+        val enabled = true
         val model = Model(tools = setOf(BuiltInTools.Search))
 
-        assertFalse(shouldUseExternalWebSearch(assistant, model))
+        assertFalse(ProviderCapabilities.resolve(null, model).needsExternalSearch(enabled))
     }
 
     @Test
     fun `built-in search remains exclusive when external web search is disabled`() {
-        val assistant = Assistant(enableWebSearch = false)
+        val enabled = false
         val model = Model(tools = setOf(BuiltInTools.Search))
 
-        assertFalse(shouldUseExternalWebSearch(assistant, model))
+        assertFalse(ProviderCapabilities.resolve(null, model).needsExternalSearch(enabled))
     }
 
     @Test
     fun `unrelated built-in tools do not suppress external web search`() {
-        val assistant = Assistant(enableWebSearch = true)
+        val enabled = true
         val model = Model(tools = setOf(BuiltInTools.UrlContext))
 
-        assertTrue(shouldUseExternalWebSearch(assistant, model))
+        assertTrue(ProviderCapabilities.resolve(null, model).needsExternalSearch(enabled))
     }
 }

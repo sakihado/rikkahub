@@ -168,11 +168,8 @@ class WebSettingsTest {
                 assertEquals(setOf("name", "enable", "tools"), options.keys)
                 val quick = first.getValue("quickMessages").jsonArray.single().jsonObject
                 assertEquals("Hello", quick.getValue("content").jsonPrimitive.content)
-                post(url, "model/built-in-tool", """{"modelId":"${model.id}","tool":"search","enabled":true}""")
-                val update = reader.settingsFrame()
-                val updated = update.getValue("providers").jsonArray.single { it.jsonObject["id"] == provider["id"] }
-                val tools = updated.jsonObject.getValue("models").jsonArray.single().jsonObject.getValue("tools")
-                assertEquals("search", tools.jsonArray.single().jsonObject.getValue("type").jsonPrimitive.content)
+                post(url, "favorite-models", """{"modelIds":["${model.id}"]}""")
+                assertEquals(model.id.toString(), reader.settingsFrame().getValue("favoriteModels").jsonArray.single().jsonPrimitive.content)
             }
         } finally {
             stream.disconnect()
@@ -185,23 +182,14 @@ class WebSettingsTest {
         assertEquals(31, before.distinct().size)
         val id = "\"assistantId\":\"${assistant.id}\""
         post(url, "assistant", """{$id,"providers":[],"webServerAccessPassword":""}""")
-        post(url, "assistant/model", """{$id,"modelId":"${model.id}"}""")
-        post(url, "assistant/thinking-budget", """{$id,"reasoningLevel":"low"}""")
-        post(url, "assistant/mcp", """{$id,"mcpServerIds":["${mcp.id}"]}""")
-        val quick = store.settingsFlow.value.quickMessages.single().id
         val original = store.settingsFlow.value.assistants.single()
-        post(url, "assistant/quick-messages", """{$id,"quickMessageIds":["$quick"]}""")
-        assertEquals(original.copy(quickMessageIds = setOf(quick)), store.settingsFlow.value.assistants.single())
-        post(url, "assistant/quick-messages", """{$id,"quickMessageIds":["${model.id}"]}""", 400)
-        post(url, "search/enabled", """{$id,"enabled":true}""")
-        post(url, "search/service", """{"index":1}""")
-        post(url, "model/built-in-tool", """{"modelId":"${model.id}","tool":"search","enabled":true}""")
+        for (retired in listOf("assistant/model", "assistant/thinking-budget", "assistant/mcp", "assistant/quick-messages",
+            "search/enabled", "search/service", "model/built-in-tool")) post(url, retired, "{}", 404)
         post(url, "favorite-models", """{"modelIds":["${model.id}"]}""")
         val after = store.settingsFlow.value
         assertEquals(listOf(model.id), after.favoriteModels)
-        assertEquals(setOf(mcp.id), after.assistants.single().mcpServers)
+        assertEquals(original, after.assistants.single())
         assertEquals(before, markers(after))
-        post(url, "search/service", """{"index":-1}""", 400)
         post(url, "assistant", """{"assistantId":"${sentinel}invalid""", 500)
     }
 
@@ -221,7 +209,7 @@ class WebSettingsTest {
             request.outputStream.use { it.write(body.toByteArray()) }
             assertEquals(path, status, request.responseCode)
             val stream = if (status == 200) request.inputStream else request.errorStream
-            val response = stream.bufferedReader().use { it.readText() }
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             assertClean(response)
             if (status == 200) assertEquals("""{"status":"ok"}""", response)
         } finally {

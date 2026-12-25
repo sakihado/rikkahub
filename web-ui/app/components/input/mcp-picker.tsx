@@ -54,10 +54,6 @@ export function McpPickerButton({
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
   const allServers = settings?.mcpServers ?? [];
-  const knownServerIdSet = React.useMemo(
-    () => new Set(allServers.map((server) => server.id)),
-    [allServers],
-  );
   const enabledServers = React.useMemo(
     () => allServers.filter((server) => server.commonOptions?.enable),
     [allServers],
@@ -89,22 +85,9 @@ export function McpPickerButton({
   }, [canUse]);
 
   const updateMcpMutation = useMutation({
-    mutationFn: ({
-      nextServerIds,
-      assistantId,
-    }: {
-      nextServerIds: string[];
-      assistantId: string;
-      serverId: string;
-    }) =>
-      conversation
-        ? api.post<unknown>(`conversations/${conversation.id}/config`, {
-            mcpServerIds: nextServerIds,
-          })
-        : api.post<unknown>("settings/assistant/mcp", {
-            assistantId,
-            mcpServerIds: nextServerIds,
-          }),
+    mutationFn: async ({ serverId, enabled }: { serverId: string; enabled: boolean }) => {
+      if (conversation) await api.post(`conversations/${conversation.id}/config`, { mcpServerId: serverId, enabled });
+    },
     onError: (updateError) => {
       setError(extractErrorMessage(updateError, t("mcp.update_failed")));
     },
@@ -119,23 +102,9 @@ export function McpPickerButton({
         return;
       }
 
-      const nextServerIds = new Set(
-        selectedServerIds.filter((selectedServerId) => knownServerIdSet.has(selectedServerId)),
-      );
-
-      if (enabled) {
-        nextServerIds.add(serverId);
-      } else {
-        nextServerIds.delete(serverId);
-      }
-
-      updateMcpMutation.mutate({
-        nextServerIds: Array.from(nextServerIds),
-        assistantId: currentAssistant.id,
-        serverId,
-      });
+      updateMcpMutation.mutate({ serverId, enabled });
     },
-    [canUse, currentAssistant, knownServerIdSet, selectedServerIds, updateMcpMutation],
+    [canUse, currentAssistant, updateMcpMutation],
   );
 
   return (

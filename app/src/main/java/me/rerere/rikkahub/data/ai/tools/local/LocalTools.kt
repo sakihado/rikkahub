@@ -61,7 +61,7 @@ class LocalTools(
     }
 
     internal fun getTools(
-        options: List<LocalToolOption>, assistantId: Uuid, conversationId: Uuid, archive: HistoryArchive,
+        options: List<LocalToolOption>, conversationId: Uuid, archive: HistoryArchive, allowed: () -> Boolean,
     ): List<Tool> {
         val tools = mutableListOf<Tool>()
         if (options.contains(LocalToolOption.TimeInfo)) {
@@ -103,11 +103,7 @@ class LocalTools(
                 buildDebugActionTool(),
             )
         }
-        tools += globalDiagnosticTools(options) {
-            settingsStore.settingsFlow.value.assistants.any {
-                it.id == assistantId && LocalToolOption.GlobalDiagnostics in it.localTools
-            }
-        }
+        tools += globalDiagnosticTools(options, allowed)
         return tools
     }
 

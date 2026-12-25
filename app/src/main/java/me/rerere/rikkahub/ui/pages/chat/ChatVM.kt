@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.PresetPreview
 import me.rerere.rikkahub.service.ConversationAction
 import android.app.Application
 import android.net.Uri
@@ -65,8 +67,7 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
 
-// [FORK-MERGE-POLICY: DRAFTS] Keep ChatVMArgs + ChatDraftManager (preserves DraftKey.NewChat per-assistant drafts
-// and ActiveOwner transition handoff). Forward upstream route params (like assistantId) here; drop ChatDraftStore.
+// [FORK-MERGE-POLICY: DRAFTS] One conversation key through first send; preserve ActiveOwner handoff.
 data class ChatVMArgs(
     val id: String,
     val assistantId: String? = null,
@@ -93,8 +94,7 @@ class ChatVM(
     private val initText: String? = args.initText
     private val initFiles: List<Uri> = args.initFiles
     private val draftOwnerId: Uuid = Uuid.random()
-    private var activeDraftKey: DraftKey? = null
-    private var hasStartedConversation: Boolean = false
+    private val draftKey = DraftKey.Conversation(_conversationId)
     private var draftInitialized: Boolean = false
     private var conversationDeleted: Boolean = false
     val conversation: StateFlow<Conversation> = chatService.observeCommitted(_conversationId)
@@ -158,11 +158,6 @@ class ChatVM(
             chatService.initializeConversation(_conversationId, assistantId, projectId)
             if (conversationDeleted) return@launch
 
-            if (chatService.isConversationStarted(_conversationId)) {
-                hasStartedConversation = true
-            }
-            val initialKey = resolveDraftKey()
-            activeDraftKey = initialKey
 
             val decodedInitText = initText?.base64Decode()?.takeIf { it.isNotEmpty() }
             val hasExternalInit = decodedInitText != null || initFiles.isNotEmpty()
@@ -198,7 +193,7 @@ class ChatVM(
                     inputState.setMessageText(decodedInitText)
                 }
                 chatDraftManager.bindOwner(
-                    key = initialKey,
+                    key = draftKey,
                     ownerId = draftOwnerId,
                     initialDraft = inputState.toDraft(),
                     snapshotProvider = inputState::toDraft,
@@ -206,7 +201,7 @@ class ChatVM(
                 )
             } else {
                 val restored = chatDraftManager.attachAndRestore(
-                    key = initialKey,
+                    key = draftKey,
                     ownerId = draftOwnerId,
                     snapshotProvider = inputState::toDraft,
                     onDiscarded = ::onDraftDiscardedExternally,
@@ -219,7 +214,7 @@ class ChatVM(
                         },
                     )
                 } else if (!inputState.isEmpty() || inputState.isEditing()) {
-                    chatDraftManager.update(initialKey, draftOwnerId, inputState.toDraft())
+                    chatDraftManager.update(draftKey, draftOwnerId, inputState.toDraft())
                 }
             }
 
@@ -233,8 +228,7 @@ class ChatVM(
 
     override fun onCleared() {
         if (!conversationDeleted && draftInitialized) {
-            val key = activeDraftKey ?: resolveDraftKey()
-            chatDraftManager.detach(key, draftOwnerId, inputState.toDraft())
+            chatDraftManager.detach(draftKey, draftOwnerId, inputState.toDraft())
         }
         voiceSession.stop()
         super.onCleared()
@@ -242,69 +236,22 @@ class ChatVM(
         chatService.removeConversationReference(_conversationId)
     }
 
-    private fun resolveDraftKey(): DraftKey {
-        if (hasStartedConversation || chatService.isConversationStarted(_conversationId)) {
-            hasStartedConversation = true
-            return DraftKey.Conversation(_conversationId)
-        }
-        return DraftKey.NewChat(conversation.value.assistantId)
-    }
-
     private suspend fun observeInputDraftChanges() {
         snapshotFlow { inputState.toDraft() }
             .distinctUntilChanged { old, new -> old.hasSameContent(new) }
             .collect { draft ->
                 if (conversationDeleted || !draftInitialized) return@collect
-                syncCurrentDraft(draft)
+                chatDraftManager.update(draftKey, draftOwnerId, draft)
+                if (draft.isPersistable) chatService.retainDraft(_conversationId)
             }
     }
 
-    private fun syncCurrentDraft(draft: ChatDraft) {
-        val currentKey = resolveDraftKey()
-        val previousKey = activeDraftKey
-        if (previousKey != null && previousKey != currentKey) {
-            chatDraftManager.transferDraftKey(
-                fromKey = previousKey,
-                toKey = currentKey,
-                ownerId = draftOwnerId,
-                currentDraft = draft,
-                snapshotProvider = inputState::toDraft,
-                onDiscarded = ::onDraftDiscardedExternally,
-            )
-            activeDraftKey = currentKey
-            return
-        }
-        activeDraftKey = currentKey
-        chatDraftManager.update(currentKey, draftOwnerId, draft)
-    }
-
-    private fun onMessageSubmitted() {
-        hasStartedConversation = true
-        val convKey = DraftKey.Conversation(_conversationId)
-        val previousKey = activeDraftKey
-        if (previousKey is DraftKey.NewChat) {
-            chatDraftManager.promoteOnFirstSend(
-                fromKey = previousKey,
-                toKey = convKey,
-                ownerId = draftOwnerId,
-                snapshotProvider = inputState::toDraft,
-                onDiscarded = ::onDraftDiscardedExternally,
-            )
-        } else {
-            chatDraftManager.clearOnSend(convKey, draftOwnerId)
-        }
-        activeDraftKey = convKey
-    }
-
     private fun onEditSubmitted() {
-        val key = activeDraftKey ?: resolveDraftKey()
-        chatDraftManager.clearOnSend(key, draftOwnerId)
+        chatDraftManager.clearOnSend(draftKey, draftOwnerId)
     }
 
     private fun onDraftDiscardedExternally() {
         viewModelScope.launch {
-            hasStartedConversation = false
-            activeDraftKey = null
             inputState.clearInput()
         }
     }
@@ -318,7 +265,7 @@ class ChatVM(
         old.assistantId == new.assistantId && old.config == new.config
     }
 
-    // 会话视角下的助手：会话开始后，模型、思考级别、搜索等以会话上固定的配置为准
+    // 仅供旧控件显示；草稿和历史会话均从会话快照读取。
     val assistant: StateFlow<Assistant> = combine(settings, configuredConversation) { settings, conversation ->
         settings.getAssistantOf(conversation)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, settings.value.getAssistantOf(conversation.value))
@@ -386,25 +333,30 @@ class ChatVM(
         }
     }
 
-    // 聊天页对助手的修改：新会话直接改助手，会话开始后只改当前会话
-    fun updateAssistant(assistant: Assistant) {
+    suspend fun options() = checkNotNull(chatService.perform(_conversationId, ConversationAction.Options).options)
+
+    fun choose(choice: Choice) = preset(choice) {}
+
+    fun preset(action: ConversationAction, result: (PresetPreview?) -> Unit) {
         viewModelScope.launch {
-            chatService.updateChatAssistant(_conversationId) { assistant }
+            try {
+                result(chatService.perform(_conversationId, action).preset)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chatService.addError(e, _conversationId, title = "会话配置")
+            }
         }
     }
 
     // 设置聊天模型
     fun setChatModel(model: Model) {
-        viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.Configure(modelId = model.id))
-        }
+        choose(ConversationAction.Configure(modelId = model.id))
     }
 
     // 切换搜索方式
     fun updateSearch(enableWebSearch: Boolean, builtInSearch: Boolean) {
-        viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.Search(enableWebSearch, builtInSearch))
-        }
+        choose(ConversationAction.Search(enableWebSearch, builtInSearch))
     }
 
     /**
@@ -415,7 +367,7 @@ class ChatVM(
      */
     fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
-        onMessageSubmitted()
+        chatDraftManager.clearOnSend(draftKey, draftOwnerId)
         analytics.logEvent("ai_send_message", null)
 
         chatService.submit(_conversationId, ConversationAction.Send(content, answer))
@@ -569,14 +521,9 @@ class ChatVM(
     }
 
     fun deleteConversation(conversation: Conversation): Job {
-        val currentKey = activeDraftKey
         if (conversation.id == _conversationId) {
             conversationDeleted = true
-            activeDraftKey = null
             inputState.clearInput()
-            if (currentKey is DraftKey.NewChat) {
-                chatService.discardAssistantNewChatDraft(currentKey.assistantId)
-            }
         }
         return viewModelScope.launch {
             chatService.deleteConversation(conversation.id)
@@ -627,11 +574,7 @@ class ChatVM(
         chatService.perform(_conversationId, ConversationAction.Revise(checkpointId, text, version))
     }
 
-    fun updateWorkspaceHostAccess(enabled: Boolean) {
-        viewModelScope.launch {
-            chatService.updateWorkspaceHostAccess(_conversationId, enabled)
-        }
-    }
+    fun disableHost() = choose(Choice.Shield(me.rerere.rikkahub.service.HostAccess.OFF, null))
 
     fun toggleMessageFavorite(node: MessageNode) {
         viewModelScope.launch {

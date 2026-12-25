@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.service.Choice
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -47,8 +48,9 @@ fun ChatInput(
     modifier: Modifier = Modifier,
     completionProviders: List<ChatCompletionProvider> = emptyList(),
     onUpdateChatModel: (Model) -> Unit,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onChoice: (Choice) -> Unit,
     contextPolicy: ConversationContextPolicy,
+    onUsage: () -> Unit,
     onUpdateContextPolicy: (ConversationContextPolicy) -> Unit,
     onMoreClick: () -> Unit,
     onSendClick: () -> Unit,
@@ -179,7 +181,8 @@ fun ChatInput(
                         chatModel = chatModel,
                         modelListState = modelListState,
                         contextPolicy = contextPolicy,
-                        onUpdateAssistant = onUpdateAssistant,
+                        onUsage = onUsage,
+                        onChoice = onChoice,
                         onUpdateContextPolicy = onUpdateContextPolicy,
                         onMoreClick = onMoreClick,
                         onSendMessage = ::dispatchPrimary,

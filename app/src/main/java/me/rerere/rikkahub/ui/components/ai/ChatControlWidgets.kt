@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.service.Choice
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -124,7 +125,7 @@ private fun AttachmentTile(
 internal fun ExtensionPickerPage(
     assistant: Assistant,
     settings: Settings,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onChoice: (Choice) -> Unit,
     onBack: () -> Unit,
     onDismissAll: () -> Unit,
 ) {
@@ -146,7 +147,7 @@ internal fun ExtensionPickerPage(
         QuickMessagesAndSkills(
             assistant = assistant,
             settings = settings,
-            onUpdate = onUpdateAssistant,
+            onUpdate = onChoice,
             modifier = Modifier.weight(1f),
             onNavigateToQuickMessages = {
                 onDismissAll()

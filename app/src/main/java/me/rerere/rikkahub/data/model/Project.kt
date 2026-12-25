@@ -27,8 +27,8 @@ internal fun Settings.newConversation(
         ?: getCurrentAssistant()
     val draft = Conversation.ofId(id, assistant.id, newConversation = true)
         .updateCurrentMessages(assistant.presetMessages)
-    if (project == null) return draft
     val bound = draft.bindConfig(this)
+    if (project == null) return bound
     val config = checkNotNull(bound.config)
     return bound.copy(
         folderId = project.id,

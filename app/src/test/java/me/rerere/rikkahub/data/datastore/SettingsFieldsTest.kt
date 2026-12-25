@@ -85,7 +85,7 @@ class SettingsFieldsTest {
         }
         val healthy = bound.copy(config = ConversationConfig(chatModelId = model))
         val settings = load(current, JsonInstant.encodeToString(healthy.config))
-        assertEquals(healthy, healthy.bindConfig(settings))
+        assertEquals(model, healthy.bindConfig(settings).config?.modelId)
         assertEquals(model, settings.getChatModelOf(healthy)!!.id)
         // A healthy document has no reason to open the conversation database.
         val clean = mutablePreferencesOf().apply { putSettings(settings) }
