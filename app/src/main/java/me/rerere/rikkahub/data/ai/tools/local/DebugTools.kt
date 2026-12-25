@@ -7,6 +7,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.MaintenanceGoal
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
+import me.rerere.rikkahub.data.ai.context.MaintenanceScope
 import me.rerere.rikkahub.service.DebugOperation
 import me.rerere.rikkahub.service.DebugView
 import me.rerere.rikkahub.service.DEBUG_READ_TOOL_NAME
@@ -112,6 +115,23 @@ private fun field(type: String, choices: List<String> = emptyList()) = buildJson
     if (choices.isNotEmpty()) putJsonArray("enum") { choices.forEach { add(JsonPrimitive(it.lowercase())) } }
 }
 
+private fun maintenanceSchema() = buildJsonObject {
+    put("type", "object")
+    putJsonObject("properties") {
+        fun choice(names: List<String>) = buildJsonObject {
+            put("type", "string")
+            putJsonArray("enum") { names.forEach { add(JsonPrimitive(it)) } }
+        }
+        put("intent", choice(MaintenanceIntent.entries.map { it.name }))
+        put("scope", choice(MaintenanceScope.entries.map { it.name }))
+        put("goal", choice(MaintenanceGoal.entries.map { it.name }))
+        for (key in listOf("throughParts", "tokens", "keepTurns", "keepSteps")) put(key, field("integer"))
+        for (key in listOf("messageId", "focus")) put(key, field("string"))
+        for (key in listOf("protectActive", "includeAttachments")) put(key, field("boolean"))
+        putJsonObject("protect") { put("type", "array"); put("items", field("string")) }
+    }
+}
+
 internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = Tool(
     name = DEBUG_READ_TOOL_NAME,
     description = """
@@ -119,6 +139,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
         messages: newest nodes first, alternatives, IDs, partCount/committedPartCount, previews (set includeText=false for lightweight metadata only), attachment indices and message context versions.
         message: messageId and optional tool part index for original text/output. queue: pending items.
         config: current chat configuration and chat model IDs. context: policy, maintenance, branchVersion, checkpoint IDs.
+        maintenance: free local plan, options default SMART; PHASE uses the end messageId, BATCHES a reply messageId and throughParts from cuts. RELEASE/SIZE use tokens. Protect by message ID.
         handoff: checkpointId for summary text. request: latest prepared step, budget, final message shapes and source projection (newest first, last 256 each,
         first 64 parts per message). dump: paginated readback of an approved dump_request JSON export (optional requestId) when no local workspace is bound.
         Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED/EXCLUDED; ONCE means one-time retention. Excluded messages expose only metadata.
@@ -127,6 +148,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
     parameters = {
         InputSchema.Obj(buildJsonObject {
             put("target", field("string"))
+            put("options", maintenanceSchema())
             put("view", field("string", DebugView.entries.map { it.name }))
             put("messageId", field("string"))
             put("checkpointId", field("string"))
@@ -156,10 +178,12 @@ internal fun buildDebugActionTool(): Tool = Tool(
         Wait for debug_conversation(requestId) to confirm execution before sending a dependent action. Actions may incur costs.
         Use only the indicated fields plus target, action and optional reason. Attachments reference existing target parts only.
         ${DebugOperation.entries.joinToString("; ") { "${it.name.lowercase()}(${it.arguments})" }}.
-        Context versions come from messages.context.version. Preview uses a model. Regenerating a user message discards later nodes.
+        Context versions come from messages.context.version. context.command=preview uses a model; maintenance read never does. Regenerating a user message discards later nodes.
     """.trimIndent(),
     parameters = {
         InputSchema.Obj(buildJsonObject {
+            put("options", maintenanceSchema())
+            put("confirmModel", field("boolean"))
             put("action", field("string", DebugOperation.entries.map { it.name }))
             put("command", field("string", ContextAction.entries.filterNot { it == ContextAction.READ }.map { it.name }))
             put("reasoning", field("string", me.rerere.ai.core.ReasoningLevel.entries.map { it.name }))

@@ -236,10 +236,15 @@ private fun ContextSheet(
                             }
                         }
                     }
+                    history.maintenanceFollowUp()?.let { stats ->
+                        Text("${stringResource(R.string.maintenance_follow_up)}: ${stats.cacheRead ?: "—"} / ${stats.historyReads ?: "—"}")
+                    }
                     history.state.records.asReversed().forEach { record ->
                         Text("${record.reason} · ${record.result} · ${record.elapsedMs} ms\n" +
                             "${record.before} → ${record.afterTrim} → ${record.after} tokens · 目标 ${record.target}\n" +
-                            "保护 ${record.protectedCount} 项 · 近期正文 ${record.recentTokens} · 保留 ${record.batches} 批 · 裁剪 ${record.trimmed} 项",
+                            "预计释放 ${record.estimatedNetTokens ?: "—"} · 复测释放 ${record.before - record.after} tokens\n" +
+                            "保护 ${record.protectedCount} 项 · 近期正文 ${record.recentTokens} · 保留 ${record.batches} 批 · 裁剪 ${record.trimmed} 项 · 附件 ${record.attachments}" +
+                            (record.shortfall?.takeIf { it > 0 }?.let { "\n距目标还差 $it tokens" } ?: ""),
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }

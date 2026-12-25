@@ -13,6 +13,7 @@ import io.ktor.server.routing.route
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import me.rerere.rikkahub.utils.JsonInstant
@@ -21,6 +22,8 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.web.BadRequestException
+import me.rerere.rikkahub.web.ConflictException
+import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.rikkahub.web.dto.EditMessageRequest
 import me.rerere.rikkahub.data.ai.context.ContextCommand
@@ -28,6 +31,8 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.web.dto.BulkContextRequest
+import me.rerere.rikkahub.web.dto.MaintainRequest
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.web.dto.ReviseCheckpointRequest
 import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.ForkConversationRequest
@@ -249,8 +254,29 @@ fun Route.conversationRoutes(
                 policy.strictInputTokens?.let { it <= 0 } == true) {
                 throw BadRequestException("Invalid maintenance limits")
             }
-            chatService.perform(uuid, ConversationAction.Policy(policy, preserveStrict = "strictInputTokens" !in fields))
+            chatService.perform(uuid, ConversationAction.Policy(policy, fields.keys))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
+        }
+
+        post("/{id}/maintenance/preview") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            val body = call.receive<JsonObject>()
+            val plan = maintenanceRequest {
+                val options = Json.decodeFromJsonElement<MaintenanceOptions>(body)
+                checkNotNull(chatService.perform(uuid, ConversationAction.PreviewMaintenance(options)).maintenance)
+            }
+            call.respond(plan)
+        }
+
+        post("/{id}/maintenance") {
+            val uuid = call.parameters["id"].toUuid("conversation id")
+            val body = call.receive<JsonObject>()
+            val plan = maintenanceRequest {
+                val request = Json.decodeFromJsonElement<MaintainRequest>(body)
+                val action = ConversationAction.Maintain(request.options, request.version, request.confirmModel)
+                checkNotNull(chatService.perform(uuid, action).maintenance)
+            }
+            call.respond(if (plan.requiresModel) HttpStatusCode.Accepted else HttpStatusCode.OK, plan)
         }
 
         post("/{id}/context-bulk") {
@@ -359,6 +385,15 @@ fun Route.conversationRoutes(
             chatService.initialize(id, preset, project)
         }, observe = chatService::observeStream)
     }
+}
+
+// Reject unknown options rather than falling back to a broader range. Never echo a supplied prompt.
+private inline fun <T> maintenanceRequest(block: () -> T): T = try {
+    block()
+} catch (error: ContextStateException) {
+    throw ConflictException(if (error.errorCode == "CONFIRM_MODEL") "Confirm the model call first" else "Plan changed; preview again")
+} catch (_: IllegalArgumentException) {
+    throw BadRequestException("Invalid maintenance options or range")
 }
 
 internal fun directoryFilter(folder: String?, assistant: String?) = ConversationFilter(

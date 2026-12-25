@@ -1,0 +1,175 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.serialization.Serializable
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.AttachmentSize
+import me.rerere.rikkahub.data.model.omitAttachments
+import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.uuid.Uuid
+
+@Serializable
+enum class MaintenanceScope { AUTO, ALL, BEFORE, MESSAGE, PHASE, BATCHES }
+
+@Serializable
+enum class MaintenanceGoal { AUTO, RELEASE, SIZE, MAX }
+
+/** IDs always refer to the selected, non-excluded branch. No provider, prompt template or stored plan on the wire. */
+@Serializable
+data class MaintenanceOptions(
+    val intent: MaintenanceIntent = MaintenanceIntent.SMART,
+    val scope: MaintenanceScope = MaintenanceScope.AUTO,
+    val messageId: Uuid? = null,
+    val throughParts: Int? = null,
+    val keepTurns: Int? = null,
+    val keepSteps: Int? = null,
+    val protectActive: Boolean = true,
+    val includeAttachments: Boolean = false,
+    val protect: List<Uuid> = emptyList(),
+    val goal: MaintenanceGoal = MaintenanceGoal.AUTO,
+    val tokens: Int? = null,
+    val focus: String = "",
+) {
+    init {
+        require((scope in setOf(MaintenanceScope.AUTO, MaintenanceScope.ALL)) == (messageId == null))
+        require((scope == MaintenanceScope.BATCHES) == (throughParts != null) && (throughParts ?: 1) > 0)
+        require((goal == MaintenanceGoal.RELEASE || goal == MaintenanceGoal.SIZE) == (tokens != null) && (tokens ?: 1) > 0)
+        require((keepTurns ?: 0) in 0..1000 && (keepSteps ?: 1) in 1..1000)
+        require(protect.size <= 100 && focus.length <= 4096)
+    }
+
+    internal fun target(before: Int): Int? = when (goal) {
+        MaintenanceGoal.AUTO -> null
+        MaintenanceGoal.RELEASE -> before - checkNotNull(tokens)
+        MaintenanceGoal.SIZE -> tokens
+        MaintenanceGoal.MAX -> 0
+    }
+}
+
+/** Resolve once, before either pass. An invalid boundary is never interpreted as "all". */
+internal class ManualSelection(history: ContextHistory, val options: MaintenanceOptions, keepSteps: Int) {
+    private val messages = history.modelBranch
+    private val positions = history.modelPositions
+    private val anchor = positions[options.messageId] ?: -1
+    val beforeIndex = anchor.takeIf { options.scope == MaintenanceScope.BEFORE }
+    private val phases = history.work.phaseEnds.map { it.branch.last() }.toSet()
+    private val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
+    private val phaseStart = if (options.scope == MaintenanceScope.PHASE && anchor >= 0) {
+        messages.take(anchor).indexOfLast { it.id in phases } + 1
+    } else 0
+    private val cut = when {
+        options.scope == MaintenanceScope.BATCHES -> options.throughParts
+        options.scope == MaintenanceScope.PHASE && anchor >= current -> {
+            val through = history.work.phaseEnds.firstOrNull { it.branch.last() == options.messageId }?.throughParts
+            through?.let { messages[anchor].phaseCut(it) }
+        }
+        else -> null
+    }
+    private val validCut = cut != null && ContextPlanner.completedPrefixes(history, options.messageId, keepSteps)
+        .any { it.throughParts == cut }
+
+    init {
+        require((options.messageId == null || anchor >= 0) && options.protect.all { it in positions }) { "维护范围已失效" }
+    }
+
+    val range = when (options.scope) {
+        MaintenanceScope.MESSAGE -> HandoffRange.Messages(messages[anchor].id, messages[anchor].id)
+        MaintenanceScope.PHASE -> HandoffRange.Phase(messages[anchor].id)
+        MaintenanceScope.BATCHES -> HandoffRange.Batches(messages[anchor].id, checkNotNull(cut))
+        else -> null
+    }
+
+    fun includes(unit: ContextUnit): Boolean {
+        val index = positions[unit.messageId] ?: return false
+        return when (options.scope) {
+            MaintenanceScope.AUTO, MaintenanceScope.ALL -> true
+            MaintenanceScope.BEFORE -> index < anchor
+            MaintenanceScope.MESSAGE -> index == anchor
+            MaintenanceScope.PHASE -> options.messageId in phases && when {
+                anchor < current -> index in phaseStart..anchor
+                else -> validCut && index == anchor && unit.index < checkNotNull(cut)
+            }
+            MaintenanceScope.BATCHES -> validCut && index == anchor && unit.index < checkNotNull(cut)
+        }
+    }
+}
+
+internal fun ContextHistory.omitting(targets: List<AttachmentSize>): ContextHistory {
+    if (targets.isEmpty()) return this
+    val byMessage = targets.groupBy { it.messageId }
+    return ContextHistory(original.map { message ->
+        byMessage[message.id]?.let { message.omitAttachments(it) } ?: message
+    }, state)
+}
+
+/** Explicit public projection: no messages, part versions, paths, tool names/arguments, notes or model settings. */
+@Serializable
+data class MaintenanceRow(
+    val messageId: Uuid,
+    val number: Int,
+    val phase: Boolean,
+    val cuts: List<Int>,
+    val trim: Int,
+    val handoff: Int,
+)
+
+@Serializable
+data class MaintenancePreview(
+    val version: String,
+    val reason: String,
+    val before: Int,
+    val estimatedNetTokens: Long,
+    val shortfall: Long?,
+    val requiresModel: Boolean,
+    val summaryInput: Int?,
+    val attachments: Int,
+    val reused: Int,
+    val canApply: Boolean,
+    val counts: Map<String, Int>,
+    val rows: List<MaintenanceRow>,
+    val nextOffset: Int? = null,
+)
+
+internal fun MaintenancePlan.preview(
+    model: Model?,
+    provider: ProviderSetting?,
+    offset: Int = 0,
+    limit: Int = Int.MAX_VALUE,
+): MaintenancePreview {
+    val history = window.history
+    val options = checkNotNull(window.manual).options
+    val phases = history.work.phaseEnds.mapTo(mutableSetOf()) { it.branch.last() }
+    val trims = (targets.map { it.messageId } + attachments.map { it.messageId }).groupingBy { it }.eachCount()
+    val replaced = decisions.asSequence().filter { it.value == MaintenanceDecision.HANDOFF }
+        .groupingBy { it.key.messageId }.eachCount()
+    val rows = history.modelBranch.drop(offset).take(limit).map { message ->
+        val cuts = if (message.role == MessageRole.ASSISTANT && message.parts.any { it is UIMessagePart.Tool }) {
+            ContextPlanner.completedPrefixes(history, message.id, window.keepSteps).map { it.throughParts }
+        } else emptyList()
+        MaintenanceRow(message.id, history.position(message) + 1, message.id in phases, cuts,
+            trims[message.id] ?: 0, replaced[message.id] ?: 0)
+    }
+    val shortfall = options.target(window.before)?.takeUnless { options.goal == MaintenanceGoal.MAX }?.let {
+        (window.before.toLong() - it - estimatedNetTokens).coerceAtLeast(0L)
+    }
+    val version = fingerprint(buildString {
+        append(history.maintenanceVersion(model, provider)).append(':').append(JsonInstant.encodeToString(options))
+        append(':').append(estimatedNetTokens).append(':').append(handoff?.inputTokens).append(':').append(handoff?.slices)
+        for (entry in reused) append(":s:${entry.id}")
+        for (step in targets) append(":t:${step.messageId}:${step.partIndex}:${step.foldCall}")
+        for (item in attachments) append(":a:${item.messageId}:${item.partIndex}:${item.bytes}")
+    })
+    return MaintenancePreview(version, skipReason ?: reason ?: "sufficient", window.before, estimatedNetTokens,
+        shortfall, requiresModel, handoff?.inputTokens, attachments.size, reused.size,
+        requiresModel || candidate !== history, decisions.values.groupingBy { it.name }.eachCount(),
+        rows, (offset + rows.size).takeIf { it < history.modelBranch.size })
+}
+
+internal fun MaintenancePreview.requireApproval(options: MaintenanceOptions, confirmed: String, confirmModel: Boolean) {
+    if (version != confirmed) throw ContextStateException("STALE_MAINTENANCE", "维护范围或目标已变化，请重新预览")
+    if (requiresModel && options.intent == MaintenanceIntent.SMART && !confirmModel) {
+        throw ContextStateException("CONFIRM_MODEL", "本次智能维护需要调用模型，请先确认")
+    }
+}

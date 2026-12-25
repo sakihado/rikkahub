@@ -23,7 +23,15 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import me.rerere.ai.core.TokenDetails
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.MaintenanceRecord
+import me.rerere.rikkahub.service.manualPlan
+import me.rerere.rikkahub.web.dto.MaintainRequest
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -68,6 +76,31 @@ class ConversationStreamTest {
     }
 
     private inline fun <reified T> EventPayload.decode(): T = JsonInstant.decodeFromString(json)
+
+    @Test
+    fun `maintenance wire shape contains only the plan and reported counters`() = runTest {
+        val options = MaintenanceOptions(focus = "not echoed")
+        val (_, plan) = source.manualPlan(Settings(), options, MaintenanceOrigin.USER)
+        val json = JsonInstant.encodeToString(plan)
+        assertFalse(json.contains("old history"))
+        assertFalse(json.contains("not echoed"))
+        assertFalse(json.contains("contextState"))
+        val request = MaintainRequest(options, plan.version)
+        assertEquals(request, JsonInstant.decodeFromString<MaintainRequest>(JsonInstant.encodeToString(request)))
+        val record = MaintenanceRecord(1L, "agent", "no_safe_range", 20, 20, 15, 5, 0, 2, 0, 5,
+            attemptedSource = "private", estimatedNetTokens = 0)
+        val chat = source.copy(contextState = source.contextState.copy(records = listOf(record)))
+        assertNull(chat.toDto().maintenanceFollowUp?.cacheRead)
+        val lookup = UIMessagePart.Tool("call", "conversation_history", "{}", output = listOf(UIMessagePart.Text("ok")),
+            finishedAt = kotlin.time.Clock.System.now())
+        val next = reply.copy(parts = listOf(lookup), finishedAt = reply.createdAt,
+            lastUsage = TokenUsage(10, 1, details = TokenDetails(input = 10, cacheRead = 6)))
+        val dto = chat.copy(messageNodes = listOf(user, MessageNode.of(next))).toDto()
+        assertEquals(6, dto.maintenanceFollowUp?.cacheRead)
+        assertEquals(1, dto.maintenanceFollowUp?.historyReads)
+        assertFalse(JsonInstant.encodeToString(dto.maintenance).contains("private"))
+        assertEquals("no_safe_range", dto.maintenance.single().result)
+    }
 
     @Test
     fun `30 chunks cost zero full conversions and neither checkpoint nor terminal waits for a tick`() = runTest {

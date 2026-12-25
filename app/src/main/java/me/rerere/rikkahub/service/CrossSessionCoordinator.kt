@@ -503,6 +503,13 @@ internal class CrossSessionCoordinator(
                         is ConversationAction.Send, is ConversationAction.Continue,
                         is ConversationAction.Regenerate, is ConversationAction.Compress -> Unit // Target job owns receipt.
 
+                        is ConversationAction.Maintain -> {
+                            // Paid plans own a compression job. Never acknowledge dispatch as completion.
+                            val preview = checkNotNull(result.maintenance)
+                            if (!preview.requiresModel) diagnostics.progress(request, "completed", DebugExecution.COMPLETED,
+                                result = result.debugResult(), persisted = preview.canApply)
+                        }
+
                         ConversationAction.DumpRequest -> {
                             val writtenToWorkspace =
                                 result.dump?.get("delivered")?.jsonPrimitive?.contentOrNull == "workspace"

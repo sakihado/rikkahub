@@ -143,7 +143,47 @@ export interface Handoff {
   durationMs: number | null;
 }
 
+export interface MaintenanceOptions {
+  intent: "SMART" | "TRIM_ONLY" | "HANDOFF";
+  scope: "AUTO" | "ALL" | "BEFORE" | "MESSAGE" | "PHASE" | "BATCHES";
+  goal: "AUTO" | "RELEASE" | "SIZE" | "MAX";
+  messageId?: string;
+  throughParts?: number;
+  keepTurns?: number;
+  keepSteps?: number;
+  tokens?: number;
+  protectActive?: boolean;
+  includeAttachments?: boolean;
+  protect: string[];
+  focus?: string;
+}
+
+export interface MaintenancePreview {
+  version: string;
+  reason: string;
+  before: number;
+  estimatedNetTokens: number;
+  shortfall: number | null;
+  requiresModel: boolean;
+  canApply: boolean;
+  reused: number;
+  summaryInput: number | null;
+  attachments: number;
+  counts: Record<string, number>;
+  rows: {
+    messageId: string;
+    number: number;
+    phase: boolean;
+    cuts: number[];
+    trim: number;
+    handoff: number;
+  }[];
+}
+
 export interface MaintenanceRecord {
+  estimatedNetTokens?: number | null;
+  attachments?: number;
+  shortfall?: number | null;
   time: number;
   reason: string;
   result: string;
@@ -164,6 +204,7 @@ export interface ConversationDto {
   contextPolicy?: ContextPolicy;
   handoffs?: Handoff[];
   maintenance?: MaintenanceRecord[];
+  maintenanceFollowUp?: { cacheRead: number | null; historyReads: number | null } | null;
   id: string;
   assistantId: string;
   title: string;

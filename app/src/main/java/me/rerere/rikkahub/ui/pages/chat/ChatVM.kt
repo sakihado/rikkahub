@@ -61,6 +61,7 @@ import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.web.ApiException
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
@@ -357,26 +358,18 @@ class ChatVM(
         }
     }
 
-    fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int, version: String) {
-        viewModelScope.launch {
-            runCatching {
-                chatService.perform(_conversationId, ConversationAction.Compress(additionalPrompt, keepRecentMessages, version))
-            }.onFailure {
-                chatService.addError(
-                    it,
-                    _conversationId,
-                    title = context.getString(R.string.error_title_compress_conversation)
-                )
-            }
-        }
-    }
+    suspend fun previewMaintenance(options: MaintenanceOptions) =
+        checkNotNull(chatService.perform(_conversationId, ConversationAction.PreviewMaintenance(options)).maintenance)
 
-    fun handleCompactAttachments(keepRecentMessages: Int, version: String): Job {
-        return viewModelScope.launch {
-            runCatching {
-                chatService.perform(_conversationId, ConversationAction.CompactAttachments(keepRecentMessages, version))
-            }.onFailure {
-                chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
+    fun maintain(action: ConversationAction.Maintain) {
+        val id = _conversationId
+        viewModelScope.launch {
+            try {
+                chatService.perform(id, action)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                chatService.addError(error, id, title = context.getString(R.string.chat_control_section_context))
             }
         }
     }
@@ -387,16 +380,6 @@ class ChatVM(
                 chatService.perform(_conversationId, ConversationAction.RestoreAttachment(messageId, partIndex))
             }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
-            }
-        }
-    }
-
-    fun handleTrimHistory(keepRecentMessages: Int, version: String): Job {
-        return viewModelScope.launch {
-            runCatching {
-                chatService.perform(_conversationId, ConversationAction.Trim(keepRecentMessages, version))
-            }.onFailure {
-                chatService.addError(it, title = context.getString(R.string.error_title_trim_history))
             }
         }
     }

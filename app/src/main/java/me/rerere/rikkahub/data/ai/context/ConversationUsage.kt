@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.context
 
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.sum
@@ -65,4 +68,24 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
         if (missing) total?.copy(partial = true, details = null) else total,
         last, estimate,
     )
+}
+
+/** Observations, not attributed savings. Never infer zero cache use from an absent report. */
+@Serializable
+data class MaintenanceFollowUp(val cacheRead: Int?, val historyReads: Int?)
+
+internal fun ContextHistory.maintenanceFollowUp(): MaintenanceFollowUp? {
+    val since = state.records.lastOrNull()?.time ?: return null
+    val reply = modelBranch.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isSynthetic }
+    val finished = reply?.finishedAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds()
+    val usage = reply?.lastUsage?.takeIf { finished != null && finished > since && !it.partial }
+    var reads = 0
+    for (message in modelBranch) {
+        if (message.isSynthetic || message.role != MessageRole.ASSISTANT) continue
+        for (part in message.parts) {
+            if (part is UIMessagePart.Tool && part.toolName == "conversation_history" && part.isLocallyOwned &&
+                !part.incomplete && (part.finishedAt?.toEpochMilliseconds() ?: continue) > since) reads++
+        }
+    }
+    return MaintenanceFollowUp(usage?.details?.cacheRead, reads.takeIf { it > 0 || finished != null && finished > since })
 }

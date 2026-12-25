@@ -22,9 +22,13 @@ internal object ContextPlanner {
         }
 
     /** Only cut an append-only reply at the end of a verified, complete step, including its protocol tail. */
-    fun completedPrefixes(history: ContextHistory, replyId: Uuid? = null): List<CompletedBatch> {
+    fun completedPrefixes(
+        history: ContextHistory,
+        replyId: Uuid? = null,
+        keepSteps: Int = history.state.policy.keepRecentAgentSteps,
+    ): List<CompletedBatch> {
         val messages = history.modelBranch
-        val index = if (replyId == null) messages.lastIndex else messages.indexOfFirst { it.id == replyId }
+        val index = if (replyId == null) messages.lastIndex else history.modelPositions[replyId] ?: return emptyList()
         if (index < 1) return emptyList()
         val user = messages[index - 1]
         val reply = messages[index]
@@ -36,7 +40,7 @@ internal object ContextPlanner {
         val covered = history.units(reply.id).takeWhile { it.covered }.size
         // The shared window also protects recent groups across messages. For the live reply never
         // relax its own last batches, even under a hard limit.
-        val keep = if (index == messages.lastIndex) history.state.policy.keepRecentAgentSteps.coerceAtLeast(1) else 0
+        val keep = if (index == messages.lastIndex) keepSteps.coerceAtLeast(1) else 0
         return complete.dropLast(keep)
             .takeWhile { group -> group.none { it.hard } }
             .mapNotNull { group ->
@@ -73,8 +77,15 @@ internal class ProtectionWindow(
     private val budget: RequestBudget,
     keep: Int = 0,
     private val rejected: Boolean = false,
+    options: MaintenanceOptions? = null,
 ) {
     private val policy = history.state.policy
+    val before = budget.inputTokens
+    val keepSteps = (options?.keepSteps ?: policy.keepRecentAgentSteps).coerceAtLeast(1)
+    val manual = options?.let { ManualSelection(history, it, keepSteps) }
+    private val turns = options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
+    private val protectActive = options?.protectActive != false
+    private val extra = options?.protect.orEmpty().toSet()
     val high = minOf(policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE, budget.inputLimit,
         if (rejected) budget.inputTokens else Int.MAX_VALUE)
 
@@ -86,6 +97,7 @@ internal class ProtectionWindow(
     fun material(unit: ContextUnit) = materials[unit.messageId to unit.index] ?: MaterialUse.ORDINARY
     private val locked = groups.filterValues { units -> units.any { it.hard } }.keys
     private val active by lazy {
+        if (!protectActive) return@lazy emptySet()
         groups.filterValues { units -> units.any { material(it) == MaterialUse.ACTIVE } }.keys
     }
     private val uncertain = messages.filterIndexed { index, message ->
@@ -101,7 +113,7 @@ internal class ProtectionWindow(
     private val timeline = groups.filter { (key, units) ->
         key.step != null && key.messageId !in uncertain && units.none { it.part.incomplete }
     }.keys.toList()
-    val batches = timeline.takeLast(policy.keepRecentAgentSteps.coerceAtLeast(1)).toSet()
+    val batches = timeline.takeLast(keepSteps).toSet()
     val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
 
     // Plan for the next addition, not a fixed fraction of a model window. Without a comparable
@@ -119,7 +131,8 @@ internal class ProtectionWindow(
         // not a trigger or an output reservation (inputLimit already accounts for output).
         minOf(budget.inputLimit / 3L, growth * horizon + budget.trend.error).toInt()
     }
-    val target = minOf(budget.inputTokens, high - minOf(runway, high / 3))
+    val requested = options?.target(before)
+    val target = requested?.coerceAtLeast(0) ?: minOf(budget.inputTokens, high - minOf(runway, high / 3))
     // When borrowing protected material, release only what is needed to keep working, not
     // everything above a possibly much smaller user preference.
     val emergencyTarget = if (rejected) target else budget.inputLimit - runway
@@ -142,6 +155,7 @@ internal class ProtectionWindow(
     fun tight(now: RequestBudget) = remaining(now) < 0
 
     fun pressure(now: RequestBudget): String? = when {
+        requested != null -> if (now.inputTokens > target) "goal" else null
         now.bodyBytes > now.bodyLimit -> "bytes"
         !now.fits -> "window"
         rejected && now.inputTokens >= budget.inputTokens -> "rejected"
@@ -161,14 +175,21 @@ internal class ProtectionWindow(
 
     fun soft(batch: BatchKey?) = batch in batches || batch in active
 
-    fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && unit.messageId !in kept &&
+    fun protected(id: Uuid) = id in kept || id in extra || turns != null && id in recent
+
+    fun allows(unit: ContextUnit) = !protected(unit.messageId) && manual?.includes(unit) != false
+
+    fun protectsActive(unit: ContextUnit) = protectActive && material(unit) == MaterialUse.ACTIVE
+
+    fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && allows(unit) &&
         unit.messageId !in uncertain && unit.batch !in locked && (relax || unit.batch !in active)
 
     var recentTokens = 0
         private set
     val recent = buildSet<Uuid> {
         // Protect the last complete turn even if its body alone exceeds the soft allowance.
-        if (recentBudget == 0) return@buildSet
+        if (turns == 0 || turns == null && recentBudget == 0) return@buildSet
+        var count = 0
         var end = current
         while (end > 0) {
             var begin = end - 1
@@ -182,7 +203,8 @@ internal class ProtectionWindow(
                     estimateText(history.summary(message)?.text.orEmpty()).toInt()
                 } else body.sumOf { it.tokens }
             }
-            if (isNotEmpty() && recentTokens + tokens > recentBudget) break
+            if (turns?.let { count >= it } ?: (isNotEmpty() && recentTokens + tokens > recentBudget)) break
+            count++
             recentTokens += tokens
             addAll(turn.map { it.id })
         }

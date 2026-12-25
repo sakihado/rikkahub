@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -34,6 +38,7 @@ internal enum class DebugOperation(val arguments: String) {
     CONTEXT("messageId, version, command, optional index/text/trimTools"),
     POLICY("enabled, triggerTokens, keepRecentAgentSteps"),
     REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
+    MAINTAIN("options and version from debug_read maintenance; confirmModel=true only for a paid SMART plan"),
     TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
     RESTORE_ATTACHMENT("messageId, index"), IGNORE_SIGNATURES("messageId, enabled"),
     DUMP_REQUEST("no extra fields; manual single-shot approval only, exports sanitized StepRequest + outbound HTTP JSON"),
@@ -56,6 +61,13 @@ internal fun Conversation.messageById(id: Uuid) = requireNotNull(
 
 internal fun UIMessagePart.isDebugAttachment() = this is UIMessagePart.Image || this is UIMessagePart.Audio ||
     this is UIMessagePart.Document || this is UIMessagePart.Video
+
+internal fun JsonObject.maintenanceOptions(): MaintenanceOptions {
+    // Strict decoding: a misspelled range or protection field must not widen the request.
+    val options = getValue("options").jsonObject
+    require(options.toString().length <= 24 * 1024)
+    return Json.decodeFromJsonElement(options)
+}
 
 internal data class DebugCommand(val action: ConversationAction, val preview: String)
 
@@ -138,10 +150,17 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
             enabled = bool("enabled"),
             triggerTokens = int("triggerTokens").also { require(it == 0 || it in 1000..2_000_000) },
             keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 1..1000) },
-        ), preserveStrict = true)
+        ), fields = setOf("enabled", "triggerTokens", "keepRecentAgentSteps"))
         DebugOperation.REVISE, DebugOperation.REMOVE_CHECKPOINT -> ConversationAction.Revise(
             id("checkpointId"), if (operation == DebugOperation.REVISE) string("text") else null, string("version"),
         )
+        DebugOperation.MAINTAIN -> {
+            used += "options"
+            val options = args.maintenanceOptions()
+            val confirm = "confirmModel" in args && bool("confirmModel")
+            require(!confirm || options.intent == MaintenanceIntent.SMART)
+            ConversationAction.Maintain(options, string("version").also { require(it.isNotBlank()) }, confirm)
+        }
         DebugOperation.TRIM -> ConversationAction.Trim(int("keep"))
         DebugOperation.COMPRESS -> ConversationAction.Compress(if ("text" in args) string("text") else "", int("keep"))
         DebugOperation.COMPACT_ATTACHMENTS -> ConversationAction.CompactAttachments(int("keep"))
@@ -201,6 +220,7 @@ internal val ConversationAction.requiresModel get() = when (this) {
     is ConversationAction.Send -> answer
     is ConversationAction.Regenerate, is ConversationAction.Continue, is ConversationAction.Compress -> true
     is ConversationAction.Context -> command.action == ContextAction.PREVIEW
+    is ConversationAction.Maintain -> options.intent == MaintenanceIntent.HANDOFF || confirmModel
     else -> false
 }
 
@@ -209,6 +229,11 @@ internal fun ActionResult.debugResult(): JsonObject? = when {
         put("text", context.text.take(16_384))
         put("truncated", context.text.length > 16_384)
         put("tokens", context.tokens)
+    }
+    maintenance != null -> buildJsonObject {
+        put("applied", maintenance.canApply)
+        put("reason", maintenance.reason)
+        put("estimatedNetTokens", maintenance.estimatedNetTokens)
     }
     fork != null -> buildJsonObject {
         put("created", true)

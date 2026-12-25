@@ -17,6 +17,14 @@ sealed interface HandoffRange {
     data class Batches(val replyId: Uuid, val throughParts: Int) : HandoffRange
 }
 
+// An end_phase receipt can be followed by a parallel sibling. Only its own verified group
+// may close the phase; never advance an already handed-off marker to the next group.
+internal fun UIMessage.phaseCut(through: Int): Int? {
+    val marker = parts.getOrNull(through - 1) as? UIMessagePart.Tool ?: return null
+    val last = parts.indexOfLast { it is UIMessagePart.Tool && it.stepIndex == marker.stepIndex }
+    return last + 1 + (parts[last] as UIMessagePart.Tool).followingPartCount
+}
+
 internal data class HandoffPlan(
     val count: Int,
     val batch: CompletedBatch?,
@@ -49,7 +57,7 @@ internal suspend fun ContextHistory.handoffPlan(
         units(message.id).any { !it.covered && !it.hard }
     }
     var begin = 0
-    var end = if (relaxTurns) safeEnd else normalEnd
+    var end = minOf(if (relaxTurns) safeEnd else normalEnd, window.manual?.beforeIndex ?: Int.MAX_VALUE)
     // Closed phases snap to the end of the corresponding answer. In a live answer we can only
     // advance to the end of a verified batch, never to an individual parallel tool result.
     val boundaries = work.phaseEnds.map { it.branch.last() }.toSet()
@@ -84,8 +92,8 @@ internal suspend fun ContextHistory.handoffPlan(
     suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
         val group = units(message.id).take(limit).filterNot { it.covered }
         val available = group.filterNot {
-            it.hard || window.material(it) == MaterialUse.ACTIVE && (!relax || it.part.isAttachmentPart()) ||
-                it.messageId in window.kept ||
+            it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
+                it.part.isAttachmentPart() && window.material(it) == MaterialUse.ACTIVE ||
                 !relax && it.batch in window.batches
         }
         if (available.isEmpty()) return
@@ -156,30 +164,23 @@ internal suspend fun ContextHistory.handoffPlan(
         }
     }
     if (range is HandoffRange.Messages || range is HandoffRange.Phase && liveThrough == null) return null
-    val verified = ContextPlanner.completedPrefixes(evidence, (range as? HandoffRange.Batches)?.replyId)
+    val verified = ContextPlanner.completedPrefixes(evidence, (range as? HandoffRange.Batches)?.replyId, window.keepSteps)
     val first = verified.firstOrNull() ?: return null
     val user = byId.getValue(first.userId)
     val reply = byId.getValue(first.replyId)
     val live = reply.id == modelBranch.last().id
     if (reply.id in window.kept || live && safeEnd < window.current ||
         !live && modelBranch.indexOf(reply) >= safeEnd) return null
-    // An end_phase receipt can be followed by a parallel sibling. Only its own verified group
-    // may close the phase; never advance an already handed-off marker to the next group.
-    fun phaseCut(through: Int): Int? {
-        val marker = reply.parts.getOrNull(through - 1) as? UIMessagePart.Tool ?: return null
-        val last = reply.parts.indexOfLast { it is UIMessagePart.Tool && it.stepIndex == marker.stepIndex }
-        return last + 1 + (reply.parts[last] as UIMessagePart.Tool).followingPartCount
-    }
     val prefixes = when (range) {
         is HandoffRange.Batches -> verified.filter { it.throughParts == range.throughParts }
         is HandoffRange.Phase -> {
             if (range.endMessageId != reply.id) return null
-            val cut = phaseCut(checkNotNull(liveThrough)) ?: return null
+            val cut = reply.phaseCut(checkNotNull(liveThrough)) ?: return null
             verified.filter { it.throughParts == cut }
         }
         else -> {
             val limit = work.phaseEnds.firstOrNull { it.branch.last() == reply.id && it.throughParts > 0 &&
-                units(reply.id).getOrNull(it.throughParts - 1)?.covered == false }?.let { phaseCut(it.throughParts) }
+                units(reply.id).getOrNull(it.throughParts - 1)?.covered == false }?.let { reply.phaseCut(it.throughParts) }
             if (limit == null) verified else verified.takeWhile { it.throughParts <= limit }
         }
     }

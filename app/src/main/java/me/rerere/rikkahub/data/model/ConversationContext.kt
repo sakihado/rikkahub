@@ -115,6 +115,9 @@ data class MaintenanceRecord(
     val candidateGroups: Int = 0,
     val softRelaxed: Boolean = false,
     @kotlinx.serialization.Transient val attemptedSource: String? = null,
+    val estimatedNetTokens: Long? = null,
+    val attachments: Int = 0,
+    val shortfall: Long? = null,
 )
 
 /** The transcript never contains maintenance events or disposable request previews. */

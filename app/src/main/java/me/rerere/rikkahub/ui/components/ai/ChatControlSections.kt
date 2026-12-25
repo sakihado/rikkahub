@@ -40,7 +40,7 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Package
-import me.rerere.hugeicons.stroke.Package01
+import me.rerere.ai.util.RequestSizeEstimate
 import me.rerere.hugeicons.stroke.PaintBoard
 import me.rerere.hugeicons.stroke.Settings02
 import me.rerere.hugeicons.stroke.Video01
@@ -300,12 +300,10 @@ internal fun WorkEnvironmentSection(
 internal fun ContextMaintenanceSection(
     conversation: Conversation,
     chatModel: Model?,
-    attachmentStats: RequestAttachmentStats,
+    estimate: RequestSizeEstimate?,
     onOpenOverview: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
-    onOpenCompress: () -> Unit,
-    onOpenCompactAttachments: () -> Unit,
-    onOpenTrimHistory: () -> Unit,
+    onOpenMaintenance: (() -> Unit)?,
 ) {
     val window = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
         null, conversation, chatModel?.inputCapacity()?.window,
@@ -314,9 +312,7 @@ internal fun ContextMaintenanceSection(
     } }.value
     val contextTokens = window?.window
     val contextLength = window?.limit
-    val estimate = attachmentStats.estimate
     val limitMb = chatModel?.requestSizeLimitMb ?: 0
-    val trimStats = attachmentStats.trimStats
 
     CardGroup(title = { Text(stringResource(R.string.chat_control_section_context)) }) {
         item(
@@ -366,16 +362,8 @@ internal fun ContextMaintenanceSection(
         }
 
         item(
-            onClick = onOpenCompress,
-            leadingContent = { Icon(HugeIcons.Package01, contentDescription = null) },
-            trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
-        ) {
-            Text(stringResource(R.string.chat_page_compress_context))
-        }
-
-        item(
-            onClick = onOpenCompactAttachments,
-            leadingContent = { Icon(HugeIcons.Files02, contentDescription = null) },
+            onClick = onOpenMaintenance,
+            leadingContent = { Icon(HugeIcons.Clean, contentDescription = null) },
             supportingContent = estimate?.takeIf { it.attachmentCount > 0 }?.let {
                 { Text(stringResource(R.string.chat_compact_attachments_count, it.attachmentCount, it.omittedCount)) }
             },
@@ -394,26 +382,7 @@ internal fun ContextMaintenanceSection(
                 }
             },
         ) {
-            Text(stringResource(R.string.chat_compact_attachments))
-        }
-
-        item(
-            onClick = onOpenTrimHistory,
-            leadingContent = { Icon(HugeIcons.Clean, contentDescription = null) },
-            supportingContent = trimStats?.takeIf { it.totalCount > 0 }?.let {
-                { Text(stringResource(R.string.chat_trim_history_count, it.totalCount, it.trimmedCount)) }
-            },
-            trailingContent = trimStats?.let {
-                {
-                    Text(
-                        text = it.activeBytes.formatBytes(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-        ) {
-            Text(stringResource(R.string.chat_trim_history))
+            Text(stringResource(R.string.maintenance_title))
         }
     }
 }

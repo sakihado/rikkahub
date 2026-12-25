@@ -6,6 +6,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextResponse
 import me.rerere.rikkahub.data.ai.context.HandoffRange
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenancePreview
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import kotlin.uuid.Uuid
@@ -43,8 +45,23 @@ sealed interface ConversationAction {
     data class ApplyPreset(val preview: PresetPreview) : ConversationAction
     data class Context(val command: ContextCommand) : ConversationAction
     data class Agreement(val text: String, val locked: Boolean, val version: String) : ConversationAction
-    data class Policy(val policy: ConversationContextPolicy, val preserveStrict: Boolean = false) : ConversationAction
+    data class Policy(val policy: ConversationContextPolicy, val fields: Set<String>? = null) : ConversationAction {
+        // Older Web/debug callers only own the fields they actually supplied. Merge on the latest committed state.
+        val preserveStrict get() = fields != null && "strictInputTokens" !in fields
+
+        internal fun applyTo(current: ConversationContextPolicy): ConversationContextPolicy {
+            if (fields == null) return policy
+            return current.copy(
+                enabled = if ("enabled" in fields) policy.enabled else current.enabled,
+                triggerTokens = if ("triggerTokens" in fields) policy.triggerTokens else current.triggerTokens,
+                keepRecentAgentSteps = if ("keepRecentAgentSteps" in fields) policy.keepRecentAgentSteps else current.keepRecentAgentSteps,
+                strictInputTokens = if (preserveStrict) current.strictInputTokens else policy.strictInputTokens,
+            )
+        }
+    }
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
+    data class PreviewMaintenance(val options: MaintenanceOptions) : ConversationAction
+    data class Maintain(val options: MaintenanceOptions, val version: String, val confirmModel: Boolean = false) : ConversationAction
     data class Trim(val keep: Int, val version: String? = null) : ConversationAction
     data class Compress(
         val instructions: String,
@@ -64,6 +81,7 @@ internal val ConversationAction.requiresManualSingleApproval: Boolean
 
 data class ActionResult(
     val context: ContextResponse? = null,
+    val maintenance: MaintenancePreview? = null,
     val fork: Conversation? = null,
     val dump: JsonObject? = null,
     val preset: PresetPreview? = null,

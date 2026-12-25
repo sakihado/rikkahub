@@ -125,7 +125,8 @@ internal suspend fun ProtectionWindow.attachmentTargets(provider: ProviderSettin
     return history.modelBranch.listAttachments(provider) { id, index ->
         val message = history.byId.getValue(id)
         val unit = history.units(id)[index]
-        id !in kept && id !in protected && !unit.covered && !message.hasUncommittedParts &&
+        allows(unit) && id !in protected && !unit.covered && !message.hasUncommittedParts &&
+            (manual == null || history.modelPositions.getValue(id) < current) &&
             message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) && !message.isSynthetic &&
             unit.part.canOmitAttachment()
     }.map { item ->

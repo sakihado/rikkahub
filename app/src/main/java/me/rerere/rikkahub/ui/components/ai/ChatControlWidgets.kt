@@ -31,9 +31,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
-import me.rerere.ai.util.AttachmentSize
-import me.rerere.ai.util.HistoryTrimStats
-import me.rerere.ai.util.RequestSizeEstimate
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.rikkahub.R
@@ -42,19 +39,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ui.QuickMessagesAndSkills
 import me.rerere.rikkahub.ui.context.LocalNavController
-
-/** 控制面板里展示的请求体积、附件清单与工具输出统计 */
-internal data class RequestAttachmentStats(
-    val estimate: RequestSizeEstimate?,
-    val attachments: List<AttachmentSize>,
-    val trimStats: HistoryTrimStats?,
-    val windowMessageCount: Int,
-    val maintenanceVersion: String? = null,
-) {
-    companion object {
-        val Empty = RequestAttachmentStats(null, emptyList(), null, 0)
-    }
-}
 
 internal class AttachmentAction(
     val icon: ImageVector,

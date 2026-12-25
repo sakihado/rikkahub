@@ -34,7 +34,7 @@ internal class ContextManager(
     private suspend fun summarize(maintenance: MaintenancePlan): ContextHistory {
         val history = maintenance.candidate
         val plan = checkNotNull(maintenance.handoff)
-        val automatic = maintenance.intent == MaintenanceIntent.SMART
+        val automatic = maintenance.origin == MaintenanceOrigin.AUTOMATIC
         val start = System.nanoTime()
         trace("handoff_messages", plan.slices.size)
         trace("handoff_tools", plan.slices.sumOf { slice -> slice.parts.count { history.units(slice.messageId)[it].batch != null } })
@@ -56,31 +56,53 @@ internal class ContextManager(
     ): ContextHistory {
         val start = System.nanoTime()
         val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range)
-        if (!plan.requiresModel) throw ContextStateException("NO_COMPACTABLE_HISTORY", "没有可安全交接的完整历史，检查保护项与保留范围")
-        val before = ContextProjection(history).historyTokens()
-        val protected = history.units.count { it.pinned || it.temporary }
+        return applyManual(plan, start)
+    }
+
+    /** Local and paid operations publish a single, remeasured result. An explicit handoff is not a trim fallback. */
+    suspend fun applyManual(plan: MaintenancePlan, start: Long): ContextHistory {
+        val window = plan.window
+        val history = window.history
+        if (!plan.requiresModel && plan.intent == MaintenanceIntent.HANDOFF) {
+            throw ContextStateException("NO_COMPACTABLE_HISTORY", "没有可安全交接的完整历史，检查保护项与保留范围")
+        }
         validate(history)
-        val compacted = summarize(plan)
+        if (!plan.requiresModel && plan.candidate === history) return history
+        val before = window.before
+        var result = if (plan.requiresModel) summarize(plan) else plan.candidate
         currentCoroutineContext().ensureActive()
-        val after = ContextProjection(compacted).historyTokens()
-        return ContextHistory(
-            compacted.original,
-            compacted.state.withRecord(
-                MaintenanceRecord(
-                    time = System.currentTimeMillis(),
-                    reason = "manual",
-                    result = "handoff",
-                    before = before,
-                    after = after,
-                    target = plan.window.target,
-                    recentTokens = plan.window.recentTokens,
-                    protectedCount = protected,
-                    batches = plan.window.batches.size,
-                    trimmed = 0,
-                    elapsedMs = elapsed(start),
-                ),
-            ),
+        validate(history)
+        var after = if (plan.requiresModel) ContextProjection(result).historyTokens() else plan.afterTrim
+        val noGain = plan.requiresModel && plan.intent == MaintenanceIntent.SMART && after >= plan.afterTrim
+        if (noGain) {
+            result = plan.candidate
+            after = plan.afterTrim
+        }
+        val options = window.manual?.options
+        val record = MaintenanceRecord(
+            time = System.currentTimeMillis(),
+            reason = plan.reason ?: "manual",
+            result = when {
+                noGain -> "insufficient_gain"
+                plan.requiresModel -> "handoff"
+                plan.reused.isNotEmpty() -> "reused"
+                else -> "trimmed"
+            },
+            before = before,
+            after = after,
+            target = if (plan.intent == MaintenanceIntent.SMART || window.requested != null) window.target else before,
+            recentTokens = window.recentTokens,
+            protectedCount = history.units.count { it.pinned || it.temporary || window.protected(it.messageId) },
+            batches = window.batches.size,
+            trimmed = plan.targets.size,
+            elapsedMs = elapsed(start),
+            afterTrim = plan.afterTrim,
+            candidateGroups = plan.candidateGroups,
+            estimatedNetTokens = plan.estimatedNetTokens,
+            attachments = plan.attachments.size,
+            shortfall = window.requested?.takeUnless { options?.goal == MaintenanceGoal.MAX }?.let { (after.toLong() - it).coerceAtLeast(0) },
         )
+        return ContextHistory(result.original, result.state.withRecord(record))
     }
 
     suspend fun prepare(
@@ -180,6 +202,7 @@ internal class ContextManager(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             plan.afterTrim, plan.candidateGroups, plan.relaxed, plan.attempted.takeIf { retryReceipt == null },
+            estimatedNetTokens = plan.estimatedNetTokens,
         ))
     }
 }

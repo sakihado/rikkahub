@@ -5,6 +5,7 @@ import { Button } from "~/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "~/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "~/components/ui/sheet";
 import { Textarea } from "~/components/ui/textarea";
+import { Maintenance } from "./maintenance";
 import api from "~/services/api";
 import type { ConversationDto, MessageContextStatus, MessageDto } from "~/types";
 
@@ -189,7 +190,6 @@ function ContextPanel({
   const handoff = c.handoffs?.find((h) => h.id === page.handoff);
   const tool = status?.tools.find((t) => t.index === page.index);
   const [policy, setPolicy] = React.useState(c.contextPolicy);
-  const [keep, setKeep] = React.useState(4);
   const [draft, setDraft] = React.useState(handoff?.handoff ?? status?.summary ?? "");
   const [focus, setFocus] = React.useState("");
   const [trimTools, setTrimTools] = React.useState(
@@ -460,6 +460,21 @@ function ContextPanel({
                   />
                 </label>
                 <label>
+                  {tr("strict")}{" "}
+                  <input
+                    type="number"
+                    min={1}
+                    className="w-28 rounded border p-1"
+                    value={policy.strictInputTokens ?? ""}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        strictInputTokens: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                  />
+                </label>
+                <label>
                   {tr("batches")}{" "}
                   <input
                     className="w-20 rounded border p-1"
@@ -483,44 +498,7 @@ function ContextPanel({
                 </Button>
               </>
             )}
-            <details>
-              <summary>{tr("bulk")}</summary>
-              <label>
-                {tr("keep")}{" "}
-                <input
-                  type="number"
-                  min={0}
-                  value={keep}
-                  onChange={(e) => setKeep(Number(e.target.value))}
-                />
-              </label>
-              <Textarea
-                placeholder={tr("focus")}
-                value={focus}
-                onChange={(e) => setFocus(e.target.value)}
-              />
-              {[true, false].map((trim) => (
-                <Button
-                  key={String(trim)}
-                  disabled={disabled}
-                  variant="outline"
-                  onClick={() =>
-                    run(async () => {
-                      if (
-                        !window.confirm(
-                          `${tr(trim ? "bulkTrim" : "bulkSummary")} · ${tr("keep")} ${keep}?`,
-                        )
-                      )
-                        return;
-                      await api.post(`${base}/context-bulk`, { keep, trim, instructions: focus });
-                      close();
-                    })
-                  }
-                >
-                  {tr(trim ? "bulkTrim" : "bulkSummary")}
-                </Button>
-              ))}
-            </details>
+            <Maintenance key={base} base={base} disabled={!!disabled} close={close} />
             <h3>
               {tr("protected")} · {protectedItems.length}
             </h3>
@@ -530,6 +508,12 @@ function ContextPanel({
               </Button>
             ))}
             <h3>{tr("records")}</h3>
+            {c.maintenanceFollowUp && (
+              <p>
+                {tr("followUp")}: {c.maintenanceFollowUp.cacheRead ?? "—"} /{" "}
+                {c.maintenanceFollowUp.historyReads ?? "—"}
+              </p>
+            )}
             {c.handoffs
               ?.slice()
               .reverse()
@@ -548,7 +532,9 @@ function ContextPanel({
                   {r.reason} · {r.result} · {r.elapsedMs} ms
                   <br />
                   {r.before} → {r.afterTrim} → {r.after} tokens · {tr("trimmed")} {r.trimmed} ·{" "}
-                  {tr("protected")} {r.protectedCount}
+                  {tr("protected")} {r.protectedCount} · {tr("estimate")}{" "}
+                  {r.estimatedNetTokens ?? "—"} · {tr("net")} {r.before - r.after} tokens
+                  {!!r.shortfall && ` · ${tr("shortfall")} ${r.shortfall}`}
                 </p>
               ))}
           </>

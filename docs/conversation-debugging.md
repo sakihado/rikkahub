@@ -29,12 +29,20 @@
 | 消息与生成 | `messages`、`message` | `send`（`answer=false` 仅添加）、`stop`、`continue`、`regenerate`、`edit`、`delete`、`select`、`fork` |
 | 队列 | `queue` | `edit_queued`、`remove_queued`、`resume_queue` |
 | 配置 | `config` | `set_title`、`set_prompt`、`clear_prompt`、`configure`（模型与推理等级）、`search` |
-| 上下文 | `context`、`handoff`、`request` | `context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
+| 上下文 | `context`、`maintenance`、`handoff`、`request` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
 
 - `send`、`edit` 和 `edit_queued` 可用 `attachments:[{"messageId":"…","index":1}]` 重用目标中已有的图片、音频、视频或文档。不能传入任意文件路径。编辑是替换内容，保留附件时显式提供引用。
 - 从**用户消息**重新生成会移除后续节点；从助手消息重新生成留在原节点的备选分支。`edit` 产生新分支。生成期间可排队或停止，历史改动应先等待空闲。
 - `context` 对应聊天页的上下文命令。预览摘要会请求模型，归为执行。消息级操作用 `context.version`，修订交接摘要用 `branchVersion`。同一目标的依赖动作应逐个发起，重新读取版本。
 - `request` 只保留目标被观察时最近一次准备完成的模型请求结构、估算预算与投影；两组列表各取最近 256 条，每条最多列出前 64 个部件，倒序分页。纯文本 USER 行的 `sourceTextExact` 按部件与原文逐字比较；仅当选中的系统提示确有变量展开时，`systemExpansionMatches` 比较最终 System 的首段与展开值。缺失字段不代表通过，不输出正文、散列或变量值。它不是 HTTP 抓包，不代表服务端一定收到或采纳。诊断事件日志不写消息正文；模型请求结构只存在内存中。
+
+### 手动维护计划
+
+先 `debug_read(target, view="maintenance", options={...})`，只返回本地预览：`rows` 中的 `messageId`、消息编号、`phase`、可切分的 `cuts` 和选中项数，及整体 `counts`、`reason`、`requiresModel`、预计 tokens 和版本。行按原顺序分页，版本不依赖分页。排除项不参与。例：`options={"intent":"TRIM_ONLY","scope":"ALL","keepTurns":1,"keepSteps":3,"goal":"RELEASE","tokens":8000}`。
+
+- `intent` 默认 `SMART`，也可 `TRIM_ONLY`、`HANDOFF`。`scope` 默认 `AUTO`，或 `ALL`；`BEFORE`、`MESSAGE`、`PHASE`、`BATCHES` 要求 `messageId`，阶段用结束消息，批次还需 `throughParts`（取自该回复的 `cuts`，不是工具序号）。`protect` 为本次额外保护的消息 ID 列表，`protectActive` 默认 true，`includeAttachments` 默认 false。
+- `goal` 为 `AUTO`、`MAX`、`RELEASE` 或 `SIZE`，后两者要求正整数 `tokens`。交接可附 `focus`。执行另需授权：`debug_action(target, action="maintain", options=原选项, version=预览版本)`。智能计划显示需要模型时，确认费用后额外传 `confirmModel=true`；明确的 `HANDOFF` 自身即申请模型调用。预览版本不是授权。失效后重新预览，不自动重试。
+- 调用 `debug_conversation` 检查执行终态，模型任务由目标压缩任务报告完成，不把调度成功当作写入。`debug_read(view="context")` 的 `maintenance` 含主 Agent 请求的交接结果，`followUp` 是维护后缓存读和回读次数，不包含历史参数。旧命令的 `keep` 仍是可见消息数。
 
 ## 维护约定
 

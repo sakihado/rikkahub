@@ -14,6 +14,11 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
+import me.rerere.rikkahub.data.ai.context.MaintenancePreview
+import me.rerere.rikkahub.data.ai.context.requireApproval
 import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -51,6 +56,36 @@ class DebugActionsTest {
     private fun action(fields: String) = parseDebugCommand(args(fields), chat, settings).action
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
         debugReadView(args(fields), value, InboxState(), settings, null) { error("unexpected archive access") }
+
+    @Test
+    fun `maintenance read is local paged and equivalent to the separately approved command`() = runTest {
+        val current = UIMessage.user("next")
+        val hidden = UIMessage.user("hidden")
+        val source = chat.copy(messageNodes = listOf(node, MessageNode.of(UIMessage.assistant("old")),
+            MessageNode.of(hidden), MessageNode.of(current)), contextState = ConversationContext(excludedMessages = setOf(hidden.id)))
+        val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, focus = "do not publish")
+        val fields = """"options":${JsonInstant.encodeToString(options)}"""
+        val view = read(""""view":"maintenance","limit":1,$fields""", source)
+        val preview = JsonInstant.decodeFromString<MaintenancePreview>(view.toString())
+        val manual = source.manualPlan(settings, options, MaintenanceOrigin.USER).second
+        assertEquals(manual.copy(rows = manual.rows.take(1), nextOffset = 1), preview)
+        assertTrue(preview.requiresModel)
+        assertFalse(manual.rows.any { it.messageId == hidden.id })
+        listOf("private.png", "never-expose-this", "do not publish", "first", "contextState").forEach {
+            assertFalse(view.toString().contains(it))
+        }
+        val apply = """"action":"maintain","version":"${preview.version}",$fields"""
+        val action = parseDebugCommand(args(apply), source, settings).action as ConversationAction.Maintain
+        assertTrue(action.requiresModel)
+        assertTrue(action.blocked(source, running = true))
+        preview.requireApproval(action.options, action.version, action.confirmModel)
+        assertTrue(runCatching { action(""""action":"maintain",$fields""") }.isFailure)
+        assertTrue(runCatching { action("""$apply,"confirmModel":true""") }.isFailure)
+        assertTrue(runCatching { action(""""action":"maintain","version":"v","options":{"scop":"ALL"}""") }.isFailure)
+        assertFalse(action(""""action":"maintain","version":"v","options":{}""").requiresModel)
+        assertTrue(action(""""action":"maintain","version":"v","options":{},"confirmModel":true""").requiresModel)
+        assertTrue(source.contextState.records.isEmpty())
+    }
 
     @Test
     fun `read never authorizes execution and direct execution fails closed`() = runTest {
@@ -122,6 +157,11 @@ class DebugActionsTest {
         assertEquals(0, adaptive.policy.triggerTokens)
         assertEquals(3, adaptive.policy.keepRecentAgentSteps)
         assertTrue(adaptive.preserveStrict)
+        val current = adaptive.policy.copy(strictInputTokens = 60_000, triggerTokens = 42_000)
+        assertEquals(60_000, adaptive.applyTo(current).strictInputTokens)
+        val oldWeb = ConversationAction.Policy(adaptive.policy.copy(enabled = false), setOf("enabled"))
+        assertEquals(current.copy(enabled = false), oldWeb.applyTo(current))
+        assertNull(ConversationAction.Policy(adaptive.policy, setOf("strictInputTokens")).applyTo(current).strictInputTokens)
     }
 
     @Test

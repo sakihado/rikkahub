@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.AttachmentSize
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
@@ -31,7 +32,14 @@ import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.context.editAgreement
 import me.rerere.rikkahub.data.ai.context.elapsed
 import me.rerere.rikkahub.data.ai.context.estimateText
-import me.rerere.rikkahub.data.ai.context.manualTrim
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenancePlan
+import me.rerere.rikkahub.data.ai.context.MaintenancePreview
+import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.context.preview
+import me.rerere.rikkahub.data.ai.context.requireApproval
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.ai.context.observation
 import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.requireConfirmed
@@ -190,6 +198,22 @@ internal class SessionContext(
 private fun maintenanceOrigin(requestId: String?) =
     if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
 
+/** The read-only debug view and the two clients use the same snapshot and the same projection. */
+internal suspend fun Conversation.manualPlan(
+    settings: Settings,
+    options: MaintenanceOptions,
+    origin: MaintenanceOrigin,
+    offset: Int = 0,
+    limit: Int = Int.MAX_VALUE,
+): Pair<MaintenancePlan, MaintenancePreview> {
+    val model = settings.getChatModelOf(this)
+    val provider = model?.findProvider(settings.providers)
+    val plan = ContextHistory(this).planMaintenance(origin, options.intent, provider, instructions = options.focus,
+        model = model ?: Model(), options = options)
+    val preview = plan.preview(model, provider, offset, limit)
+    return plan to preview.copy(version = fingerprint("$id:$assistantId:${config?.modelId}:${preview.version}"))
+}
+
 internal suspend fun runTrackedCompaction(
     session: ConversationSession,
     provider: me.rerere.ai.provider.ProviderSetting?,
@@ -202,6 +226,8 @@ internal suspend fun runTrackedCompaction(
     version: String? = null,
     range: HandoffRange? = null,
     validateTarget: () -> Unit = {},
+    approved: MaintenancePlan? = null,
+    start: Long = System.nanoTime(),
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
     var currentStage = "planning"
@@ -216,7 +242,7 @@ internal suspend fun runTrackedCompaction(
     }
     try {
         reportStage("planning")
-        val history = ContextHistory(session.committed.value)
+        val history = approved?.window?.history ?: ContextHistory(session.committed.value)
         val manager = ContextManager(provider, trace, model, validate = { source ->
             source.requireConfirmed(version, model, provider)
             source.requireCurrent(session.committed.value, fullBranch = true)
@@ -225,10 +251,12 @@ internal suspend fun runTrackedCompaction(
             reportStage("summarizing")
             summarize(projection, prompt, trace)
         }
-        val compacted = manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
+        val compacted = if (approved == null) {
+            manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
+        } else manager.applyManual(approved, start)
         reportStage("persisting")
         validateTarget()
-        session.commitContext(history, compacted.state, clearSuggestions = true)
+        session.commitContext(history, compacted.state, clearSuggestions = true, attachments = approved?.attachments.orEmpty())
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
@@ -251,12 +279,17 @@ internal suspend fun ConversationSession.commitContext(
     clearSuggestions: Boolean = false,
     requireIdle: Boolean = false,
     reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
+    attachments: List<AttachmentSize> = emptyList(),
 ) {
     currentCoroutineContext().ensureActive()
+    val targets = attachments.groupBy { it.messageId }
     val updated = update { latest ->
         if (requireIdle) check(getJob() == null && source.original.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
-        latest.copy(
+        val next = if (targets.isEmpty()) latest else latest.updateCurrentMessages(latest.currentMessages.map { message ->
+            targets[message.id]?.let { message.omitAttachments(it) } ?: message
+        })
+        next.copy(
             contextState = result.copy(policy = latest.contextState.policy),
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
         )
@@ -265,7 +298,9 @@ internal suspend fun ConversationSession.commitContext(
         flush(reason)
     } catch (error: Exception) {
         tryUpdate { latest ->
-            if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)
+            if (latest.contextState != updated.contextState || targets.isNotEmpty() && latest.messageNodes != updated.messageNodes) null
+            else if (targets.isEmpty()) latest.copy(contextState = source.state)
+            else latest.updateCurrentMessages(source.original).copy(contextState = source.state)
         }
         throw error
     }
@@ -309,13 +344,56 @@ internal class ConversationContextController(
         }
     }
 
-    suspend fun compactAttachments(
+    suspend fun preview(session: ConversationSession, options: MaintenanceOptions): MaintenancePreview =
+        withContext(Dispatchers.Default) {
+            session.committed.value.manualPlan(settingsStore.awaitLoaded(), options, MaintenanceOrigin.USER).second
+        }
+
+    suspend fun maintain(
+        session: ConversationSession,
+        action: ConversationAction.Maintain,
+        debugRequestId: String?,
+    ): MaintenancePreview = withContext(Dispatchers.Default) {
+        val start = System.nanoTime()
+        check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
+        val settings = settingsStore.awaitLoaded()
+        val chat = session.committed.value
+        val (plan, preview) = chat.manualPlan(settings, action.options, maintenanceOrigin(debugRequestId))
+        preview.requireApproval(action.options, action.version, action.confirmModel)
+        currentCoroutineContext().ensureActive()
+        val history = plan.window.history
+        if (!preview.canApply) return@withContext preview
+        if (plan.requiresModel) {
+            synchronized(session) {
+                check(session.getJob() == null && settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+                history.requireCurrent(session.committed.value, fullBranch = true)
+                launchCompressionJob(
+                    session = session,
+                    debugRequestId = debugRequestId,
+                    plan = plan,
+                    start = start,
+                    settings = settings,
+                ) {
+                    it.onFailure { error -> onCompressionError(session.id, error) }
+                }
+            }
+        } else {
+            val next = ContextManager(null) { _, _ -> error("Local maintenance cannot call a model") }.applyManual(plan, start)
+            check(settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+            session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
+        }
+        preview
+    }
+
+    suspend fun trimHistory(
         session: ConversationSession,
         keepRecentMessages: Int,
         version: String?,
         debugRequestId: String?,
-    ) {
-        check(!session.isGenerating) { context.getString(R.string.chat_compact_attachments_blocked_generating) }
+        attachmentsOnly: Boolean = false,
+    ) = withContext(Dispatchers.Default) {
+        val start = System.nanoTime()
+        check(!session.isGenerating) { context.getString(R.string.chat_trim_history_blocked_generating) }
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
         val history = ContextHistory(conversation)
@@ -323,18 +401,13 @@ internal class ConversationContextController(
         val provider = model?.findProvider(settings.providers)
         history.requireConfirmed(version, model, provider)
         val plan = history.planMaintenance(maintenanceOrigin(debugRequestId), MaintenanceIntent.TRIM_ONLY,
-            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = true)
-        val targets = plan.attachments.groupBy { it.messageId }
-        check(targets.isNotEmpty()) { context.getString(R.string.chat_compact_attachments_nothing) }
-        currentCoroutineContext().ensureActive()
-        session.update { latest ->
-            check(session.getJob() == null) { context.getString(R.string.chat_compact_attachments_blocked_generating) }
-            history.requireCurrent(latest, fullBranch = true)
-            latest.updateCurrentMessages(latest.currentMessages.map { message ->
-                targets[message.id]?.let { message.omitAttachments(it) } ?: message
-            })
+            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = attachmentsOnly)
+        check(plan.candidate !== history) {
+            context.getString(if (attachmentsOnly) R.string.chat_compact_attachments_nothing else R.string.chat_trim_history_nothing)
         }
-        session.flush()
+        val next = ContextManager(provider) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
+        check(settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+        session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
     }
 
     suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int) {
@@ -348,26 +421,6 @@ internal class ConversationContextController(
             }
         }
         session.flush()
-    }
-
-    suspend fun trimHistory(
-        session: ConversationSession,
-        keepRecentMessages: Int = 4,
-        version: String? = null,
-        debugRequestId: String? = null,
-    ) {
-        check(!session.isGenerating) {
-            context.getString(R.string.chat_trim_history_blocked_generating)
-        }
-        val settings = settingsStore.awaitLoaded()
-        val conversation = session.committed.value
-        val model = settings.getChatModelOf(conversation)
-        val provider = model?.findProvider(settings.providers)
-        val history = ContextHistory(conversation)
-        val result = history.manualTrim(provider, keepRecentMessages, maintenanceOrigin(debugRequestId))
-        history.requireConfirmed(version, model, provider)
-        check(result !== history) { context.getString(R.string.chat_trim_history_nothing) }
-        session.commitContext(history, result.state, requireIdle = true)
     }
 
     suspend fun manageContext(session: ConversationSession, command: ContextCommand): ContextResponse =
@@ -409,8 +462,7 @@ internal class ConversationContextController(
 
     suspend fun updateContextPolicy(session: ConversationSession, action: ConversationAction.Policy) {
         session.update {
-            val policy = if (action.preserveStrict) action.policy.copy(strictInputTokens = it.contextState.policy.strictInputTokens)
-                else action.policy
+            val policy = action.applyTo(it.contextState.policy)
             it.copy(contextState = it.contextState.copy(policy = policy))
         }
         session.retainDraft()
@@ -425,23 +477,26 @@ internal class ConversationContextController(
 
     private fun launchCompressionJob(
         session: ConversationSession,
-        additionalPrompt: String,
-        keepRecentMessages: Int,
+        additionalPrompt: String = "",
+        keepRecentMessages: Int = 0,
         debugRequestId: String? = null,
-        version: String?,
-        range: HandoffRange?,
+        version: String? = null,
+        range: HandoffRange? = null,
+        plan: MaintenancePlan? = null,
+        start: Long = System.nanoTime(),
+        settings: Settings? = null,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         val delivered = AtomicBoolean(false)
         val approved = session.committed.value
-        var startedBody = false
+        var tracking = false
         val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
         val job = launchCompressingJob(session.id) {
-            startedBody = true
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                val turn = requestFactory.createContext(settingsStore.awaitLoaded(), approved, forCompression = true,
+                val turn = requestFactory.createContext(settings ?: settingsStore.awaitLoaded(), approved, forCompression = true,
                     live = { settingsStore.settingsFlow.value to session.committed.value })
+                tracking = true
                 runTrackedCompaction(
                     session = session,
                     provider = turn.providerSetting,
@@ -453,6 +508,8 @@ internal class ConversationContextController(
                     onRefresh = onRefreshDiagnostics,
                     version = version,
                     range = range,
+                    approved = plan,
+                    start = start,
                     validateTarget = { check(turn.bindingIsCurrent()) { "会话或维护模型已变化，请重新确认" } },
                 ) { source, instructions, trace ->
                     requestFactory.generateCompressionSummary(
@@ -465,6 +522,7 @@ internal class ConversationContextController(
                 deliver(Result.success(Unit))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (!tracking) diagnostics.progress(debugRequestId, "planning", DebugExecution.FAILED, persisted = false, error = e)
                 deliver(Result.failure(e))
             } finally {
                 session.processingStatus.value = null
@@ -472,7 +530,7 @@ internal class ConversationContextController(
         }
         job.invokeOnCompletion { cause ->
             if (cause != null) {
-                if (!startedBody) {
+                if (!tracking) {
                     val outcome = if (cause is CancellationException) DebugExecution.CANCELLED else DebugExecution.FAILED
                     diagnostics.progress(debugRequestId, "planning", outcome, persisted = false, error = cause)
                 }

@@ -10,6 +10,9 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceFollowUp
+import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
 import me.rerere.rikkahub.data.ai.context.MessageContextStatus
 import me.rerere.rikkahub.data.ai.context.slices
 import me.rerere.rikkahub.data.ai.tools.sessionReceipt
@@ -169,7 +172,35 @@ data class ConversationDto(
     val isGenerating: Boolean = false,
     val contextPolicy: ConversationContextPolicy = ConversationContextPolicy(),
     val handoffs: List<CheckpointDto> = emptyList(),
-    val maintenance: List<MaintenanceRecord> = emptyList(),
+    val maintenance: List<MaintenanceRecordDto> = emptyList(),
+    val maintenanceFollowUp: MaintenanceFollowUp? = null,
+)
+
+/** Only counters and outcome codes cross the Web boundary, never planner fingerprints or sources. */
+@Serializable
+data class MaintenanceRecordDto(
+    val time: Long,
+    val reason: String,
+    val result: String,
+    val before: Int,
+    val afterTrim: Int,
+    val after: Int,
+    val target: Int,
+    val recentTokens: Int,
+    val protectedCount: Int,
+    val batches: Int,
+    val candidateGroups: Int,
+    val trimmed: Int,
+    val elapsedMs: Long,
+    val softRelaxed: Boolean,
+    val estimatedNetTokens: Long?,
+    val attachments: Int,
+    val shortfall: Long?,
+)
+
+private fun MaintenanceRecord.toWebRecord() = MaintenanceRecordDto(
+    time, reason, result, before, afterTrim, after, target, recentTokens, protectedCount, batches,
+    candidateGroups, trimmed, elapsedMs, softRelaxed, estimatedNetTokens, attachments, shortfall,
 )
 
 @Serializable
@@ -190,6 +221,9 @@ data class CheckpointDto(
 
 @Serializable
 data class BulkContextRequest(val keep: Int, val instructions: String = "", val trim: Boolean = false)
+
+@Serializable
+internal data class MaintainRequest(val options: MaintenanceOptions, val version: String, val confirmModel: Boolean = false)
 
 @Serializable
 data class ReviseCheckpointRequest(val text: String?, val version: String)
@@ -346,7 +380,8 @@ internal fun Conversation.webView(
         title = title,
         messages = nodes,
         contextPolicy = contextState.policy,
-        maintenance = contextState.records,
+        maintenance = contextState.records.map { it.toWebRecord() },
+        maintenanceFollowUp = history.maintenanceFollowUp(),
         handoffs = history.checkpoints.map { entry ->
             val inputs = entry.evidence
             if (inputs == null) for (slice in entry.slices()) {

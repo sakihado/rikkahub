@@ -25,6 +25,7 @@ internal class ContextHistory(
     val branch = original.map { it.withoutUncommittedPreview() }
     val ids = branch.map { it.id }
     val modelBranch = state.modelHistory(branch)
+    val modelPositions by lazy { modelBranch.withIndex().associate { it.value.id to it.index } }
     private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
     fun position(message: UIMessage) = positions.getValue(message.id)
     val byId = branch.associateBy { it.id }

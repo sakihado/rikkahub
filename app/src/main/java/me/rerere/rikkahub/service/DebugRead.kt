@@ -4,6 +4,7 @@ import me.rerere.rikkahub.web.dto.webConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -16,6 +17,9 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
+import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
 import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
@@ -25,7 +29,7 @@ import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, HANDOFF, REQUEST, DUMP }
+internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, MAINTENANCE, HANDOFF, REQUEST, DUMP }
 
 private fun UIMessagePart.kind() = when (this) {
     is UIMessagePart.Text -> "text"
@@ -288,12 +292,18 @@ internal suspend fun debugReadView(
                 }
             }
         }
+        DebugView.MAINTENANCE -> {
+            val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
+            val (_, preview) = chat.manualPlan(settings, options, MaintenanceOrigin.DEBUG, offset, limit)
+            JsonInstant.encodeToJsonElement(preview).jsonObject
+        }
         DebugView.CONTEXT -> {
             val history = ContextHistory(chat)
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
                 put("policy", JsonInstant.encodeToJsonElement(chat.contextState.policy))
                 put("maintenance", JsonInstant.encodeToJsonElement(chat.contextState.records.takeLast(10)))
+                put("followUp", JsonInstant.encodeToJsonElement(history.maintenanceFollowUp()))
                 if (history.checkpoints.size - offset > limit) put("nextOffset", offset + limit)
                 putJsonArray("checkpoints") {
                     history.checkpoints.asReversed().drop(offset).take(limit).forEach { checkpoint ->

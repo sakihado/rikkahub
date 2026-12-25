@@ -30,7 +30,12 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceVersion
+import me.rerere.rikkahub.data.ai.context.requireApproval
+import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -154,6 +159,42 @@ class CrossSessionCoordinatorTest {
         assertTrue("Answered(CONSUMED) must be persisted before target action executes", sawConsumedOnDiskBeforeTargetMutation)
         assertEquals(listOf(ConversationAction.SetTitle("Renamed")), harness.targetActionsPerformed)
         assertEquals("Renamed", harness.targetSession.committed.value.title)
+    }
+
+    @Test
+    fun `one approved plan publishes attachment markers and a handoff together or neither on stale input`() = runTest {
+        val harness = TestHarness(backgroundScope).apply { initialize() }
+        val session = harness.targetSession
+        val image = UIMessagePart.Image("data:image/png;base64," + "A".repeat(2048))
+        val first = UIMessage.user("old").copy(parts = listOf(UIMessagePart.Text("old"), image))
+        session.update { it.copy(messageNodes = listOf(first, UIMessage.assistant("notes"), UIMessage.user("new"))
+            .map { message -> MessageNode.of(message) }) }
+        val source = session.committed.value
+        val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, includeAttachments = true)
+        val (approved, display) = source.manualPlan(harness.settingsFlow.value, options, MaintenanceOrigin.DEBUG)
+        display.requireApproval(options, display.version, false)
+        assertTrue(display.requiresModel)
+        assertEquals(1, display.attachments)
+        var calls = 0
+        suspend fun execute() = runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics,
+            model = model, approved = approved) { projection, _, _ ->
+            calls++
+            assertFalse(projection.messages.any { image in it.parts })
+            assertEquals(source, session.committed.value)
+            "notes"
+        }
+        session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.user("changed"))) }
+        val error = runCatching { execute() }.exceptionOrNull()
+        assertEquals("STALE_MAINTENANCE", (error as ContextStateException).errorCode)
+        assertEquals(0, calls)
+        assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
+        session.update { source }
+        execute()
+        assertEquals(1, calls)
+        val saved = checkNotNull(harness.targetStore.persisted)
+        assertTrue(saved.currentMessages.first().parts.last().isOmitted())
+        assertEquals(1, ContextHistory(saved).stages.size)
+        assertEquals(display.estimatedNetTokens, saved.contextState.records.single().estimatedNetTokens)
     }
 
     @Test

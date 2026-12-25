@@ -488,9 +488,8 @@ private fun ChatPageContent(
                         showControlSheet = false
                         showContextPolicy = true
                     },
-                    onCompressContext = vm::handleCompressContext,
-                    onCompactAttachments = vm::handleCompactAttachments,
-                    onTrimHistory = vm::handleTrimHistory,
+                    previewMaintenance = vm::previewMaintenance,
+                    onMaintain = vm::maintain,
                     onChoice = vm::choose,
                     onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
                     onPreset = vm::preset,

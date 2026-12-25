@@ -77,11 +77,11 @@ internal fun ContextHistory.reuseStages(window: ProtectionWindow, relax: Boolean
     val live = modelBranch.lastOrNull()?.id
     val reusable = stages.filter { stage ->
         stage.reversible && !stage.applied && stage.replaced.orEmpty().all { slice ->
-            slice.messageId != current && slice.messageId !in window.kept && slice.parts.all { index ->
+            slice.messageId != current && slice.parts.all { index ->
                 val unit = units(slice.messageId)[index]
-                !unit.covered && !unit.hard && !(slice.messageId == live && unit.batch in window.batches) &&
+                window.allows(unit) && !unit.covered && !unit.hard && !(slice.messageId == live && unit.batch in window.batches) &&
                     (relax || slice.messageId !in window.recent && unit.batch !in window.batches &&
-                        window.material(unit) != MaterialUse.ACTIVE)
+                        !window.protectsActive(unit))
             }
         }
     }

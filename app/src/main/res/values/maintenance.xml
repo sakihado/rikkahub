@@ -1,0 +1,74 @@
+<resources>
+  <string name="maintenance_title">Manual maintenance</string>
+  <string name="maintenance_focus">Handoff focus (optional)</string>
+  <string name="maintenance_protect">Also protect (message numbers, comma-separated)</string>
+  <string name="maintenance_busy">Wait for the conversation to be idle</string>
+  <string name="maintenance_invalid">Check the range and retention values. Keep at least one tool batch.</string>
+  <string name="maintenance_loading">Evaluating locally…</string>
+  <string name="maintenance_summary">Est. savings %1$d / %2$d tokens · Trim %3$d parts (%4$d attachments) · Hand off %5$d parts</string>
+  <string name="maintenance_charged">One summary call, approx. %1$d input tokens. Charges may apply.</string>
+  <string name="maintenance_accept">Allow this model call</string>
+  <string name="maintenance_range">Message numbers: %1$s</string>
+  <string name="maintenance_step">Through part: %1$s</string>
+  <string name="maintenance_default">Leave blank to use automatic retention and conversation settings.</string>
+  <string name="maintenance_intent">Mode</string>
+  <string name="maintenance_scope">Range</string>
+  <string name="maintenance_goal">Goal</string>
+  <string name="maintenance_tokens">Tokens</string>
+  <string name="maintenance_keep_turns">Keep recent turns</string>
+  <string name="maintenance_keep_steps">Keep recent tool batches</string>
+  <string name="maintenance_protect_active">Protect active evidence</string>
+  <string name="maintenance_include_attachments">Allow omission of recoverable older attachments</string>
+  <string name="maintenance_choose_message">Select message number</string>
+  <string name="maintenance_no_boundary">No safe boundary</string>
+  <string name="maintenance_through_parts">Through part</string>
+  <string name="maintenance_retained">Kept:</string>
+  <string name="maintenance_shortfall">Range, protections or summary budget limit savings. Short by</string>
+  <string name="maintenance_local">Local only, no model calls</string>
+  <string name="maintenance_apply_paid">Confirm model call and handoff</string>
+  <string name="maintenance_follow_up">Latest cache read tokens / history reads since maintenance</string>
+  <string-array name="maintenance_intent_choices">
+    <item>Smart maintenance</item>
+    <item>Trim only</item>
+    <item>Handoff</item>
+  </string-array>
+  <string-array name="maintenance_scope_choices">
+    <item>Auto</item>
+    <item>All eligible</item>
+    <item>Before message</item>
+    <item>One message</item>
+    <item>Phase ending at</item>
+    <item>Tool batches through</item>
+  </string-array>
+  <string-array name="maintenance_goal_choices">
+    <item>Auto</item>
+    <item>Free tokens</item>
+    <item>Reduce to</item>
+    <item>As much as possible</item>
+  </string-array>
+  <string name="maintenance_why_sufficient">No maintenance needed</string>
+  <string name="maintenance_why_no_safe_range">No eligible material</string>
+  <string name="maintenance_why_handoff_budget">Summary budget exceeded</string>
+  <string name="maintenance_why_handoff_failed">Handoff unavailable</string>
+  <string name="maintenance_why_same_source">No new evidence</string>
+  <string name="maintenance_why_manual">Selected range</string>
+  <string name="maintenance_why_goal">Requested goal</string>
+  <string name="maintenance_why_closed_phase">Closed phase</string>
+  <string name="maintenance_why_redundancy">Redundant material</string>
+  <string name="maintenance_why_preference">Above preferred size</string>
+  <string name="maintenance_why_window">Input limit exceeded</string>
+  <string name="maintenance_why_headroom">Limited headroom</string>
+  <string name="maintenance_kept_keep">Requested</string>
+  <string name="maintenance_kept_pin">Pinned</string>
+  <string name="maintenance_kept_once">One reply</string>
+  <string name="maintenance_kept_decision">Decisions</string>
+  <string name="maintenance_kept_incomplete">Incomplete</string>
+  <string name="maintenance_kept_protocol">Protocol</string>
+  <string name="maintenance_kept_active">Active</string>
+  <string name="maintenance_kept_covered">Covered</string>
+  <string name="maintenance_kept_recent_batch">Recent batches</string>
+  <string name="maintenance_kept_recent_turn">Recent turns</string>
+  <string name="maintenance_kept_current">Current turn</string>
+  <string name="maintenance_kept_outside_range">Other</string>
+  <string name="maintenance_reused">Reuse existing handoffs: %1$d</string>
+</resources>
