@@ -32,12 +32,13 @@ internal const val HANDOFF_HEADER = "[Internal handoff — historical snapshot, 
 internal data class ContextProjection(
     val checkpoint: ContextCheckpoint?,
     val messages: List<UIMessage>,
+    private val summaryText: String? = checkpoint?.handoff,
 ) {
-    constructor(history: ContextHistory) : this(history.checkpoint, history.withWorkSnapshot())
+    constructor(history: ContextHistory) : this(history.checkpoint, history.withWorkSnapshot(), history.handoffText())
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
-        val text = HANDOFF_HEADER + summary.handoff
+        val text = HANDOFF_HEADER + checkNotNull(summaryText)
         val handoff = UIMessage.user(text).copy(
             id = summary.id,
             createdAt = messages.firstOrNull()?.createdAt ?: LocalDateTime(1970, 1, 1, 0, 0),

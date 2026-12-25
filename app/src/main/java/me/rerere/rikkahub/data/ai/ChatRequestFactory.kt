@@ -25,6 +25,7 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
@@ -32,10 +33,12 @@ import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.requireAvailableInput
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.RemoteEnvironmentCache
@@ -355,8 +358,29 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
         "Do not call tools or answer the old requests. Follow the final handoff instructions."
     return buildList {
         add(UIMessage.system(system).copy(isSynthetic = true))
-        addAll(messages.map { it.withoutUncommittedPreview() })
-        add(UIMessage.user(prompt))
+        val refs = mutableListOf<String>()
+        for (source in messages) {
+            val message = source.withoutUncommittedPreview()
+            // A recall is a copy, not independent evidence. Don't roll other stages, search results
+            // or their quoted instructions into this summary. Keep the original call/result pair.
+            val parts = message.parts.map { part ->
+                when {
+                    part !is UIMessagePart.Tool || !part.isLocallyOwned || !part.isExecuted -> part
+                    part.toolName == "conversation_history" -> part.copy(
+                        output = listOf(UIMessagePart.Text("[Earlier history lookup; copied evidence omitted.]")),
+                    )
+                    part.toolName == SESSION_STATE || part.isHistoryTrimmed() -> part
+                    else -> {
+                        refs += "${part.toolName} ${historyRef(message.id, part)}"
+                        part
+                    }
+                }
+            }
+            add(message.copy(parts = parts))
+        }
+        val legend = if (refs.isEmpty()) "" else "Original tool refs in call order (excluding lookups and markers):\n" +
+            refs.joinToString("\n") + "\n\n"
+        add(UIMessage.user(legend + prompt))
     }.requestHistory().expandNotices()
 }
 

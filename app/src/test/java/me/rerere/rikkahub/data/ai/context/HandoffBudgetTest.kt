@@ -54,21 +54,22 @@ class HandoffBudgetTest {
     }
 
     @Test
-    fun `rolling replacement credits previous summary once and includes it in compressor input`() = runTest {
+    fun `independent stage neither spends nor credits the previous summary`() = runTest {
         val h = ContextHistory(listOf(UIMessage.user("prior"), UIMessage.assistant("done"),
             UIMessage.user("a"), UIMessage.assistant("甲".repeat(1500)),
             UIMessage.user("b"), UIMessage.assistant("乙".repeat(1500)), current), state).compacted(2, "旧".repeat(1800))
         val chat = RequestBudget(1300, 8000, 0, Long.MAX_VALUE)
         val window = ProtectionWindow(h, chat)
-        val rolled = HandoffBudget(model, previous = h.checkpoint, chat = chat, target = window.target)
-        val first = HandoffBudget(model, chat = chat, target = window.target)
-        assertEquals(ContextProjection(h.checkpoint, emptyList()).historyTokens().toLong(), first.needTokens - rolled.needTokens)
-        val plan = requireNotNull(h.handoffPlan(window, budget = rolled))
-        assertEquals(2, plan.count)
+        val budget = HandoffBudget(model, chat = chat, target = window.target)
+        val plan = requireNotNull(h.handoffPlan(window, budget = budget))
+        assertEquals(2, plan.offset)
+        assertEquals(4, plan.count)
+        assertTrue(plan.estimatedNetTokens < plan.estimatedTokens - 2048)
+        assertFalse(plan.projection.render().any { "旧" in it.toText() })
         val input = compressionMessages(plan.projection.render(), buildCompressPrompt(""))
         val expected = prepareCompressionStep(input, Assistant(), model, ProviderSetting.OpenAI(), Uuid.random())
         assertEquals(expected.budget.inputTokens, plan.inputTokens)
-        assertTrue(plan.inputTokens > plan.estimatedTokens + 1800)
+        assertTrue(plan.inputTokens < plan.estimatedTokens + 1800)
     }
 
     @Test

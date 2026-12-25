@@ -98,7 +98,7 @@ internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet()): Ma
         }
         if (refs.isNotEmpty()) {
             // The alias, not an occurrence of similar text or a matching path, identifies the original.
-            for (item in modelBranch.evidence()) {
+            for (item in modelBranch.evidence(textParts = refs.any { it.startsWith("p:") })) {
                 if (item.ref !in refs && item.outputRef !in refs) continue
                 val source = item.source()
                 for (unit in units(source.messageId)) {

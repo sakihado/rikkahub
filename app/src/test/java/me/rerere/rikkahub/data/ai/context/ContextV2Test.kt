@@ -176,9 +176,9 @@ class ContextV2Test {
         val reboot = ContextHistory(second.original, Json.decodeFromString<ConversationContext>(Json.encodeToString(second.state)))
         assertEquals(listOf("plan-1", "next"), reboot.sent().drop(1).map { it.bodyText })
         assertEquals(id, reboot.statuses.getValue(messages[2].id).firstId)
-        assertEquals(second.checkpoint!!.id, reboot.statuses.getValue(messages[2].id).handoffId)
+        assertEquals(id, reboot.statuses.getValue(messages[2].id).handoffId)
         assertNull(reboot.statuses.getValue(messages[1].id).handoffId)
-        assertEquals(1, reboot.state.descendants(id).size)
+        assertTrue(reboot.state.descendants(id).isEmpty())
         assertEquals(1, reboot.change(messages[1], ContextAction.UNPIN_BODY).active.size)
     }
 
@@ -388,8 +388,12 @@ class ContextV2Test {
         val before = UIMessage.user("retain first")
         val target = UIMessage.assistant("incorrect report must not leak")
         val after = UIMessage.user("continue")
-        val first = ContextHistory(listOf(before, target, after), state).compacted(2, "handoff includes incorrect report")
-        val child = ContextHistory(first.original + UIMessage.assistant("follow-up"), first.state).compacted(1, "child depends on parent")
+        val parent = ContextCheckpoint(parentId = null,
+            covered = listOf(before, target).map { CoveredMessage(it.id, 1) }, handoff = "handoff includes incorrect report")
+        val rolling = ContextCheckpoint(parentId = parent.id, covered = listOf(CoveredMessage(after.id, 1)),
+            handoff = "child depends on parent")
+        val child = ContextHistory(listOf(before, target, after, UIMessage.assistant("follow-up")),
+            state.copy(checkpoints = listOf(parent, rolling)))
         assertEquals(2, child.statuses.getValue(target.id).exclusionHandoffs)
 
         val excluded = child.change(target, ContextAction.EXCLUDE)
@@ -405,7 +409,7 @@ class ContextV2Test {
     }
 
     @Test
-    fun `reincluding a skipped message rewinds handoff progress without replacing its content`() = runTest {
+    fun `reincluding a skipped message restores it without invalidating independent evidence`() = runTest {
         val before = UIMessage.user("before")
         val hidden = UIMessage.assistant("skipped output")
         val after = UIMessage.user("after")
@@ -416,7 +420,7 @@ class ContextV2Test {
         assertFalse(compacted.checkpoint!!.slices().any { it.messageId == hidden.id })
 
         val included = ContextHistory(compacted.original, compacted.state).change(hidden, ContextAction.INCLUDE)
-        assertTrue(included.checkpoints.isEmpty())
+        assertEquals(compacted.checkpoint, included.checkpoints.single())
         assertTrue(included.active.any { it.id == hidden.id })
         assertTrue(included.active.any { it.id == latest.id })
     }

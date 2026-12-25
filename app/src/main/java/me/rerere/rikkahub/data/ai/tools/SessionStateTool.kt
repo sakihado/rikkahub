@@ -134,7 +134,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
             it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
         }?.bodyRef() else value
         require(!ref.isNullOrBlank()) { "An evidence ref is required" }
-        val item = requireNotNull(modelBranch.evidence().singleOrNull { it.matches(ref) }) { "Unavailable or ambiguous ref" }
+        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull { it.matches(ref) }) { "Unavailable or ambiguous ref" }
         val source = item.source()
         val message = byId.getValue(source.messageId)
         val part = source.partIndex?.let { message.parts[it] }

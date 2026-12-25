@@ -98,6 +98,7 @@ internal suspend fun ContextHistory.planMaintenance(
     budget: RequestBudget? = null,
     remeasure: (suspend (ContextHistory) -> PreparedModelRequest)? = null,
     attachmentsOnly: Boolean = false,
+    range: HandoffRange? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     val initial = budget ?: RequestBudget(
@@ -106,6 +107,7 @@ internal suspend fun ContextHistory.planMaintenance(
     )
     val window = ProtectionWindow(this, initial, keep)
     val smart = intent == MaintenanceIntent.SMART
+    require(range == null || intent == MaintenanceIntent.HANDOFF)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val attachments = if (attachmentsOnly) window.attachmentTargets(provider, model) else emptyList()
     val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF) HistoryTrimStats.Empty else trimStats(provider)
@@ -153,11 +155,11 @@ internal suspend fun ContextHistory.planMaintenance(
     var handoff: HandoffPlan? = null
     if (intent == MaintenanceIntent.HANDOFF) {
         handoff = handoffPlan(window, explicit = true, budget = HandoffBudget(
-            model, provider, checkpoint, strictInputTokens = state.policy.strictInputTokens,
-        ), instructions = instructions)
+            model, provider, strictInputTokens = state.policy.strictInputTokens,
+        ), instructions = instructions, range = range)
     } else if (smart && window.needsHandoffAfterTrim(current)) {
         try {
-            fun capacity() = HandoffBudget(model, provider, checkpoint, current, window.target, state.policy.strictInputTokens)
+            fun capacity() = HandoffBudget(model, provider, current, window.target, state.policy.strictInputTokens)
             val normal = capacity()
             handoff = candidate.handoffPlan(window, budget = normal, instructions = instructions)
             if (!current.fits && (handoff == null || !normal.canRelieveLimits(handoff, current))) {
@@ -170,7 +172,7 @@ internal suspend fun ContextHistory.planMaintenance(
             }
             if (handoff != null) {
                 attempted = fingerprint(handoff.projection.messages.joinToString { "${it.id}:${it.version()}" } +
-                    checkpoint?.handoff + window.high + instructions)
+                    window.high + instructions)
                 if (current.fits && state.lastUnproductiveSource == attempted) {
                     skipReason = "same_source"
                     handoff = null

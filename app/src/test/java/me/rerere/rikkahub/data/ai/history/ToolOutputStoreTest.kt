@@ -239,6 +239,8 @@ class ToolOutputStoreTest {
         )
         val original = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(tool))
         val history = ContextHistory(listOf(original), ConversationContext()).compacted(1, "handoff")
+        assertTrue(history.checkpoints.isEmpty()) // A remote-only range cannot create an empty stage.
+        assertEquals(listOf(original), history.active)
         var selected = history.original
         val reopened = ToolOutputStore.inDirectory(temporary.root)
         val reader = ConversationHistoryReader(reopened, id) { selected }

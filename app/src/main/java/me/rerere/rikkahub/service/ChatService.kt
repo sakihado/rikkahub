@@ -556,7 +556,7 @@ class ChatService(
                 contextController.trimHistory(it, action.keep, action.version, requestId)
             }
             is ConversationAction.Compress -> withLoadedSession(id) {
-                contextController.compressConversation(it, action.instructions, action.keep, requestId, action.version)
+                contextController.compressConversation(it, action.instructions, action.keep, requestId, action.version, action.range)
             }
             is ConversationAction.CompactAttachments -> withLoadedSession(id) {
                 contextController.compactAttachments(it, action.keep, action.version, requestId)

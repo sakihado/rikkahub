@@ -154,7 +154,7 @@ class ContextManagerTest {
     }
 
     @Test
-    fun `compaction rolls previous handoff forward and preserves the current user and reply`() = runTest {
+    fun `compaction keeps independent stages and preserves the current user and reply`() = runTest {
         val source = ContextHistory(history.original + UIMessage.assistant("in progress"), state)
         val manager = ContextManager(null) { projection, _ ->
             assertEquals(listOf("a", "b"), projection.messages.map { it.toText() })
@@ -164,11 +164,13 @@ class ContextManagerTest {
         assertEquals(listOf("c", "in progress"), result.request.messages.drop(1).map { it.toText() })
         val extended = ContextHistory(source.original + UIMessage.user("d"), result.state)
         val second = ContextManager(null) { projection, _ ->
-            assertEquals("summary one", projection.checkpoint?.handoff)
+            assertNull(projection.checkpoint)
+            assertFalse(projection.render().any { it.toText().contains("summary one") })
             assertEquals(listOf("c", "in progress"), projection.messages.map { it.toText() })
             "summary two"
         }.compact(extended, 1, "")
-        assertEquals("summary two", second.checkpoint?.handoff)
+        assertEquals(listOf("summary one", "summary two"), second.stages.map { it.handoff })
+        assertNull(second.checkpoint?.parentId)
         assertEquals(1, second.active.size)
     }
 

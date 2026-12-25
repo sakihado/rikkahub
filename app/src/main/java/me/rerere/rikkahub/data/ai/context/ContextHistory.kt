@@ -28,10 +28,18 @@ internal class ContextHistory(
     private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
     fun position(message: UIMessage) = positions.getValue(message.id)
     val byId = branch.associateBy { it.id }
+    private val summaries = state.summaries.associateBy { it.source }
     val checkpoints: List<ContextCheckpoint> = buildList {
         var cursor = 0
+        var parent: Uuid? = null
         for (entry in state.checkpoints) {
-            if (entry.parentId != lastOrNull()?.id || entry.handoff.isBlank()) continue
+            if (entry.handoff.isBlank()) continue
+            if (entry.evidence != null) {
+                if (matchesStage(entry)) add(entry)
+                continue
+            }
+            // Only legacy rolling summaries share a contiguous cursor and include their parent.
+            if (entry.parentId != parent) continue
             if (entry.covered.isEmpty() && entry.batch == null && entry.replaced.isNullOrEmpty()) continue
             if (cursor + entry.covered.size > branch.size) continue
             if (!entry.covered.withIndex().all { (i, source) ->
@@ -56,11 +64,22 @@ internal class ContextHistory(
             // Excluded evidence cannot support a handoff. Legacy checkpoints conservatively cover all source parts.
             if (state.excludedMessages.isNotEmpty() && entry.sources().any { it in state.excludedMessages }) continue
             add(entry)
+            parent = entry.id
             cursor += entry.covered.size
         }
     }
     val checkpoint get() = checkpoints.lastOrNull()
-    val start = checkpoints.sumOf { it.covered.size }
+    val baseline = checkpoints.lastOrNull { it.evidence == null }
+    val stages by lazy {
+        checkpoints.filter { it.evidence != null }.sortedWith(compareBy(
+            { positions.getValue(it.anchorId) }, { it.batch?.throughParts ?: Int.MAX_VALUE },
+        ))
+    }
+    private val stageRefs by lazy { stages.mapTo(mutableSetOf()) { it.stageRef } }
+    private val start by lazy {
+        val visited = checkpoints.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
+        ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
+    }
     val workSources by lazy { WorkSources(branch, state.excludedMessages) }
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
@@ -70,7 +89,6 @@ internal class ContextHistory(
         }
     }
     private val temporary = liveRetain.mapTo(mutableSetOf()) { it.source }
-    private val summaries = state.summaries.associateBy { it.source }
     private val trims = state.trimmed.groupBy { it.messageId }
     private val order = checkpoints.mapIndexed { i, entry -> entry.id to i }.toMap()
     private val first = mutableMapOf<Pair<Uuid, Int>, Uuid>()
@@ -145,8 +163,11 @@ internal class ContextHistory(
     // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
     fun requestDisplay(message: UIMessage): UIMessage {
         val marked = display(message)
-        if (marked.parts.none { it is UIMessagePart.Tool && it.toolName == SESSION_STATE }) return marked
-        return marked.copy(parts = marked.parts.map { it.sessionReceipt() })
+        if (marked.getTools().none { it.toolName == SESSION_STATE || it.toolName == "conversation_history" }) return marked
+        return marked.copy(parts = marked.parts.map { part ->
+            if (part is UIMessagePart.Tool && part.toolName == "conversation_history") part.stageReceipt(stageRefs)
+            else part.sessionReceipt()
+        })
     }
 
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
@@ -249,7 +270,9 @@ internal class ContextHistory(
                     unit.pinned && !excluded, unit.temporary && !excluded,
                     unit.index in trimmable, unit.tokens, historyRef(message.id, unit.part), unit.part.executionFacts())
             },
-            checkpoint?.id?.takeIf { covered.isNotEmpty() },
+            covered.mapNotNull { last[it.messageId to it.index] }.maxByOrNull { order.getValue(it) }?.let { owner ->
+                if (checkpoints[order.getValue(owner)].evidence == null) baseline?.id else owner
+            },
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
             covered.size, visible.size, texts.sumOf { it.tokens }, summary?.let { estimateText(it.text).toInt() }, summary?.text,
             excluded, if (excluded) 0 else affectedHandoffs(message.id).size,
@@ -297,23 +320,33 @@ internal class ContextHistory(
         automatic: Boolean = false,
         input: Int? = null,
         duration: Long? = null,
+        offset: Int = start,
     ): ContextHistory {
-        require(count in 0..branch.size - start && (count > 0 || batch != null || !slices.isNullOrEmpty()) && summary.isNotBlank())
-        val covered = branch.subList(start, start + count).map { CoveredMessage(it.id, it.parts.size, it.version()) }
+        require(count in 0..branch.size - offset && summary.isNotBlank())
+        val covered = branch.subList(offset, offset + count).map { CoveredMessage(it.id, it.parts.size) }
         val next = ContextCheckpoint(
-            parentId = checkpoint?.id, covered = covered, handoff = summary,
-            batch = batch?.copy(version = byId.getValue(batch.replyId).version(batch.throughParts),
-                userVersion = byId.getValue(batch.userId).version()),
+            parentId = null, covered = covered, handoff = summary, batch = batch,
             automatic = automatic, createdAt = System.currentTimeMillis(), inputTokens = input,
             outputTokens = estimateText(summary).toInt(), durationMs = duration,
         )
         val replaced = slices ?: next.slices().mapNotNull { slice ->
             val indices = slice.parts.filter {
-                slice.messageId !in state.excludedMessages && !units(slice.messageId)[it].hard
+                slice.messageId !in state.excludedMessages && units(slice.messageId)[it].let { !it.hard && !it.covered }
             }
             if (indices.isEmpty()) null else slice.copy(parts = indices)
         }
-        return ContextHistory(original, state.copy(checkpoints = state.checkpoints + next.copy(replaced = replaced)))
+        // A range can consist entirely of protected evidence (e.g. a remote tool mirror).
+        if (replaced.isEmpty()) return this
+        val evidence = buildList {
+            batch?.let { cut ->
+                val question = units(cut.userId).filterNot { it.covered }.map { it.index }
+                add(bindEvidence(CoveredSlice(cut.userId, question)))
+            }
+            replaced.forEach { add(bindEvidence(it)) }
+        }
+        val entry = next.copy(replaced = replaced, evidence = evidence)
+        require(matchesStage(entry)) { "交接证据已失效" }
+        return ContextHistory(original, state.copy(checkpoints = state.checkpoints + entry))
     }
 
     companion object {
@@ -335,6 +368,10 @@ internal class ContextHistory(
 
 /** Batch handoffs also receive the user question, although it is never replaced. */
 private fun ContextCheckpoint.sources(): Sequence<Uuid> = sequence {
+    evidence?.let { inputs ->
+        for (input in inputs) yield(input.messageId)
+        return@sequence
+    }
     batch?.let { yield(it.userId) }
     if (replaced == null) {
         for (message in covered) yield(message.id)

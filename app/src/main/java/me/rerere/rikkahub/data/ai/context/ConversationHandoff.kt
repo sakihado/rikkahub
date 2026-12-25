@@ -126,10 +126,11 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
             message.role == MessageRole.USER && unit.part is UIMessagePart.Text
         }
         question?.let { (message, unit) -> addExcerpt(1024) { text(message, unit, it) } }
-        history.checkpoint?.let { checkpoint ->
+        (history.relevantStage() ?: history.baseline)?.let { checkpoint ->
             addExcerpt(2400) { cap ->
                 buildJsonObject {
                     put("kind", "checkpoint")
+                    if (checkpoint.evidence != null) put("stage", checkpoint.stageRef)
                     put("text", excerpt(checkpoint.handoff, cap))
                 }
             }

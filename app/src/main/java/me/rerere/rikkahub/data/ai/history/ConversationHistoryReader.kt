@@ -5,6 +5,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.CoveredSlice
 
 private const val MAX_SEARCH_RESULTS = 20
 
@@ -19,17 +20,19 @@ class ConversationHistoryReader(
         offset: Int = 0,
         tool: String? = null,
         path: String? = null,
+        stage: (() -> List<CoveredSlice>)? = null,
     ): ConversationHistorySearch {
         val needle = query.trim()
         require(needle.length <= 512) { "Use a shorter search phrase (max 512 characters)" }
-        require(needle.isNotEmpty() || !tool.isNullOrBlank() || !path.isNullOrBlank()) { "Provide query, tool or path" }
+        require(stage != null || needle.isNotEmpty() || !tool.isNullOrBlank() || !path.isNullOrBlank()) { "Provide query, tool or path" }
         require(offset >= 0) { "Negative result offset" }
         val messages = currentMessages()
         val cap = limit.coerceIn(1, MAX_SEARCH_RESULTS)
         val hits = mutableListOf<ConversationHistoryHit>()
         var skip = offset
         var more = false
-        for (item in messages.evidence()) {
+        val sources = stage?.invoke()
+        for (item in messages.evidence(sources)) {
             currentCoroutineContext().ensureActive()
             // Previous recall results duplicate the evidence and can outlive its visibility.
             if (item.name == "conversation_history") continue
@@ -65,7 +68,7 @@ class ConversationHistoryReader(
             }
             if (more) break
         }
-        check(currentMessages() == messages) { "History changed during search" }
+        check(currentMessages() == messages && stage?.invoke() == sources) { "History changed during search" }
         return ConversationHistorySearch(hits, if (more) offset + hits.size else null)
     }
 
@@ -81,7 +84,7 @@ class ConversationHistoryReader(
         require(!tail || offset == 0 && startLine == 1 && endLine == Int.MAX_VALUE) { "Use tail without offset or lines" }
         val messages = currentMessages()
         // Neither an old provider call ID nor a short alias is guaranteed unique. Never choose the first match.
-        val item = messages.evidence().singleOrNull { it.matches(ref) }
+        val item = messages.evidence(textParts = ref.startsWith("p:")).singleOrNull { it.matches(ref) }
             ?: error("History ref is unavailable or ambiguous on this branch")
         val archive = item.archive
         val outputOnly = ref == item.outputRef || ref.startsWith("history://archive/")

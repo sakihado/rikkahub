@@ -12,9 +12,9 @@ internal fun buildCompressPrompt(
     appendLine(
         """
         Write an internal handoff as of the end of the supplied history, not a reply or authorization to act.
-        Later messages may supersede this snapshot. Carry forward still-relevant constraints from prior handoffs.
-        The handoff will replace the older active context, while the original conversation remains available through
-        the conversation_history tool when exact details are needed.
+        Describe this stage only, not the whole conversation. Other stages and current session notes are independent.
+        Later messages may supersede this snapshot. A question supplied for context is not evidence of completion.
+        Original evidence remains available through conversation_history. Preserve supplied short refs exactly.
 
         Do not call tools. Do not invent facts. Only record information supported by the messages above.
         Preserve exact paths, identifiers, commands, error messages, numbers, and user wording when they matter.
@@ -27,7 +27,7 @@ internal fun buildCompressPrompt(
         [Context Handoff]
 
         ## Goal
-        The user goal, acceptance criteria and scope at this boundary (e.g. discuss only vs. implement).
+        Start with a short identifying topic, then the user goal, acceptance criteria and scope at this boundary.
 
         ## Constraints and Preferences
         Prioritize explicit user requirements, prohibitions and corrections. Distinguish rejected options from

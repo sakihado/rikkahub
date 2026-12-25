@@ -8,27 +8,21 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.rikkahub.data.ai.compressionMessages
 import me.rerere.rikkahub.data.ai.compressionReserve
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
-import me.rerere.rikkahub.data.model.ContextCheckpoint
 
 /** Chat savings and compressor capacity are independent. Never spend a model call to probe a cut. */
 internal class HandoffBudget(
     private val model: Model = Model(),
     val provider: ProviderSetting? = null,
-    previous: ContextCheckpoint? = null,
     chat: RequestBudget? = null,
     target: Int = 0,
     private val strictInputTokens: Int? = null,
 ) {
     val pdf = ProviderCapabilities.resolve(provider, model).pdf
     private val reserve = model.compressionReserve()
-    private val previousText = previous?.let { HANDOFF_HEADER + it.handoff }
-    private val headerTokens = 6L + estimateText(HANDOFF_HEADER) -
-        (previousText?.let { 6L + estimateText(it) } ?: 0L)
-    private val headerBytes = 32L + HANDOFF_HEADER.toByteArray().size -
-        (previousText?.let { 32L + it.toByteArray().size } ?: 0L)
+    // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
+    private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)
+    private val headerBytes = 32L + (HANDOFF_HEADER + STAGE_LOOKUP).toByteArray().size
 
-    // Manual selection takes the largest safe range. For auto, account for replacing (not appending to)
-    // the old summary. If the target is unreachable, the planner stops at the last eligible boundary.
     val needTokens = chat?.let { (it.inputTokens.toLong() - target + headerTokens + reserve).coerceAtLeast(1) } ?: Long.MAX_VALUE
     val needBytes = if (chat != null && chat.bodyBytes > chat.bodyLimit) {
         (chat.bodyBytes - chat.bodyLimit + headerBytes + reserve * 4L).coerceAtLeast(1L)

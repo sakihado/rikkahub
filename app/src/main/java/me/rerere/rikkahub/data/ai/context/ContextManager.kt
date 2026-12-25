@@ -44,7 +44,7 @@ internal class ContextManager(
         } finally {
             trace("handoff_ms", elapsed(start).toInt())
         }
-        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start))
+        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start), plan.offset)
     }
 
     suspend fun compact(
@@ -52,9 +52,10 @@ internal class ContextManager(
         keep: Int,
         instructions: String,
         origin: MaintenanceOrigin = MaintenanceOrigin.USER,
+        range: HandoffRange? = null,
     ): ContextHistory {
         val start = System.nanoTime()
-        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel)
+        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range)
         if (!plan.requiresModel) throw ContextStateException("NO_COMPACTABLE_HISTORY", "没有可安全交接的完整历史，检查保护项与保留范围")
         val before = ContextProjection(history).historyTokens()
         val protected = history.units.count { it.pinned || it.temporary }

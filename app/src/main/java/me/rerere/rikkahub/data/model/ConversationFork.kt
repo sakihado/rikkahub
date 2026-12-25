@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.context.forkStage
 import me.rerere.rikkahub.data.ai.context.forkWork
 import me.rerere.rikkahub.data.ai.context.version
 import kotlin.uuid.Uuid
@@ -40,6 +41,7 @@ internal fun Conversation.fork(
     val copiedIds = copies.keys
     val retainedIds = mutableSetOf<Uuid>()
     val retained = contextState.checkpoints.mapNotNull { entry ->
+        if (entry.evidence != null) return@mapNotNull entry.forkStage(originals, copies)
         if (entry.parentId != null && entry.parentId !in retainedIds) return@mapNotNull null
         if (entry.replaced.orEmpty().any { it.messageId !in copiedIds }) return@mapNotNull null
         val covered = entry.covered.map { range ->

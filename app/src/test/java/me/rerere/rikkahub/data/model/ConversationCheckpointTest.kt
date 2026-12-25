@@ -18,8 +18,13 @@ class ConversationCheckpointTest {
         UIMessage.user("one"), UIMessage.assistant("first"), UIMessage.user("two"),
         UIMessage.assistant("second"), UIMessage.user("continue"),
     )
-    private val history = ContextHistory(messages, ConversationContext())
-        .compacted(2, "summary A").compacted(2, "summary B")
+    // Stored rolling cards, not new stage writes. B really consumed A.
+    private val firstCard = ContextCheckpoint(parentId = null,
+        covered = messages.take(2).map { CoveredMessage(it.id, 1) }, handoff = "summary A")
+    private val history = ContextHistory(messages, ConversationContext(checkpoints = listOf(
+        firstCard, ContextCheckpoint(parentId = firstCard.id,
+            covered = messages.drop(2).take(2).map { CoveredMessage(it.id, 1) }, handoff = "summary B"),
+    )))
 
     @Test
     fun `v35 maintenance moves out of the transcript without changing other fields`() {

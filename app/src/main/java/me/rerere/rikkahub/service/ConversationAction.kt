@@ -5,6 +5,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextResponse
+import me.rerere.rikkahub.data.ai.context.HandoffRange
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import kotlin.uuid.Uuid
@@ -45,7 +46,12 @@ sealed interface ConversationAction {
     data class Policy(val policy: ConversationContextPolicy) : ConversationAction
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
     data class Trim(val keep: Int, val version: String? = null) : ConversationAction
-    data class Compress(val instructions: String, val keep: Int, val version: String? = null) : ConversationAction
+    data class Compress(
+        val instructions: String,
+        val keep: Int,
+        val version: String? = null,
+        val range: HandoffRange? = null,
+    ) : ConversationAction
     data class CompactAttachments(val keep: Int, val version: String? = null) : ConversationAction
     data class RestoreAttachment(val messageId: Uuid, val index: Int) : ConversationAction
     data class IgnoreSignatures(val messageId: Uuid, val ignored: Boolean) : ConversationAction

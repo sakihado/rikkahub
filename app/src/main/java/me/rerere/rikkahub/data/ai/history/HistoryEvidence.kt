@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.isSettledInterruptedText
 import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.model.CoveredSlice
 import me.rerere.rikkahub.data.model.mapLocalFileUrls
 import kotlin.uuid.Uuid
 
@@ -63,7 +64,13 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     private val server = part as? UIMessagePart.ServerTool
     val name = call?.toolName ?: server?.toolName
     val archive by lazy { call?.archive() }
-    val ref by lazy { if (part == null) message.bodyRef() else historyRef(message.id, part) }
+    val ref by lazy {
+        when (part) {
+            null -> message.bodyRef()
+            is UIMessagePart.Text -> alias("p", "${message.id}:$index:${part.version()}")
+            else -> historyRef(message.id, part)
+        }
+    }
     val outputRef by lazy { archive?.archiveId?.let(::archiveRef) }
     val path by lazy {
         val args = (call?.inputAsJson() ?: server?.input) as? JsonObject
@@ -73,6 +80,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     }
 
     fun matches(ref: String): Boolean = when {
+        ref.startsWith("p:") -> part is UIMessagePart.Text && this.ref == ref
         ref.startsWith("a:") -> outputRef == ref
         ref.startsWith("history://archive/") -> ref.removePrefix("history://archive/") == archive?.archiveId
         ref.startsWith(MESSAGE_PREFIX) -> when {
@@ -91,10 +99,10 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
         callId = part?.callId?.takeIf { it.isNotBlank() }?.take(128),
         stepIndex = call?.stepIndex,
         owner = call?.owner,
-        state = part?.executionState(),
-        reported = part?.executionFacts()?.take(512),
+        state = if (name == null) null else part?.executionState(),
+        reported = if (name == null) null else part?.executionFacts()?.take(512),
         path = path?.take(512),
-        callRef = if (part == null) null else ref,
+        callRef = if (part?.callId == null) null else ref,
         outputRef = outputRef,
     )
 
@@ -110,6 +118,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
             }
         }
         server != null -> "tool: ${server.toolName}\ninput: ${server.input ?: ""}\noutput: ${server.output ?: ""}"
+        part is UIMessagePart.Text -> part.text
         else -> message.toText()
     }
 }
@@ -117,20 +126,33 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
 /** Bind handoff references and exact reads to the same committed parts, never a streaming preview. */
 internal fun UIMessage.committedForRecall(): UIMessage? {
     val count = committedPartCount ?: return this
-    if (count == parts.size || isSettledInterruptedText && parts.all { it is UIMessagePart.Text }) return this
+    // A settled first response can include thinking alongside its final text. Only text is searchable.
+    if (count == parts.size || isSettledInterruptedText && parts.all {
+            it is UIMessagePart.Text || it is UIMessagePart.Reasoning
+        }) return this
     if (count !in 1..parts.size) return null
     return copy(parts = parts.take(count))
 }
 
 /** Input is already scoped to the live branch, regeneration prefix and both sets of exclusions. */
-internal fun List<UIMessage>.evidence(): Sequence<HistoryEvidence> = sequence {
+internal fun List<UIMessage>.evidence(
+    stage: List<CoveredSlice>? = null,
+    textParts: Boolean = false,
+): Sequence<HistoryEvidence> = sequence {
+    val scope = stage?.associate { it.messageId to it.parts.toSet() }
     for (message in asReversed()) {
+        val selected = scope?.get(message.id)
+        if (scope != null && selected == null) continue
         if (message.isSynthetic || message.role == MessageRole.SYSTEM) continue
         val original = message.committedForRecall() ?: continue
-        yield(HistoryEvidence(original))
+        // A batch may own only part of a growing body. Never return a whole-message hit (or a
+        // snippet from the next batch) for a stage-local fragment.
+        val whole = selected == null || selected.size == original.parts.size
+        if (whole && (selected == null || original.toText().isNotBlank())) yield(HistoryEvidence(original))
         for ((index, part) in original.parts.withIndex()) {
+            if (selected != null && index !in selected) continue
             if (part is UIMessagePart.Tool && part.toolName == SESSION_STATE) continue
-            if (part.callId != null) yield(HistoryEvidence(original, index))
+            if (part.callId != null || part is UIMessagePart.Text && (textParts || !whole)) yield(HistoryEvidence(original, index))
         }
     }
 }

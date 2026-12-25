@@ -178,7 +178,7 @@ private fun ContextSheet(
             when (page) {
                 ContextPage.Overview, ContextPage.Protected -> {
                     Heading(if (page == ContextPage.Protected) "受保护内容" else "上下文详情")
-                    Text("当前分支 ${history.branch.size} 条消息 · ${history.checkpoints.size} 版交接")
+                    Text("当前分支 ${history.branch.size} 条消息 · ${history.checkpoints.size} 份交接")
                     TextButton(onClick = { open(ContextPage.Work) }) { Text("会话工作笔记") }
                     TextButton(onClick = { open(ContextPage.Records) }) { Text("交接与维护记录") }
                     val statuses = history.statuses.values.filter { if (page == ContextPage.Protected) it.protected else it.labels().isNotEmpty() }
@@ -225,8 +225,8 @@ private fun ContextSheet(
                     CardGroup {
                         history.checkpoints.asReversed().forEach { entry ->
                             item(onClick = { open(ContextPage.Handoff(entry.id)) },
-                                supportingContent = { Text("${entry.slices().size} 条来源 · ${entry.durationMs ?: 0} ms") }) {
-                                Text((if (history.checkpoint == entry) "当前 · " else "") + when (entry.automatic) {
+                                supportingContent = { Text("${history.sourceSlices(entry).size} 条来源 · ${entry.durationMs ?: 0} ms") }) {
+                                Text((if (entry.evidence != null) "阶段 · " else "") + when (entry.automatic) {
                                     true -> "自动交接"
                                     false -> "手动交接"
                                     null -> "旧版交接"
@@ -246,11 +246,10 @@ private fun ContextSheet(
                     if (entry == null) { Text("交接已失效"); return@Column }
                     val version = remember { history.branchVersion }
                     val affected = history.state.descendants(entry.id).size
-                    val range = history.checkpoints.takeWhile { it.id != entry.id } + entry
-                    val slices = range.flatMap { it.slices() }
+                    val slices = history.sourceSlices(entry)
                     val count = slices.map { it.messageId }.distinct().size
                     val impact = "涉及 $count 条消息、${slices.sumOf { it.parts.size }} 个单元。修改或删除会使 $affected 个后续版本失效。"
-                    Heading(if (entry.id == history.checkpoint?.id) "当前交接摘要" else "历史交接摘要")
+                    Heading(if (entry.evidence != null) "阶段交接摘要" else "历史交接摘要")
                     Text(impact)
                     Text("估算 ${entry.inputTokens ?: "—"} → ${entry.outputTokens ?: "—"} tokens · ${entry.durationMs ?: "—"} ms")
                     entry.parentId?.let { parent -> TextButton(onClick = { open(ContextPage.Handoff(parent)) }) { Text("查看上一版") } }

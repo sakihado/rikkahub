@@ -348,12 +348,14 @@ internal fun Conversation.webView(
         contextPolicy = contextState.policy,
         maintenance = contextState.records,
         handoffs = history.checkpoints.map { entry ->
-            for (slice in entry.slices()) {
+            val inputs = entry.evidence
+            if (inputs == null) for (slice in entry.slices()) {
                 sources += slice.messageId
                 units += slice.parts.size
             }
             CheckpointDto(history.branchVersion, entry.id.toString(), entry.handoff, entry.parentId?.toString(), entry.automatic, entry.createdAt,
-                sources.size, units, contextState.descendants(entry.id).size, entry.inputTokens, entry.outputTokens, entry.durationMs)
+                inputs?.size ?: sources.size, inputs?.sumOf { it.parts.size } ?: units,
+                contextState.descendants(entry.id).size, entry.inputTokens, entry.outputTokens, entry.durationMs)
         },
         chatSuggestions = chatSuggestions,
         isPinned = isPinned,

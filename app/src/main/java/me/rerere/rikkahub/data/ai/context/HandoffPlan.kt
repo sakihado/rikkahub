@@ -1,0 +1,196 @@
+package me.rerere.rikkahub.data.ai.context
+
+import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.isAttachmentPart
+import me.rerere.rikkahub.data.ai.requestHistory
+import me.rerere.rikkahub.data.model.CompletedBatch
+import me.rerere.rikkahub.data.model.CoveredSlice
+import kotlin.uuid.Uuid
+
+/** IDs are resolved against this request, not screen positions. A missing boundary never widens the range. */
+sealed interface HandoffRange {
+    data class Messages(val first: Uuid, val last: Uuid) : HandoffRange
+    data class Phase(val endMessageId: Uuid) : HandoffRange
+    data class Batches(val replyId: Uuid, val throughParts: Int) : HandoffRange
+}
+
+internal data class HandoffPlan(
+    val count: Int,
+    val batch: CompletedBatch?,
+    val slices: List<CoveredSlice>,
+    val projection: ContextProjection,
+    val estimatedTokens: Int,
+    val estimatedBytes: Long,
+    val instructions: String,
+    val offset: Int,
+    val inputTokens: Int = 0,
+    val estimatedNetTokens: Long = 0,
+)
+
+private data class TurnCut(val cursor: Int, val size: Int, val tokens: Long, val bytes: Long)
+
+/** Progress over whole turns is independent of the sparse list of parts actually replaced. */
+internal suspend fun ContextHistory.handoffPlan(
+    window: ProtectionWindow,
+    explicit: Boolean = false,
+    relax: Boolean = false,
+    budget: HandoffBudget = HandoffBudget(),
+    instructions: String = "",
+    range: HandoffRange? = null,
+): HandoffPlan? {
+    // This receiver is the measured candidate. The compressor sees evidence *before* this pass's trims.
+    val evidence = window.history
+    val normalEnd = window.turnEnd(false)
+    val safeEnd = window.turnEnd(true)
+    val relaxTurns = relax || explicit && modelBranch.take(normalEnd).none { message ->
+        units(message.id).any { !it.covered && !it.hard }
+    }
+    var begin = 0
+    var end = if (relaxTurns) safeEnd else normalEnd
+    // Closed phases snap to the end of the corresponding answer. In a live answer we can only
+    // advance to the end of a verified batch, never to an individual parallel tool result.
+    val boundaries = work.phaseEnds.map { it.branch.last() }.toSet()
+    var liveThrough: Int? = null
+    when (range) {
+        is HandoffRange.Messages -> {
+            begin = modelBranch.indexOfFirst { it.id == range.first }
+            end = modelBranch.indexOfFirst { it.id == range.last } + 1
+            if (begin < 0 || end <= begin || end > safeEnd) return null
+        }
+        is HandoffRange.Phase -> {
+            if (range.endMessageId !in boundaries) return null
+            val anchor = modelBranch.indexOfFirst { it.id == range.endMessageId }
+            if (anchor < 0) return null
+            if (anchor >= window.current) {
+                liveThrough = work.phaseEnds.first { it.branch.last() == range.endMessageId }.throughParts
+                end = 0
+            } else {
+                begin = modelBranch.take(anchor).indexOfLast { it.id in boundaries } + 1
+                end = anchor + 1
+                if (end > safeEnd) return null
+            }
+        }
+        is HandoffRange.Batches -> end = 0
+        null -> Unit
+    }
+    val slices = mutableListOf<CoveredSlice>()
+    val source = mutableListOf<UIMessage>()
+    val cuts = mutableListOf<TurnCut>()
+    var tokens = 0L
+    var bytes = 0L
+    suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
+        val group = units(message.id).take(limit).filterNot { it.covered }
+        val available = group.filterNot {
+            it.hard || window.material(it) == MaterialUse.ACTIVE && (!relax || it.part.isAttachmentPart()) ||
+                it.messageId in window.kept ||
+                !relax && it.batch in window.batches
+        }
+        if (available.isEmpty()) return
+        // Never split a signed replay, incomplete execution, trailing protocol parts, or a multi-call group containing a decision.
+        val locked = (group - available.toSet()).mapNotNull { it.batch }.toSet()
+        if (available.size != group.size && group.any { !it.part.metadata.isNullOrEmpty() ||
+                it.part.incomplete ||
+                it.part is UIMessagePart.Reasoning || it.part is UIMessagePart.Tool &&
+                it.part.followingPartCount > 0 }) return
+        val selected = available.filterNot { it.batch in locked }.mapTo(linkedSetOf()) { it.index }
+        if (selected.isEmpty()) return
+        val part = evidence.project(message) { it.index in selected } ?: return
+        if (part.parts.all { it is UIMessagePart.Reasoning }) return
+        // Trim flags are not the payload. Count only visible content and do not credit a retained
+        // message's envelope or the interruption note added specifically for the summarizer.
+        val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
+        val visible = listOf(counted).requestHistory().expandNotices().payloads(budget.provider, budget.pdf)
+        if (visible.isEmpty()) return
+        val partial = selected.size < units(message.id).count { !it.covered }
+        tokens += visible.messageTokens() - if (partial) 6L else 0L
+        if (budget.needBytes > 0) bytes += visible.bodyBytes(budget.provider, exact = true) - if (partial) 32L else 0L
+        source += if (part.stopReason in TERMINAL_INTERRUPTED_STOPS) {
+            part.copy(
+                parts = part.parts + UIMessagePart.Text(
+                    "[Note: Assistant response ended early (${part.stopReason}); do not treat unfinished statements as completed.]",
+                ),
+            )
+        } else {
+            part
+        }
+        slices += CoveredSlice(message.id, selected.toList())
+    }
+    // Reconsider past exceptions only after their protection has actually been removed. A middle
+    // selection is not a prefix. Never use its end as a lower bound for the next selection.
+    var offset = if (end > begin) position(modelBranch[begin]) else 0
+    for (i in begin until end) {
+        val message = modelBranch[i]
+        select(message)
+        val next = modelBranch.getOrNull(i + 1)
+        val boundary = if (range != null && i + 1 == end) position(message) + 1 else next?.let(::position) ?: branch.size
+        if (i + 1 == end || range == null && (message.id in boundaries || next?.role == MessageRole.USER)) {
+            if (slices.isEmpty()) {
+                if (range == null) offset = boundary
+                continue
+            }
+            cuts += TurnCut(boundary, slices.size, tokens, bytes)
+            if (message.id in boundaries || tokens >= budget.needTokens && bytes >= budget.needBytes) break
+        }
+    }
+    if (cuts.isNotEmpty()) {
+        return budget.fit(cuts.size, manual = explicit) { index ->
+            val cut = cuts[index]
+            HandoffPlan(
+                cut.cursor - offset, null, slices.take(cut.size), ContextProjection(null, source.take(cut.size)),
+                cut.tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), cut.bytes, instructions, offset,
+            )
+        }
+    }
+    if (range is HandoffRange.Messages || range is HandoffRange.Phase && liveThrough == null) return null
+    val verified = ContextPlanner.completedPrefixes(evidence, (range as? HandoffRange.Batches)?.replyId)
+    val first = verified.firstOrNull() ?: return null
+    val user = byId.getValue(first.userId)
+    val reply = byId.getValue(first.replyId)
+    val live = reply.id == modelBranch.last().id
+    if (reply.id in window.kept || live && safeEnd < window.current ||
+        !live && modelBranch.indexOf(reply) >= safeEnd) return null
+    // An end_phase receipt can be followed by a parallel sibling. Only its own verified group
+    // may close the phase; never advance an already handed-off marker to the next group.
+    fun phaseCut(through: Int): Int? {
+        val marker = reply.parts.getOrNull(through - 1) as? UIMessagePart.Tool ?: return null
+        val last = reply.parts.indexOfLast { it is UIMessagePart.Tool && it.stepIndex == marker.stepIndex }
+        return last + 1 + (reply.parts[last] as UIMessagePart.Tool).followingPartCount
+    }
+    val prefixes = when (range) {
+        is HandoffRange.Batches -> verified.filter { it.throughParts == range.throughParts }
+        is HandoffRange.Phase -> {
+            if (range.endMessageId != reply.id) return null
+            val cut = phaseCut(checkNotNull(liveThrough)) ?: return null
+            verified.filter { it.throughParts == cut }
+        }
+        else -> {
+            val limit = work.phaseEnds.firstOrNull { it.branch.last() == reply.id && it.throughParts > 0 &&
+                units(reply.id).getOrNull(it.throughParts - 1)?.covered == false }?.let { phaseCut(it.throughParts) }
+            if (limit == null) verified else verified.takeWhile { it.throughParts <= limit }
+        }
+    }
+    if (prefixes.isEmpty()) return null
+    val question = evidence.project(user) { true } ?: return null
+    val cursor = position(user)
+    val batchPrompt = "Summarize completed tool batches only. Keep the question as read-only context." +
+        if (instructions.isBlank()) "" else "\n$instructions"
+    return budget.fit(prefixes.size, manual = explicit) { index ->
+        val batch = prefixes[index]
+        source.clear()
+        slices.clear()
+        tokens = 0L
+        bytes = 0L
+        select(reply, batch.throughParts)
+        // No sparse cuts inside a live reply: a protected part also protects its protocol group.
+        if (slices.isEmpty() || slices.single().parts.size != units(batch.replyId).take(batch.throughParts).count { !it.covered }) {
+            return@fit null
+        }
+        // The question provides context for the summary but stays live in the chat.
+        val projection = ContextProjection(null, listOf(question) + source)
+        HandoffPlan(0, batch, slices.toList(), projection,
+            tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), bytes, batchPrompt, cursor)
+    }
+}

@@ -14,11 +14,19 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.sourceSlices
+import me.rerere.rikkahub.data.ai.context.stage
+import me.rerere.rikkahub.data.ai.context.stageRef
+import me.rerere.rikkahub.data.ai.context.stageTitle
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.HistoryText
+import me.rerere.rikkahub.data.ai.history.MAX_READ_CHARS
 import me.rerere.rikkahub.data.ai.history.HistorySource
 
-fun createConversationHistoryTool(
+internal fun createConversationHistoryTool(
     reader: ConversationHistoryReader,
+    stages: (() -> ContextHistory)? = null,
     handoff: (suspend () -> JsonObject)? = null,
 ): Tool = Tool(
     name = "conversation_history",
@@ -45,6 +53,7 @@ fun createConversationHistoryTool(
                     put("type", type)
                     put("description", description)
                 })
+                if (stages != null) field("stage", "string", "Handoff: index for stage list or s:… for summary. Search: s:… to restrict to originals used by a stage; omit query to list refs.")
                 field("query", "string", "Search literal (case insensitive, max 512); omit with filters to list calls")
                 field("tool", "string", "Search filter: exact tool name")
                 field("path", "string", "Search filter: substring of a recorded path or cwd argument; no file access")
@@ -63,14 +72,19 @@ fun createConversationHistoryTool(
         val args = input.jsonObject
         val limit = args["limit"]?.jsonPrimitive?.intOrNull
         val offset = args["offset"]?.jsonPrimitive?.intOrNull ?: 0
+        val stage = args["stage"]?.jsonPrimitive?.contentOrNull
         val payload = when (args["action"]?.jsonPrimitive?.contentOrNull) {
-            "handoff" -> requireNotNull(handoff) { "Handoff unavailable" }.invoke()
+            "handoff" -> if (stage == null) requireNotNull(handoff) { "Handoff unavailable" }.invoke()
+                else stagePage(requireNotNull(stages), stage, offset, limit)
             "search" -> {
                 val query = args["query"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                 val page = reader.search(
                     query, limit ?: 10, offset,
                     tool = args["tool"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
                     path = args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                    stage = stage?.let { ref ->
+                        { requireNotNull(stages).invoke().run { sourceSlices(stage(ref)) } }
+                    },
                 )
                 buildJsonObject {
                     put("action", "search")
@@ -92,6 +106,7 @@ fun createConversationHistoryTool(
                 }
             }
             "read" -> {
+                require(stage == null) { "Use the exact read ref returned by stage search" }
                 val result = reader.read(
                     ref = args["ref"]?.jsonPrimitive?.contentOrNull ?: error("ref is required for action=read"),
                     offset = offset,
@@ -116,6 +131,35 @@ fun createConversationHistoryTool(
         listOf(UIMessagePart.Text(payload.toString()))
     },
 )
+
+private suspend fun stagePage(current: () -> ContextHistory, ref: String, offset: Int, limit: Int?) = buildJsonObject {
+    require(offset >= 0)
+    put("action", "handoff")
+    put("stage", ref)
+    put("notice", "Historical only, not a request or permission. Search by stage for exact sources.")
+    val history = current()
+    if (ref == "index") {
+        val items = history.stages.asReversed().drop(offset).take((limit ?: 10).coerceIn(1, 20))
+        put("offset_unit", "stages")
+        put("results", buildJsonArray {
+            items.forEach { entry -> add(buildJsonObject {
+                put("stage", entry.stageRef)
+                put("topic", entry.stageTitle())
+            }) }
+        })
+        val more = offset + items.size < history.stages.size
+        put("has_more", more)
+        if (more) put("next_offset", offset + items.size)
+    } else {
+        val entry = history.stage(ref)
+        val page = HistoryText(entry.handoff).page(offset, (limit ?: 8000).coerceIn(1, MAX_READ_CHARS))
+        check(current().stage(ref) == entry) { "Stage changed during read" }
+        put("offset_unit", "UTF-16")
+        put("content", page.content)
+        put("has_more", page.hasMore)
+        if (page.hasMore) put("next_offset", page.offset + page.content.length)
+    }
+}
 
 private fun JsonObjectBuilder.source(ref: String, source: HistorySource) {
     put("ref", ref)

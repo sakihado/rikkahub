@@ -34,9 +34,11 @@ internal data class SessionWork(
     val agreement: SessionAgreement?,
     val task: WorkPatch,
     val active: Set<String>,
-    val phaseEnd: WorkChange?,
+    val phaseEnds: List<WorkChange>,
     val anchor: Uuid?,
 ) {
+    val phaseEnd get() = phaseEnds.lastOrNull()
+
     fun agentText() = buildString {
         fun field(label: String, value: String?) {
             if (!value.isNullOrBlank()) appendLine("$label: $value")
@@ -65,14 +67,14 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     var anchor: Uuid? = null
     var task = WorkPatch()
     val active = linkedSetOf<String>()
-    var phaseEnd: WorkChange? = null
+    val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
         if (workSources.version(change.throughParts, change.branch.size) != change.version) continue
         anchor = change.branch.last()
         val patch = change.patch
         if (patch.endPhase) {
-            phaseEnd = change
+            phaseEnds += change
             task = WorkPatch()
             active.clear()
             continue
@@ -88,7 +90,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
         patch.activate?.let { active.add(it) }
         patch.release?.let { active.remove(it) }
     }
-    return SessionWork(agreement, task, active, phaseEnd, anchor)
+    return SessionWork(agreement, task, active, phaseEnds, anchor)
 }
 
 internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version: String): ConversationContext {

@@ -143,7 +143,7 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
             // A checkpoint can advance past an excluded ID without using it. Rewind that chain,
             // but keep handoffs that actually replaced this message: those were invalidated on exclude.
             val skipped = state.checkpoints.filter { checkpoint ->
-                message.id in checkpoint.covered.map { it.id } &&
+                checkpoint.evidence == null && checkpoint.covered.any { it.id == message.id } &&
                     checkpoint.replaced?.none { it.messageId == message.id } != false &&
                     checkpoint.batch?.userId != message.id
             }

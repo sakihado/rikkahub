@@ -28,7 +28,7 @@ data class TrimmedOutput(
     val foldCall: Boolean = false,
 )
 
-/** One incremental range. The parent is included in the handoff, never sent a second time. */
+/** Legacy rolling handoffs depend on a parent. Independent stages depend only on their evidence. */
 @Serializable
 data class ContextCheckpoint(
     val id: Uuid = Uuid.random(),
@@ -43,8 +43,10 @@ data class ContextCheckpoint(
     val inputTokens: Int? = null,
     val outputTokens: Int? = null,
     val durationMs: Long? = null,
+    // Absent on rolling handoffs. May include read-only context that was never replaced.
+    val evidence: List<StageEvidence>? = null,
 ) {
-    val anchorId: Uuid get() = batch?.replyId ?: covered.lastOrNull()?.id ?: replaced.orEmpty().last().messageId
+    val anchorId: Uuid get() = batch?.replyId ?: replaced?.lastOrNull()?.messageId ?: covered.last().id
 }
 
 /** End of a committed tool batch within an append-only assistant message. */
@@ -63,6 +65,15 @@ data class CoveredMessage(val id: Uuid, val partCount: Int, val version: String?
 
 @Serializable
 data class CoveredSlice(val messageId: Uuid, val parts: List<Int>)
+
+/** Canonical part coordinates, independent of the surrounding messages and of any growing reply tail. */
+@Serializable
+data class StageEvidence(
+    val messageId: Uuid,
+    val parts: List<Int>,
+    val version: String,
+    val summaryVersion: String? = null,
+)
 
 /** -1 addresses the visible body. Non-negative indices always refer to canonical parts. */
 @Serializable

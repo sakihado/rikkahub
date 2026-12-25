@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.HandoffRange
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.ContextResponse
@@ -182,6 +183,7 @@ internal suspend fun runTrackedCompaction(
     onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
     model: Model = Model(),
     version: String? = null,
+    range: HandoffRange? = null,
     validateTarget: () -> Unit = {},
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
@@ -206,7 +208,7 @@ internal suspend fun runTrackedCompaction(
             reportStage("summarizing")
             summarize(projection, prompt, trace)
         }
-        val compacted = manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId))
+        val compacted = manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
         reportStage("persisting")
         validateTarget()
         session.commitContext(history, compacted.state, clearSuggestions = true)
@@ -271,6 +273,7 @@ internal class ConversationContextController(
         keepRecentMessages: Int = 0,
         debugRequestId: String? = null,
         version: String? = null,
+        range: HandoffRange? = null,
     ) {
         synchronized(session) {
             check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
@@ -280,6 +283,7 @@ internal class ConversationContextController(
                 keepRecentMessages = keepRecentMessages,
                 debugRequestId = debugRequestId,
                 version = version,
+                range = range,
             ) { result ->
                 result.onFailure { error ->
                     onCompressionError(session.id, error)
@@ -404,6 +408,7 @@ internal class ConversationContextController(
         keepRecentMessages: Int,
         debugRequestId: String? = null,
         version: String?,
+        range: HandoffRange?,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         val delivered = AtomicBoolean(false)
@@ -426,6 +431,7 @@ internal class ConversationContextController(
                     debugRequestId = debugRequestId,
                     onRefresh = onRefreshDiagnostics,
                     version = version,
+                    range = range,
                     validateTarget = { check(turn.bindingIsCurrent()) { "会话或维护模型已变化，请重新确认" } },
                 ) { source, instructions, trace ->
                     requestFactory.generateCompressionSummary(

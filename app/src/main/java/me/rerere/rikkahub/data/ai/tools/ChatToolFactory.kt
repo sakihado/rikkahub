@@ -155,7 +155,7 @@ class ChatToolFactory(
         }
         register(createConversationHistoryTool(ConversationHistoryReader(
             currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
-        ), handoff = currentHandoff))
+        ), stages = { currentHistory().first }, handoff = currentHandoff))
         register(scope.sessionState.definition(scope.toolBinding(SESSION_STATE), currentHistory))
         if (exposed.memory) scope.memoryId?.let { memory ->
             buildMemoryTools(memoryRepository, memory).forEach { register(it, memory) }
