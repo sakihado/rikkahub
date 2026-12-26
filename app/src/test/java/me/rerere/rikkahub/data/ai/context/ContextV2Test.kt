@@ -57,7 +57,7 @@ class ContextV2Test {
         assertEquals(recent(mixed(emptyList())), recent(history))
         assertEquals(listOf(0, 1), history.trimPreview(null).steps.map { it.partIndex })
         assertEquals(listOf(1, 2), ContextPlanner.completedPrefixes(history).map { it.throughParts })
-        val sent = history.manualTrim(null).sent().last()
+        val sent = history.manualTrim(null, 0).sent().last()
         assertEquals(server, sent.parts[4])
         assertEquals(calls.drop(2), sent.getTools().drop(2))
         assertNotEquals(calls.first().output, sent.getTools().first().output)

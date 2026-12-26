@@ -275,7 +275,7 @@ class AdaptiveContextTest {
     fun `forecast alone never authorizes a summary or waives cost`() = runTest {
         val source = ContextHistory(listOf(UIMessage.user("old"), UIMessage.assistant("文".repeat(6800)),
             UIMessage.user("recent"), UIMessage.assistant("答".repeat(35000)), UIMessage.user("next")), state)
-        val estimate = RequestBudget(70000, 100000, 0, Long.MAX_VALUE, trend = InputTrend(growth = 32000))
+        val estimate = RequestBudget(70000, 100000, 0, Long.MAX_VALUE, trend = InputTrend(growth = 33000))
         for (origin in listOf(MaintenanceOrigin.AUTOMATIC, MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG)) {
             val options = if (origin == MaintenanceOrigin.AUTOMATIC) null else MaintenanceOptions()
             val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate, options = options)

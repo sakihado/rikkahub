@@ -197,13 +197,16 @@ internal suspend fun ContextHistory.planMaintenance(
             val next = candidate.trimmed(selected, manual = options != null || intent == MaintenanceIntent.TRIM_ONLY)
             val tested = if (smart) remeasure?.invoke(next) else null
             if (tested != null && !tested.budget.improves(current)) break
-            val gain = tested?.let { current.localTokens.toLong() - it.budget.localTokens }
+            val evaluated = tested?.budget ?: if (smart && budget == null) {
+                local.copy(inputTokens = ContextProjection(next).historyTokens(provider))
+            } else null
+            val gain = evaluated?.let { current.localTokens.toLong() - it.localTokens }
             if (gain != null && !goal && !urgent(current) && !window.worthwhile(gain)) break
             if (spare) {
                 if (gain != null && !window.usefulBatch(gain)) break
                 reason = "redundancy"
             }
-            current = tested?.budget ?: current.copy(
+            current = evaluated ?: current.copy(
                 inputTokens = (tokens + target).coerceAtLeast(0).toInt(),
                 bodyBytes = (current.bodyBytes - selected.sumOf { it.savedBytes }).coerceAtLeast(0),
             )
@@ -227,7 +230,7 @@ internal suspend fun ContextHistory.planMaintenance(
     }
     // No OCR, model calls or remote reads for idle estimates. Rebuild the actual local view,
     // including references and attachment markers, before deciding whether a handoff is still needed.
-    if (budget == null && candidate !== this) {
+    if (budget == null && (attachments.isNotEmpty() || !smart && candidate !== this)) {
         current = local.copy(inputTokens = ContextProjection(candidate).historyTokens(provider))
     }
 

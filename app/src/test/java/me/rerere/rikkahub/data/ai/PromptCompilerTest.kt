@@ -203,7 +203,7 @@ class PromptCompilerTest {
         assertTrue(costs.toolDefinitions > 0 && costs.toolInput > 0 && costs.toolOutput > 0)
         assertTrue(costs.attachments > 0 && costs.mediaMargin > 0)
         assertEquals(costs.total, budget.inputTokens.toLong())
-        assertEquals(null, budget.observation(TokenUsage(123, 3)))
+        assertEquals(123, budget.observation(TokenUsage(123, 3))?.reported)
         assertEquals(8, messages.size)
         assertEquals(MessageRole.SYSTEM, messages[0].role)
         assertTrue(messages[0].toText().startsWith("resolved\nmemory {{user}}\nguide {{user}}\n\n<workspace>"))

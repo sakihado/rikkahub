@@ -141,8 +141,10 @@ internal class ProtectionWindow(
     val recentBudget = minOf(maxOf(4096, runway), (high - 1024).coerceAtLeast(0))
 
     /** Unknown value is not redundancy, regardless of accumulated size. */
-    fun localBatch(groups: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> = groups.filter { group ->
-        group.all { material(history.units(it.messageId)[it.partIndex]) < MaterialUse.ORDINARY }
+    fun localBatch(candidates: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> = candidates.filter { group ->
+        val first = group.first()
+        val key = history.units(first.messageId)[first.partIndex].batch
+        groups[key].orEmpty().all { it.covered || it.representation == Representation.REFERENCE || material(it) < MaterialUse.ORDINARY }
     }.takeIf { usefulBatch(it.sumOf { group -> group.sumOf { step -> step.savedTokens } }) }.orEmpty()
 
     fun usefulBatch(savings: Long) = savings >= 1024 && worthwhile(savings)

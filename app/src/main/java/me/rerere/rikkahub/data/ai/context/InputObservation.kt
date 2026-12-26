@@ -2,18 +2,18 @@ package me.rerere.rikkahub.data.ai.context
 
 import java.io.File
 import java.net.URI
-import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.ai.mediaRevision
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
-import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.historyPayloads
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.mediaRevision
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
