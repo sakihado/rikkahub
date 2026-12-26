@@ -7,23 +7,8 @@ internal fun Settings.normalized(): Settings =
 // 仅未存储提供商列表时由 Settings 提供初始模板。显式空列表也代表用户选择，不能补回已删项。
 internal fun Settings.withBuiltInDefaults(): Settings {
     val providers = this.providers.map { provider ->
-        val defaultProvider = DEFAULT_PROVIDERS.find { it.id == provider.id }
-        val recommendedProvider = RECOMMENDED_PROVIDERS.find { it.id == provider.id }
-        when {
-            defaultProvider != null -> provider.copyProvider(
-                builtIn = defaultProvider.builtIn,
-                description = defaultProvider.description,
-                shortDescription = defaultProvider.shortDescription,
-            )
-
-            // 描述不落盘，从推荐列表添加的提供商读盘后按 id 补回
-            recommendedProvider != null -> provider.copyProvider(
-                description = recommendedProvider.description,
-                shortDescription = recommendedProvider.shortDescription,
-            )
-
-            else -> provider
-        }
+        val template = DEFAULT_PROVIDERS.find { it.id == provider.id }
+        if (template == null) provider else provider.copyProvider(builtIn = template.builtIn)
     }
     // 内置助手可以删除，只在一个都不剩时补回，不按 id 逐个补齐
     val assistants = this.assistants.ifEmpty { DEFAULT_ASSISTANTS }

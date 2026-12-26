@@ -20,6 +20,12 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.OAuthCredential
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.model.Lorebook
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -287,6 +293,25 @@ class SettingsStoreTest {
         store.update { it.copy(assistants = emptyList()) }
 
         assertEquals(DEFAULT_ASSISTANTS.map { it.id }, store.settingsFlow.value.assistants.map { it.id })
+    }
+
+    @Test
+    fun `reopen preserves custom requests and account credentials on the selected providers`() = runBlocking {
+        val model = Model(modelId = "example", customBodies = listOf(CustomBody("flag", JsonPrimitive(true))))
+        val endpoint = ProviderSetting.OpenAI(
+            models = listOf(model), baseUrl = "https://example.invalid/v2", apiKey = "fixture-key",
+            customHeaders = listOf(CustomHeader("X-Test", "value")), chatCompletionsPath = "/custom/chat",
+            useResponseApi = true, responsesPath = "/custom/responses",
+        )
+        val other = Model(modelId = "example")
+        val account = ProviderSetting.ChatGPT(
+            models = listOf(other), credential = OAuthCredential("fixture", "refresh", 12345, "account"),
+        )
+        val store = open().store
+        store.update { it.copy(providers = listOf(endpoint, account)) }
+        val settings = reopened()
+        assertEquals(endpoint, model.findProvider(settings.providers))
+        assertEquals(account, other.findProvider(settings.providers))
     }
 
     @Test

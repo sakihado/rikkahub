@@ -217,7 +217,7 @@ private fun ProviderOverrideSettings(
                 // 不复制模型列表，避免覆盖配置递归引用父模型。
                 onEdit(
                     providerOverride ?: parentProvider.copyProvider(
-                        id = Uuid.random(), builtIn = false, models = emptyList(), description = {},
+                        id = Uuid.random(), builtIn = false, models = emptyList(),
                     )
                 )
             },

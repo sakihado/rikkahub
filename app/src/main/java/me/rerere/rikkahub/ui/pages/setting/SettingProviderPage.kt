@@ -86,6 +86,7 @@ import me.rerere.rikkahub.ui.components.ui.decodeProviderSetting
 import me.rerere.rikkahub.ui.components.ui.longPressReorder
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.pages.setting.components.ProviderSummary
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderTypeSheet
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.ImageUtils
@@ -303,7 +304,7 @@ private fun RecommendProviderButton(
                     templates.forEach { provider ->
                         item(
                             leadingContent = { AutoAIIcon(provider.name, Modifier.size(32.dp)) },
-                            supportingContent = { provider.shortDescription() },
+                            supportingContent = { ProviderSummary(provider.id, recommendation = true) },
                             trailingContent = {
                                 val added = provider.id in addedIds
                                 FilledTonalIconButton(
@@ -506,7 +507,7 @@ private fun ProviderItem(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ProvideTextStyle(MaterialTheme.typography.labelSmall) {
                     CompositionLocalProvider(LocalContentColor provides LocalContentColor.current.copy(alpha = 0.7f)) {
-                        provider.shortDescription()
+                        ProviderSummary(provider.id)
                     }
                 }
                 FlowRow(

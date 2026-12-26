@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    id("rikkahub.android.library.compose")
+    id("rikkahub.android.library")
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -38,10 +38,7 @@ dependencies {
     api(project(":core:model"))
     implementation(project(":common"))
 
-    // Compose
     implementation(libs.androidx.core.ktx)
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.material3)
 
     // okhttp
     api(libs.okhttp)
