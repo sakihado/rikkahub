@@ -138,16 +138,10 @@ internal class ProtectionWindow(
     val emergencyTarget = if (rejected) target else budget.inputLimit - runway
     val recentBudget = minOf(maxOf(4096, runway), (high - 1024).coerceAtLeast(0))
 
-    /** With space to spare, clean known redundancy. A sustained run of ordinary results needs
-     * enough accumulated savings to make room for an entire working set before we touch it. */
-    fun localBatch(groups: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> {
-        val (stale, ordinary) = groups.partition { group ->
-            group.all { material(history.units(it.messageId)[it.partIndex]) < MaterialUse.ORDINARY }
-        }
-        fun savings(items: List<List<TrimmableStepSize>>) = items.sumOf { group -> group.sumOf { it.savedTokens } }
-        val selected = if (ordinary.size > 1 && savings(ordinary) >= maxOf(8192, runway)) groups else stale
-        return selected.takeIf { usefulBatch(savings(it)) }.orEmpty()
-    }
+    /** Unknown value is not redundancy, regardless of accumulated size. */
+    fun localBatch(groups: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> = groups.filter { group ->
+        group.all { material(history.units(it.messageId)[it.partIndex]) < MaterialUse.ORDINARY }
+    }.takeIf { usefulBatch(it.sumOf { group -> group.sumOf { step -> step.savedTokens } }) }.orEmpty()
 
     fun usefulBatch(savings: Long) = savings >= 1024 && worthwhile(savings)
 

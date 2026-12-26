@@ -175,7 +175,6 @@ internal suspend fun ContextHistory.planMaintenance(
         val all = !smart && !goal || spare
         val eligible = groups.filter { group ->
             if (group.sumOf { it.savedTokens } <= 0 && current.bodyBytes <= current.bodyLimit && smart) return@filter false
-            if (redundancyOnly && group.any { window.material(unit(it)) >= MaterialUse.ORDINARY }) return@filter false
             val key = unit(group.first()).batch
             window.soft(key) == soft && (!soft || key != window.latest)
         }

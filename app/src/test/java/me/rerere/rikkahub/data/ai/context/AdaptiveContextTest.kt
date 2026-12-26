@@ -79,18 +79,37 @@ class AdaptiveContextTest {
     }
 
     @Test
-    fun `ordinary results accumulate before one local cleanup and a short append is stable`() = runTest {
+    fun `ordinary results remain intact even with a trusted report and a short append`() = runTest {
         val source = pages(false, 9, task = "continue")
         assertNull(prepare(source).record) // ordinary is not known to be redundant
         val result = prepare(source, previous = observed(source))
-        assertEquals("redundancy", result.record?.reason)
-        assertEquals(8, result.state.trimmed.size)
+        assertNull(result.record)
+        assertTrue(result.state.trimmed.isEmpty())
         val appended = source.original.last().let {
             it.copy(parts = it.parts + UIMessagePart.Text("small addition"), committedPartCount = it.parts.size + 1)
         }
         val next = prepare(ContextHistory(source.original.dropLast(1) + appended, result.state))
         assertNull(next.record)
         assertEquals(result.request.messages.last().parts, next.request.messages.last().parts.dropLast(1))
+    }
+
+    @Test
+    fun `spare capacity cleans a duplicate without taking mixed shell evidence along`() = runTest {
+        val pages = pages(false, 12, "不需要通读所有实现")
+        val reply = pages.original.last()
+        val first = reply.getTools().first()
+        val parts = reply.parts + first.copy(toolName = "workspace_shell", toolCallId = "rules", stepIndex = 13,
+            output = listOf(UIMessagePart.Text("delivery rules\n" + "文".repeat(30000)))) +
+            first.copy(toolCallId = "copy", stepIndex = 14) + (15..23).map {
+                first.copy(toolCallId = "tiny$it", stepIndex = it, output = listOf(UIMessagePart.Text("ok")))
+            }
+        val history = ContextHistory(pages.original.dropLast(1) + reply.copy(parts = parts, committedPartCount = parts.size),
+            state.copy(policy = state.policy.copy(triggerTokens = 272000, keepRecentAgentSteps = 8)))
+        val model = large.copy(contextLength = 1000000)
+        assertEquals(MaterialUse.ORDINARY, history.materialUses()[reply.id to 1])
+        val result = prepare(history, model, previous = observed(history, model))
+        assertEquals(listOf(0), result.state.trimmed.map { it.partIndex })
+        assertTrue(result.request.messages.last().parts.contains(parts[12]))
     }
 
     @Test

@@ -48,13 +48,17 @@ private val compare = Regex("对比|比较|旧稿|版本差异|\\b(?:compare|dif
 
 internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet()): Map<Pair<Uuid, Int>, MaterialUse> {
     val task = modelBranch.lastOrNull { it.role == MessageRole.USER }?.bodyText.orEmpty()
-    val comparing = compare.containsMatchIn(task)
-    val preserve = fullRead.containsMatchIn(task) || comparing
+    val instructions = task.split('。', '，', ',', ';', '；', '\n').filterNot {
+        Regex("(?:不需|不用|无需|不要|不必|do not|don't|no need)", RegexOption.IGNORE_CASE).containsMatchIn(it)
+    }
+    val comparing = instructions.any(compare::containsMatchIn)
+    val preserve = instructions.any(fullRead::containsMatchIn) || comparing
     val end = work.phaseEnd
     fun ContextUnit.historical() = end != null && (position(byId.getValue(messageId)) < end.branch.lastIndex ||
         messageId == end.branch.last() && index < end.throughParts)
     val seen = mutableMapOf<Page, MutableSet<String>>()
     val refs = work.active.toMutableSet()
+    val recalls = mutableMapOf<String, MutableList<Pair<Uuid, Int>>>()
     return buildMap {
         for (unit in units.asReversed()) {
             // A text handoff cannot replace an attachment the compressor did not see. This is
@@ -73,8 +77,10 @@ internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet()): Ma
                 tool.executionScope != null && tool.finishedAt != null && !tool.incomplete
             if (tool.toolName == "conversation_history") {
                 // A successful recent read is only a hint. Do not promote the copied page or persist it as a note.
-                if (recentUse) tool.recalledRef()?.let(refs::add)
-                put(key, MaterialUse.HISTORICAL)
+                tool.recalledRef()?.let { ref ->
+                    recalls.getOrPut(ref) { mutableListOf() }.add(key)
+                    if (recentUse) refs.add(ref)
+                }
             }
             if ((comparing || recentUse) && tool.toolName in setOf("workspace_write_file", "workspace_edit_file")) {
                 put(key, MaterialUse.ACTIVE)
@@ -97,9 +103,12 @@ internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet()): Ma
             }
             put(key, use)
         }
-        if (refs.isNotEmpty()) {
+        if (refs.isNotEmpty() || recalls.isNotEmpty()) {
             // The alias, not an occurrence of similar text or a matching path, identifies the original.
-            for (item in modelBranch.evidence(textParts = refs.any { it.startsWith("p:") })) {
+            for (item in modelBranch.evidence(textParts = (refs + recalls.keys).any { it.startsWith("p:") })) {
+                for (ref in listOfNotNull(item.ref, item.outputRef)) {
+                    recalls[ref]?.forEach { put(it, MaterialUse.HISTORICAL) }
+                }
                 if (item.ref !in refs && item.outputRef !in refs) continue
                 val source = item.source()
                 for (unit in units(source.messageId)) {
