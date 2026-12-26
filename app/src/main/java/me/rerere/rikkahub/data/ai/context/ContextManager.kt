@@ -6,9 +6,11 @@ import kotlinx.coroutines.ensureActive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.inspectHistoryTrim
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MaintenanceRecord
@@ -30,6 +32,7 @@ internal class ContextManager(
     private val trace: ContextTrace = { _, _ -> },
     private val manualModel: Model = Model(),
     private val validate: (ContextHistory) -> Unit = {},
+    private val manualParams: TextGenerationParams = TextGenerationParams(manualModel, customHeaders = manualModel.customHeaders),
     private val handoff: suspend (ContextProjection, String) -> String,
 ) {
     private suspend fun summarize(maintenance: MaintenancePlan): ContextHistory {
@@ -56,7 +59,7 @@ internal class ContextManager(
         range: HandoffRange? = null,
     ): ContextHistory {
         val start = System.nanoTime()
-        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range)
+        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range, params = manualParams)
         return applyManual(plan, start)
     }
 
@@ -73,7 +76,7 @@ internal class ContextManager(
         var result = if (plan.requiresModel) summarize(plan) else plan.candidate
         currentCoroutineContext().ensureActive()
         validate(history)
-        var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider) else plan.afterTrim
+        var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider, manualParams) else plan.afterTrim
         val noGain = plan.requiresModel && plan.intent == MaintenanceIntent.SMART && after >= plan.afterTrim
         if (noGain) {
             result = plan.candidate
@@ -147,11 +150,11 @@ internal class ContextManager(
         }
         val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
+            model = request.step.params.model, params = request.step.params, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
             localRecovery = retryReceipt != null || rejected && alreadyAttempted, onFailure = onFailure,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
-            model = request.step.params.model, budget = initial, range = agent.range,
+            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range,
         )
         validate(history)
         plan.deferred?.let { trace(it, initial.inputTokens) }
@@ -210,7 +213,7 @@ internal class ContextManager(
             if (!request.budget.fits) {
                 applied = history.planMaintenance(
                     MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-                    model = request.step.params.model, budget = request.budget, localRecovery = true,
+                    model = request.step.params.model, params = request.step.params, budget = request.budget, localRecovery = true,
                     remeasure = { remeasure(it, result) }, onFailure = onFailure,
                 )
                 request = applied.measured ?: request
@@ -233,13 +236,15 @@ internal class ContextManager(
 }
 
 /** Inspect canonical, marked parts once. A partial handoff must not renumber the surviving tools. */
-internal suspend fun ContextHistory.trimStats(provider: ProviderSetting?, single: Int? = null) =
-    modelBranch.map(::requestDisplay).inspectHistoryTrim(provider, allowFold = { id, index ->
-        units(id)[index].canTrim && (single == null || index == single)
-    }) { id, index ->
-        val unit = units(id)[index]
-        !unit.covered && unit.part.recoverable
-    }
+internal suspend fun ContextHistory.trimStats(
+    provider: ProviderSetting?, single: Int? = null, params: TextGenerationParams? = null,
+) = modelBranch.map(::requestDisplay).inspectHistoryTrim(
+    provider?.replayTarget(params),
+    allowFold = { id, index -> units(id)[index].canTrim && (single == null || index == single) },
+) { id, index ->
+    val unit = units(id)[index]
+    !unit.covered && unit.part.recoverable
+}
 
 internal suspend fun ContextHistory.trimCandidates(provider: ProviderSetting?) = trimCandidates(trimStats(provider))
 

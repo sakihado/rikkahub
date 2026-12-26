@@ -50,6 +50,9 @@ data class UIMessage(
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
+    // Only an edited branch can persist a partial batch. Request copies are never stored.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val partialToolSteps: Set<Int?> = emptySet(),
 ) {
     // Single-label compatibility views, not proof of origin for an individual part.
     val modelId get() = executionSegments.lastOrNull()?.source?.modelId ?: legacyModelId

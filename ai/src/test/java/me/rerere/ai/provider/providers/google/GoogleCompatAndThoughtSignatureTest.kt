@@ -22,6 +22,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.claude.ClaudeProvider
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ServerToolMetadata
@@ -31,15 +32,16 @@ import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.json
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayTarget
+import me.rerere.ai.util.requestHistory
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -219,30 +221,30 @@ class GoogleCompatAndThoughtSignatureTest {
             ),
         )
 
-        val messages = listOf(UIMessage.user("run"), assistantFromProxy)
-        val before = json.encodeToString(messages)
         val params = TextGenerationParams(model = toolModel())
-        val local = messages.measurementPayload(proxySetting.replayTarget())
-        val foreign = messages.measurementPayload(vertexSetting.replayTarget())
+        val messages = listOf(UIMessage.user("run"), assistantFromProxy.copy(executionSegments = listOf(
+            ExecutionSegment(0, assistantFromProxy.parts.size, proxySetting.executionSource(params.model)),
+        )))
+        val before = json.encodeToString(messages)
+        val local = messages.measurementPayload(proxySetting.replayTarget(params))
+        val foreign = messages.measurementPayload(vertexSetting.replayTarget(params))
         assertTrue(local.messages.last().parts.first() is UIMessagePart.Reasoning)
         assertFalse(foreign.messages.last().parts.any { it is UIMessagePart.Reasoning })
         assertTrue(local.bodyBytes(AndroidRequestFiles, exact = true) > foreign.bodyBytes(AndroidRequestFiles, exact = true))
         val original = invokeBuildRequestBody(messages, params, proxySetting)
         assertTrue(original.toString().contains("proxy-tool-sig-1"))
-        val body = invokeBuildRequestBody(messages, params, vertexSetting)
+        val body = invokeBuildRequestBody(vertexSetting.requestHistory(messages, params), params, vertexSetting)
         assertEquals(before, json.encodeToString(messages))
         val contents = body["contents"]!!.jsonArray
         // [0] user, [1] model(serverTool + 2 functionCalls), [2] user(2 functionResponses), [3] model(text)
         val firstModelParts = contents[1].jsonObject["parts"]!!.jsonArray
-        // Foreign reasoning must be skipped; server tool signatures stripped; 1st functionCall uses bypass sentinel
+        // Foreign server tool becomes evidence; the first call alone gets the validator sentinel.
         assertFalse(firstModelParts.any { it.jsonObject["thought"]?.jsonPrimitive?.content == "true" })
         assertFalse(firstModelParts[0].jsonObject.containsKey("thoughtSignature"))
-        assertFalse(firstModelParts[1].jsonObject.containsKey("thoughtSignature"))
-        assertEquals(
-            "skip_thought_signature_validator",
-            firstModelParts[2].jsonObject["thoughtSignature"]!!.jsonPrimitive.content,
-        )
-        assertFalse(firstModelParts[3].jsonObject.containsKey("thoughtSignature"))
+        assertFalse("toolCall" in body.toString())
+        assertTrue("Historical server tool evidence" in body.toString())
+        assertEquals("skip_thought_signature_validator", firstModelParts[1].jsonObject["thoughtSignature"]!!.jsonPrimitive.content)
+        assertFalse(firstModelParts[2].jsonObject.containsKey("thoughtSignature"))
 
         val finalModelParts = contents[3].jsonObject["parts"]!!.jsonArray
         assertEquals(1, finalModelParts.size)
@@ -251,65 +253,25 @@ class GoogleCompatAndThoughtSignatureTest {
     }
 
     @Test
-    fun `keep text policy converts foreign reasoning to plain text without thought flag`() {
-        val vertexSetting = ProviderSetting.Google(
-            id = Uuid.random(),
-            vertexAI = true,
-            crossChannelThoughtPolicy = GoogleCrossChannelThoughtPolicy.STRIP_SIGNATURE_KEEP_THOUGHT_TEXT,
-        )
-        val assistantFromOther = UIMessage(
-            role = MessageRole.ASSISTANT,
+    fun `legacy policies do not transfer foreign signatures or turn reasoning into text`() {
+        val params = TextGenerationParams(model = toolModel())
+        val source = ProviderSetting.Google(apiKey = "old")
+        val old = UIMessage.assistant("").copy(
+            executionSegments = listOf(ExecutionSegment(0, 2, source.executionSource(params.model))),
             parts = listOf(
-                UIMessagePart.Reasoning(
-                    reasoning = "Step by step",
-                    metadata = GoogleThoughtMetadata(
-                        thoughtSignature = "foreign-sig",
-                        signatureOrigin = "google:other:example.com",
-                    ).toMetadata(),
-                ),
+                UIMessagePart.Reasoning("private-note", metadata =
+                    GoogleThoughtMetadata("foreign-sig", source.thoughtSignatureOrigin()).toMetadata()),
                 UIMessagePart.Text("Final answer"),
             ),
         )
-
-        val body = invokeBuildRequestBody(
-            messages = listOf(UIMessage.user("q"), assistantFromOther),
-            params = TextGenerationParams(model = toolModel()),
-            providerSetting = vertexSetting,
-        )
-        val modelParts = body["contents"]!!.jsonArray[1].jsonObject["parts"]!!.jsonArray
-        assertEquals(2, modelParts.size)
-        assertFalse(modelParts[0].jsonObject.containsKey("thought"))
-        assertFalse(modelParts[0].jsonObject.containsKey("thoughtSignature"))
-        assertTrue(modelParts[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Step by step"))
-    }
-
-    @Test
-    fun `passthrough policy preserves foreign thought signatures verbatim`() {
-        val vertexSetting = ProviderSetting.Google(
-            id = Uuid.random(),
-            vertexAI = true,
-            crossChannelThoughtPolicy = GoogleCrossChannelThoughtPolicy.PASSTHROUGH,
-        )
-        val assistantFromOther = UIMessage(
-            role = MessageRole.ASSISTANT,
-            parts = listOf(
-                UIMessagePart.Reasoning(
-                    reasoning = "Step",
-                    metadata = GoogleThoughtMetadata(
-                        thoughtSignature = "foreign-sig",
-                        signatureOrigin = "google:other:example.com",
-                    ).toMetadata(),
-                ),
-            ),
-        )
-        val body = invokeBuildRequestBody(
-            messages = listOf(UIMessage.user("q"), assistantFromOther),
-            params = TextGenerationParams(model = toolModel()),
-            providerSetting = vertexSetting,
-        )
-        val part = body["contents"]!!.jsonArray[1].jsonObject["parts"]!!.jsonArray.single().jsonObject
-        assertEquals(true, part["thought"]!!.jsonPrimitive.boolean)
-        assertEquals("foreign-sig", part["thoughtSignature"]!!.jsonPrimitive.content)
+        for (policy in GoogleCrossChannelThoughtPolicy.entries) {
+            // Even the old signature origin (UUID + host) is identical.
+            val target = source.copy(apiKey = "other", crossChannelThoughtPolicy = policy)
+            val history = target.requestHistory(listOf(UIMessage.user("q"), old), params)
+            val body = invokeBuildRequestBody(history, params, target).toString()
+            assertTrue("Final answer" in body)
+            assertFalse("private-note" in body || "foreign-sig" in body)
+        }
     }
 
     @Test

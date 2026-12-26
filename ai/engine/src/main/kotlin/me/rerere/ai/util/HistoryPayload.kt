@@ -3,13 +3,14 @@ package me.rerere.ai.util
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.requestProtocol
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ThoughtReplayContext
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -21,13 +22,15 @@ import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.projectParts
 
 /** Request-local facts from the same adapter as the sender. Never put a target in a stored message or budget. */
 class ReplayTarget(
     internal val provider: ProviderSetting?,
+    params: TextGenerationParams?,
     googleOrigin: (ProviderSetting.Google) -> String,
-    private val googleServerParts: (UIMessagePart.ServerTool, ThoughtReplayContext) -> List<JsonObject>,
     internal val generationOverrides: (TextGenerationParams) -> JsonObject,
+    internal val nativeServer: (UIMessagePart.ServerTool, ProviderProtocol?, String?) -> Boolean,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
     internal val protocol = provider?.requestProtocol()
@@ -35,35 +38,23 @@ class ReplayTarget(
         ThoughtReplayContext(googleOrigin(it), it.crossChannelThoughtPolicy)
     }
     internal val responses = protocol == ProviderProtocol.OPENAI_RESPONSES
-    internal val useReasoningDetails = provider is ProviderSetting.OpenAI &&
-        protocol == ProviderProtocol.OPENAI_CHAT_COMPLETIONS &&
-        provider.includeHistoryReasoning && openRouterDetails(provider)
-
-    internal fun serverBytes(part: UIMessagePart.ServerTool, message: UIMessage): Long {
-        // GenerateContent can remove signatures inside either block. Count only the blocks
-        // the adapter would emit, not the parsed input/output or the original metadata.
-        if (provider is ProviderSetting.Google && protocol == ProviderProtocol.GOOGLE_GENERATE_CONTENT) {
-            return googleServerParts(part, checkNotNull(thoughts).forMessage(message))
-                .sumOf { it.toString().toByteArray().size.toLong() }
-        }
-        return if (part.replayedBy(provider)) part.replayBytes() else 0L
-    }
-}
-
-/** Protocol adapters discard foreign server items. A discarded block cannot fund a trim. */
-internal fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
-    val meta = metadataAs<ServerToolMetadata>()
-    val protocol = meta?.protocol
-    return when (provider?.requestProtocol()) {
-        null -> true
-        ProviderProtocol.OPENAI_RESPONSES -> protocol == null || protocol == ServerToolProtocol.OPENAI_RESPONSES
-        ProviderProtocol.OPENAI_CHAT_COMPLETIONS -> false
-        ProviderProtocol.CLAUDE_MESSAGES -> protocol == null || protocol == ServerToolProtocol.ANTHROPIC_MESSAGES
-        ProviderProtocol.GOOGLE_INTERACTIONS ->
-            protocol == ServerToolProtocol.GOOGLE_INTERACTIONS && meta.call != null && meta.result != null
-        ProviderProtocol.GOOGLE_GENERATE_CONTENT ->
-            (protocol == null || protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT) &&
-                (meta?.call != null || meta?.result != null)
+    private val chatThoughts = provider is ProviderSetting.OpenAI &&
+        protocol == ProviderProtocol.OPENAI_CHAT_COMPLETIONS && provider.includeHistoryReasoning
+    internal val useReasoningDetails = chatThoughts && openRouterDetails(provider as ProviderSetting.OpenAI)
+    internal val key = ReplayKey(
+        params?.let { provider?.executionSource(it.model, it.customHeaders) },
+        params?.model?.supportsFunctions != false,
+        params == null || Modality.IMAGE in params.model.inputModalities,
+        chatThoughts, useReasoningDetails,
+        provider !is ProviderSetting.Google || !provider.gatewayActive, thoughts,
+    )
+    internal val thoughtKeys = when (protocol) {
+        ProviderProtocol.OPENAI_RESPONSES -> setOf("reasoning_id", "encrypted_content")
+        ProviderProtocol.OPENAI_CHAT_COMPLETIONS -> setOf("openrouter_reasoning_details")
+        ProviderProtocol.CLAUDE_MESSAGES -> setOf("signature", "claude_redacted_data")
+        ProviderProtocol.GOOGLE_INTERACTIONS -> setOf("interactions_signature")
+        ProviderProtocol.GOOGLE_GENERATE_CONTENT -> setOf("thoughtSignature", "signature_origin", "is_thought", "google_signature_only")
+        null -> emptySet()
     }
 }
 
@@ -108,20 +99,27 @@ internal fun UIMessagePart.ServerTool.replayBytes(): Long {
 /** Count transport-only signatures carried outside reasoning and server blocks. Their presence
  * depends on the selected protocol and message, not on the length of the visible tool result. */
 internal fun UIMessage.googlePartSignatureBytes(target: ReplayTarget): Long {
-    val provider = target.provider as? ProviderSetting.Google ?: return 0L
-    if (ignoreGoogleThoughtSignatures || parts.none { !it.metadata.isNullOrEmpty() }) return 0L
+    if (target.provider !is ProviderSetting.Google) return 0L
     val interactions = target.protocol == ProviderProtocol.GOOGLE_INTERACTIONS
-    val replay = checkNotNull(target.thoughts)
+    val replay = checkNotNull(target.thoughts).forMessage(this)
     var bytes = 0L
-    for (part in parts) {
-        if (part.metadata.isNullOrEmpty()) continue
-        val signature = if (interactions) {
-            if (part !is UIMessagePart.Tool) continue
-            part.metadataAs<GoogleInteractionsMetadata>()?.signature
-        } else {
-            if (part !is UIMessagePart.Tool && part !is UIMessagePart.Text && part !is UIMessagePart.Image) continue
-            val meta = part.metadataAs<GoogleThoughtMetadata>() ?: continue
-            meta.thoughtSignature?.takeUnless { replay.isForeignOrUnknown(meta.signatureOrigin) }
+    var previous: UIMessagePart.Tool? = null
+    var through = -1
+    for ((index, part) in parts.withIndex()) {
+        val signature = when {
+            interactions -> if (part is UIMessagePart.Tool && !replay.ignoreSignatures)
+                part.metadataAs<GoogleInteractionsMetadata>()?.signature else null
+            part is UIMessagePart.Tool -> {
+                val first = previous == null || previous.stepIndex != part.stepIndex || index > through + 1
+                previous = part
+                through = index + part.followingPartCount
+                replay.callSignature(part, first)
+            }
+            part is UIMessagePart.Text || part is UIMessagePart.Image -> {
+                val meta = part.metadataAs<GoogleThoughtMetadata>() ?: continue
+                meta.thoughtSignature?.takeUnless { replay.isForeignOrUnknown(meta.signatureOrigin) }
+            }
+            else -> null
         }
         if (signature != null) bytes += signature.toByteArray().size
     }
@@ -129,16 +127,11 @@ internal fun UIMessage.googlePartSignatureBytes(target: ReplayTarget): Long {
 }
 
 /** Measurement only. Never send these copies, persist them, or turn opaque data into chat text. */
-fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Unit)? = null): List<UIMessagePart> {
-    val provider = target.provider
-    if (provider == null || parts.none { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }) return parts
-    // Responses only serializes reasoning and server items in assistant content groups.
-    if (target.responses && role != MessageRole.ASSISTANT) {
-        return parts.filterNot { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }
-    }
-    val replay = target.thoughts?.forMessage(this)
+internal fun UIMessage.countedHistory(target: ReplayTarget, transportOnly: (Long) -> Unit): UIMessage {
+    val provider = target.provider ?: return this
+    if (parts.none { it is UIMessagePart.Reasoning }) return this
     fun opaqueBytes(data: String?) {
-        if (data != null) transportOnly?.invoke(data.toByteArray().size.toLong())
+        if (data != null) transportOnly(data.toByteArray().size.toLong())
     }
     var chatThought = false
     val encrypted = mutableMapOf<String, Boolean>()
@@ -161,7 +154,7 @@ fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Un
                         JsonObject(if (item["type"] == JsonPrimitive("reasoning.encrypted")) fields - "data" else fields)
                     }
                 }).toString()
-                transportOnly?.invoke(details.toString().toByteArray().size.toLong() - visible.toByteArray().size)
+                transportOnly(details.toString().toByteArray().size.toLong() - visible.toByteArray().size)
                 visible
             } else part.reasoning
         }
@@ -170,38 +163,44 @@ fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Un
             opaqueBytes(meta?.redactedData ?: meta?.signature)
             if (meta?.redactedData != null) "" else part.reasoning
         }
-        provider is ProviderSetting.Google -> if (target.protocol == ProviderProtocol.GOOGLE_INTERACTIONS) {
-            if (ignoreGoogleThoughtSignatures) part.reasoning else {
-                part.metadataAs<GoogleInteractionsMetadata>()?.signature?.let { opaqueBytes(it); part.reasoning }
+        provider is ProviderSetting.Google -> {
+            if (!ignoreGoogleThoughtSignatures) {
+                val signature = if (target.protocol == ProviderProtocol.GOOGLE_INTERACTIONS)
+                    part.metadataAs<GoogleInteractionsMetadata>()?.signature else part.metadataAs<GoogleThoughtMetadata>()?.thoughtSignature
+                opaqueBytes(signature)
             }
-        } else {
-            val meta = part.metadataAs<GoogleThoughtMetadata>()
-            val policy = checkNotNull(replay)
-            when {
-                !policy.isForeignOrUnknown(meta?.signatureOrigin) -> {
-                    opaqueBytes(meta?.thoughtSignature)
-                    part.reasoning
-                }
-                policy.effectivePolicy == GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS -> null
-                else -> part.reasoning
-            }
+            part.reasoning
         }
         else -> part.reasoning
     }
-    return parts.mapNotNull { part ->
+    return mapRequestParts { part ->
         when (part) {
-            is UIMessagePart.Reasoning -> reasoning(part)?.let { part.copy(reasoning = it) }
-            is UIMessagePart.ServerTool -> if (provider is ProviderSetting.Google && ignoreGoogleThoughtSignatures) {
-                part.output?.let { UIMessagePart.Text("[Previous server tool result: ${part.toolName}]\n$it") }
-            } else part.takeIf { it.replayedBy(provider) }
+            is UIMessagePart.Reasoning -> reasoning(part)?.let { if (it == part.reasoning) part else part.copy(reasoning = it) }
             is UIMessagePart.Tool -> {
-                if (part.isExecuted) {
-                    chatThought = false
-                    encrypted.clear()
-                }
+                chatThought = false
+                encrypted.clear()
                 part
             }
             else -> part
         }
     }
+}
+
+/** One-to-one replacements or omissions. Keep the common, unchanged case allocation free. */
+internal inline fun UIMessage.mapRequestParts(transform: (UIMessagePart) -> UIMessagePart?): UIMessage {
+    var out: MutableList<UIMessagePart>? = null
+    var indices: MutableList<Int>? = null
+    for ((i, part) in parts.withIndex()) {
+        val next = transform(part)
+        if (next !== part && out == null) {
+            out = parts.subList(0, i).toMutableList()
+            indices = MutableList(i) { it }
+        }
+        if (next != null) {
+            out?.add(next)
+            indices?.add(i)
+        }
+    }
+    val result = out ?: return this
+    return if (result.size == parts.size) copy(parts = result) else projectParts(result, checkNotNull(indices)::get)
 }

@@ -9,7 +9,9 @@ import me.rerere.ai.ui.UIMessagePart
  */
 internal sealed class PartGroup {
     data class Content(val parts: List<UIMessagePart>) : PartGroup()
-    data class Tools(val tools: List<UIMessagePart.Tool>) : PartGroup()
+    // A response can interleave calls with model parts. Emit each call at its original
+    // position but delay *all* results until the model's complete step has been emitted.
+    data class Tools(val tools: List<UIMessagePart.Tool>, val results: List<UIMessagePart.Tool>) : PartGroup()
 }
 
 /**
@@ -25,36 +27,35 @@ internal sealed class PartGroup {
  */
 internal fun groupPartsByToolBoundary(parts: List<UIMessagePart>): List<PartGroup> {
     val groups = mutableListOf<PartGroup>()
-    val currentContent = mutableListOf<UIMessagePart>()
-    val currentTools = mutableListOf<UIMessagePart.Tool>()
-
-    fun flushContent() {
-        if (currentContent.isNotEmpty()) {
-            groups.add(PartGroup.Content(currentContent.toList()))
-            currentContent.clear()
-        }
+    val calls = mutableListOf<UIMessagePart.Tool>()
+    var start = 0
+    var pending = 0
+    fun content(end: Int) {
+        if (start < end) groups.add(PartGroup.Content(parts.subList(start, end)))
     }
-
-    fun flushTools() {
-        if (currentTools.isNotEmpty()) {
-            groups.add(PartGroup.Tools(currentTools.toList()))
-            currentTools.clear()
-        }
+    fun flush() {
+        if (calls.isEmpty()) return
+        val results = calls.toList()
+        groups.add(PartGroup.Tools(results.subList(pending, results.size), results))
+        calls.clear()
+        pending = 0
     }
-
-    for (part in parts) {
-        if (part is UIMessagePart.Tool && part.isExecuted) {
-            flushContent()
-            val previous = currentTools.lastOrNull()?.stepIndex
-            if (previous != null && part.stepIndex != null && previous != part.stepIndex) flushTools()
-            currentTools.add(part)
-        } else {
-            flushTools()
-            currentContent.add(part)
+    for ((i, part) in parts.withIndex()) {
+        if (part !is UIMessagePart.Tool || !part.isExecuted) continue
+        if (calls.isNotEmpty() && calls.last().stepIndex != part.stepIndex) flush()
+        content(i)
+        calls.add(part)
+        val end = i + 1 + part.followingPartCount.coerceIn(0, parts.lastIndex - i)
+        start = end
+        if (end > i + 1) {
+            groups.add(PartGroup.Tools(calls.subList(pending, calls.size).toList(), emptyList()))
+            pending = calls.size
+            groups.add(PartGroup.Content(parts.subList(i + 1, end)))
         }
+        val next = parts.getOrNull(end) as? UIMessagePart.Tool
+        if (next == null || !next.isExecuted || next.stepIndex != part.stepIndex) flush()
     }
-
-    flushContent()
-    flushTools()
+    flush()
+    content(parts.size)
     return groups
 }

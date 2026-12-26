@@ -21,6 +21,7 @@ import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.VisualBookMode
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
@@ -30,6 +31,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.encodeBase64
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -297,19 +299,26 @@ class PromptCompilerTest {
         assertSame(image, original.parts.last())
     }
 
+    private fun UIMessage.sourced(route: ProviderSetting) = copy(
+        executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(model))),
+    )
+
     @Test
     fun `measure only replayed reasoning without rewriting the signed step`() = runTest {
         val thought = UIMessagePart.Reasoning("hidden".repeat(5000),
             metadata = OpenAIReasoningMetadata("rs_1", "sealed!!").toMetadata())
         val message = UIMessage.assistant("").copy(parts = listOf(thought, thought, UIMessagePart.Text("done")))
-        val step = StepRequest(listOf(message), params)
-        val responses = step.measure(setting.copy(useResponseApi = true))
+        val route = setting.copy(useResponseApi = true)
+        val step = StepRequest(listOf(message.sourced(route)), params)
+        val responses = step.measure(route)
         val disabled = step.measure(setting.copy(includeHistoryReasoning = false))
         assertEquals(1L, responses.budget.costs!!.body)
         assertEquals(1L, disabled.budget.costs!!.body)
         assertEquals(8L, responses.budget.bodyBytes - disabled.budget.bodyBytes)
-        assertEquals(7501L, step.measure(setting).budget.costs!!.body)
-        assertSame(step, responses.step)
+        assertEquals(1L, step.measure(setting).budget.costs!!.body)
+        val chat = message.copy(parts = listOf(thought.copy(metadata = null), UIMessagePart.Text("done"))).sourced(setting)
+        assertEquals(7501L, StepRequest(listOf(chat), params).measure(setting).budget.costs!!.body)
+        assertSame(step.messages.single(), responses.step.messages.single())
         assertSame(thought, responses.step.messages.single().parts.first())
     }
 
@@ -327,11 +336,11 @@ class PromptCompilerTest {
         )
         for ((route, metadata) in cases) {
             val message = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("", metadata = metadata),
-                UIMessagePart.Text("done")))
+                UIMessagePart.Text("done"))).sourced(route)
             val step = StepRequest(listOf(message), params.copy(model = model.copy(requestSizeLimitMb = 1)))
             val measured = step.measure(route)
             assertEquals(1L, measured.budget.costs!!.body)
-            assertEquals(7, ContextProjection(null, listOf(message)).historyTokens(route))
+            assertEquals(7, ContextProjection(null, listOf(message)).historyTokens(route, params))
             assertTrue(measured.budget.bodyBytes >= sealed.length)
             assertFalse(measured.budget.fits)
             assertSame(message, measured.step.messages.single())
@@ -345,7 +354,7 @@ class PromptCompilerTest {
         val signature = "x".repeat(600_000)
         val meta = GoogleThoughtMetadata(signature).toMetadata()
         val call = UIMessagePart.Tool("x", "tool", "{}", listOf(UIMessagePart.Text("done")), metadata = meta)
-        val message = UIMessage.assistant("").copy(parts = listOf(call, UIMessagePart.Text("", meta)))
+        val message = UIMessage.assistant("").copy(parts = listOf(call, UIMessagePart.Text("", meta))).sourced(google)
         suspend fun measure(source: UIMessage, route: ProviderSetting.Google) = StepRequest(listOf(source),
             params.copy(model = model.copy(requestSizeLimitMb = 1))).measure(route)
         val sent = measure(message, google)
@@ -353,9 +362,9 @@ class PromptCompilerTest {
         assertSame(message, sent.step.messages.single())
         assertFalse(sent.budget.fits)
         assertTrue(ignored.budget.fits)
-        assertEquals(1_200_000L, sent.budget.bodyBytes - ignored.budget.bodyBytes)
+        assertEquals(1_200_000L - "skip_thought_signature_validator".length, sent.budget.bodyBytes - ignored.budget.bodyBytes)
         val interactions = google.copy(useInteractionsApi = true)
-        val other = message.copy(parts = listOf(call.copy(metadata = GoogleInteractionsMetadata(signature).toMetadata())))
+        val other = message.copy(parts = listOf(call.copy(metadata = GoogleInteractionsMetadata(signature).toMetadata()))).sourced(interactions)
         assertEquals(600_000L, measure(other, interactions).budget.bodyBytes - measure(other, google).budget.bodyBytes)
     }
 

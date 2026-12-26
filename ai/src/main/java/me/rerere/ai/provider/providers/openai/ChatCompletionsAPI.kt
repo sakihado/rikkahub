@@ -50,6 +50,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
+import me.rerere.ai.util.requestHistory
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -108,7 +109,7 @@ class ChatCompletionsAPI(
     ): Request = Request.Builder()
         .url("${setting.baseUrl}${setting.requestPath}")
         .openAIHeaders(setting, params, keyRoulette)
-        .postJson(TAG, buildChatCompletionRequest(messages, params, setting, stream))
+        .postJson(TAG, buildChatCompletionRequest(setting.requestHistory(messages, params), params, setting, stream))
 
     private fun buildChatCompletionRequest(
         messages: List<UIMessage>,
@@ -344,7 +345,7 @@ class ChatCompletionsAPI(
         reasoningReplayFormat: ReasoningReplayFormat = ReasoningReplayFormat.REASONING_CONTENT,
         supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
     ) = buildJsonArray {
-        val filteredMessages = messages.filter { it.isValidToUpload() }
+        val filteredMessages = messages.filter { (it.isValidToUpload() || it.parts.any { it is UIMessagePart.Reasoning && it.metadata?.containsKey("openrouter_reasoning_details") == true }) }
 
         filteredMessages.forEach { message ->
             if (message.role == MessageRole.ASSISTANT) {
@@ -374,7 +375,7 @@ class ChatCompletionsAPI(
             when (group) {
                 is PartGroup.Content -> {
                     // 从当前 group 中提取 reasoning（保持顺序）
-                    if (includeReasoning) {
+                    if (includeReasoning && reasoningPart == null) {
                         group.parts.filterIsInstance<UIMessagePart.Reasoning>().firstOrNull()?.let {
                             reasoningPart = it
                         }
@@ -385,10 +386,11 @@ class ChatCompletionsAPI(
                 }
 
                 is PartGroup.Tools -> {
+                    if (group.results.isEmpty()) continue
                     // 输出 assistant 消息（包含累积的内容 + tool_calls）
                     buildAssistantMessageJson(
                         contentParts = contentBuffer,
-                        tools = group.tools,
+                        tools = group.results,
                         reasoningPart = reasoningPart,
                         reasoningReplayFormat = reasoningReplayFormat,
                     )?.let { assistantMessage ->
@@ -398,7 +400,7 @@ class ChatCompletionsAPI(
                     reasoningPart = null // 清空，下一个 group 可能有新的 reasoning
 
                     // 紧跟 tool 结果消息
-                    group.tools.forEach { tool ->
+                    group.results.forEach { tool ->
                         add(buildJsonObject {
                             put("role", "tool")
                             put("tool_call_id", tool.toolCallId)

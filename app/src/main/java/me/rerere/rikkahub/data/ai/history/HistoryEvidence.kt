@@ -8,6 +8,8 @@ import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.executionFacts
+import me.rerere.ai.util.executionState
+import me.rerere.ai.util.readableResult
 import me.rerere.ai.ui.metadataAs
 import me.rerere.rikkahub.data.ai.context.bodySource
 import me.rerere.rikkahub.data.ai.context.callId
@@ -117,7 +119,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
                 }
             }
         }
-        server != null -> "tool: ${server.toolName}\ninput: ${server.input ?: ""}\noutput: ${server.output ?: ""}"
+        server != null -> "tool: ${server.toolName}\noutput: ${server.readableResult()}"
         part is UIMessagePart.Text -> part.text
         else -> message.toText()
     }
@@ -131,7 +133,7 @@ internal fun UIMessage.committedForRecall(): UIMessage? {
             it is UIMessagePart.Text || it is UIMessagePart.Reasoning
         }) return this
     if (count !in 1..parts.size) return null
-    return copy(parts = parts.take(count))
+    return copy(parts = parts.take(count), executionSegments = executionSegments.filter { it.endExclusive <= count })
 }
 
 /** Input is already scoped to the live branch, regeneration prefix and both sets of exclusions. */

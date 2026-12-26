@@ -1,12 +1,15 @@
 package me.rerere.rikkahub.data.ai.context
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.TokenDetails
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessagePart
@@ -103,7 +106,7 @@ class ConversationUsageTest {
     @Test
     fun `use a single durable input plus only replayed additions and forget a missing step`() = runTest {
         val provider = ProviderSetting.OpenAI(includeHistoryReasoning = false)
-        val params = TextGenerationParams(Model(modelId = "chat"))
+        val params = TextGenerationParams(Model(modelId = "chat", abilities = listOf(ModelAbility.TOOL)))
         val question = UIMessage.user("a".repeat(100))
         val reply = UIMessage.assistant("one").copy(stepCount = 3, usage = TokenUsage(9900, 30))
         val state = ConversationContext(policy = ConversationContextPolicy(enabled = false))
@@ -140,10 +143,12 @@ class ConversationUsageTest {
         val state = ConversationContext(policy = ConversationContextPolicy(triggerTokens = 400_000))
         val old = listOf(UIMessage.user("source"), UIMessage.assistant("文".repeat(420_000)), UIMessage.user("continue"))
         val chat = Conversation.ofId(Uuid.random(), messages = old.map { it.toMessageNode() }).copy(contextState = state)
-        val answer = UIMessage.assistant("").copy(
-            legacyModelId = model.id, lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
+        val prefixReply = UIMessage.assistant("前".repeat(17_000))
+        val sent = StepRequest(old + prefixReply, TextGenerationParams(model)).measure(provider, trackPrefix = true)
+        val answer = prefixReply.copy(
+            executionSegments = listOf(ExecutionSegment(0, 2, provider.executionSource(model))), lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
             parts = listOf(UIMessagePart.Text("前".repeat(17_000)), UIMessagePart.Text("答".repeat(5000))),
-            outputStart = 1, stepCount = 21, committedPartCount = 2, windowKey = ContextHistory(chat).windowKey(chat),
+            outputStart = 1, stepCount = 21, committedPartCount = 2, windowKey = sent.budget.bindUsage(ContextHistory(chat).windowKey(chat)),
         )
         val restored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer))
         val question = UIMessage.user("问".repeat(114))
@@ -170,7 +175,11 @@ class ConversationUsageTest {
         assertEquals(null, prepare(restored.copy(lastUsage = null)).budget.reportedBase)
         assertTrue("unverified_input" in events)
         val raw = next.request.measure(provider, trackPrefix = true).budget
-        val sourced = restored.copy(executionSegments = listOf(ExecutionSegment(1, 2, provider.executionSource(model))))
+        val sourced = restored
+        assertFalse(prepare(restored.copy(executionSegments = emptyList(), legacyModelId = model.id)).budget.restored)
+        assertFalse(prepare(restored.copy(windowKey = ContextHistory(chat).windowKey(chat))).budget.restored)
+        val changed = next.request.copy(params = next.request.params.copy(customBody = listOf(CustomBody("instructions", JsonPrimitive("changed")))))
+        assertFalse(changed.measure(provider, trackPrefix = true).restoreUsage(ContextHistory(old + restored + question, state), chat, provider).restored)
         val historyWithSource = ContextHistory(old + sourced + question, state)
         val prepared = PreparedModelRequest(next.request.copy(messages = historyWithSource.active), raw)
         assertTrue(prepared.restoreUsage(historyWithSource, chat, provider.copy(name = "renamed")).restored)

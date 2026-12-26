@@ -5,23 +5,15 @@ import java.net.URI
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.effectiveToolCompat
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.usesResponsesApi
-import me.rerere.ai.ui.ExecutionSource
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.executionSegmentAt
-import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.MeasurementPayload
-import me.rerere.ai.util.historyPayloads
-import me.rerere.ai.util.isAttachmentPart
-import me.rerere.ai.util.replayTarget
+import me.rerere.ai.util.mediaRevision
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
-import me.rerere.rikkahub.data.ai.mediaRevision
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
@@ -29,6 +21,9 @@ import me.rerere.rikkahub.utils.JsonInstant
 /** Session-local only. One boundary per message and per part, including a growing assistant reply.
  * Do not retain the request, credentials, tool closures, message bodies or file contents. */
 internal data class InputPrefix(val protocol: String, val boundaries: List<String>, val notes: List<String>, val media: List<String> = emptyList()) {
+    // Store only a digest and a count of cached part versions, never bodies or credentials.
+    fun digest(count: Int): String = fingerprint("$protocol:$notes:${boundaries.subList(0, count)}")
+
     fun extends(previous: InputPrefix): Boolean = protocol == previous.protocol && notes == previous.notes &&
         media.take(previous.media.size) == previous.media && boundaries.size >= previous.boundaries.size && previous.boundaries.indices.all {
             boundaries[it] == previous.boundaries[it]
@@ -88,58 +83,44 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: Measure
                 notes += "${message.role}:${note.version()}"
                 continue
             }
-            add("${message.role}:${message.id}:${message.modelId}:${message.ignoreGoogleThoughtSignatures}")
+            add("${message.role}:${message.id}:${message.ignoreGoogleThoughtSignatures}")
             message.parts.forEach { add(it.version()) }
         }
     }
     return InputPrefix(protocol, boundaries, notes, media)
 }
 
-/** After eviction the last committed step is still a useful size observation, not a cache hit.
- * Count only its replayed output and subsequent compiled messages. A windowKey cannot certify
- * the live tool schema/system prompt, so a restored estimate must never waive a local hard limit. */
+/** Keep the existing display key. A channel match or a transcript key alone says nothing
+ * about the system prompt, schema, effective overrides or projected parts of a growing reply. */
+internal fun RequestBudget.bindUsage(window: String): String {
+    val input = prefix?.takeIf { it.media.isEmpty() } ?: return window
+    val count = input.boundaries.size
+    return "$window:$count:${input.digest(count)}:${costs?.total ?: return window}"
+}
+
+/** A restored size observation is never a cache hit, nor a waiver of a local hard limit.
+ * Legacy reports remain available to the UI but cannot certify a replay prefix. */
 internal fun PreparedModelRequest.restoreUsage(
     history: ContextHistory,
     chat: Conversation,
     provider: ProviderSetting,
 ): RequestBudget {
-    if (budget.prefix == null || budget.prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
-    val reply = history.reportedReply(chat, provider.executionSource(step.params.model, step.params.customHeaders)) ?: return budget
-    return budget.addOutput(reply, step.messages, provider)
-}
-
-private fun ContextHistory.reportedReply(chat: Conversation, target: ExecutionSource): UIMessage? {
-    val index = branch.indexOfLast { it.role == MessageRole.ASSISTANT }
-    val reply = branch.getOrNull(index) ?: return null
-    if (reply.id in state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
-        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.windowKey != windowKey(chat, index + 1)) return null
-    if (reply.executionSegments.isNotEmpty()) return reply.takeIf { it.lastRequestSource?.sameTarget(target) == true }
-    // Keep legacy estimates under the original checks, without inventing a channel for them.
-    return reply.takeIf { it.legacyModelId == target.modelId &&
-        it.legacyModelSnapshot?.let { snapshot -> snapshot.modelId != target.model.modelId } != true }
-}
-
-internal fun RequestBudget.idleUsage(history: ContextHistory, chat: Conversation, model: Model, provider: ProviderSetting): RequestBudget {
-    if (chat.config?.acp != null || history.units.any { it.part.isAttachmentPart() }) return this
-    val reply = history.reportedReply(chat, provider.executionSource(model)) ?: return this
-    return copy(costs = InputCosts(body = inputTokens.toLong())).addOutput(reply, ContextProjection(history).render(), provider)
-}
-
-private fun RequestBudget.addOutput(reply: UIMessage, messages: List<UIMessage>, provider: ProviderSetting): RequestBudget {
-    val budget = this
+    val prefix = budget.prefix ?: return budget
+    if (prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
+    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
+    val reply = history.branch.getOrNull(index) ?: return budget
+    val source = reply.lastRequestSource ?: return budget
+    if (reply.id in history.state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
+        reply.stopReason in TERMINAL_INTERRUPTED_STOPS ||
+        !source.sameTarget(provider.executionSource(step.params.model, step.params.customHeaders))) return budget
     val input = reply.lastUsage?.reportedInput ?: return budget
-    val at = messages.indexOfLast { it.id == reply.id }
-    val sent = messages.getOrNull(at) ?: return budget
-    // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
-    if (sent.parts.size != reply.parts.size || reply.outputStart !in sent.parts.indices) return budget
-    if (reply.executionSegments.isNotEmpty() &&
-        sent.executionSegmentAt(reply.outputStart)?.originalIndex(reply.outputStart) != reply.outputStart) return budget
-    val output = sent.projectParts(sent.parts.drop(reply.outputStart)) { reply.outputStart + it }
-    val target = provider.replayTarget()
-    val delta = estimateParts(output.historyPayloads(target)) + messages.subList(at + 1, messages.size)
-        .sumOf { 6L + estimateParts(it.historyPayloads(target)) }
-    val next = (input + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    if (budget.inputTokens > budget.inputLimit && next < budget.inputTokens) return budget
+    val keys = reply.windowKey?.split(':', limit = 4) ?: return budget
+    if (keys.size != 4 || keys[0] != history.windowKey(chat, index + 1)) return budget
+    val count = keys[1].toIntOrNull()?.takeIf { it in 1..prefix.boundaries.size } ?: return budget
+    if (prefix.digest(count) != keys[2]) return budget
+    val previous = keys[3].toLongOrNull()?.takeIf { it in 0..budget.localTokens.toLong() } ?: return budget
+    val next = (input + budget.localTokens.toLong() - previous).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    if (!budget.fits && next < budget.inputTokens) return budget
     return budget.copy(inputTokens = next, reportedBase = input, restored = true)
 }
 

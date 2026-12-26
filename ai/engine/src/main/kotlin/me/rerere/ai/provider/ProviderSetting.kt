@@ -61,11 +61,11 @@ enum class GoogleCrossChannelThoughtPolicy {
     @SerialName("skip_foreign_thought")
     SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS,
 
-    /** 保留其他渠道思考文本但剥离签名（以普通文本形式续传），并为工具填充跳过校验哨兵 */
+    /** 旧格式可读；仅在来源兼容时允许保留思考，跨域调用使用校验占位 */
     @SerialName("strip_signature_keep_text")
     STRIP_SIGNATURE_KEEP_THOUGHT_TEXT,
 
-    /** 不做任何处理，原样透传所有 thoughtSignature */
+    /** 只透传已获准的原生签名，不为旧工具补校验占位 */
     @SerialName("passthrough")
     PASSTHROUGH,
 }

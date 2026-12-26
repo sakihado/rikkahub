@@ -4,7 +4,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.HistoryTrimMetadata
@@ -15,6 +18,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateRequestBytes
@@ -127,7 +131,7 @@ class HistoryTrimTransformerTest {
         val afterEstimate = listOf(trimmed).estimateRequestBytes(null.replayTarget(), AndroidRequestFiles)
         assertTrue(afterEstimate.bytes < beforeEstimate.bytes - 7000)
 
-        val stats = listOf(trimmed).inspectHistoryTrim(provider = null)
+        val stats = listOf(trimmed).inspectHistoryTrim(null)
         assertEquals(1, stats.totalCount)
         assertEquals(1, stats.trimmedCount)
 
@@ -149,14 +153,23 @@ class HistoryTrimTransformerTest {
             call = raw, result = large).toMetadata())
         fun history(vararg parts: UIMessagePart) = listOf(UIMessage.assistant("").copy(parts = parts.toList()))
         val responses = ProviderSetting.OpenAI(useResponseApi = true)
-        assertTrue(history(item).inspectHistoryTrim(responses).steps.isEmpty())
-        assertTrue(history(anthropic).inspectHistoryTrim(responses).steps.isEmpty())
+        // Unknown server history can fund only its readable evidence, not a sealed envelope.
+        val opaque = item.copy(output = buildJsonObject { put("encrypted_content", "z".repeat(6000)) })
+        assertTrue(history(opaque).inspectHistoryTrim(responses.replayTarget()).steps.isEmpty())
+        assertTrue(history(anthropic).inspectHistoryTrim(responses.replayTarget()).steps.single().savedBytes > 5000)
         assertTrue(history(google).inspectHistoryTrim(null).steps.isEmpty())
         val claude = ProviderSetting.Claude()
-        assertEquals(1, history(anthropic).inspectHistoryTrim(claude).totalCount)
-        assertTrue(history(anthropic, anthropic.copy(toolCallId = "other")).inspectHistoryTrim(claude).steps.isEmpty())
+        val params = TextGenerationParams(Model("claude"))
+        val native = anthropic.copy(metadata = ServerToolMetadata(ServerToolProtocol.ANTHROPIC_MESSAGES,
+            call = buildJsonObject { put("type", "server_tool_use"); put("id", "s") }, result = buildJsonObject {
+                put("type", "web_search_tool_result"); put("tool_use_id", "s"); put("content", "x".repeat(6000))
+            }).toMetadata())
+        val signed = history(native).single().copy(executionSegments = listOf(ExecutionSegment(0, 1,
+            claude.executionSource(params.model))))
+        assertEquals(1, listOf(signed).inspectHistoryTrim(claude.replayTarget(params)).totalCount)
+        assertTrue(history(anthropic, anthropic.copy(toolCallId = "other")).inspectHistoryTrim(claude.replayTarget(params)).steps.isEmpty())
         val thought = UIMessagePart.Reasoning("", metadata = ClaudeReasoningMetadata(redactedData = "sealed").toMetadata())
-        assertTrue(history(thought, anthropic).inspectHistoryTrim(claude).steps.isEmpty())
+        assertTrue(history(thought, anthropic).inspectHistoryTrim(claude.replayTarget(params)).steps.isEmpty())
     }
 
     @Test
@@ -206,7 +219,7 @@ class HistoryTrimTransformerTest {
             ),
         )
 
-        val stats = listOf(message).inspectHistoryTrim(provider = null)
+        val stats = listOf(message).inspectHistoryTrim(null)
         assertEquals(0, stats.totalCount)
         assertEquals(0L, stats.activeBytes)
 
@@ -246,7 +259,7 @@ class HistoryTrimTransformerTest {
         val keepRecent = 4
         val history = ContextHistory(messages, ConversationContext()).compacted(10, "prior work")
         val window = history.active
-        val previewStats = window.inspectHistoryTrim(provider = null)
+        val previewStats = window.inspectHistoryTrim(null)
         val cutoffIndex = (window.size - keepRecent).coerceAtLeast(0)
         val previewTargetIds = previewStats.steps
             .filter { it.messageIndex < cutoffIndex && !it.trimmed }

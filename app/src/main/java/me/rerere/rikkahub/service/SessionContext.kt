@@ -9,6 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.rikkahub.R
@@ -46,6 +47,8 @@ import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.requireConfirmed
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
+import me.rerere.rikkahub.data.ai.chatParams
+import me.rerere.rikkahub.data.ai.context.bindUsage
 import me.rerere.rikkahub.data.ai.context.windowKey
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
@@ -55,6 +58,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.RetainOnce
+import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.restoreAttachment
@@ -84,7 +88,7 @@ internal class SessionContext(
         check(turn.bindingIsCurrent()) { "Conversation environment changed" }
     }
 
-    private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = ::validate) { source, instructions ->
+    private val manager = ContextManager(turn.providerSetting, trace, turn.model, validate = ::validate, manualParams = turn.chatParams(emptyList())) { source, instructions ->
         stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
@@ -151,7 +155,7 @@ internal class SessionContext(
         attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
-        return prepared.request.copy(windowKey = live.windowKey(turn.inputSource), estimatedInput = prepared.budget.inputTokens)
+        return prepared.request.copy(windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)), estimatedInput = prepared.budget.inputTokens)
     }
 
     /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
@@ -200,6 +204,10 @@ internal class SessionContext(
     }
 }
 
+private fun Settings.replayParams(conversation: Conversation, model: Model) = TextGenerationParams(
+    model, customHeaders = getAssistantOf(conversation).customHeaders + model.customHeaders,
+)
+
 private fun maintenanceOrigin(requestId: String?) =
     if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
 
@@ -214,7 +222,7 @@ internal suspend fun Conversation.manualPlan(
     val model = settings.getChatModelOf(this)
     val provider = model?.findProvider(settings.providers)
     val plan = ContextHistory(this).planMaintenance(origin, options.intent, provider, instructions = options.focus,
-        model = model ?: Model(), options = options, idleChat = this)
+        model = model ?: Model(), options = options, params = settings.replayParams(this, model ?: Model()))
     val preview = plan.preview(model, provider, offset, limit)
     return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
 }
@@ -406,7 +414,8 @@ internal class ConversationContextController(
         val provider = model?.findProvider(settings.providers)
         history.requireConfirmed(version, model, provider)
         val plan = history.planMaintenance(maintenanceOrigin(debugRequestId), MaintenanceIntent.TRIM_ONLY,
-            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = attachmentsOnly)
+            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = attachmentsOnly,
+            params = settings.replayParams(conversation, model ?: Model()))
         check(plan.candidate !== history) {
             context.getString(if (attachmentsOnly) R.string.chat_compact_attachments_nothing else R.string.chat_trim_history_nothing)
         }
@@ -452,8 +461,9 @@ internal class ConversationContextController(
                 check(history.matches(session.committed.value)) { "预览期间会话已变化" }
                 return@withContext ContextResponse(text, estimateText(text).toInt())
             }
-            val provider = settings.getChatModelOf(conversation)?.findProvider(settings.providers)
-            val next = history.applyCommand(command, provider)
+            val model = settings.getChatModelOf(conversation)
+            val provider = model?.findProvider(settings.providers)
+            val next = history.applyCommand(command, provider, model?.let { settings.replayParams(conversation, it) })
             session.commitContext(history, next.state, requireIdle = true)
             ContextResponse()
         }

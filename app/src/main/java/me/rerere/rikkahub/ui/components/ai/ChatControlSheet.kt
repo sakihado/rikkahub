@@ -38,10 +38,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.RequestSizeEstimate
 import me.rerere.ai.util.estimateRequestBytes
+import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
@@ -50,6 +56,9 @@ import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.requestHistory
+import me.rerere.rikkahub.data.ai.targetFor
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -127,9 +136,25 @@ internal fun ChatControlSheet(
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
-    val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider) {
+    val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider, chatModel, assistant.customHeaders) {
         value = withContext(Dispatchers.IO) {
-            ContextProjection(ContextHistory(conversation)).render().estimateRequestBytes(provider.replayTarget(), AndroidRequestFiles)
+            val params = chatModel?.let { TextGenerationParams(it, customHeaders = assistant.customHeaders + it.customHeaders) }
+            val history = ContextProjection(ContextHistory(conversation)).render()
+            // The wire view contains placeholders instead of omitted attachments. Count
+            // user controls on the visible originals, not on their protocol representation.
+            var count = 0
+            var omitted = 0
+            fun countAttachment(part: UIMessagePart) {
+                if (!part.isAttachmentPart()) return
+                count++
+                if (part.isOmitted()) omitted++
+            }
+            for (message in history) for (part in message.parts) {
+                if (part is UIMessagePart.Tool && part.isLocallyOwned) part.output.forEach(::countAttachment)
+                else countAttachment(part)
+            }
+            history.requestHistory().expandNotices().estimateRequestBytes(provider.replayTarget(params), AndroidRequestFiles)
+                .copy(attachmentCount = count, omittedCount = omitted)
         }
     }
 
@@ -305,6 +330,9 @@ internal fun ChatControlSheet(
                         conversation = conversation,
                         chatModel = chatModel,
                         estimate = estimate,
+                        destination = provider?.name?.takeIf { acp == null },
+                        ocr = if (chatModel != null && Modality.IMAGE !in chatModel.inputModalities && acp == null)
+                            settings.findModelById(settings.ocrModelId)?.let { settings.targetFor(it)?.setting?.name } else null,
                         onOpenOverview = contextControls?.let {
                             {
                                 onDismiss()

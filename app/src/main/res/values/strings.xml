@@ -914,6 +914,7 @@
   <string name="setting_provider_page_request_size_custom">Custom</string>
   <string name="setting_provider_page_request_size_unlimited">Unlimited</string>
   <string name="chat_compact_attachments">Compact attachments</string>
+  <string name="chat_attachment_destination">Included attachments or extracted content → %1$s. Tap to manage.</string>
   <string name="chat_compact_attachments_count">%1$d attachments · %2$d omitted</string>
   <string name="chat_compact_attachments_preview">Will omit %1$d attachments, freeing about %2$s</string>
   <string name="chat_compact_attachments_unknown">Will omit %1$d attachments. Savings are unknown.</string>
@@ -1828,8 +1829,8 @@
   <string name="setting_provider_google_thought_signature_keep_text">Keep Text</string>
   <string name="setting_provider_google_thought_signature_passthrough">Passthrough</string>
   <string name="setting_provider_google_thought_signature_skip_foreign_desc">When switching channels (e.g. proxy/AI Studio to Vertex AI), omit foreign thinking blocks and bypass validation on foreign tool calls.</string>
-  <string name="setting_provider_google_thought_signature_keep_text_desc">Keep foreign thinking text as plain text without signature, and bypass validation on foreign tool calls.</string>
-  <string name="setting_provider_google_thought_signature_passthrough_desc">Always replay original thought signatures across channels without adaptation.</string>
+  <string name="setting_provider_google_thought_signature_keep_text_desc">Only compatible history may supply readable thoughts. Omit incompatible thinking and signatures.</string>
+  <string name="setting_provider_google_thought_signature_passthrough_desc">Preserve signatures only for compatible history. Do not add a fallback signature for other calls.</string>
   <string name="chat_message_ignore_google_signatures">Ignore thought signatures for this reply</string>
   <string name="chat_message_restore_google_signatures">Restore thought signatures for this reply</string>
   <string name="chat_message_google_signatures_ignored">Gemini signatures ignored for this reply</string>

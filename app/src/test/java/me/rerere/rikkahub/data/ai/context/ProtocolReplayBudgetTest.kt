@@ -4,32 +4,50 @@ import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OAuthCredential
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.providers.chatgpt.ChatGPTProvider
-import me.rerere.ai.provider.providers.google.GoogleProvider
-import me.rerere.ai.provider.providers.grok.GrokProvider
-import me.rerere.ai.provider.providers.openai.ResponseAPI
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.OpenAIReasoningMetadata
+import me.rerere.ai.ui.OpenRouterReasoningMetadata
 import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.ClaudeReasoningMetadata
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.ai.ui.GoogleInteractionsMetadata
+import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.executionSegmentAt
+import me.rerere.ai.ui.executionSourceAt
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.inspectHistoryTrim
+import me.rerere.ai.util.measurementPayload
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,7 +55,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolReplayBudgetTest {
-    private val params = TextGenerationParams(Model("test", requestSizeLimitMb = 1), sessionId = "test")
+    private val params = TextGenerationParams(Model("test", requestSizeLimitMb = 1, abilities = listOf(ModelAbility.TOOL)), sessionId = "test")
     private val assistant = UIMessage.assistant("")
     private val accounts = listOf(ProviderSetting.ChatGPT(), ProviderSetting.Grok())
     private val large = "x".repeat(1_100_000)
@@ -84,42 +102,42 @@ class ProtocolReplayBudgetTest {
         compare(ProviderSetting.Google(apiKey = "test", gatewayCompatibility = true), "toolConfig")
     }
 
-    // Use the same builders and endpoint capabilities as the provider tests without making
-    // internal adapters public or needing account credentials, Android logging or network IO.
-    private fun wire(route: ProviderSetting, step: StepRequest): String = when (route) {
-        is ProviderSetting.Account -> {
-            val (owner, getter) = when (route) {
-                is ProviderSetting.ChatGPT -> ChatGPTProvider::class.java to "getCODEX_CAPABILITIES"
-                is ProviderSetting.Grok -> GrokProvider::class.java to "getGROK_CAPABILITIES"
-            }
-            val capabilities = Class.forName("${owner.name}Kt").getMethod(getter).invoke(null)
-            val build = ResponseAPI::class.java.methods.single {
-                it.name.substringBefore('$') == "buildRequestBody" && it.parameterCount == 4
-            }
-            (build.invoke(ResponseAPI(client), capabilities, step.messages, step.params, true) as JsonObject).toString()
-        }
-        is ProviderSetting.Google -> {
-            val body = GoogleProvider::class.java.getDeclaredMethod(
-                "buildCompletionRequestBody", List::class.java, TextGenerationParams::class.java, ProviderSetting.Google::class.java,
-            )
-            body.isAccessible = true
-            (body.invoke(GoogleProvider(client), step.messages, step.params, route) as JsonObject).toString()
-        }
-        else -> error("Unexpected route")
+    // Stop at the transport boundary, including account wrappers which select streaming.
+    private suspend fun wire(route: ProviderSetting, step: StepRequest): String {
+        val posted = mutableListOf<String>()
+        val io = client.newBuilder().addInterceptor { chain ->
+            posted += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            throw IOException("captured")
+        }.build()
+        val manager = ProviderManager(io, null) { _, _ -> OAuthCredential(accessToken = "fixture") }
+        val failure = runCatching {
+            manager.getProviderByType(route).generateText(route, step.messages, step.params)
+        }.exceptionOrNull()
+        assertEquals("captured", failure?.message)
+        return posted.single()
     }
+
+    private fun sourced(route: ProviderSetting, parts: List<UIMessagePart>) = assistant.copy(
+        parts = parts, executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(params.model))),
+    )
 
     private suspend fun checkGrowth(
         route: ProviderSetting,
+        origin: ProviderSetting = route,
         sent: Boolean = true,
         opaque: Boolean = true,
         checkWire: (String) -> Unit = {},
         parts: (String) -> List<UIMessagePart>,
     ) {
         suspend fun sample(value: String): Pair<Long, RequestBudget> {
-            val step = StepRequest(listOf(assistant.copy(parts = parts(value))), params)
+            val step = StepRequest(listOf(sourced(origin, parts(value))), params)
             val original = JsonInstant.encodeToString(step.messages)
-            val budget = step.measure(route).budget
-            val body = wire(route, step)
+            val measured = step.measure(route)
+            val budget = measured.budget
+            // The real Google file resolver refuses even synthetic over-limit bodies.
+            // Relax only the transport cap for observation, not for the budget assertion.
+            val uncapped = params.copy(model = params.model.copy(requestSizeLimitMb = 0))
+            val body = wire(route, measured.step.copy(params = uncapped))
             checkWire(body)
             assertEquals(original, JsonInstant.encodeToString(step.messages))
             return body.toByteArray().size.toLong() to budget
@@ -171,25 +189,25 @@ class ProtocolReplayBudgetTest {
         for (route in accounts) {
             checkGrowth(route, opaque = false, checkWire = { assertFalse("parsed-only" in it) }) { listOf(item(it)) }
             val server = item(large)
-            val message = assistant.copy(parts = listOf(server))
+            val message = sourced(route, listOf(server))
             val history = ContextHistory(listOf(message), ConversationContext())
-            val trim = history.trimStats(route).steps.single()
+            val trim = history.trimStats(route, params = params).steps.single()
             val before = StepRequest(history.active.requestHistory(), params).measure(route).budget
-            val trimmed = history.manualTrim(route, keep = 0)
+            val trimmed = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, route, model = params.model).candidate
             val after = StepRequest(trimmed.active.requestHistory(), params).measure(route).budget
             assertTrue(!before.fits && after.fits)
             assertEquals(trim.savedBytes, before.bodyBytes - after.bodyBytes)
             assertEquals(trim.savedTokens, (before.inputTokens - after.inputTokens).toLong())
             val mixed = message.copy(parts = listOf(UIMessagePart.Reasoning("signed"), server))
-            assertTrue(listOf(mixed).inspectHistoryTrim(route).steps.isEmpty())
-            assertTrue(listOf(message).inspectHistoryTrim(ProviderSetting.OpenAI()).steps.isEmpty())
+            assertTrue(listOf(mixed).inspectHistoryTrim(route.replayTarget(params)).steps.isEmpty())
+            assertTrue(listOf(message).inspectHistoryTrim(ProviderSetting.OpenAI().replayTarget(params)).steps.isEmpty())
         }
     }
 
     @Test
     fun `GenerateContent counts both server envelopes but only signatures retained for the destination`() = runTest {
         val proxy = ProviderSetting.Google(baseUrl = "https://proxy.example.com/v1beta")
-        val vertex = ProviderSetting.Google(vertexAI = true, useServiceAccount = true, projectId = "proj", location = "global")
+        val other = proxy.copy(apiKey = "other-owner")
         fun item(call: String, result: String, text: String = "answer") = UIMessagePart.ServerTool(
             "srv-1", "GOOGLE_SEARCH_WEB", status = ServerToolStatus.COMPLETED,
             metadata = ServerToolMetadata(
@@ -201,19 +219,167 @@ class ProtocolReplayBudgetTest {
                 },
                 result = buildJsonObject {
                     put("thoughtSignature", result)
-                    put("toolResponse", buildJsonObject { put("response", text) })
+                    put("toolResponse", buildJsonObject { put("id", "srv-1"); put("response", text) })
                 },
             ).toMetadata(),
         )
-        for (route in listOf(proxy, vertex)) {
+        for (route in listOf(proxy, other)) {
             val keep = route == proxy
             fun checkBody(body: String) {
-                assertTrue("toolCall" in body && "answer" in body)
+                assertTrue("answer" in body)
+                assertEquals(keep, "toolCall" in body)
                 assertEquals(keep, "thoughtSignature" in body)
             }
-            checkGrowth(route, sent = keep, checkWire = ::checkBody) { listOf(item(it, "r")) }
-            checkGrowth(route, sent = keep, checkWire = ::checkBody) { listOf(item("c", it)) }
+            checkGrowth(route, origin = proxy, sent = keep, checkWire = ::checkBody) { listOf(item(it, "r")) }
+            checkGrowth(route, origin = proxy, sent = keep, checkWire = ::checkBody) { listOf(item("c", it)) }
         }
-        checkGrowth(vertex, opaque = false) { listOf(item("c", "r", it)) }
+        checkGrowth(other, origin = proxy, opaque = false) { listOf(item("c", "r", it)) }
+    }
+    @Test
+    fun `same protocol different channels A B B A preserves only compatible items and paired work`() = runTest {
+        val a = ProviderSetting.OpenAI(apiKey = "one", useResponseApi = true)
+        val b = a.copy(apiKey = "two") // Same URL, provider UUID, model UUID and protocol.
+        val sa = a.executionSource(params.model)
+        val sb = b.executionSource(params.model)
+        val prompt = UIMessage.user("finish project")
+        fun thought(tag: String) = UIMessagePart.Reasoning("hidden-$tag",
+            metadata = OpenAIReasoningMetadata("rs_$tag", "sealed-$tag").toMetadata())
+        fun call(id: String, step: Int) = UIMessagePart.Tool(id, "write", "{}",
+            listOf(UIMessagePart.Text("work-$id")), stepIndex = step)
+        val parts = listOf(thought("A"), call("1", 1), call("2", 1), thought("B"), call("3", 2), UIMessagePart.Text("answer"))
+        val reply = assistant.copy(parts = parts, committedPartCount = parts.size, executionSegments = listOf(
+            ExecutionSegment(0, 3, sa, userAnchor = prompt.id), ExecutionSegment(3, 6, sb, userAnchor = prompt.id),
+        ))
+        val original = listOf(prompt, reply, UIMessage.user("next"))
+        val saved = JsonInstant.encodeToString(original)
+        val history = ContextHistory(original, ConversationContext())
+        val compiled = StepRequest(ContextProjection(history).render().requestHistory(), params)
+        for (route in listOf(a, b, b, a)) {
+            val measured = compiled.measure(route, trackPrefix = true)
+            val body = wire(route, measured.step)
+            assertEquals(body, wire(route, compiled)) // direct unmeasured dispatch must make the same decision
+            assertEquals(route == a, "sealed-A" in body)
+            assertEquals(route == b, "sealed-B" in body)
+            assertFalse("hidden-" in body)
+            assertTrue("answer" in body && "finish project" in body && "next" in body)
+            val items = JsonInstant.parseToJsonElement(body).jsonObject.getValue("input").jsonArray.map { it.jsonObject }
+            assertEquals(listOf("1", "2", "1", "2", "3", "3"), items.mapNotNull { it["call_id"]?.jsonPrimitive?.content })
+            assertEquals(listOf("work-1", "work-2", "work-3"), items.mapNotNull { it["output"]?.jsonPrimitive?.content })
+            val counted = compiled.measurementPayload(route.replayTarget(params)).messages[1]
+            assertEquals(sb, counted.executionSourceAt(3))
+            assertEquals(4, counted.executionSegmentAt(3)?.originalIndex(3))
+            assertEquals(saved, JsonInstant.encodeToString(original))
+        }
+        val limited = params.copy(model = params.model.copy(abilities = emptyList(), providerInputLimit = 64))
+        val fallback = compiled.copy(params = limited).measure(b)
+        assertFalse(fallback.budget.fits)
+        val evidence = wire(b, fallback.step)
+        assertTrue("work-1" in evidence && "work-3" in evidence && "ref=history://" in evidence)
+        assertFalse("function_call" in evidence || "sealed-" in evidence)
+        assertEquals(null, fallback.step.messages[1].executionSourceAt(0))
+        val excluded = ContextHistory(original, ConversationContext(excludedMessages = setOf(prompt.id)))
+        val detached = wire(a, StepRequest(ContextProjection(excluded).render(), params))
+        assertFalse("sealed-A" in detached || "finish project" in detached)
+        assertTrue("work-1" in detached)
+        val slice = reply.projectParts(listOf(parts[0], parts[2], parts[3], parts[4], parts[5])) { if (it == 0) it else it + 1 }
+        val sliced = wire(a, StepRequest(listOf(prompt, slice), params))
+        assertTrue("work-2" in sliced && "work-1" !in sliced && "sealed-A" !in sliced)
+        assertFalse("\"call_id\":\"2\"" in sliced)
+        val uncertain = reply.copy(parts = parts.toMutableList().apply {
+            set(2, call("2", 1).copy(output = emptyList(), approvalState = ToolApprovalState.Pending, outcomeUnknown = true))
+        })
+        val interrupted = wire(b, StepRequest(listOf(prompt, uncertain), params))
+        assertTrue("work-1" in interrupted && "work-2" !in interrupted && "UNKNOWN" in interrupted)
+        assertTrue("sealed-B" in interrupted && "\"call_id\":\"1\"" !in interrupted)
+    }
+
+    @Test
+    fun `private dialects charge only the real wire and never convert to foreign reasoning or text`() = runTest {
+        val google = ProviderSetting.Google(apiKey = "a")
+        val interactions = google.copy(useInteractionsApi = true)
+        val claude = ProviderSetting.Claude(apiKey = "a")
+        val router = ProviderSetting.OpenAI(baseUrl = "https://openrouter.ai/api/v1", apiKey = "a")
+        val origin = "google:${google.id}:generativelanguage.googleapis.com"
+        fun parts(meta: JsonObject) = listOf(UIMessagePart.Reasoning("private-note", metadata = meta), UIMessagePart.Text("public"))
+        checkGrowth(claude) { parts(ClaudeReasoningMetadata(signature = it).toMetadata()) }
+        checkGrowth(claude) { parts(ClaudeReasoningMetadata(redactedData = it).toMetadata()) }
+        checkGrowth(interactions) { parts(GoogleInteractionsMetadata(it).toMetadata()) }
+        checkGrowth(google) { parts(GoogleThoughtMetadata(it, origin).toMetadata()) }
+        checkGrowth(router, checkWire = { assertTrue("reasoning_details" in it && "private-note" !in it) }) { data ->
+            parts(OpenRouterReasoningMetadata(buildJsonArray {
+                add(buildJsonObject { put("type", "reasoning.encrypted"); put("data", data) })
+            }).toMetadata())
+        }
+        for (foreign in listOf(router, interactions, google, claude.copy(apiKey = "b"))) {
+            checkGrowth(foreign, origin = claude, sent = false, checkWire = { body ->
+                assertTrue("public" in body && "private-note" !in body && "thinking" !in body)
+            }) { parts(ClaudeReasoningMetadata(signature = it).toMetadata()) }
+        }
+        val old = assistant.copy(legacyModelId = params.model.id, parts = parts(GoogleThoughtMetadata("private-sig", origin).toMetadata()))
+        val body = wire(google, StepRequest(listOf(old), params))
+        assertTrue("public" in body && "private-sig" !in body && "private-note" !in body)
+    }
+
+    @Test
+    fun `pause turn retains temporary Claude blocks but not foreign historical envelopes`() = runTest {
+        val posted = mutableListOf<String>()
+        val io = client.newBuilder().addInterceptor { chain ->
+            posted += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val response = when (posted.size) {
+                1 -> """{"id":"first","stop_reason":"pause_turn","content":[
+                    {"type":"thinking","thinking":"fresh","signature":"native-signature"},
+                    {"type":"redacted_thinking","data":"native-redacted"},
+                    {"type":"server_tool_use","id":"hosted","name":"web_search","input":{}}]}"""
+                2 -> """{"id":"next","stop_reason":"end_turn","content":[
+                    {"type":"web_search_tool_result","tool_use_id":"hosted","content":[]},
+                    {"type":"text","text":"done"}]}"""
+                else -> error("unexpected continuation")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody()).build()
+        }.build()
+        val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
+        val setting = ProviderSetting.Claude(apiKey = "new")
+        val output = buildJsonObject { put("text", "visible-hit"); put("encrypted_content", "old-opaque") }
+        val server = UIMessagePart.ServerTool("old", "web_search", output = output, status = ServerToolStatus.COMPLETED,
+            metadata = ServerToolMetadata(ServerToolProtocol.ANTHROPIC_MESSAGES,
+                call = buildJsonObject { put("type", "server_tool_use"); put("id", "old"); put("input", "old-private-call") },
+                result = buildJsonObject { put("type", "web_search_tool_result"); put("tool_use_id", "old"); put("content", output) },
+            ).toMetadata())
+        val old = sourced(setting.copy(apiKey = "old"), listOf(server, UIMessagePart.Text("answer")))
+            .copy(annotations = listOf(UIMessageAnnotation.UrlCitation("Source", "https://source.example/")))
+        val result = manager.getProviderByType(setting).generateText(setting, listOf(old, UIMessage.user("go")), params)
+        assertEquals("done", result.message.toText())
+        assertEquals(2, posted.size)
+        for (body in posted) {
+            assertTrue("visible-hit" in body && "source.example" in body && "Historical server tool evidence" in body)
+            assertFalse("old-opaque" in body || "old-private-call" in body || "\"tool_use\"" in body)
+        }
+        assertTrue("native-signature" in posted.last() && "native-redacted" in posted.last() && "hosted" in posted.last())
+    }
+
+    @Test
+    fun `interleaved parallel calls precede both results and foreign tool evidence earns only its own trim`() = runTest {
+        val a = ProviderSetting.OpenAI(apiKey = "a", useResponseApi = true)
+        val b = ProviderSetting.OpenAI(apiKey = "b", useResponseApi = true)
+        fun call(id: String) = UIMessagePart.Tool(id, "lookup", "{}", listOf(UIMessagePart.Text("output-$id")), stepIndex = 1)
+        val mixed = sourced(a, listOf(call("first").copy(followingPartCount = 1), UIMessagePart.Text("between"), call("second")))
+        val body = wire(b, StepRequest(listOf(mixed), params))
+        val ordered = listOf("\"first\"", "between", "\"second\"", "output-first", "output-second").map { body.indexOf(it) }
+        assertTrue(ordered.first() >= 0 && ordered.zipWithNext().all { it.first < it.second })
+        val largeCall = call("action").copy(output = listOf(UIMessagePart.Text("page".repeat(2000))))
+        val original = listOf(UIMessage.user("go"), sourced(a, listOf(largeCall, call("recent").copy(stepIndex = 2))),
+            UIMessage.user("more"))
+        val history = ContextHistory(original, ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1)))
+        val model = params.model.copy(abilities = emptyList())
+        val plan = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, b, model = model)
+        val trim = plan.targets.single()
+        suspend fun prepare(h: ContextHistory) = StepRequest(h.active.requestHistory(), params.copy(model = model)).measure(b)
+        val before = prepare(history)
+        val after = prepare(plan.candidate)
+        assertEquals(trim.savedBytes, before.budget.bodyBytes - after.budget.bodyBytes)
+        assertEquals(trim.savedTokens, (before.budget.inputTokens - after.budget.inputTokens).toLong())
+        assertTrue("pagepage" in wire(b, before.step) && "pagepage" !in wire(b, after.step))
+        assertTrue("ref=t:" in wire(b, after.step))
     }
 }

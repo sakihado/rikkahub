@@ -17,18 +17,11 @@ import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.mediaRevision
 import me.rerere.rikkahub.data.ai.transformers.VisualBookSpec
 import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
 import me.rerere.rikkahub.data.ai.transformers.readDocumentContent
 import me.rerere.rikkahub.data.ai.transformers.renderSpec
-
-// Read metadata, not pages. A replacement at the same URI must invalidate both caches.
-internal fun File.mediaRevision(): String? = runCatching {
-    val attrs = java.nio.file.Files.readAttributes(toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
-    if (!attrs.isRegularFile) return null
-    val identity = attrs.fileKey() ?: return null
-    "$identity:${attrs.size()}:${attrs.lastModifiedTime()}:${attrs.creationTime()}"
-}.getOrNull()
 
 internal data class AttachmentView(val book: UIMessage?, val history: List<UIMessage>)
 
@@ -90,6 +83,12 @@ internal class TurnAttachments(
                             val file = localFile(part.url)
                             val path = file?.takeIf { it.parentFile?.name == "upload" }?.let { " path=\"/upload/${it.name}\"" }.orEmpty()
                             val tag = "<UploadFile name=\"${part.fileName}\"$path"
+                            if (capabilities.pdf.accepts(part) && !part.url.startsWith("data:") && file?.isFile != true) {
+                                origins.add(null)
+                                body += UIMessagePart.Text("[Attachment unavailable: ${part.fileName}; restore or reattach the original]")
+                                    .from(ProjectedText.ATTACHMENT)
+                                continue
+                            }
                             if (capabilities.pdf.accepts(part)) {
                                 if (path.isNotEmpty()) prefix += UIMessagePart.Text("$tag note=\"Attached natively via Gemini File API\" />").from(ProjectedText.ATTACHMENT)
                                 origins.add(index)

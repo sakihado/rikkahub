@@ -4,9 +4,11 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.measurementPayload
+import me.rerere.ai.util.project
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.rikkahub.data.model.CoveredSlice
@@ -89,6 +91,13 @@ internal suspend fun ContextHistory.handoffPlan(
     val slices = mutableListOf<CoveredSlice>()
     val source = mutableListOf<UIMessage>()
     val cuts = mutableListOf<TurnCut>()
+    // Selection prices a slice of the chat, not an isolated request without its question.
+    val preceding = mutableMapOf<Uuid, Uuid?>()
+    var previousUser: Uuid? = null
+    for (activeMessage in active) {
+        if (activeMessage.role == MessageRole.USER && !activeMessage.isSynthetic) previousUser = activeMessage.id
+        else preceding[activeMessage.id] = previousUser
+    }
     var tokens = 0L
     var bytes = 0L
     suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
@@ -113,18 +122,17 @@ internal suspend fun ContextHistory.handoffPlan(
         // Trim flags are not the payload. Count only visible content and do not credit a retained
         // message's envelope or the interruption note added specifically for the summarizer.
         val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
-        val payload = listOf(counted).requestHistory().expandNotices().measurementPayload(budget.replay)
+        val slice = listOf(counted).requestHistory().expandNotices()
+        val payload = budget.replay.project(slice, preceding[message.id]).measurementPayload(budget.replay)
         val visible = payload.messages
         if (visible.isEmpty()) return
         val partial = selected.size < units(message.id).count { !it.covered }
         tokens += visible.messageTokens() - if (partial) 6L else 0L
         if (budget.needBytes > 0) bytes += payload.bodyBytes(AndroidRequestFiles, exact = true) - if (partial) 32L else 0L
         source += if (part.stopReason in TERMINAL_INTERRUPTED_STOPS) {
-            part.copy(
-                parts = part.parts + UIMessagePart.Text(
-                    "[Note: Assistant response ended early (${part.stopReason}); do not treat unfinished statements as completed.]",
-                ),
-            )
+            part.projectParts(part.parts + UIMessagePart.Text(
+                "[Note: Assistant response ended early (${part.stopReason}); do not treat unfinished statements as completed.]",
+            )) { it.takeIf(part.parts.indices::contains) }
         } else {
             part
         }

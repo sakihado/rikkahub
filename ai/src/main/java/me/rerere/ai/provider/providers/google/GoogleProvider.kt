@@ -27,7 +27,6 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
-import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -69,7 +68,9 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.readableResult
 import me.rerere.ai.util.removeElements
+import me.rerere.ai.util.requestHistory
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonArrayOrNull
@@ -90,8 +91,6 @@ private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent",
 internal val ProviderSetting.Google?.googleReservedFields: Set<String>
     get() = if (this?.gatewayActive == true) GATEWAY_FIELDS else emptySet()
 
-private const val SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
-
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
     vertexAI && useServiceAccount ->
         "vertex:${projectId.trim()}:${location.trim()}"
@@ -107,7 +106,7 @@ internal fun UIMessagePart.ServerTool.toGoogleServerToolParts(
     replayContext: ThoughtReplayContext,
 ): List<JsonObject> {
     if (replayContext.ignoreSignatures) {
-        return output?.let { result ->
+        return readableResult().takeIf { it.isNotBlank() }?.let { result ->
             listOf(buildJsonObject {
                 put("text", "[Previous server tool result: $toolName]\n$result")
             })
@@ -150,7 +149,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     private val fileManager = GoogleFileManager(client = client, keyRoulette = keyRoulette)
     private val interactionsAPI = InteractionsAPI(
         client = client,
-        authorize = ::transformRequest,
+        authorize = { binding, request -> transformRequest(binding, request, bound = true) },
         fileManager = fileManager,
     )
 
@@ -171,7 +170,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private suspend fun transformRequest(
         providerSetting: ProviderSetting.Google,
-        request: Request
+        request: Request,
+        bound: Boolean = false,
     ): Request {
         return if (providerSetting.vertexAI && providerSetting.useServiceAccount) {
             val accessToken = serviceAccountTokenProvider.fetchAccessToken(
@@ -182,7 +182,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .addHeader("Authorization", "Bearer $accessToken")
                 .build()
         } else {
-            val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+            val key = if (bound && !providerSetting.vertexAI) providerSetting.apiKey
+                else keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
             if (providerSetting.vertexAI) {
                 request.newBuilder()
                     .url(request.url.newBuilder().addQueryParameter("key", key).build())
@@ -298,7 +299,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
-        val body = fileManager.prepareRequestBody(setting, messages, params, if (stream) TAG else null) {
+        val history = setting.requestHistory(messages, params)
+        val binding = fileManager.forDispatch(setting)
+        val body = fileManager.prepareRequestBody(binding, history, params, if (stream) TAG else null) {
             buildCompletionRequestBody(it, params, setting)
         }
         val method = if (stream) "streamGenerateContent" else "generateContent"
@@ -306,7 +309,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val url = buildUrl(setting, "${prefix}models/${params.model.modelId}:$method").newBuilder().apply {
             if (stream) addQueryParameter("alt", "sse")
         }.build()
-        return transformRequest(setting, setting.generationRequest(url.toString(), params, body))
+        return transformRequest(binding, binding.generationRequest(url.toString(), params, body), bound = true)
     }
 
     // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Gemini SSE errors may be wrapped in a JSON array.
@@ -743,7 +746,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     ): JsonArray {
         return buildJsonArray {
             messages
-                .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
+                .filter { it.role != MessageRole.SYSTEM && (it.isValidToUpload() || it.parts.any { it.metadata?.containsKey("thoughtSignature") == true }) }
                 .forEach { message ->
                     if (message.role == MessageRole.ASSISTANT) {
                         addModelMessage(message, replayContext.forMessage(message))
@@ -837,35 +840,16 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         is UIMessagePart.Reasoning -> {
             val thoughtMeta = metadataAs<GoogleThoughtMetadata>()
-            val isForeign = replayContext.isForeignOrUnknown(thoughtMeta?.signatureOrigin)
-            if (isForeign) {
-                when (replayContext.effectivePolicy) {
-                    GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS -> null
-                    GoogleCrossChannelThoughtPolicy.STRIP_SIGNATURE_KEEP_THOUGHT_TEXT -> {
-                        reasoning.takeIf { it.isNotBlank() }?.let {
-                            buildJsonObject {
-                                put("text", "[Thought]\n$it")
-                            }
-                        }
-                    }
-                    GoogleCrossChannelThoughtPolicy.PASSTHROUGH -> {
-                        buildJsonObject {
-                            put("text", reasoning)
-                            put("thought", true)
-                            thoughtMeta?.thoughtSignature?.let { put("thoughtSignature", it) }
-                        }
-                    }
+            when {
+                replayContext.ignoreSignatures -> reasoning.takeIf { it.isNotBlank() }?.let {
+                    buildJsonObject { put("text", "[Thought]\n$it") }
                 }
-            } else {
-                val signature = thoughtMeta?.thoughtSignature
-                if (reasoning.isEmpty() && signature == null) {
-                    null
-                } else {
-                    buildJsonObject {
-                        if (thoughtMeta?.signatureOnly != true || reasoning.isNotEmpty()) put("text", reasoning)
-                        put("thought", true)
-                        signature?.let { put("thoughtSignature", it) }
-                    }
+                replayContext.isForeignOrUnknown(thoughtMeta?.signatureOrigin) -> null
+                reasoning.isEmpty() && thoughtMeta?.thoughtSignature == null -> null
+                else -> buildJsonObject {
+                    if (thoughtMeta?.signatureOnly != true || reasoning.isNotEmpty()) put("text", reasoning)
+                    put("thought", true)
+                    thoughtMeta?.thoughtSignature?.let { put("thoughtSignature", it) }
                 }
             }
         }
@@ -978,13 +962,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             put("args", inputAsJson())
             put("id", toolCallId)
         })
-        val thoughtMeta = metadataAs<GoogleThoughtMetadata>()
-        val signature = if (replayContext.isForeignOrUnknown(thoughtMeta?.signatureOrigin)) {
-            if (isFirstInBatch) SKIP_THOUGHT_SIGNATURE_VALIDATOR else null
-        } else {
-            thoughtMeta?.thoughtSignature
-        }
-        signature?.let { put("thoughtSignature", it) }
+        replayContext.callSignature(this@toFunctionCallPart, isFirstInBatch)?.let { put("thoughtSignature", it) }
     }
 
     private fun UIMessagePart.Tool.toFunctionResponsePart(

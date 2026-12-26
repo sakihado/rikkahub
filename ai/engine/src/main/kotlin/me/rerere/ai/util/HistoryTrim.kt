@@ -3,7 +3,6 @@ package me.rerere.ai.util
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.HistoryTrimMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
@@ -151,14 +150,16 @@ private fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
 
 /** No file reads: a non-text result is not recoverable in full through conversation_history. */
 fun UIMessage.inspectToolPayloads(
-    provider: ProviderSetting?,
+    replay: ReplayTarget?,
     messageIndex: Int,
     tail: Boolean,
     include: (Int) -> Boolean = { true },
     allowFold: (Int) -> Boolean = { true },
+    user: Uuid? = null,
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
     val prefixLimit = localPrefixLimit()
+    val evidence = replay?.evidenceCalls(this).orEmpty()
     val folds = foldableBatches(tail) { index ->
         include(index) && if (parts[index].isHistoryTrimmed()) parts[index].foldRequested else allowFold(index)
     }.filter { group ->
@@ -172,6 +173,9 @@ fun UIMessage.inspectToolPayloads(
     fun result(tool: UIMessagePart.Tool) = tool.output.fold(PayloadCost()) { sum, part ->
         sum + (part as UIMessagePart.Text).text.cost()
     }
+    fun original(i: Int, tool: UIMessagePart.Tool, output: PayloadCost? = null): PayloadCost = if (i in evidence) {
+        tool.historyEvidence(toolReference(i)).text.cost()
+    } else tool.callCost() + (output ?: result(tool))
     var index = 0
     while (index < parts.size) {
         val i = index++
@@ -183,7 +187,7 @@ fun UIMessage.inspectToolPayloads(
             val after = group.joinToString("\n", transform = ::marker).cost()
             val outputs = group.map { result(parts[it] as UIMessagePart.Tool) }
             val before = group.fold(PayloadCost()) { sum, j ->
-                sum + (parts[j] as UIMessagePart.Tool).callCost() + outputs[j - i]
+                sum + original(j, parts[j] as UIMessagePart.Tool, outputs[j - i])
             }
             val gain = before - after
             if (trimmed || before.bytes >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES && gain.bytes > 0 && gain.tokens > 0) {
@@ -205,14 +209,25 @@ fun UIMessage.inspectToolPayloads(
         when (part) {
             is UIMessagePart.Tool -> {
                 if (i >= prefixLimit || !part.canTrimClientTool()) continue
-                active += part.callCost().bytes
                 output = result(part)
+                active += original(i, part, output).bytes - output.bytes
                 callId = part.toolCallId
                 name = part.toolName
             }
             is UIMessagePart.ServerTool -> {
-                if (!part.replayedBy(provider) || !canReferenceServer()) continue
-                output = part.serverCost()
+                if (!canReferenceServer()) continue
+                output = if (replay == null) part.serverCost() else {
+                    // A foreign server item's raw blocks do not fund a trim. Only its
+                    // visible evidence can. The marked result is always a single marker.
+                    val projected = replay.projectMessage(this, user) ?: continue
+                    when (val sent = projected.parts.getOrNull(i)) {
+                        is UIMessagePart.ServerTool -> sent.serverCost()
+                        is UIMessagePart.Text -> projected.parts.drop(parts.size).fold(sent.text.cost()) { sum, extra ->
+                            sum + (extra as UIMessagePart.Text).text.cost()
+                        }
+                        else -> continue
+                    }
+                }
                 callId = part.toolCallId
                 name = part.toolName.ifBlank { "server_tool" }
             }
@@ -220,7 +235,10 @@ fun UIMessage.inspectToolPayloads(
         }
         active += output.bytes
         if (part.foldRequested || !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
-        val gain = output - marker(i).cost()
+        val gain = if (part is UIMessagePart.Tool && i in evidence) {
+            val after = part.copy(output = listOf(UIMessagePart.Text(marker(i))))
+            original(i, part) - original(i, after)
+        } else output - marker(i).cost()
         // A sealed server result can relieve a transport limit without saving any input tokens.
         if (!trimmed && (gain.bytes <= 0 || gain.tokens <= 0 && part !is UIMessagePart.ServerTool)) continue
         if (trimmed) active -= gain.bytes
@@ -231,15 +249,17 @@ fun UIMessage.inspectToolPayloads(
 }
 
 suspend fun List<UIMessage>.inspectHistoryTrim(
-    provider: ProviderSetting?,
+    replay: ReplayTarget?,
     allowFold: (Uuid, Int) -> Boolean = { _, _ -> true },
     include: (Uuid, Int) -> Boolean = { _, _ -> true },
 ): HistoryTrimStats = withContext(Dispatchers.Default) {
     val steps = mutableListOf<TrimmableStepSize>()
     var active = 0L
+    var user: Uuid? = null
     this@inspectHistoryTrim.forEachIndexed { index, message ->
-        val stats = message.inspectToolPayloads(provider, index, index == this@inspectHistoryTrim.lastIndex,
-            { include(message.id, it) }, { allowFold(message.id, it) })
+        if (message.role == MessageRole.USER && !message.isSynthetic) user = message.id
+        val stats = message.inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
+            { include(message.id, it) }, { allowFold(message.id, it) }, user)
         active += stats.activeBytes
         steps += stats.steps
     }

@@ -9,6 +9,7 @@ import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.canReferenceServer
 import me.rerere.ai.util.executionFacts
 import me.rerere.ai.util.foldableBatches
+import me.rerere.ai.util.historyEvidence
 import me.rerere.ai.util.inspectToolPayloads
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
@@ -204,13 +205,10 @@ internal class ContextHistory(
                     unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
                     unit.representation != Representation.REFERENCE -> {
                     val tool = marked.parts[unit.index] as UIMessagePart.Tool
-                    val text = "[Historical tool evidence, not a request: ${tool.toolName}; " +
-                        "${historyRef(message.id, unit.part)}; ${tool.executionFacts()}]\ninput: ${tool.input}\noutput:\n"
-                    UIMessagePart.Text(text + tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+                    tool.historyEvidence(historyRef(message.id, unit.part))
                 }
-                unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.ServerTool -> UIMessagePart.Text(
-                    "[Historical server tool evidence: ${unit.part.toolName}; ${historyRef(message.id, unit.part)}]\n${unit.part.output}",
-                )
+                unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.ServerTool ->
+                    unit.part.historyEvidence(historyRef(message.id, unit.part))
                 else -> marked.parts[unit.index]
             }
             // Summaries and tool evidence are new text, not provider output at the new index.
@@ -262,7 +260,7 @@ internal class ContextHistory(
             message.parts.none { it.incomplete } && !message.hasUncommittedParts
         val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
         val trimmable = if (excluded) emptySet() else message.inspectToolPayloads(
-            provider = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
+            replay = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
             include = { items[it].canTrim }, allowFold = { parallel[items[it].batch] == 1 },
         ).steps.mapTo(mutableSetOf()) { it.partIndex }
         val body = when {

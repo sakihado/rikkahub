@@ -51,6 +51,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
+import me.rerere.ai.util.requestHistory
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonObjectOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -65,6 +66,7 @@ private const val TAG = "ResponseAPI"
  * OpenAI 兼容提供商由 [ProviderSetting.OpenAI] 生成；地址写死的账号型提供商各自构造。
  */
 internal class ResponsesEndpoint(
+    val setting: ProviderSetting,
     val url: String,
     val capabilities: ResponseProviderCapabilities = ResponseProviderCapabilities(),
     // 构建请求时调用，负责请求头和鉴权；可挂起，以便先刷新 token
@@ -88,6 +90,7 @@ class ResponseAPI(
     ): Flow<StreamChunk> = streamText(providerSetting.toResponsesEndpoint(params), messages, params)
 
     private fun ProviderSetting.OpenAI.toResponsesEndpoint(params: TextGenerationParams) = ResponsesEndpoint(
+        setting = this,
         url = "$baseUrl$requestPath",
         capabilities = responseCapabilities(),
         configureRequest = { openAIHeaders(this@toResponsesEndpoint, params, keyRoulette) },
@@ -99,7 +102,7 @@ class ResponseAPI(
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
-        val body = buildRequestBody(endpoint.capabilities, messages, params, stream)
+        val body = buildRequestBody(endpoint.capabilities, endpoint.setting.requestHistory(messages, params), params, stream)
         return Request.Builder().url(endpoint.url)
             .apply { endpoint.configureRequest(this) }
             .postJson(TAG, body)
@@ -349,7 +352,7 @@ class ResponseAPI(
                             put("arguments", tool.inputAsJson().toString())
                         })
                     }
-                    group.tools.forEach { tool ->
+                    group.results.forEach { tool ->
                         add(buildJsonObject {
                             put("type", "function_call_output")
                             put("call_id", tool.toolCallId)

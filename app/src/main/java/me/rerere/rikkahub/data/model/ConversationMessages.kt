@@ -57,7 +57,8 @@ internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart
         parts = parts,
         legacyModelId = original.legacyModelId,
         legacyModelSnapshot = original.legacyModelSnapshot,
-        executionSegments = retained.executionSegments.map { it.copy(originalStart = it.start) },
+        partialToolSteps = retained.partialToolSteps,
+        executionSegments = retained.executionSegments.map { it.copy(originalStart = it.start, intact = false) },
     )
     return upsertMessage(node.id, edited)
 }

@@ -7,13 +7,14 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.requestNote
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateTextTokens
-import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayTarget
+import me.rerere.ai.util.project
 import me.rerere.ai.util.requestBodyLimitBytes
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
@@ -137,27 +138,30 @@ internal suspend fun StepRequest.measure(
     trackPrefix: Boolean = false,
 ): PreparedModelRequest {
     val model = params.model
-    val payload = measurementPayload(provider.replayTarget())
+    val target = provider.replayTarget(params)
+    val projected = target.project(messages)
+    val request = if (projected === messages) this else copy(messages = projected)
+    val payload = request.measurementPayload(target)
     val body = payload.bodyBytes(AndroidRequestFiles, model.requestSizeLimitMb > 0)
     val capacity = model.inputCapacity(outputReserve, strictInputTokens)
     val costs = payload.messages.inputCosts(payload.schema)
-    return PreparedModelRequest(this, RequestBudget(
+    return PreparedModelRequest(request, RequestBudget(
         inputTokens = costs.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         inputLimit = capacity.available,
         bodyBytes = body,
         bodyLimit = model.requestBodyLimitBytes,
         capacity = capacity,
         costs = costs,
-        prefix = if (trackPrefix && provider != null) inputPrefix(provider, payload) else null,
+        prefix = if (trackPrefix && provider != null) request.inputPrefix(provider, payload) else null,
     ))
 }
 
 internal fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
 
 /** The history contribution only. Do not repeat the attachment compiler or count UI-only payloads. */
-internal fun ContextProjection.historyTokens(provider: ProviderSetting? = null): Int {
-    val target = provider.replayTarget()
-    return render().requestHistory().expandNotices().sumOf { 6L + estimateParts(it.historyPayloads(target)) }
+internal fun ContextProjection.historyTokens(provider: ProviderSetting? = null, params: TextGenerationParams? = null): Int {
+    val target = provider.replayTarget(params)
+    return render().requestHistory().expandNotices().measurementPayload(target).messages.messageTokens()
         .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 

@@ -1,7 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
 import android.util.Log
-import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,15 +16,16 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.effectiveHeaders
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.ai.util.mediaRevision
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.requestBodyLimitBytes
 import me.rerere.common.http.await
@@ -42,6 +42,9 @@ import okio.source
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.net.URI
+import java.security.MessageDigest
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "GoogleFileManager"
@@ -63,11 +66,15 @@ internal class GoogleFileManager(
         val name: String,
         val uri: String,
         val mimeType: String,
-        val uploadedAtMs: Long = System.currentTimeMillis(),
+        val uploadedAtMs: Long,
+        val expiresAtMs: Long?,
     )
 
     // File API 的文件有效期为 48 小时，这里缓存 47 小时以安全复用
     private val cacheTtlMs = 47L * 60 * 60 * 1000
+    private fun UploadedFile.valid(now: Long) = now - uploadedAtMs in 0 until cacheTtlMs &&
+        (expiresAtMs == null || expiresAtMs - now > 60_000)
+
     private val cache = ConcurrentHashMap<String, UploadedFile>()
     private val mutexes = ConcurrentHashMap<String, Mutex>()
 
@@ -108,6 +115,11 @@ internal class GoogleFileManager(
         }
     }
 
+    /** Bind once for upload, processing and generation. A configured pool may span
+     * several projects, even under one URL. Never project against this single-key copy. */
+    fun forDispatch(provider: ProviderSetting.Google): ProviderSetting.Google = if (provider.vertexAI) provider else
+        provider.copy(apiKey = keyRoulette.next(provider.apiKey, provider.id.toString()))
+
     /** Both Google APIs resolve files before encoding. Check the exact body we will post, not
      * individual files: a failed upload can turn several cheap references into inline data. */
     suspend fun prepareRequestBody(
@@ -143,11 +155,8 @@ internal class GoogleFileManager(
         // 两个开关都关：保持旧行为，不做任何预处理
         if (!providerSetting.useNativeFileUpload && !providerSetting.useInlineFileUpload) return messages
         return messages.map { message ->
-            message.copy(
-                parts = message.parts.map { part ->
-                    resolvePart(providerSetting, customHeaders, part)
-                }
-            )
+            if (message.parts.none { it is UIMessagePart.Video || it is UIMessagePart.Audio || it is UIMessagePart.Document }) message
+            else message.copy(parts = message.parts.map { resolvePart(providerSetting, customHeaders, it) })
         }
     }
 
@@ -156,19 +165,15 @@ internal class GoogleFileManager(
         customHeaders: List<CustomHeader>,
         part: UIMessagePart,
     ): UIMessagePart {
-        val existing = part.metadataAs<GoogleFileDataMetadata>()
-        if (existing?.fileUri != null || existing?.inlineData == true) {
-            return part
-        }
         return when (part) {
             is UIMessagePart.Video -> {
                 val fileMeta = resolveFileMetadata(providerSetting, customHeaders, part.url, "video/mp4", null)
-                if (fileMeta == null) part else part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
+                part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
             }
 
             is UIMessagePart.Audio -> {
                 val fileMeta = resolveFileMetadata(providerSetting, customHeaders, part.url, "audio/mp3", null)
-                if (fileMeta == null) part else part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
+                part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
             }
 
             is UIMessagePart.Document -> {
@@ -178,16 +183,7 @@ internal class GoogleFileManager(
                 val fileMeta = resolveFileMetadata(
                     providerSetting, customHeaders, part.url, "application/pdf", part.fileName
                 )
-                if (fileMeta == null) part else part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
-            }
-
-            is UIMessagePart.Tool -> {
-                if (part.output.isEmpty()) return part
-                part.copy(
-                    output = part.output.map { outPart ->
-                        resolvePart(providerSetting, customHeaders, outPart)
-                    }
-                )
+                part.copy(metadata = mergeMetadata(part.metadata, fileMeta))
             }
 
             else -> part
@@ -199,7 +195,6 @@ internal class GoogleFileManager(
      *
      * - 原生上传成功 → [GoogleFileDataMetadata.fileUri]（fileData 引用）
      * - 走 inline → [GoogleFileDataMetadata.inlineData]（Base64 直接塞进请求）
-     * - 返回 null → 沿用旧逻辑（视频/音频 inline，文档丢弃）
      */
     private suspend fun resolveFileMetadata(
         providerSetting: ProviderSetting.Google,
@@ -207,8 +202,11 @@ internal class GoogleFileManager(
         url: String,
         mimeType: String,
         displayName: String?,
-    ): JsonObject? {
-        if (!url.startsWith("file://")) return null
+    ): JsonObject {
+        if (url.startsWith("data:")) return GoogleFileDataMetadata(
+            inlineData = true, mimeType = url.substringAfter("data:").substringBefore(';').ifBlank { mimeType },
+        ).toMetadata()
+        require(url.startsWith("file:")) { "Missing local attachment; restore or reattach the original before sending." }
 
         if (providerSetting.useNativeFileUpload) {
             try {
@@ -228,7 +226,7 @@ internal class GoogleFileManager(
             } catch (e: Exception) {
                 // 原生开关也需要 inline 兜底（第三方反代往往没有 /upload 接口）
                 if (!providerSetting.useInlineFileUpload) throw e
-                Log.w(TAG, "Native upload failed, falling back to inlineData: ${e.message}")
+                Log.w(TAG, "Native upload failed, falling back to inlineData")
             }
         }
 
@@ -238,8 +236,7 @@ internal class GoogleFileManager(
 
     /** 校验 inline 体积上限（Gemini 要求整个请求 ≤ 20MB，Base64 还要膨胀 33%），并返回真实 MIME */
     private fun prepareInline(url: String, mimeType: String): String {
-        val path = url.toUri().path ?: throw IllegalArgumentException("Invalid file URI: $url")
-        val file = File(path)
+        val file = File(URI(url))
         if (!file.exists() || !file.isFile) {
             throw IllegalArgumentException("File does not exist: $url")
         }
@@ -252,39 +249,40 @@ internal class GoogleFileManager(
         return guessMediaMimeType(file, mimeType)
     }
 
-    suspend fun getOrUploadFile(
+    private suspend fun getOrUploadFile(
         providerSetting: ProviderSetting.Google,
         customHeaders: List<CustomHeader>,
         localUrl: String,
         mimeType: String,
         displayName: String? = null,
     ): UploadedFile = withContext(Dispatchers.IO) {
-        if (!localUrl.startsWith("file://")) {
-            throw IllegalArgumentException("Only file:// URLs can be uploaded to File API: $localUrl")
-        }
-        val filePath = localUrl.toUri().path
-            ?: throw IllegalArgumentException("Invalid file URI: $localUrl")
-        val file = File(filePath)
+        val file = File(URI(localUrl))
         if (!file.exists() || !file.isFile) {
             throw IllegalArgumentException("File does not exist: $localUrl")
         }
 
         val resolvedMime = guessMediaMimeType(file, mimeType)
 
-        val cacheKey = "${providerSetting.baseUrl}|${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        val owner = listOf(providerSetting.id.toString(), providerSetting.baseUrl, providerSetting.apiKey,
+            json.encodeToString(providerSetting.effectiveHeaders(customHeaders)))
+        val scope = MessageDigest.getInstance("SHA-256").digest(json.encodeToString(owner).toByteArray()).toHexString()
+        val revision = file.mediaRevision() ?: return@withContext uploadFileInternal(
+            providerSetting, customHeaders, file, resolvedMime, displayName ?: file.name,
+        )
+        val cacheKey = "$scope|$resolvedMime|${file.absolutePath}|$revision"
         val now = System.currentTimeMillis()
         cache[cacheKey]?.let { cached ->
-            if (now - cached.uploadedAtMs < cacheTtlMs) {
+            if (cached.valid(now)) {
                 return@withContext cached
             } else {
-                cache.remove(cacheKey)
+                cache.remove(cacheKey, cached)
             }
         }
 
         val mutex = mutexes.getOrPut(cacheKey) { Mutex() }
         mutex.withLock {
             cache[cacheKey]?.let { cached ->
-                if (System.currentTimeMillis() - cached.uploadedAtMs < cacheTtlMs) {
+                if (cached.valid(System.currentTimeMillis())) {
                     return@withLock cached
                 }
             }
@@ -295,6 +293,7 @@ internal class GoogleFileManager(
                 mimeType = resolvedMime,
                 displayName = displayName ?: file.name,
             )
+            require(file.mediaRevision() == revision) { "Attachment changed during upload; retry with the original." }
             cache[cacheKey] = uploaded
             uploaded
         }
@@ -308,7 +307,8 @@ internal class GoogleFileManager(
         displayName: String,
     ): UploadedFile {
         val fileSize = file.length()
-        val apiKey = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+        val apiKey = providerSetting.apiKey
+        val started = System.currentTimeMillis()
 
         // 解析 upload 端点：如 https://generativelanguage.googleapis.com/v1beta -> https://generativelanguage.googleapis.com/upload/v1beta/files
         val baseHttpUrl = providerSetting.baseUrl.trimEnd('/').toHttpUrl()
@@ -373,6 +373,11 @@ internal class GoogleFileManager(
         var fileName: String
         var fileUri: String
         var state: String
+        var expiry: Long? = null
+        fun checkExpiry(file: JsonObject) {
+            val raw = file["expirationTime"]?.jsonPrimitive?.contentOrNull ?: return
+            expiry = Instant.parse(raw).toEpochMilli()
+        }
 
         uploadClient.newCall(uploadRequest).await().use { response ->
             val bodyStr = response.body?.string().orEmpty()
@@ -385,10 +390,10 @@ internal class GoogleFileManager(
                 ?: throw IOException("Missing file.name in upload response: $bodyStr")
             fileUri = fileObj["uri"]?.jsonPrimitive?.contentOrNull
                 ?: throw IOException("Missing file.uri in upload response: $bodyStr")
+            checkExpiry(fileObj)
             state = fileObj["state"]?.jsonPrimitive?.contentOrNull ?: "ACTIVE"
         }
 
-        Log.i(TAG, "Uploaded $displayName -> $fileUri (initial state: $state)")
 
         // 视频等大文件上传后处于 PROCESSING 状态，需轮询至 ACTIVE 才能在对话中使用
         var pollAttempts = 0
@@ -411,6 +416,7 @@ internal class GoogleFileManager(
                 }
                 val rootObj = json.parseToJsonElement(bodyStr).jsonObject
                 val fileObj = rootObj["file"]?.jsonObject ?: rootObj
+                checkExpiry(fileObj)
                 state = fileObj["state"]?.jsonPrimitive?.contentOrNull ?: "FAILED"
                 fileObj["uri"]?.jsonPrimitive?.contentOrNull?.let { fileUri = it }
                 if (state == "FAILED") {
@@ -429,6 +435,8 @@ internal class GoogleFileManager(
             name = fileName,
             uri = fileUri,
             mimeType = mimeType,
-        )
+            uploadedAtMs = started,
+            expiresAtMs = expiry,
+        ).also { require(it.valid(System.currentTimeMillis())) { "Uploaded file has expired; reattach the original." } }
     }
 }

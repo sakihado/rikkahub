@@ -59,6 +59,15 @@ suspend fun List<UIMessage>.estimateRequestBytes(
     target: ReplayTarget,
     files: RequestFiles,
     exact: Boolean = false,
+): RequestSizeEstimate {
+    val view = map { it.renderHistoryTrim({ SIZING_REF }) }
+    return view.measurementPayload(target).size(files, exact)
+}
+
+internal suspend fun List<UIMessage>.countedBytes(
+    target: ReplayTarget,
+    files: RequestFiles,
+    exact: Boolean,
 ): RequestSizeEstimate = withContext(Dispatchers.IO) {
     var bytes = 0L
     var attachments = 0
@@ -90,7 +99,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
                     walk(message, part.output)
                 }
 
-                is UIMessagePart.ServerTool -> bytes += target.serverBytes(part, message)
+                is UIMessagePart.ServerTool -> bytes += part.replayBytes()
 
                 else -> Unit
             }
@@ -98,9 +107,8 @@ suspend fun List<UIMessage>.estimateRequestBytes(
     }
 
     forEach { message ->
-        val sent = message.renderHistoryTrim({ SIZING_REF })
-        bytes += sent.googlePartSignatureBytes(target)
-        walk(sent, sent.parts)
+        bytes += message.googlePartSignatureBytes(target)
+        walk(message, message.parts)
     }
 
     RequestSizeEstimate(
@@ -180,6 +188,13 @@ private fun UIMessagePart.estimateBytes(
     files: RequestFiles,
     exact: Boolean,
 ): Pair<Long, Boolean> {
+    val url = when (this) {
+        is UIMessagePart.Audio -> url
+        is UIMessagePart.Video -> url
+        is UIMessagePart.Document -> url
+        else -> null
+    }
+    if (url != null && url.startsWith("data:")) return (url.length - url.indexOf(',') - 1).toLong() to false
     if (usesFileData(provider, this)) {
         return FILE_DATA_PART_BYTES to false
     }
@@ -209,5 +224,5 @@ private fun UIMessagePart.estimateBytes(
 private fun RequestFiles.rawFileBytes(url: String): Pair<Long, Boolean> {
     if (!url.startsWith("file://")) return 0L to false
     // Base64 膨胀 4/3
-    return (length(url) / 3 * 4) to false
+    return ((length(url) + 2) / 3 * 4) to false
 }

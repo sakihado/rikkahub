@@ -16,8 +16,9 @@ internal class HandoffBudget(
     private val chat: RequestBudget? = null,
     target: Int = 0,
     private val strictInputTokens: Int? = null,
+    private val params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
 ) {
-    val replay = provider.replayTarget()
+    val replay = provider.replayTarget(params)
     val reserve = model.compressionReserve()
     // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)
@@ -60,7 +61,7 @@ internal class HandoffBudget(
                 high = index - 1
             } else {
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
-                val budget = StepRequest(messages, TextGenerationParams(model.copy(tools = emptySet())))
+                val budget = StepRequest(messages, TextGenerationParams(model.copy(tools = emptySet()), customHeaders = params.customHeaders))
                     .measure(provider, reserve, strictInputTokens).budget
                 if (budget.fits) {
                     val measured = plan.copy(

@@ -192,7 +192,7 @@ internal class AgentLoop(
         val hasOutput = fresh.any { it.hasModelOutput() }
         checkpoint(finished.copy(
             parts = parts, committedPartCount = parts.size, finishedAt = now(),
-            executionSegments = if (hasOutput) base.segmentsThrough(parts.size, source) else base.executionSegments,
+            executionSegments = if (hasOutput) base.segmentsThrough(parts.size, source, step) else base.executionSegments,
             outputStart = base.parts.size,
             // An empty finish has no source range to calibrate. Preserve its actual usage,
             // but never attribute it to the last nonempty segment.
@@ -416,13 +416,17 @@ private fun UIMessage.withStepStats(
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
 
-private fun UIMessage.segmentsThrough(end: Int, source: ExecutionSource): List<ExecutionSegment> {
+private fun UIMessage.segmentsThrough(end: Int, source: ExecutionSource, step: StepRequest): List<ExecutionSegment> {
+    val anchor = step.messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id
     val last = executionSegments.lastOrNull()
     if (last != null && last.source.sameTarget(source) && last.endExclusive in 0..parts.size &&
         (last.endExclusive until parts.size).all { parts[it] is UIMessagePart.Notice }) {
-        return executionSegments.dropLast(1) + last.copy(endExclusive = end)
+        // A changed input can invalidate protocol continuation, not the historical origin.
+        return executionSegments.dropLast(1) + last.copy(
+            endExclusive = end, intact = last.intact && (last.userAnchor == null || last.userAnchor == anchor),
+        )
     }
-    return executionSegments + ExecutionSegment(parts.size, end, source)
+    return executionSegments + ExecutionSegment(parts.size, end, source, userAnchor = anchor)
 }
 
 // Empty signed placeholders are real protocol content; empty stream starts are not.

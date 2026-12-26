@@ -99,6 +99,7 @@ class ChatGPTProvider(
         params: TextGenerationParams
     ): Flow<StreamChunk> = responseAPI.streamText(
         endpoint = ResponsesEndpoint(
+            setting = providerSetting,
             url = "$CODEX_BASE_URL/responses",
             capabilities = CODEX_CAPABILITIES,
             configureRequest = {

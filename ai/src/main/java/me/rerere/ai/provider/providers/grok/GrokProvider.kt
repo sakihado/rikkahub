@@ -127,6 +127,7 @@ class GrokProvider(
     ): TextGenerationResult = responseAPI.generateText(endpoint(providerSetting, params), messages, params)
 
     private fun endpoint(setting: ProviderSetting.Grok, params: TextGenerationParams) = ResponsesEndpoint(
+        setting = setting,
         url = "$XAI_BASE_URL/responses",
         capabilities = GROK_CAPABILITIES,
         configureRequest = {

@@ -301,6 +301,8 @@ internal fun ContextMaintenanceSection(
     conversation: Conversation,
     chatModel: Model?,
     estimate: RequestSizeEstimate?,
+    destination: String?,
+    ocr: String?,
     onOpenOverview: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
     onOpenMaintenance: (() -> Unit)?,
@@ -365,7 +367,13 @@ internal fun ContextMaintenanceSection(
             onClick = onOpenMaintenance,
             leadingContent = { Icon(HugeIcons.Clean, contentDescription = null) },
             supportingContent = estimate?.takeIf { it.attachmentCount > 0 }?.let {
-                { Text(stringResource(R.string.chat_compact_attachments_count, it.attachmentCount, it.omittedCount)) }
+                {
+                    val count = stringResource(R.string.chat_compact_attachments_count, it.attachmentCount, it.omittedCount)
+                    val target = if (it.attachmentCount > it.omittedCount && destination != null) {
+                        stringResource(R.string.chat_attachment_destination, destination) + (ocr?.let { name -> " · OCR: $name" } ?: "")
+                    } else null
+                    Text(listOfNotNull(count, target).joinToString("\n"))
+                }
             },
             trailingContent = estimate?.let {
                 {

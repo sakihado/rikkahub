@@ -61,6 +61,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.handleTextGenerationResult
 import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
@@ -68,6 +69,7 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomHeaders
+import me.rerere.ai.util.requestHistory
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.OkHttpClient
@@ -90,7 +92,7 @@ private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
 // Keep the prefill and its tool boundaries, but merge deltas only in the fresh response buffer.
 private fun List<UIMessage>.withClaudeResponse(response: UIMessage): List<UIMessage> {
     val tail = lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT } ?: return this + response
-    return dropLast(1) + tail.copy(parts = tail.parts + response.parts)
+    return dropLast(1) + tail.projectParts(tail.parts + response.parts) { it.takeIf(tail.parts.indices::contains) }
 }
 
 internal suspend fun generateClaudeWithPauseTurn(
@@ -300,7 +302,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        generateClaudeWithPauseTurn(messages, params.model) { history, continuation ->
+        generateClaudeWithPauseTurn(providerSetting.requestHistory(messages, params), params.model) { history, continuation ->
             val request = messageRequest(providerSetting, history, params, stream = false, continuation = continuation)
             parseResponse(client.generateJson(request))
         }
@@ -326,7 +328,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = streamClaudeWithPauseTurn(messages, params.model) { history, continuation ->
+    ): Flow<StreamChunk> = streamClaudeWithPauseTurn(providerSetting.requestHistory(messages, params), params.model) { history, continuation ->
         client.streamChunks(TAG, ::ClaudeStreamDecoder) {
             messageRequest(providerSetting, history, params, stream = true, continuation = continuation)
         }
@@ -479,7 +481,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         promptCacheTtl: ClaudePromptCacheTtl
     ) = buildJsonArray {
         messages
-            .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
+            .filter { (it.isValidToUpload() || it.parts.any { it is UIMessagePart.Reasoning && it.metadata?.containsKey("claude_redacted_data") == true }) && it.role != MessageRole.SYSTEM }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {
                     addAssistantMessage(message)
@@ -554,6 +556,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 is PartGroup.Tools -> {
                     // 添加 tool_use 到内容缓冲
                     group.tools.forEach { contentBuffer.add(it.toToolUseBlock()) }
+                    if (group.results.isEmpty()) continue
 
                     // 输出 assistant 消息
                     add(buildJsonObject {
@@ -566,7 +569,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     add(buildJsonObject {
                         put("role", "user")
                         putJsonArray("content") {
-                            group.tools.forEach { add(it.toToolResultBlock()) }
+                            group.results.forEach { add(it.toToolResultBlock()) }
                         }
                     })
                 }

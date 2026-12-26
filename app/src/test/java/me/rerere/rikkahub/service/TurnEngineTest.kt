@@ -29,6 +29,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -93,7 +94,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
 
 class TurnEngineTest {
-    private val model = Model(modelId = "test-model")
+    private val model = Model(modelId = "test-model", abilities = listOf(ModelAbility.TOOL))
     private val providerSetting = ProviderSetting.OpenAI()
     private val engine = TurnEngine()
 

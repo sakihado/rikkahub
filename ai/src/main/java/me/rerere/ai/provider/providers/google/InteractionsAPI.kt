@@ -47,6 +47,8 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
+import me.rerere.ai.util.readableResult
+import me.rerere.ai.util.requestHistory
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -103,10 +105,12 @@ internal class InteractionsAPI(
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
-        val body = fileManager.prepareRequestBody(providerSetting, messages, params, if (stream) TAG else null) {
+        val history = providerSetting.requestHistory(messages, params)
+        val binding = fileManager.forDispatch(providerSetting)
+        val body = fileManager.prepareRequestBody(binding, history, params, if (stream) TAG else null) {
             buildRequestBody(it, params, stream)
         }
-        return authorize(providerSetting, providerSetting.generationRequest(providerSetting.interactionsUrl(), params, body))
+        return authorize(binding, binding.generationRequest(providerSetting.interactionsUrl(), params, body))
     }
 
     internal fun buildRequestBody(
@@ -194,7 +198,7 @@ internal class InteractionsAPI(
 
     internal fun buildInput(messages: List<UIMessage>): JsonArray = buildJsonArray {
         messages
-            .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
+            .filter { it.role != MessageRole.SYSTEM && (it.isValidToUpload() || it.parts.any { it is UIMessagePart.Reasoning && it.metadata?.containsKey("interactions_signature") == true }) }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {
                     addModelSteps(message)
@@ -260,7 +264,7 @@ internal class InteractionsAPI(
 
                         is UIMessagePart.ServerTool -> {
                             if (message.ignoreGoogleThoughtSignatures) {
-                                part.output?.let { output ->
+                                part.readableResult().takeIf { it.isNotBlank() }?.let { output ->
                                     contentBuffer.add(buildJsonObject {
                                         put("type", "text")
                                         put("text", "[Previous server tool result: ${part.toolName}]\n$output")
@@ -298,7 +302,7 @@ internal class InteractionsAPI(
                             }
                         })
                     }
-                    group.tools.forEach { tool ->
+                    group.results.forEach { tool ->
                         add(buildJsonObject {
                             put("type", "function_result")
                             put("call_id", tool.toolCallId)

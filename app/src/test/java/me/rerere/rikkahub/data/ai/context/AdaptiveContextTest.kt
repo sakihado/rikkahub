@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
@@ -25,7 +26,7 @@ import org.junit.Test
 class AdaptiveContextTest {
     private val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))
     private val provider = ProviderSetting.OpenAI()
-    private val large = Model(modelId = "large", contextLength = 128_000)
+    private val large = Model(modelId = "large", contextLength = 128_000, abilities = listOf(ModelAbility.TOOL))
     private val local = ContextManager(provider) { _, _ -> throw AssertionError("unexpected paid handoff") }
 
     private fun pages(duplicate: Boolean, count: Int = 4, task: String = "通读并比较每一页"): ContextHistory {
@@ -172,14 +173,14 @@ class AdaptiveContextTest {
     fun `small model can borrow active pages and large model restores only automatic choices`() = runTest {
         val book = pages(false)
         val full = prepare(book)
-        val small = prepare(book, Model(modelId = "small", providerInputLimit = 2800))
+        val small = prepare(book, large.copy(modelId = "small", providerInputLimit = 2800))
         assertTrue(small.budget.fits && small.state.trimmed.isNotEmpty())
         assertEquals(book.original.last().parts.last(), small.request.messages.last().parts.last())
         val saved = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(small.state))
-        val medium = prepare(ContextHistory(book.original, saved), Model(modelId = "medium", providerInputLimit = 6100))
+        val medium = prepare(ContextHistory(book.original, saved), large.copy(modelId = "medium", providerInputLimit = 6100))
         assertTrue(medium.budget.fits)
         assertTrue(medium.state.trimmed.size in 1 until saved.trimmed.size)
-        val stable = prepare(ContextHistory(book.original, medium.state), Model(modelId = "medium", providerInputLimit = 6100))
+        val stable = prepare(ContextHistory(book.original, medium.state), large.copy(modelId = "medium", providerInputLimit = 6100))
         assertEquals(medium.state.trimmed, stable.state.trimmed)
         val back = prepare(ContextHistory(book.original, medium.state))
         assertEquals(full.request.messages, back.request.messages)

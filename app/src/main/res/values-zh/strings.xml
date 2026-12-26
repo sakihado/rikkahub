@@ -881,6 +881,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_request_size_custom">自定义</string>
   <string name="setting_provider_page_request_size_unlimited">不限</string>
   <string name="chat_compact_attachments">压缩附件</string>
+  <string name="chat_attachment_destination">未省略的附件或提取内容 → %1$s，点此管理</string>
   <string name="chat_compact_attachments_count">%1$d 个附件 · %2$d 个已省略</string>
   <string name="chat_compact_attachments_preview">将省略 %1$d 个附件，释放约 %2$s</string>
   <string name="chat_compact_attachments_unknown">将省略 %1$d 个附件，暂无法估算节省量</string>
@@ -1815,8 +1816,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_google_thought_signature_keep_text">保留文本</string>
   <string name="setting_provider_google_thought_signature_passthrough">原样透传</string>
   <string name="setting_provider_google_thought_signature_skip_foreign_desc">对话中切换渠道（如中转/AI Studio 切到 Vertex）时跳过其他渠道思考块，并为工具调用填充校验跳过标记（推荐）。</string>
-  <string name="setting_provider_google_thought_signature_keep_text_desc">剥离其他渠道思考签名并转为普通文本保留，同时为工具调用填充校验跳过标记。</string>
-  <string name="setting_provider_google_thought_signature_passthrough_desc">不做跨渠道清洗，始终原样回传历史消息里的 thoughtSignature。</string>
+  <string name="setting_provider_google_thought_signature_keep_text_desc">仅兼容历史可保留可读思考；不发送其他目标的思考或签名。</string>
+  <string name="setting_provider_google_thought_signature_passthrough_desc">只对兼容历史保留原生签名；其他调用不补校验标记。</string>
   <string name="chat_message_ignore_google_signatures">忽略本条思考签名</string>
   <string name="chat_message_restore_google_signatures">恢复本条思考签名</string>
   <string name="chat_message_google_signatures_ignored">已忽略本条回复的 Gemini 思考签名</string>

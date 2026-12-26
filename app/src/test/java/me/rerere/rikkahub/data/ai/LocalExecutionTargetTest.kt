@@ -36,6 +36,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.tools.searchTools
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -239,8 +240,9 @@ class LocalExecutionTargetTest {
             val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
             bodies += body
             val responseBody = when (responses.getAndIncrement()) {
-                0 -> """{"id":"step-1","model":"wire-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+                0 -> """{"id":"step-1","model":"wire-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"private-step","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
                 1 -> """{"id":"step-2","model":"wire-model","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"""
+                2, 3, 4 -> """{"choices":[{"message":{"role":"assistant","content":"next"},"finish_reason":"stop"}]}"""
                 else -> error("Unexpected provider request")
             }
             Response.Builder()
@@ -267,13 +269,14 @@ class LocalExecutionTargetTest {
             override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(
                 messages = messages,
                 params = TextGenerationParams(model = target.model, tools = listOf(lookup)),
-            )
+            ).measure(route).step
         }
+        val user = UIMessage.user("look up the item")
         val finished = runAgent(
             AgentRequest(
                 provider = dispatchedProvider,
                 providerSetting = target.setting,
-                messages = listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("look up the item")))),
+                messages = listOf(user),
                 tools = listOf(lookup),
                 stream = false,
             ),
@@ -297,6 +300,22 @@ class LocalExecutionTargetTest {
         val secondMessages = Json.parseToJsonElement(bodies[1]).jsonObject.getValue("messages").jsonArray
         assertTrue(secondMessages.toString().contains("call-1"))
         assertTrue(secondMessages.toString().contains("lookup-result"))
+        assertTrue("private-step" in bodies[1])
+        val saved = JsonInstant.encodeToString(finished.message)
+        val old = JsonInstant.decodeFromString<UIMessage>(saved)
+        assertEquals(user.id, segment.userAnchor)
+        val history = mutableListOf(user, old)
+        val other = route.copy(apiKey = "different-key")
+        for (destination in listOf(other, other, route)) {
+            history += UIMessage.user("next")
+            val step = StepRequest(history.toList(), TextGenerationParams(target.model)).measure(destination).step
+            val response = manager.getProviderByType(destination).generateText(destination, step.messages, step.params)
+            assertEquals(destination == route, "private-step" in bodies.last())
+            assertTrue("lookup-result" in bodies.last() && "call-1" in bodies.last())
+            history += response.message
+        }
+        assertEquals(1, toolRuns)
+        assertEquals(saved, JsonInstant.encodeToString(old))
     }
 
     @Test

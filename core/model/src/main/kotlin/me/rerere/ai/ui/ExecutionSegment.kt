@@ -1,6 +1,8 @@
 package me.rerere.ai.ui
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Transient
 import me.rerere.ai.core.MessageRole
 import kotlin.uuid.Uuid
@@ -20,6 +22,7 @@ data class ExecutionSource(
 }
 
 /** Half-open range in the reply. Runtime notices inside a range do not belong to the model. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ExecutionSegment(
     val start: Int,
@@ -27,6 +30,10 @@ data class ExecutionSegment(
     val source: ExecutionSource,
     // A filtered request can contain multiple slices of the same range. Never persist a projection.
     @Transient val originalStart: Int = start,
+    // The actual (non-compiler) user turn, when known. Do not reattach a signed turn to
+    // another question after a branch edit, exclusion or handoff.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val userAnchor: Uuid? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val intact: Boolean = true,
 ) {
     fun originalIndex(index: Int): Int = originalStart + (index - start)
 }
@@ -50,7 +57,19 @@ fun UIMessage.executionSourceAt(index: Int): ExecutionSource? = executionSegment
  * slots. [indexOf] maps each surviving part to the input view; null means synthetic material.
  * Split at omissions so even a second projection can still locate the original part. */
 fun UIMessage.projectParts(projected: List<UIMessagePart>, indexOf: (Int) -> Int?): UIMessage {
+    val indices = IntArray(projected.size) { indexOf(it) ?: -1 }
     var output = if (executionSegments.isEmpty()) outputStart else projected.size
+    // A whole step may survive a prefix handoff. Do not invalidate every later signature
+    // of a long-running source, or treat a cut *inside* a batch as a step boundary.
+    fun boundary(index: Int): Boolean {
+        if (index <= 0 || index >= parts.size) return true
+        if (parts[index - 1] is UIMessagePart.Notice || parts[index] is UIMessagePart.Notice) return true
+        var previous = index - 1
+        while (previous >= 0 && parts[previous] !is UIMessagePart.Tool) previous--
+        val call = parts.getOrNull(previous) as? UIMessagePart.Tool ?: return false
+        return call.stepIndex != null && call.isExecuted && previous + 1 + call.followingPartCount == index &&
+            (parts[index] as? UIMessagePart.Tool)?.stepIndex != call.stepIndex
+    }
     val spans = if (executionSegments.isEmpty()) emptyList() else buildList {
         var active: ExecutionSegment? = null
         var start = 0
@@ -58,10 +77,15 @@ fun UIMessage.projectParts(projected: List<UIMessagePart>, indexOf: (Int) -> Int
         var previous = -1
         fun flush(end: Int) {
             val segment = active ?: return
-            add(ExecutionSegment(start, end, segment.source, originalStart))
+            val first = indices[start]
+            val last = indices[end - 1]
+            val intact = segment.intact &&
+                (first == segment.start || boundary(first)) &&
+                (last + 1 == segment.endExclusive || boundary(last + 1))
+            add(segment.copy(start = start, endExclusive = end, originalStart = originalStart, intact = intact))
         }
         for (i in projected.indices) {
-            val index = indexOf(i) ?: -1
+            val index = indices[i]
             val segment = executionSegmentAt(index)
             if (index == outputStart && segment != null) output = i
             if (segment !== active || index != previous + 1) {
@@ -74,7 +98,19 @@ fun UIMessage.projectParts(projected: List<UIMessagePart>, indexOf: (Int) -> Int
         }
         flush(projected.size)
     }
+    // Preserve lost *siblings*, not their contents. A filtered batch is not a smaller
+    // native batch, even for protocols which don't need a signature.
+    val partial = if (projected.size == parts.size && indices.indices.all { indices[it] == it } ||
+        projected.none { it is UIMessagePart.Tool }) partialToolSteps else {
+        val kept = indices.toHashSet()
+        val visible = projected.filterIsInstance<UIMessagePart.Tool>().mapTo(hashSetOf()) { it.stepIndex }
+        partialToolSteps + parts.indices.filter {
+            val tool = parts[it] as? UIMessagePart.Tool
+            it !in kept && tool != null && tool.isLocallyOwned && tool.stepIndex in visible
+        }.map { (parts[it] as UIMessagePart.Tool).stepIndex }
+    }
     return copy(
+        partialToolSteps = partial,
         parts = projected, executionSegments = spans, resumePoints = emptyList(), outputStart = output,
         lastUsage = lastUsage.takeIf { executionSegments.isEmpty() || output in projected.indices },
         // Never promote a partial preview to a dispatchable prefix on a request-only copy.

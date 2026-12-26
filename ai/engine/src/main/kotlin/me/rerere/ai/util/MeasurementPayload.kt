@@ -33,9 +33,10 @@ private fun List<UIMessage>.measurementPayload(
         else -> part
     }
     var opaqueBytes = 0L
-    val visible = map { message ->
-        val parts = message.historyPayloads(target) { opaqueBytes += it }.mapNotNull(::payload)
-        if (parts == message.parts) message else message.copy(parts = parts)
+    val visible = target.project(this).map { message ->
+        val counted = message.countedHistory(target) { opaqueBytes += it }
+        if (counted.parts.none { it is UIMessagePart.Document || it is UIMessagePart.Tool }) counted
+        else counted.mapRequestParts(::payload)
     }
     val schema = params?.measurementSchema(target.provider).orEmpty()
     val options = if (params == null || params.customBody.isEmpty()) "" else
@@ -53,8 +54,12 @@ class MeasurementPayload internal constructor(
     private val target: ReplayTarget,
     private val overhead: Long,
 ) {
-    suspend fun bodyBytes(files: RequestFiles, exact: Boolean): Long =
-        overhead + messages.estimateRequestBytes(target, files, exact).bytes + messages.size * 32L
+    internal suspend fun size(files: RequestFiles, exact: Boolean): RequestSizeEstimate {
+        val size = messages.countedBytes(target, files, exact)
+        return size.copy(bytes = size.bytes + overhead)
+    }
+
+    suspend fun bodyBytes(files: RequestFiles, exact: Boolean): Long = size(files, exact).bytes + messages.size * 32L
 }
 
 // Preserve the schema encoding used for both token cost and the observed input prefix.
