@@ -2,7 +2,9 @@
 
 **给接手 `Kxx` 的 Agent。** 主会话的[上下文维护](context-management.md)已落地，在当前主线上按 `Kxx` 串行施工。[M10 子 Agent 的预算与上下文整理](todo-subagent-context.md)留到内核解耦后再做，不是开工前置条件。本文按 `d3b41610` 识别依赖，不是让你回到这个提交。以开工时已合入的行为和测试为准，尤其是主动交接和手动维护；已经解决的问题不要再实现一次。
 
-**接手一批**：`rg -n '^## ' docs/core-decoupling-design.md`，读「共同约定」和本批即可。入口列的是基线文件或符号，文件用 `fd`，定义用 `python3 tools/code-nav.py symbol <名称>`，改边界前用 `impact` 和实际调用点核对两端。按 [AGENTS.md](../AGENTS.md) 和[检查与交付](../tools/FAST_CHECK.md)执行。可参照[生成链路](references/chat-generation-pipeline.md)、[上下文机制](context-management.md)和[调试契约](conversation-debugging.md)。不需要原讨论、全仓通读或另写交接报告。
+**先定停点**：`Kxx` 是单批，`P1`～`P5` 是阶段里程碑。「第一批」只做 K01；「做到第一个里程碑」是依次完成 K01–K05，验收后停在 K05，不进入 K06。其余范围见下表。
+
+**按批阅读**：`rg -n '^## ' docs/core-decoupling-design.md`，读「共同约定」「施工地图」和当前批次即可。入口列的是基线文件或符号，文件用 `fd`，定义用 `python3 tools/code-nav.py symbol <名称>`，改边界前用 `impact` 和实际调用点核对两端。按 [AGENTS.md](../AGENTS.md) 和[检查与交付](../tools/FAST_CHECK.md)执行。可参照[生成链路](references/chat-generation-pipeline.md)、[上下文机制](context-management.md)和[调试契约](conversation-debugging.md)。不需要原讨论、全仓通读或另写交接报告。
 
 ## 共同约定
 
@@ -41,17 +43,21 @@
 
 ## 施工地图
 
-按编号串行。优先最终依赖关系，其次控制单批理解范围，最后节省 Token。每批解决一个主要问题；语义分离按调用链切，纯移动可一次多搬。允许按实际耦合拆合相邻批，不提前搭无消费者的接口。下一批接手时应能从代码和测试看出上一批的决定。
+| 里程碑 | 包含批次 | 验收后停在 | 到这里应当成立 |
+| --- | --- | --- | --- |
+| P1 数据与引擎 | K01–K05 | **K05** | 会话记录与通用循环可脱离具体供应商验证；拆分没有改变协议回放和请求测量 |
+| P2 业务入口 | K06–K09 | **K09** | 内核只读所需配置，Android、Web 和诊断按各自权限使用同一套会话语义 |
+| P3 存储 | K10–K13 | **K13** | 存储负责落盘，会话负责决策；旧会话、文件引用与供应商绑定可继续使用 |
+| P4 逐轮执行 | K14–K17 | **K17** | 同一会话经正常入口完成模拟 A → B → A；具体 ACP 适配的迁移留到 K18 |
+| P5 内核独立 | K18–K21 | **K21** | 现有 ACP 和宿主接入完成，内核可独立回归，App 装配可用 |
 
-| 批次 | 做完后可以依赖的事实 |
-| --- | --- |
-| K01–K05 | 会话记录不属于供应商；模型循环可脱离具体供应商验证 |
-| K06–K09 | 内核只读所需配置，Android 与 Web 使用同一套产品语义 |
-| K10–K13 | 事务、文件和设置由外部存储实现，活跃状态仍只属于会话 |
-| K14–K18 | 一轮能绑定不同执行方式，具体工具、模型和 ACP 不掌握会话写权 |
-| K19–K21 | 宿主只装配和提供环境，核心行为可独立验证 |
+- **接续范围**：「做 K03」只做 K03；「做到 K03」从尚未完成的批次开始，包含 K03。若已完成 K01–K03，「下一批」只做 K04，「下一个里程碑」则做 K04、K05 后停。
+- **按批验收，按指定范围停**：依据主线代码和测试判断已完成部分，逐批验证再继续；在终点核对相应结果，不额外设一轮全量验收。若中途停下，说明已验收到哪一批和剩余问题，不能只凭最后一批的测试宣称整个阶段完成。
+- **优先最终依赖关系，其次控制单批理解范围，最后节省 Token。** 一批不等于一次提交，一个阶段也不要求同一段上下文做完。可在指定范围内按实际耦合拆合工作，语义分离按调用链切，纯移动可一次多搬；不借机提前实现下一阶段。
 
 ## K01 提取消息记录与兼容样本
+
+**本批边界**：先让 `:core:model` 能独立读写一条消息。`Conversation` 及其选择关系留到 K02，供应商配置与循环留到 K03、K04。
 
 **入口**：`:ai` 的 `Message.kt`、`UIMessagePart`、`MessageMetadata`、`ToolExecutionOwner`、`TokenUsage`；App 的 `ConversationNodeReads.kt`、`ContextUnit.kt` 中的 `version`。
 
@@ -61,6 +67,8 @@
 
 ## K02 提取会话、配置与上下文记录
 
+**本批边界**：在 K01 的消息之上，能独立还原整段会话。数据库读写和会话执行不随模型搬迁。
+
 **入口**：`Conversation`、`MessageNode`、`ConversationConfig`、`ConversationContext`、`SessionWork.kt`、`LocalToolOption`、`AcpConfig`。
 
 只取持久化记录、必要的选项类型/宽容解码器及只依赖自身数据的行为。`files: List<Uri>` 留在平台侧；`bindConfig`、补模型快照、分叉来源裁定和审批决策留在业务侧。保留 `originalConfig` 的原件传递，不靠暴露完整配置或 Service 解决跨模块访问。不要整体搬 `data/model`。
@@ -68,6 +76,8 @@
 **验收**：旧会话读回仍有全部候选、选择、配置和上下文引用，分叉后只保留有效来源。看 `ConversationConfigTest`、`ConversationForkTest`；Model 单独编译不需要 App、Android 或 AI 实现。
 
 ## K03 移出供应商和默认配置中的 UI
+
+**本批边界**：使供应商配置类型脱离 Compose，为 K04 搬迁扫清依赖。全局配置如何提供给 Runtime 留到 K06。
 
 **入口**：`ProviderSetting`、`DefaultProviders`、`RecommendedProviders`、`SettingsNormalization`、`Settings`、`ProviderAccountManager`。
 
@@ -77,6 +87,8 @@
 
 ## K04 独立通用执行引擎
 
+**本批边界**：不依赖具体 Provider 实现也能跑通模型循环。协议回放与请求计量留到 K05。
+
 **入口**：`AgentLoop`、`AgentHooks`、`ToolBatchExecutor`、`ApprovalGate`、`Provider`、`Model`、`ProviderSetting`、`StreamChunkHandler`。
 
 建立 `:ai:engine`。把通用请求、工具、流处理、重试/输入拒绝识别和相关值类型一起迁入。`Model.providerOverwrite` 与 `ProviderSetting.models` 互引，作为一组处理；不要求此时重写供应商配置层次。`ProviderManager`、具体 Provider、HTTP 和媒体编码留在 `:ai`。核对 `:search` 等现有调用方，不通过反向依赖找回旧 `internal`。
@@ -84,6 +96,8 @@
 **验收**：Engine 用模拟 Provider 跑 `AgentLoopTest`，覆盖一次工具审批续跑或输入拒绝重投；具体协议侧 `ProviderRequestGoldenTest` 保持请求语义。
 
 ## K05 让请求测量与协议实现分离
+
+**本批边界**：在 K04 的通用循环与既有供应商之间对齐回放、测量和实际请求。这里结束 P1，不要求 Runtime 已独立编译。
 
 **入口**：`HistoryPayload`、`HistoryTrim`、`RequestSize`、`ProviderCapabilities`、`ModelRegistry`、`PromptCompiler`、`ContextProjection`。
 
