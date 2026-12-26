@@ -2,7 +2,7 @@
 
 **给接手 `Kxx` 的 Agent。** 主会话的[上下文维护](context-management.md)已落地，在当前主线上按 `Kxx` 串行施工。[M10 子 Agent 的预算与上下文整理](todo-subagent-context.md)留到内核解耦后再做，不是开工前置条件。本文按 `d3b41610` 识别依赖，不是让你回到这个提交。以开工时已合入的行为和测试为准，尤其是主动交接和手动维护；已经解决的问题不要再实现一次。
 
-**先定停点**：`Kxx` 是单批，`P1`～`P5` 是阶段里程碑。「第一批」只做 K01；「做到第一个里程碑」是依次完成 K01–K05，验收后停在 K05，不进入 K06。其余范围见下表。
+**先定停点**：`Kxx` 是单批，`P1`～`P5` 是阶段里程碑。「第一批」只做 K01；「做到第一个里程碑」是依次完成 K01–K05，验收后停在 K05。K05.1 是 P1 之后、P2 之前的独立修复批，做完停下，不进入 K06。
 
 **按批阅读**：`rg -n '^## ' docs/core-decoupling-design.md`，读「共同约定」「施工地图」和当前批次即可。入口列的是基线文件或符号，文件用 `fd`，定义用 `python3 tools/code-nav.py symbol <名称>`，改边界前用 `impact` 和实际调用点核对两端。按 [AGENTS.md](../AGENTS.md) 和[检查与交付](../tools/FAST_CHECK.md)执行。可参照[生成链路](references/chat-generation-pipeline.md)、[上下文机制](context-management.md)和[调试契约](conversation-debugging.md)。不需要原讨论、全仓通读或另写交接报告。
 
@@ -51,6 +51,7 @@
 | P4 逐轮执行 | K14–K17 | **K17** | 同一会话经正常入口完成模拟 A → B → A；具体 ACP 适配的迁移留到 K18 |
 | P5 内核独立 | K18–K21 | **K21** | 现有 ACP 和宿主接入完成，内核可独立回归，App 装配可用 |
 
+- **P1 → P2**：K05 → **K05.1 协议计量修复** → K06。K05.1 不改变表中五个阶段的编号和停点。
 - **接续范围**：「做 K03」只做 K03；「做到 K03」从尚未完成的批次开始，包含 K03。若已完成 K01–K03，「下一批」只做 K04，「下一个里程碑」则做 K04、K05 后停。
 - **按批验收，按指定范围停**：依据主线代码和测试判断已完成部分，逐批验证再继续；在终点核对相应结果，不额外设一轮全量验收。若中途停下，说明已验收到哪一批和剩余问题，不能只凭最后一批的测试宣称整个阶段完成。
 - **优先最终依赖关系，其次控制单批理解范围，最后节省 Token。** 一批不等于一次提交，一个阶段也不要求同一段上下文做完。可在指定范围内按实际耦合拆合工作，语义分离按调用链切，纯移动可一次多搬；不借机提前实现下一阶段。
@@ -104,6 +105,16 @@
 沿实际请求追一次「投影 → 测量 → 发出」。提取能共享的纯回放/计量规则；需要具体编码器、Google 签名来源或实际文件访问的部分，由调用方提供事实或窄操作。注意 `HistoryPayload` 对 `providers.google`、`RequestSize` 对平台 URI 的依赖。不要在 Runtime 复制厂商规则或另算一份估值。
 
 **验收**：同一份带附件或签名工具的历史，换目标后按原规则回放和计量，原文不变；上一步测量的请求就是实际使用的请求。看 `PromptCompilerTest`、`HistoryMaterialsTest`、`AdaptiveContextTest`。
+
+## K05.1 对齐历史计量与实际协议回放
+
+**本批边界**：修正同一份 `StepRequest` 在计量和实际编码时对「哪些内容会发送」的不同判断。前两项在 `63105456` 已离线复现，第三项先验证。沿用 `ReplayTarget` / `MeasurementPayload`，共享必要的协议判断，不让 Engine 依赖具体 Provider 实现，不为估算提前上传、完整编码两次或改写历史。控制面板展示留给 K08。
+
+1. **Responses 账号路径漏算**。对照 `ChatGPTProvider`、`GrokProvider` 和 `ResponseAPI.addAssistantItems/addServerToolItem`，核查 `HistoryPayload.kt` 的 `historyPayloads`、`replayedBy` 及 `HistoryTrim.kt`。按实际协议而非账号类型识别回放。加密推理按实际发送次数计传输字节，不当正文 Token；实际回放的服务端工具不能整块漏掉，裁剪收益沿用同一口径，不放宽保护条件。
+2. **Google 跨渠道签名多算**。对照 `GoogleProvider.toGoogleServerToolParts` 与 `RequestSize.kt` 的 `serverCost` 调用。代理切到 Vertex、策略要求剥离外来签名时，服务端工具 `call/result` 中被剥离的 `thoughtSignature` 不计入传输量；原渠道仍回传的签名要计入。保留工具正文和历史原件。
+3. **原生上传回退 Inline（待验证）**。`RequestSize.usesFileData` 按引用估算，但 `GoogleFileManager.resolveFileMetadata` 在两开关均开启、原生上传失败时可能改发 Base64。用离线替身验证；若能绕过上限，在回退后、发出模型请求前按实际传输形态复核整包预算。保留正常原生上传收益，单文件限制不能代替整包检查。若需扩大执行链改造，单列剩余风险，不阻塞前两项。
+
+**验收**：复用 `PromptCompilerTest`、`ChatGPTProviderTest`、`GrokProviderTest`、`GoogleCompatAndThoughtSignatureTest` 的样本或构造器。固定其余内容，每次只把一个字段从 1 个 ASCII 字符放大到 1,100,000 个；对照真实请求 JSON 与 `StepRequest.measure()` 的字节增量和 1 MB 限制下的 `fits`。Responses 两项应随报文增长并超限；Vertex 已剥离的签名不应使小请求超限。确认原件不变，不要求总字节逐一相等。仅断言请求对象相同或跨渠道总量下降不足以覆盖这些问题。完成后停在 K05.1。
 
 ## K06 用运行时所需的配置替代全局 Settings
 
