@@ -1,9 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
 import android.content.Context
-import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
@@ -22,12 +20,11 @@ class ConversationMetaGenerator(
     suspend fun generateTitle(settings: Settings, conversation: Conversation): String {
         val model = settings.findModelById(settings.fastModelId)
             ?: throw IllegalStateException(context.getString(R.string.error_fast_model_not_found))
-        val provider = settings.targetFor(model)?.setting
+        val target = settings.targetFor(model)
             ?: throw IllegalStateException(context.getString(R.string.error_fast_model_provider_not_found))
         return generate(
             settings,
-            model,
-            provider,
+            target,
             conversation,
             settings.titlePrompt,
             recentMessages = 4,
@@ -39,11 +36,10 @@ class ConversationMetaGenerator(
     /** 没有配置快速模型时返回 null */
     suspend fun generateSuggestions(settings: Settings, conversation: Conversation): List<String>? {
         val model = settings.findModelById(settings.fastModelId) ?: return null
-        val provider = settings.targetFor(model)?.setting ?: return null
+        val target = settings.targetFor(model) ?: return null
         return generate(
             settings,
-            model,
-            provider,
+            target,
             conversation,
             settings.suggestionPrompt,
             recentMessages = 8,
@@ -57,18 +53,19 @@ class ConversationMetaGenerator(
 
     private suspend fun generate(
         settings: Settings,
-        model: Model,
-        provider: ProviderSetting,
+        target: LocalExecutionTarget,
         conversation: Conversation,
         prompt: String,
         recentMessages: Int,
         source: UsageSource,
     ): String {
+        val model = target.model
+        val providerSetting = target.setting
         val result = usageRecorder.wrap(
-            providerManager.getProviderByType(provider),
+            providerManager.getProviderByType(providerSetting),
             UsageTag(source, conversation.assistantId, conversation.id),
         ).generateText(
-            providerSetting = provider,
+            providerSetting = providerSetting,
             messages = listOf(
                 UIMessage.user(
                     prompt.applyPlaceholders(

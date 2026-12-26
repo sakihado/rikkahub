@@ -26,6 +26,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.OAuthCredential
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.targetFor
 import me.rerere.rikkahub.data.model.Lorebook
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -329,7 +330,9 @@ class SettingsStoreTest {
             models = listOf(nested),
         )
         val model = Model(id = modelId, modelId = "same-remote-name", displayName = "Before", providerOverwrite = override)
-        val parent = ProviderSetting.Claude(id = parentId, name = "Parent", models = listOf(model))
+        val siblingId = Uuid.parse("00000000-0000-4000-8000-000000000205")
+        val sibling = Model(id = siblingId, modelId = "same-remote-name", displayName = "Sibling")
+        val parent = ProviderSetting.Claude(id = parentId, name = "Parent", models = listOf(model, sibling))
         val assistant = me.rerere.rikkahub.data.model.Assistant(
             id = Uuid.parse("00000000-0000-4000-8000-000000000204"), chatModelId = modelId,
         )
@@ -337,7 +340,7 @@ class SettingsStoreTest {
         store.update { it.copy(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(parent)) }
 
         val loaded = reopened()
-        val loadedModel = loaded.providers.single().models.single()
+        val loadedModel = loaded.providers.single().models.single { it.id == modelId }
         assertEquals(modelId, loadedModel.id)
         assertEquals("same-remote-name", loadedModel.modelId)
         assertEquals(override, loadedModel.providerOverwrite)
@@ -347,12 +350,13 @@ class SettingsStoreTest {
         val editStore = open().store
         editStore.update { current ->
             val provider = current.providers.single()
-            val edited = provider.models.single().copy(displayName = "After")
+            val edited = provider.models.single { it.id == modelId }.copy(displayName = "After")
             current.copy(providers = listOf(provider.editModel(edited)))
         }
 
         val restored = reopened()
-        val restoredModel = restored.providers.single().models.single()
+        val restoredModel = restored.providers.single().models.single { it.id == modelId }
+        val restoredSibling = restored.providers.single().models.single { it.id == siblingId }
         assertEquals(parentId, restored.providers.single().id)
         assertEquals(modelId, restoredModel.id)
         assertEquals("same-remote-name", restoredModel.modelId)
@@ -363,7 +367,16 @@ class SettingsStoreTest {
         assertEquals(true, (restoredModel.providerOverwrite as ProviderSetting.OpenAI).useResponseApi)
         assertEquals(listOf(nested), restoredModel.providerOverwrite?.models)
         assertEquals(modelId, restored.assistants.single().chatModelId)
+        assertEquals("same-remote-name", restoredSibling.modelId)
+        assertEquals(null, restoredSibling.providerOverwrite)
         assertTrue(restoredModel.findProvider(restored.providers)!!.models.isEmpty())
+        val overrideTarget = checkNotNull(restored.targetFor(restoredModel))
+        assertEquals(overrideId, overrideTarget.setting.id)
+        assertEquals("https://model.example/v9", (overrideTarget.setting as ProviderSetting.OpenAI).baseUrl)
+        assertTrue(overrideTarget.setting.models.isEmpty())
+        assertEquals(null, overrideTarget.model.providerOverwrite)
+        val siblingTarget = checkNotNull(restored.targetFor(restoredSibling))
+        assertEquals(parentId, siblingTarget.setting.id)
     }
 
     @Test

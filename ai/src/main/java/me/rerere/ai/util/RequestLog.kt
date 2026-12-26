@@ -10,7 +10,13 @@ import me.rerere.ai.BuildConfig
  * 免得为了一行日志把整个请求再序列化一遍。
  */
 internal inline fun logRequestBody(tag: String, name: String, body: () -> String) {
-    if (BuildConfig.DEBUG) Log.i(tag, "$name: ${body()}")
+    if (BuildConfig.DEBUG) {
+        try {
+            Log.i(tag, "$name: ${body()}")
+        } catch (_: RuntimeException) {
+            // Debug-only logging must never prevent the request from being sent.
+        }
+    }
 }
 
 /**
@@ -20,5 +26,11 @@ internal inline fun logRequestBody(tag: String, name: String, body: () -> String
  * 又会按帧刷屏把环形缓冲区里别的日志挤掉 (#2415)。
  */
 internal inline fun logResponseContent(tag: String, message: () -> String) {
-    if (BuildConfig.DEBUG) Log.d(tag, message())
+    if (BuildConfig.DEBUG) {
+        try {
+            Log.d(tag, message())
+        } catch (_: RuntimeException) {
+            // Debug-only logging must not break response handling.
+        }
+    }
 }

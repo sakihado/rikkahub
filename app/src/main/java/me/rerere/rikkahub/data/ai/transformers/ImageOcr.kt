@@ -21,8 +21,9 @@ internal class ImageOcr(
     private val current: () -> Settings,
 ) {
     suspend fun read(part: UIMessagePart.Image): String {
-        val model = settings.findModelById(settings.ocrModelId) ?: return "[Image]"
-        val target = settings.targetFor(model) ?: return "[Image]"
+        val selectedModel = settings.findModelById(settings.ocrModelId) ?: return "[Image]"
+        val target = settings.targetFor(selectedModel) ?: return "[Image]"
+        val model = target.model
         val live = current()
         if (live.findModelById(model.id)?.let { live.targetFor(it) }?.routeKey() != target.routeKey()) return "[Image]"
         val providerSetting = target.setting

@@ -1,34 +1,57 @@
 package me.rerere.rikkahub.data.ai
 
-import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
-import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.QuotaQuery
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
+import me.rerere.ai.provider.providers.openai.OpenAIProvider
 import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.utils.JsonInstant
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
 class LocalExecutionTargetTest {
     @Test
-    fun `model override selects its endpoint and protocol for tool request and next-step replay`() {
+    fun `resolved override is detached and real provider dispatch follows it through tool replay`() = kotlinx.coroutines.test.runTest {
         val modelId = Uuid.parse("00000000-0000-4000-8000-000000000101")
-        val owner = ProviderSetting.OpenAI(
+        val parent = ProviderSetting.OpenAI(
             id = Uuid.parse("00000000-0000-4000-8000-000000000102"),
             name = "Parent",
             apiKey = "parent-key",
@@ -56,64 +79,250 @@ class LocalExecutionTargetTest {
             chatModelId = modelId,
             streamOutput = false,
         )
-        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(owner))
+        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(parent))
         val conversation = settings.newConversation(Uuid.random(), assistant.id, null)
         val target = checkNotNull(settings.localTarget(conversation, stream = false))
         val route = target.setting as ProviderSetting.OpenAI
+
         assertEquals("wire-model", target.model.modelId)
         assertTrue(target.model.abilities.contains(ModelAbility.TOOL))
+        assertNull(target.model.providerOverwrite)
         assertTrue(route.models.isEmpty())
         assertEquals("https://model-route.example/v7", route.baseUrl)
         assertEquals("override-key", route.apiKey)
-        assertEquals(ProviderProtocol.OPENAI_RESPONSES, owner.requestProtocol())
+        assertEquals(ProviderProtocol.OPENAI_RESPONSES, parent.requestProtocol())
         assertEquals(ProviderProtocol.OPENAI_CHAT_COMPLETIONS, target.capabilities.protocol)
-        assertEquals("https://model-route.example/v7/custom/chat", route.baseUrl + route.chatCompletionsPath)
 
+        // A resolved target does not retain either stored mutable connection object.
+        parent.baseUrl = "https://changed-parent.example/v1"
+        val storedOverride = parent.models.single().providerOverwrite as ProviderSetting.OpenAI
+        storedOverride.baseUrl = "https://changed-model.example/v1"
+        assertEquals("https://model-route.example/v7", route.baseUrl)
+
+        val urls = mutableListOf<String>()
+        val bodies = mutableListOf<String>()
+        val responses = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            urls += request.url.toString()
+            val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
+            bodies += body
+            val responseBody = when (responses.getAndIncrement()) {
+                0 -> """{"id":"step-1","model":"wire-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+                1 -> """{"id":"step-2","model":"wire-model","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"""
+                else -> error("Unexpected provider request")
+            }
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(responseBody.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val openAi = OpenAIProvider(client)
+        @Suppress("UNCHECKED_CAST")
+        val dispatchedProvider = openAi as Provider<ProviderSetting>
+        var toolRuns = 0
         val lookup = Tool(
             name = "lookup",
             description = "Look up an item",
-            parameters = { InputSchema.Obj(properties = JsonObject(emptyMap())) },
-            execute = { error("Building request history must never execute a tool") },
+            parameters = { InputSchema.Obj(properties = kotlinx.serialization.json.JsonObject(emptyMap())) },
+            execute = {
+                toolRuns++
+                listOf(UIMessagePart.Text("lookup-result"))
+            },
         )
-        val api = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default())
-        val build = api.javaClass.getDeclaredMethod(
-            "buildChatCompletionRequest",
-            List::class.java,
-            TextGenerationParams::class.java,
-            ProviderSetting.OpenAI::class.java,
-            Boolean::class.javaPrimitiveType,
-        ).apply { isAccessible = true }
-        val params = TextGenerationParams(model = target.model, tools = listOf(lookup))
-        val firstBody = build.invoke(
-            api,
-            listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("look up the item")))),
-            params,
-            route,
-            false,
-        ) as JsonObject
-        val secondBody = build.invoke(
-            api,
-            listOf(
-                UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("look up the item"))),
-                UIMessage(
-                    role = MessageRole.ASSISTANT,
-                    parts = listOf(
-                        UIMessagePart.Tool(
-                            toolCallId = "call-1",
-                            toolName = "lookup",
-                            input = "{}",
-                            output = listOf(UIMessagePart.Text("found it")),
-                        ),
-                    ),
-                ),
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(
+                messages = messages,
+                params = TextGenerationParams(model = target.model, tools = listOf(lookup)),
+            )
+        }
+        val finished = runAgent(
+            AgentRequest(
+                provider = dispatchedProvider,
+                providerSetting = target.setting,
+                messages = listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("look up the item")))),
+                tools = listOf(lookup),
+                stream = false,
             ),
-            params,
-            route,
-            false,
-        ) as JsonObject
+            hooks,
+        ).toList().filterIsInstance<AgentEvent.Finished>().single()
 
-        assertTrue("tools" in firstBody)
-        assertTrue(secondBody.toString().contains("call-1"))
-        assertTrue(secondBody.toString().contains("found it"))
+        assertEquals("done", finished.message.toText())
+        assertEquals(1, toolRuns)
+        assertEquals(2, urls.size)
+        assertEquals("https://model-route.example/v7/custom/chat", urls[0])
+        assertEquals("https://model-route.example/v7/custom/chat", urls[1])
+        assertFalse(urls.any { it.startsWith("https://parent.example") })
+        assertTrue(bodies[0].contains("\"tools\""))
+        val secondMessages = Json.parseToJsonElement(bodies[1]).jsonObject.getValue("messages").jsonArray
+        assertTrue(secondMessages.toString().contains("call-1"))
+        assertTrue(secondMessages.toString().contains("lookup-result"))
+    }
+
+    @Test
+    fun `a reopened approval with the legacy route digest still executes the same local tool once`() = kotlinx.coroutines.test.runTest {
+        val modelId = Uuid.parse("00000000-0000-4000-8000-000000000121")
+        val assistant = Assistant(id = Uuid.parse("00000000-0000-4000-8000-000000000122"), chatModelId = modelId)
+        val model = Model(id = modelId, modelId = "legacy-model", providerOverwrite = ProviderSetting.OpenAI(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000123"),
+            apiKey = "legacy-key",
+            baseUrl = "https://legacy.example/v1",
+            useResponseApi = true,
+        ))
+        val owner = ProviderSetting.OpenAI(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000124"),
+            models = listOf(model),
+            useResponseApi = false,
+        )
+        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(owner))
+        val conversation = settings.newConversation(Uuid.parse("00000000-0000-4000-8000-000000000125"), assistant.id, null)
+        val scope = LocalTurnScope(settings, conversation)
+        val target = checkNotNull(settings.localTarget(conversation, stream = false))
+
+        // This encodes the pre-R1 persisted boolean representation independently of routeKey().
+        val legacyRoute = legacyOpenAiRouteKey(target.setting as ProviderSetting.OpenAI, target.model)
+        val legacyBinding = fingerprint(JsonInstant.encodeToString(listOf(
+            "call-v2", conversation.id.toString(), assistant.id.toString(), scope.choices.modelId?.toString(),
+            legacyRoute, JsonInstant.encodeToString(assistant.customHeaders), "lookup", null as String?,
+        )))
+        assertEquals(legacyRoute, target.routeKey())
+        assertEquals(legacyBinding, scope.toolBinding("lookup"))
+
+        val googleModel = Model(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000126"),
+            modelId = "legacy-google-model",
+        )
+        val googleSetting = ProviderSetting.Google(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000127"),
+            useInteractionsApi = true,
+            models = listOf(googleModel),
+        )
+        val googleTarget = checkNotNull(Settings(providers = listOf(googleSetting)).targetFor(googleModel))
+        assertEquals(ProviderProtocol.GOOGLE_INTERACTIONS, googleTarget.capabilities.protocol)
+        assertEquals(legacyGoogleRouteKey(googleTarget.setting as ProviderSetting.Google, googleTarget.model), googleTarget.routeKey())
+
+        val savedPending = UIMessagePart.Tool(
+            toolCallId = "saved-call",
+            toolName = "lookup",
+            input = "{}",
+            approvalState = ToolApprovalState.Pending,
+            executionScope = legacyBinding,
+        )
+        val reopenedPending = JsonInstant.decodeFromString<UIMessagePart.Tool>(JsonInstant.encodeToString<UIMessagePart>(savedPending))
+        var executions = 0
+        val lookup = Tool(
+            name = "lookup",
+            description = "Read one item",
+            executionScope = legacyBinding,
+            execute = { executions++; listOf(UIMessagePart.Text("read once")) },
+        )
+        val provider = OpenAIProvider(OkHttpClient.Builder().addInterceptor { error("Approval recovery must not make an unexpected provider call") }.build())
+        @Suppress("UNCHECKED_CAST")
+        val dispatchedProvider = provider as Provider<ProviderSetting>
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = error("Tool continuation should pause first")
+            override suspend fun shouldPause(message: UIMessage) = true
+        }
+        fun request(message: UIMessage, tool: Tool) = AgentRequest(
+            provider = dispatchedProvider,
+            providerSetting = target.setting,
+            messages = listOf(message),
+            tools = listOf(tool),
+            stream = false,
+        )
+
+        val reopenedReply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(reopenedPending))
+        val waiting = runAgent(request(reopenedReply, lookup), hooks).toList()
+            .filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("saved-call")), waiting.reason)
+        assertEquals(0, executions)
+
+        // The decision is made after readback, then persisted and read once more before dispatch.
+        val approved = waiting.message.getTools().single().copy(approvalState = ToolApprovalState.Approved)
+        val reopenedApproved = JsonInstant.decodeFromString<UIMessagePart.Tool>(JsonInstant.encodeToString<UIMessagePart>(approved))
+        val approvedReply = waiting.message.copy(parts = listOf(reopenedApproved))
+        val result = runAgent(request(approvedReply, lookup), hooks).toList()
+            .filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals(AgentFinishReason.Paused, result.reason)
+        assertEquals(1, executions)
+        assertEquals("read once", result.message.getTools().single().output.single().let { (it as UIMessagePart.Text).text })
+
+        val changedSetting = (model.providerOverwrite as ProviderSetting.OpenAI).copy(baseUrl = "https://changed.example/v2")
+        val changedModel = model.copy(providerOverwrite = changedSetting)
+        val changedSettings = settings.copy(providers = listOf(owner.copy(models = listOf(changedModel))))
+        val changedScope = LocalTurnScope(changedSettings, conversation)
+        val changedTarget = checkNotNull(changedSettings.localTarget(conversation, stream = false))
+        assertFalse(changedTarget.routeKey() == target.routeKey())
+        var staleCall: UIMessagePart.Tool? = null
+        val staleHooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = error("Stale approval must not reach the provider")
+            override suspend fun onCheckpoint(message: UIMessage) {
+                staleCall = message.getTools().single()
+                error("Stop after checking stale approval")
+            }
+        }
+        val staleTool = lookup.copy(executionScope = changedScope.toolBinding("lookup"))
+        val staleRun = runCatching { runAgent(request(approvedReply, staleTool), staleHooks).toList() }.exceptionOrNull()
+        assertEquals("Stop after checking stale approval", staleRun?.message)
+        assertTrue(staleCall?.approvalState is ToolApprovalState.Denied)
+        assertEquals(1, executions)
+    }
+
+    private fun legacyOpenAiRouteKey(setting: ProviderSetting.OpenAI, model: Model): String {
+        val fields = listOf(
+            setting.id.toString(), model.id.toString(), model.modelId, setting.baseUrl, setting.apiKey,
+            JsonInstant.encodeToString(setting.customHeaders), JsonInstant.encodeToString(model.customHeaders),
+            "openai", setting.useResponseApi.toString(),
+            if (setting.useResponseApi) setting.responsesPath else setting.chatCompletionsPath,
+        )
+        return fingerprint(JsonInstant.encodeToString(fields))
+    }
+
+    private fun legacyGoogleRouteKey(setting: ProviderSetting.Google, model: Model): String {
+        val fields = listOf(
+            setting.id.toString(), model.id.toString(), model.modelId, setting.baseUrl, setting.apiKey,
+            JsonInstant.encodeToString(setting.customHeaders), JsonInstant.encodeToString(model.customHeaders),
+            "google", setting.vertexAI.toString(), setting.projectId, setting.location,
+            setting.useServiceAccount.toString(), setting.serviceAccountEmail, setting.privateKey,
+            setting.useInteractionsApi.toString(),
+        )
+        return fingerprint(JsonInstant.encodeToString(fields))
+    }
+
+    @Test
+    fun `owner target is detached and disabled owner or override is not executable`() {
+        val modelId = Uuid.parse("00000000-0000-4000-8000-000000000111")
+        val providerHeaders = mutableListOf(CustomHeader("x-provider", "before"))
+        val quotaHeaders = mutableListOf(CustomHeader("x-quota", "before"))
+        val modelHeaders = mutableListOf(CustomHeader("x-model", "before"))
+        val model = Model(id = modelId, modelId = "same-name", customHeaders = modelHeaders)
+        val owner = ProviderSetting.OpenAI(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000113"),
+            baseUrl = "https://owner.example/v1",
+            customHeaders = providerHeaders,
+            quotaQuery = QuotaQuery(headers = quotaHeaders),
+            models = listOf(model),
+        )
+        val ownerTarget = checkNotNull(Settings(providers = listOf(owner)).targetFor(model))
+        owner.baseUrl = "https://changed-owner.example/v1"
+        providerHeaders += CustomHeader("x-provider", "after")
+        quotaHeaders += CustomHeader("x-quota", "after")
+        modelHeaders += CustomHeader("x-model", "after")
+        val detachedSetting = ownerTarget.setting as ProviderSetting.OpenAI
+        assertEquals("https://owner.example/v1", detachedSetting.baseUrl)
+        assertEquals(listOf(CustomHeader("x-provider", "before")), detachedSetting.customHeaders)
+        assertEquals(listOf(CustomHeader("x-quota", "before")), detachedSetting.quotaQuery.headers)
+        assertEquals(listOf(CustomHeader("x-model", "before")), ownerTarget.model.customHeaders)
+        assertTrue(ownerTarget.setting.models.isEmpty())
+        assertNull(ownerTarget.model.providerOverwrite)
+
+        val override = ProviderSetting.OpenAI(id = Uuid.parse("00000000-0000-4000-8000-000000000112"), enabled = false)
+        val overridden = model.copy(providerOverwrite = override)
+        val withOverride = owner.copy(enabled = true, models = listOf(overridden))
+        assertNull(Settings(providers = listOf(withOverride)).targetFor(overridden))
+        assertNull(Settings(providers = listOf(withOverride.copy(enabled = false))).targetFor(overridden))
     }
 }

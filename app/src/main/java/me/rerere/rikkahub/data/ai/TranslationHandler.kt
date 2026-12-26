@@ -16,7 +16,6 @@ import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.utils.applyPlaceholders
 import java.util.Locale
 
@@ -30,13 +29,15 @@ class TranslationHandler(
         targetLanguage: Locale,
         onStreamUpdate: ((String) -> Unit)? = null,
     ): Flow<String> = flow {
-        val model = settings.providers.findModelById(settings.translateModeId)
+        val selectedModel = settings.providers.findModelById(settings.translateModeId)
             ?: error("Translation model not found")
-        val provider = model.findProvider(settings.providers)
-            ?: error("Translation provider not found")
+        val target = settings.targetFor(selectedModel)
+            ?: error("Translation model or provider is unavailable")
+        val model = target.model
+        val providerSetting = target.setting
 
         val providerHandler = usageRecorder.wrap(
-            providerManager.getProviderByType(provider),
+            providerManager.getProviderByType(providerSetting),
             UsageTag(UsageSource.TRANSLATION),
         )
 
@@ -51,7 +52,7 @@ class TranslationHandler(
             val streamChunkHandler = StreamChunkHandler(model)
 
             providerHandler.streamText(
-                providerSetting = provider,
+                providerSetting = providerSetting,
                 messages = messages,
                 params = TextGenerationParams(
                     model = model,
@@ -70,7 +71,7 @@ class TranslationHandler(
             // Use Qwen MT model with special translation options
             val messages = listOf(UIMessage.user(sourceText))
             val result = providerHandler.generateText(
-                providerSetting = provider,
+                providerSetting = providerSetting,
                 messages = messages,
                 params = TextGenerationParams(
                     model = model,

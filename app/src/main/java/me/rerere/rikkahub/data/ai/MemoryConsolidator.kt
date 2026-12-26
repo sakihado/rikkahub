@@ -170,12 +170,13 @@ class MemoryConsolidator(
         // 没有新的轮次时，只有手动清理且记忆库里有东西才值得调用模型
         if (batches.isEmpty() && (!fullReview || files.isEmpty())) return null
 
-        val (model, reasoningLevel) = settings.consolidationModel(
+        val (selectedModel, reasoningLevel) = settings.consolidationModel(
             batches.firstOrNull()?.conversation,
             assistants.first()
         )
             ?: error("No model available")
-        val target = settings.targetFor(model) ?: error("Provider not available")
+        val target = settings.targetFor(selectedModel) ?: error("Provider not available")
+        val model = target.model
         val providerSetting = target.setting
         val route = target.routeKey()
         // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许

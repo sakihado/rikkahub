@@ -2,27 +2,54 @@ package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
-import me.rerere.ai.provider.ProviderProtocol
-import me.rerere.rikkahub.data.ai.context.fingerprint
-import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.withoutModels
+import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
 /** Resolved for one local execution. Not a serializable conversation setting or a permission grant. */
-internal data class LocalExecutionTarget(
-    val model: Model,
-    val setting: ProviderSetting,
+internal class LocalExecutionTarget(
+    model: Model,
+    setting: ProviderSetting,
     val stream: Boolean,
 ) {
-    val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(setting, model)
+    // ProviderSetting is mutable and Model may point back to a complete provider graph. Keep only
+    // detached request values; Provider still receives its existing setting type at dispatch.
+    val model = model.executionSnapshot()
+    val setting = setting.executionSnapshot()
+    val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(this.setting, this.model)
+
+    fun copy(
+        model: Model = this.model,
+        setting: ProviderSetting = this.setting,
+        stream: Boolean = this.stream,
+    ) = LocalExecutionTarget(model, setting, stream)
 
     override fun toString() = "LocalExecutionTarget(model=${model.id}, provider=${setting.id}, stream=$stream)"
+}
+
+private fun Model.executionSnapshot() = copy(
+    customHeaders = customHeaders.toList(),
+    customBodies = customBodies.toList(),
+    inputModalities = inputModalities.toList(),
+    outputModalities = outputModalities.toList(),
+    abilities = abilities.toList(),
+    tools = tools.toSet(),
+    providerOverwrite = null,
+)
+
+private fun ProviderSetting.executionSnapshot(): ProviderSetting {
+    val detached = copyProvider(models = emptyList(), customHeaders = customHeaders.toList())
+    return if (detached is ProviderSetting.ApiKey) {
+        detached.withQuotaQuery(detached.quotaQuery.copy(headers = detached.quotaQuery.headers.toList()))
+    } else {
+        detached
+    }
 }
 
 /** A missing or disabled selection never redirects history to another provider. */
@@ -43,7 +70,7 @@ internal fun Settings.targetFor(model: Model, stream: Boolean = false): LocalExe
 
 internal fun Model.targetOn(owner: ProviderSetting, stream: Boolean = false): LocalExecutionTarget? {
     if (type != me.rerere.ai.provider.ModelType.CHAT || modelId.isBlank() || !owner.enabled) return null
-    val setting = providerOverwrite?.withoutModels() ?: owner
+    val setting = providerOverwrite ?: owner
     if (!setting.enabled || (setting is ProviderSetting.Account && setting.credential == null)) return null
     return LocalExecutionTarget(this, setting, stream)
 }
@@ -62,9 +89,9 @@ internal fun LocalExecutionTarget.routeKey(): String {
         JsonInstant.encodeToString(setting.customHeaders), JsonInstant.encodeToString(model.customHeaders),
     ) + when (val p = setting) {
         is ProviderSetting.Google -> listOf("google", p.vertexAI.toString(), p.projectId, p.location,
-            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey, capabilities.protocol.toString())
-        is ProviderSetting.OpenAI -> listOf("openai", capabilities.protocol.toString(),
-            if (capabilities.protocol == ProviderProtocol.OPENAI_RESPONSES) p.responsesPath else p.chatCompletionsPath)
+            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey, p.useInteractionsApi.toString())
+        is ProviderSetting.OpenAI -> listOf("openai", p.useResponseApi.toString(),
+            if (p.useResponseApi) p.responsesPath else p.chatCompletionsPath)
         is ProviderSetting.Claude -> listOf("claude")
         is ProviderSetting.Account -> listOf(if (p is ProviderSetting.ChatGPT) "chatgpt" else "grok",
             p.credential?.let { it.accountId ?: it.email ?: it.accessToken })

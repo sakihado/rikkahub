@@ -48,7 +48,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -132,7 +131,7 @@ class ChatRequestFactory(
             // Idle compression is authorized for this snapshot only, including at the provider/retry boundary.
             scope.requestCurrent(latest, current) && (!forCompression ||
                 current.messageNodes == conversation.messageNodes && current.contextState == conversation.contextState &&
-                latest.getChatModelOf(current) == model)
+                latest.localTarget(current, stream = false, explicitModelId = scope.choices.modelId)?.model == model)
         }
         val capabilities = target.capabilities
         val options = if (forCompression) null else chatToolFactory.options(
