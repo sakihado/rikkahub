@@ -162,7 +162,7 @@ internal class ProtectionWindow(
         else -> null
     }
 
-    fun urgent(now: RequestBudget) = !now.fits || rejected && now.inputTokens >= budget.inputTokens
+    fun urgent(now: RequestBudget) = !now.canSendChat || rejected && now.inputTokens >= budget.inputTokens
 
     // The warm-prefix penalty only applies to discretionary rewrites. Never subtract cached tokens
     // from the input budget. Compare one prefix rewrite with a short horizon of avoided input.

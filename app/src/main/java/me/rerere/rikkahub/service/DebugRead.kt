@@ -68,6 +68,8 @@ internal fun StepRequest.debugShape(
         put("outputReserve", limits.outputReserve)
         put("inputHeadroom", budget.inputLimit.takeUnless { it == Int.MAX_VALUE }?.minus(budget.inputTokens))
     }
+    put("chatSendLimit", budget.chatSendLimit.takeUnless { it == Int.MAX_VALUE })
+    put("ignoredInput", budget.ignoredInput)
     put("reportedBase", budget.reportedBase)
     put("inputBasis", budget.inputBasis)
     put("localInputTokens", budget.localTokens)

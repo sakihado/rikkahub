@@ -345,9 +345,15 @@ class ContextV2Test {
         assertEquals(messages.takeLast(3), result.request.messages.takeLast(3))
         val pinned = h.change(messages.first(), ContextAction.PIN_BODY)
         val tooSmall = params.copy(model = Model(contextLength = 8192))
-        assertTrue(runCatching {
-            ContextManager(null) { _, _ -> "not enough" }.prepare(pinned, { throw it }) { StepRequest(it.render(), tooSmall).measure(null) }
-        }.isFailure)
+        val advisory = manager.prepare(pinned, { throw it }) { StepRequest(it.render(), tooSmall).measure(null) }
+        assertTrue(!advisory.budget.fits && advisory.budget.canSendChat)
+        assertEquals(messages.map { it.id to it.bodyText }, advisory.request.messages.map { it.id to it.bodyText })
+        assertEquals(pinned.state, advisory.state)
+        val channel = tooSmall.copy(model = tooSmall.model.copy(providerContextLength = 8192))
+        val failure = runCatching {
+            manager.prepare(pinned, { throw it }) { StepRequest(it.render(), channel).measure(null) }
+        }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (failure as? ContextStateException)?.errorCode)
         assertTrue(pinned.state.checkpoints.isEmpty())
     }
 

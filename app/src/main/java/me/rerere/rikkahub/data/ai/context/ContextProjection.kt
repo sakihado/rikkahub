@@ -97,8 +97,11 @@ internal data class RequestBudget(
     val reportedBase: Int? = null,
     val trend: InputTrend = InputTrend(),
     val restored: Boolean = false,
+    val ignoredInput: Int? = null,
+    val newMedia: Boolean = prefix?.media?.isNotEmpty() == true,
 ) {
     val inputBasis get() = when {
+        ignoredInput != null -> "usage_outlier"
         restored -> "last_usage"
         reportedBase != null -> "live_usage"
         else -> "local"
@@ -107,7 +110,15 @@ internal data class RequestBudget(
     val localTokens get() = costs?.total?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: inputTokens
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
 
-    fun requireFits() {
+    // Only chat can ask the provider to decide a speculative window overrun. Summaries and
+    // subagents have separate budgets; explicit channel, strict and transport limits always apply.
+    val chatSendLimit get() = capacity?.chatSendLimit ?: inputLimit
+    val canSendChat get() = inputTokens <= chatSendLimit && bodyBytes <= bodyLimit
+
+    fun requireFits() = requireWithin(inputLimit)
+    fun requireChatFits() = requireWithin(chatSendLimit)
+
+    private fun requireWithin(limit: Int) {
         if (bodyBytes > bodyLimit) {
             throw ContextStateException(
                 "REQUEST_BODY_TOO_LARGE",
@@ -115,7 +126,7 @@ internal data class RequestBudget(
                     "Reduce attachments or tool outputs.",
             )
         }
-        requireAvailableInput(inputTokens, inputLimit)
+        requireAvailableInput(inputTokens, limit)
     }
 }
 

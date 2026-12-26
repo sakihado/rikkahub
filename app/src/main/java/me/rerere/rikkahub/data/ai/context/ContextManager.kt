@@ -139,13 +139,17 @@ internal class ContextManager(
             return next.copy(budget = next.budget.forRewriteOf(initial))
         }
         trace("local_tokens", initial.localTokens)
-        trace(initial.inputBasis, initial.reportedBase ?: 0)
+        trace(initial.inputBasis, initial.ignoredInput ?: initial.reportedBase ?: 0)
         trace("initial_tokens", initial.inputTokens)
         trace("version", history.checkpoints.size)
+        fun checkDispatch(budget: RequestBudget) {
+            budget.requireChatFits()
+            if (!budget.fits) trace("window_advisory", budget.inputLimit)
+        }
         if (!policy.enabled) {
             validate(history)
             trace("disabled", initial.inputTokens)
-            initial.requireFits()
+            checkDispatch(initial)
             return PreparedContext(request.step, request.budget, history.state)
         }
         val plan = if (agent == null) history.planMaintenance(
@@ -160,7 +164,7 @@ internal class ContextManager(
         plan.deferred?.let { trace(it, initial.inputTokens) }
         if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
             trace(plan.reason ?: "append", initial.inputTokens)
-            initial.requireFits()
+            checkDispatch(initial)
             return PreparedContext(request.step, initial, history.state)
         }
         val window = plan.window
@@ -198,7 +202,7 @@ internal class ContextManager(
                 trace("cancelled", 1)
                 throw cancelled
             } catch (error: Exception) {
-                if (agent == null && !request.budget.fits) throw error
+                if (agent == null && !request.budget.canSendChat) throw error
                 result = if (agent != null && error is ContextStateException && error.budgetExceeded) {
                     "handoff_budget"
                 } else "handoff_failed"
@@ -210,7 +214,7 @@ internal class ContextManager(
             request = remeasure(history, result)
             // The receipt itself counts. If normal continuation would be blocked, try the
             // ordinary local safety pass, not another paid summary or a false success receipt.
-            if (!request.budget.fits) {
+            if (!request.budget.canSendChat) {
                 applied = history.planMaintenance(
                     MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
                     model = request.step.params.model, params = request.step.params, budget = request.budget, localRecovery = true,
@@ -224,7 +228,7 @@ internal class ContextManager(
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
-        request.budget.requireFits()
+        checkDispatch(request.budget)
         return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
