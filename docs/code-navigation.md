@@ -29,6 +29,7 @@ python3 tools/code-nav.py impact TimelineProjection --limit 8
 | 输入与发送 | 输入框 长按追加 发送消息 发送按钮 编辑消息 composer send | ChatInput ChatComposerField ChatComposerBar#SendButton ChatSendController#decide | ChatSendControllerTest ChatInputStateTest |
 | 聊天控制面板 | 控制面板 控制栏 上下文维护 面板设置 controlsheet | ChatControlSheet ChatControlSections#ContextMaintenanceSection ContextPolicyPicker | ContextManagerTest |
 | 项目空间 | 空间 项目目录 文件夹 侧栏 预设筛选 project folder | ChatDrawerVM ProjectControls#DirectoryFilters ProjectRepository ConversationRoutes#directoryFilter FolderRoutes#folderRoutes | ConversationProjectTest ProjectRoutesTest |
+| 消息记录 | 消息序列化 历史格式 部件版本 | Message#UIMessage UIMessagePart ContextUnit#version | UIMessageSerializationTest ConversationLegacyBaselineTest |
 | 会话配置与提示词 | 系统提示词 预设快照 助手配置 项目提示词 prompt | ConversationConfig#getAssistantOf SystemPromptVariables#resolve PromptCompiler#compile | ConversationConfigTest SystemPromptVariablesTest PromptCompilerTest |
 | 会话状态 | 会话持久化 已提交 预览态 落盘 committed preview session | ConversationSession#update ConversationSession#observeDisplay ConversationSessionManager | ConversationSessionTest ConversationSessionManagerTest |
 | 模型生成与续写 | 模型调用 生成循环 工具执行 继续生成 续写 重试 agentloop retry | ConversationTurnCoordinator#runTurn TurnEngine#runTurn AgentLoop#generateStep AgentLoop#executeTools | AgentLoopTest TurnEngineTest |

@@ -10,6 +10,10 @@ dependencies {
 
 gradlePlugin {
     plugins {
+        register("kotlinLibrary") {
+            id = "rikkahub.kotlin.library"
+            implementationClass = "KotlinLibraryConventionPlugin"
+        }
         register("androidLibrary") {
             id = "rikkahub.android.library"
             implementationClass = "AndroidLibraryConventionPlugin"

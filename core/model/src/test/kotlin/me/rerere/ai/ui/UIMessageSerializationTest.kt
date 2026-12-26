@@ -30,9 +30,10 @@ class UIMessageSerializationTest {
             modelSnapshot = ModelSnapshot(modelId = "gpt-test", displayName = "GPT Test"),
         )
 
-        val shown = Json.decodeFromString<UIMessage>(Json.encodeToString(message)).snapshotModel()
+        val decoded = Json.decodeFromString<UIMessage>(Json.encodeToString(message))
+        val shown = decoded.modelSnapshot
 
-        assertEquals(modelId, shown?.id)
+        assertEquals(modelId, decoded.modelId)
         assertEquals("gpt-test", shown?.modelId)
         assertEquals("GPT Test", shown?.displayName)
     }
@@ -41,6 +42,6 @@ class UIMessageSerializationTest {
     fun `messages stored before model snapshots existed decode without one`() {
         val legacy = """{"role":"assistant","parts":[],"modelId":"00000000-0000-0000-0000-000000000001"}"""
 
-        assertNull(Json.decodeFromString<UIMessage>(legacy).snapshotModel())
+        assertNull(Json.decodeFromString<UIMessage>(legacy).modelSnapshot)
     }
 }

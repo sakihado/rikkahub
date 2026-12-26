@@ -151,18 +151,7 @@ sealed class UIMessagePart {
         val arguments: String,
         val approvalState: ToolApprovalState = ToolApprovalState.Auto,
         override var metadata: JsonObject? = null
-    ) : UIMessagePart() {
-        fun merge(other: ToolCall): ToolCall {
-            return ToolCall(
-                toolCallId = toolCallId,
-                toolName = toolName + other.toolName,
-                arguments = arguments + other.arguments,
-                approvalState = approvalState,
-                metadata = if (other.metadata != null) other.metadata else metadata,
-            )
-        }
-    }
-
+    ) : UIMessagePart()
     @Deprecated("Use UIMessagePart.Tool instead")
     @Serializable
     @SerialName("tool_result")
@@ -235,16 +224,6 @@ sealed class UIMessagePart {
         fun inputAsJson(): JsonElement = runCatching {
             json.parseToJsonElement(input.ifBlank { "{}" })
         }.getOrElse { JsonObject(emptyMap()) }
-
-        fun merge(other: Tool): Tool {
-            return copy(
-                toolName = toolName + other.toolName,
-                input = input + other.input,
-                output = output + other.output,
-                metadata = other.metadata ?: metadata,
-                owner = if (owner == other.owner) owner else ToolExecutionOwner.UNKNOWN,
-            )
-        }
     }
 
     /**

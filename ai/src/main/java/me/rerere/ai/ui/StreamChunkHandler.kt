@@ -467,3 +467,13 @@ private fun UIMessage.appendMessage(delta: UIMessage): UIMessage {
         annotations = delta.annotations.ifEmpty { annotations },
     )
 }
+
+private fun UIMessagePart.Tool.merge(other: UIMessagePart.Tool): UIMessagePart.Tool {
+    return copy(
+        toolName = toolName + other.toolName,
+        input = input + other.input,
+        output = output + other.output,
+        metadata = other.metadata ?: metadata,
+        owner = if (owner == other.owner) owner else ToolExecutionOwner.UNKNOWN,
+    )
+}

@@ -124,7 +124,7 @@ jobs:
       - name: Run unit tests
         run: |
           chmod +x gradlew
-          args=(:ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
+          args=(:core:model:test :ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
           while IFS= read -r pattern || [[ -n "$pattern" ]]; do
             [[ -z "$pattern" || "$pattern" == \#* ]] && continue
             args+=(--tests "$pattern")
@@ -218,6 +218,7 @@ jobs:
         with:
           name: unit-test-reports
           path: |
+            core/model/build/test-results/test/
             ai/build/test-results/testDebugUnitTest/
             workspace/build/test-results/testDebugUnitTest/
             app/build/test-results/testGithubDebugUnitTest/

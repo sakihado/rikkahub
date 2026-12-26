@@ -25,7 +25,7 @@
           "ignoreGoogleThoughtSignatures": true,
           "usage": {"promptTokens": 17, "completionTokens": 3, "totalTokens": 20},
           "parts": [
-            {"type": "reasoning", "reasoning": "sample", "metadata": {"thoughtSignature": "fixture-sig", "signature_origin": "fixture"}},
+            {"type": "reasoning", "reasoning": "sample", "createdAt": "2025-06-01T12:00:00Z", "finishedAt": null, "metadata": {"thoughtSignature": "fixture-sig", "signature_origin": "fixture"}},
             {
               "type": "tool", "toolCallId": "call-1", "toolName": "retired_tool", "input": "{}",
               "output": [{"type": "text", "text": "preview", "metadata": {

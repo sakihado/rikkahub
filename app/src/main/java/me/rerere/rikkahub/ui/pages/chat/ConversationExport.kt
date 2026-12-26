@@ -81,6 +81,7 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.hugeicons.stroke.Wrench01
+import me.rerere.rikkahub.data.model.snapshotModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames

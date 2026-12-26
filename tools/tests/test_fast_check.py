@@ -103,6 +103,7 @@ class FastCheckTest(unittest.TestCase):
     def test_ai_scope_does_not_compile_app(self):
         self.assert_success(self.run_check("ai"))
         args = self.gradle_args()
+        self.assertIn(":core:model:test", args)
         self.assertIn(":ai:testDebugUnitTest", args)
         self.assertFalse(any(x.startswith(":app:") for x in args))
 
@@ -115,7 +116,7 @@ class FastCheckTest(unittest.TestCase):
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
-        for task in [":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
@@ -123,7 +124,7 @@ class FastCheckTest(unittest.TestCase):
     def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
         args = self.gradle_args()
-        for task in [":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertNotIn(":workspace:testDebugUnitTest", args)
@@ -151,7 +152,8 @@ class FastCheckTest(unittest.TestCase):
 
     def test_test_value_is_not_consumed_as_wrapper_option(self):
         self.assert_success(self.run_check("ai", "--tests", "--plan"))
-        self.assertEqual("--plan", self.gradle_args()[2])
+        args = self.gradle_args()
+        self.assertEqual([":ai:testDebugUnitTest", "--tests", "--plan"], args[args.index("--tests") - 1:][:3])
 
     def test_legacy_explicit_task_does_not_add_app_compile(self):
         self.assert_success(self.run_check(":ai:testDebugUnitTest", "--tests", "*method with spaces*"))

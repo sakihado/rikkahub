@@ -721,6 +721,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         return buildList {
             val rawCall = metadata?.call.takeIf { protocol == ServerToolProtocol.ANTHROPIC_MESSAGES }
+            val input = this@serverToolContentBlocks.input
             add(rawCall?.let {
                 if (input == null) it else JsonObject(it + mapOf("input" to input))
             } ?: buildJsonObject {

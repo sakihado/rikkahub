@@ -5,10 +5,10 @@
 | scope | 实际覆盖 |
 | --- | --- |
 | `app`（默认） | GitHub Debug Kotlin/KSP 编译与 [App 核心组](app-core-tests.txt)，不是全部 App 测试 |
-| `ai` | AI JVM 测试，不编译 App |
+| `ai` | Model、AI 单测，不编译 App |
 | `resources` | App 资源链接与必要的 Manifest 处理，不打包 |
 | `web` | React Router 类型生成、TypeScript 和 SSE 测试，不运行 Gradle |
-| `pre-push` | AI、App、资源；桌面默认含 workspace，ARM64 默认不含 |
+| `pre-push` | Model、AI、App、资源；桌面默认含 workspace，ARM64 默认不含 |
 
 ```bash
 ./tools/fast-check.sh app --tests '*ConversationSessionTest'

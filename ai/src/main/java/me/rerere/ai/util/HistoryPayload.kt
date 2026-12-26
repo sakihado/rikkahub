@@ -62,6 +62,7 @@ fun UIMessagePart.ServerTool.replayPayload(tokensOnly: Boolean = false): Pair<St
     val meta = metadataAs<ServerToolMetadata>()
     fun render(block: JsonObject) = (if (tokensOnly) block.tokenView(meta?.protocol) else block).toString()
     val call = meta?.call
+    val input = this.input
     // Responses emits a single raw item, not another copy of its parsed output.
     if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES && call != null) return render(call) to ""
     val sent = if (meta?.protocol == ServerToolProtocol.ANTHROPIC_MESSAGES && call != null && input != null) {

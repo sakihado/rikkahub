@@ -1,10 +1,6 @@
 package me.rerere.ai.ui
 
-import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
-
-@Serializable
-enum class AssistantStopReason { RUNNING, COMPLETED, AWAITING_APPROVAL, STEP_LIMIT, TRUNCATED, CANCELLED, ERROR }
 
 fun UIMessage.canContinueFromBreakpoint(): Boolean {
     if (role != MessageRole.ASSISTANT || stopReason !in setOf(

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.rikkahub.data.ai.history.archive
@@ -20,6 +21,13 @@ class ConversationLegacyBaselineTest {
         val raw = checkNotNull(javaClass.getResource("/conversation/legacy-branches.json")).readText()
         val source = JsonInstant.decodeFromString<Conversation>(raw)
         val answer = source.currentMessages.last()
+        // JsonInstant fingerprints captured before extracting the records (ab92ba49).
+        assertEquals(listOf(
+            "a6f045b5896025ef1115e942ab5c8703",
+            "44d6e2c316f267b37c305e1a039aee01",
+            "d179bbc255d30cb3fcdbbec2bd4f736d",
+        ), answer.parts.map { it.version() })
+        assertEquals("203e21202f2d902fc6c7d5ab76dd5b82", answer.version())
         val fork = checkNotNull(source.fork(answer.id, emptySet()) { "$it.copy" })
         val reopened = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(fork))
             .recoverInterruptedTurn()
