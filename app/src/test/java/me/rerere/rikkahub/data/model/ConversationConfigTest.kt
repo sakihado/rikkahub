@@ -4,7 +4,7 @@ import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.chatParams
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.localTarget
-import me.rerere.rikkahub.data.ai.tools.createSearchTools
+import me.rerere.rikkahub.data.ai.tools.searchTools
 import me.rerere.rikkahub.data.repository.conversationEntityToConversation
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.service.options
@@ -92,14 +92,16 @@ class ConversationConfigTest {
 
     @Test
     fun `request uses frozen selections and the role at turn start not the template tools`() {
-        val s = settings()
+        val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(
+            modelA.copy(abilities = listOf(ModelAbility.TOOL)), modelB,
+        ))))
         val chat = conversation().bindConfig(s).choose(s, ConversationAction.Configure(reasoning = ReasoningLevel.LOW))
             .choose(s, ConversationAction.Search(true, false))
         val role = assistant.copy(systemPrompt = "current", localTools = listOf(LocalToolOption.Clipboard))
         val latest = s.copy(assistants = listOf(role))
         val scope = LocalTurnScope(latest, chat)
         val target = checkNotNull(latest.localTarget(chat, false))
-        val tools = createSearchTools(latest, scope.choices.searchService).toList()
+        val tools = chat.options(latest, false, ToolEnvironment(), target).searchTools(latest).toList()
         val turn = ChatTurnContext(latest, target, chat, compiler = null, scope = scope, bindingIsCurrent = { true }, tools = tools)
         val params = turn.chatParams(turn.tools)
         assertEquals("current", turn.assistant.systemPrompt)
@@ -116,7 +118,10 @@ class ConversationConfigTest {
         assertFalse(options.canSwitch)
         assertTrue(options.unavailable.isNotEmpty())
         assertTrue(Choice.Restore(Choice.Field.REASONING) in options.restore)
-        assertTrue(createSearchTools(s, Uuid.random()).isEmpty())
+        val removed = s.copy(searchServices = emptyList())
+        val unavailable = chat.options(removed, false, ToolEnvironment())
+        assertTrue(unavailable.searchTools(removed).isEmpty())
+        assertTrue(unavailable.exposed.searchUnavailable != null)
     }
 
     @Test

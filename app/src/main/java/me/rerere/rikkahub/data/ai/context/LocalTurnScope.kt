@@ -14,6 +14,8 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.SearchMode
+import me.rerere.rikkahub.service.searchUnavailable
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.workspace.WorkspaceLayout
 import kotlin.uuid.Uuid
 
@@ -49,13 +51,14 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     }
 
     // A chat model selection is a next-turn preference. Its original endpoint must still be valid.
-    fun requestCurrent(settings: Settings, current: Conversation): Boolean {
+    fun requestCurrent(settings: Settings, current: Conversation, checkSearch: Boolean = false): Boolean {
         if (current.id != conversationId || current.assistantId != presetId || current.config?.acp != null ||
             current.config?.projectPrompt != projectPrompt || current.dataScopeId != dataScope) return false
         val role = settings.getAssistantById(presetId) ?: return false
         if (role.customHeaders != assistant.customHeaders) return false
         if (memoryId != null && (!role.enableMemory || role.memoryId != memoryId)) return false
-        return route != null && settings.localTarget(current, false, choices.modelId)?.routeKey() == route
+        val target = settings.localTarget(current, false, choices.modelId) ?: return false
+        return target.routeKey() == route && (!checkSearch || searchCurrent(settings, current, target.capabilities))
     }
 
     fun isCurrent(settings: Settings, current: Conversation): Boolean = requestCurrent(settings, current) &&
@@ -68,10 +71,13 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
             (option != LocalToolOption.AndroidShell || isCurrent(settings, current))
     }
 
-    fun searchCurrent(settings: Settings, current: Conversation): Boolean {
+    fun searchCurrent(settings: Settings, current: Conversation) = requestCurrent(settings, current, checkSearch = true)
+
+    private fun searchCurrent(settings: Settings, current: Conversation, capabilities: ProviderCapabilities): Boolean {
         val effective = current.bindConfig(settings).config ?: return false
         // Only explicit commands revoke active search, not the next model's defaults.
-        if (choices.searchRevision != effective.searchRevision) return false
+        if (choices.searchCommand !== effective.searchCommand && effective.searchCommand?.mode != choices.searchMode) return false
+        if (choices.searchUnavailable(settings, capabilities) != null) return false
         return when (choices.searchMode) {
             SearchMode.OFF -> false
             SearchMode.BUILT_IN -> true

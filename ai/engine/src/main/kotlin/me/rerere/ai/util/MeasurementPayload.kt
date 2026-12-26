@@ -2,9 +2,7 @@ package me.rerere.ai.util
 
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
-import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderCapabilities
-import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
@@ -60,15 +58,12 @@ class MeasurementPayload internal constructor(
 // Preserve the schema encoding used for both token cost and the observed input prefix.
 private fun TextGenerationParams.measurementSchema(provider: ProviderSetting?): String {
     val capabilities = ProviderCapabilities.resolve(provider, model)
-    val functions = tools.takeIf { ModelAbility.TOOL in model.abilities }.orEmpty()
+    val functions = functionTools
     return buildString {
         for (tool in functions) {
             append(JsonPrimitive(tool.name)).append(' ').append(JsonPrimitive(tool.description)).append(' ')
             appendLine(JsonInstant.encodeToString(tool.parameters()))
         }
-        if (capabilities.allowsBuiltInTools(functions.isNotEmpty()) &&
-            capabilities.protocol != ProviderProtocol.OPENAI_CHAT_COMPLETIONS) {
-            builtInTools.forEach { appendLine(it) }
-        }
+        capabilities.allowedBuiltIns(builtInTools, functions.isNotEmpty()).forEach { appendLine(it) }
     }
 }

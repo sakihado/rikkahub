@@ -96,8 +96,11 @@ data class TextGenerationParams(
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
     val sessionId: String? = Uuid.random().toString(),
-    val builtInTools: Set<BuiltInTools> = model.tools,
-)
+    // A legacy model flag is a default, never permission to search on an arbitrary request.
+    val builtInTools: Set<BuiltInTools> = model.tools - BuiltInTools.Search,
+) {
+    val functionTools get() = if (model.supportsFunctions) tools else emptyList()
+}
 
 @Serializable
 data class ImageGenerationParams(

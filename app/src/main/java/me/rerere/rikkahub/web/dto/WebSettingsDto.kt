@@ -124,10 +124,10 @@ internal fun Settings.toWebSettings() = WebSettingsDto(
                 displayName = model.displayName,
                 type = model.type,
                 abilities = model.abilities,
-                tools = model.tools.map { tool ->
+                tools = model.tools.mapNotNull { tool ->
                     WebSettingsDto.Tool(
                         when (tool) {
-                            BuiltInTools.Search -> "search"
+                            BuiltInTools.Search -> return@mapNotNull null // Conversation options own search.
                             BuiltInTools.UrlContext -> "url_context"
                             BuiltInTools.ImageGeneration -> "image_generation"
                         }

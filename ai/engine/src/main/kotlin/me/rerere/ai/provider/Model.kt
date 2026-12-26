@@ -28,6 +28,8 @@ data class Model(
     // Older entries stored this preference among the protocol tools.
     val searchDefault: SearchDefault = if (BuiltInTools.Search in tools) SearchDefault.BUILT_IN else SearchDefault.PRESET,
 ) {
+    val supportsFunctions get() = ModelAbility.TOOL in abilities
+
     companion object {
         const val DEFAULT_CONTEXT_LENGTH = 1_000_000
     }

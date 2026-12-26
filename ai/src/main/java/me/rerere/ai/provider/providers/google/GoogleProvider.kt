@@ -1,20 +1,13 @@
 package me.rerere.ai.provider.providers.google
 
 import android.content.Context
-import android.util.Log
+import kotlin.time.Clock
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -46,10 +39,12 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.ThoughtReplayContext
+import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.googleUsage
 import me.rerere.ai.provider.runQuotaQuery
-import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.generateJson
+import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleFileDataMetadata
@@ -71,28 +66,25 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logResponseContent
-import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
-import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
-import me.rerere.common.http.sse.newEventSource
 import me.rerere.common.http.stringOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
+import okhttp3.RequestBody
 import org.apache.commons.text.StringEscapeUtils
-import kotlin.time.Clock
-import kotlin.uuid.Uuid
 
 private const val TAG = "GoogleProvider"
+
+// https://ai.google.dev/api/generate-content — avoid mixed-tool and cached-context overrides.
+private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent", "cached_content")
 private const val SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
 
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
@@ -133,6 +125,17 @@ private fun JsonObject.stripThoughtSignature(): JsonObject {
     val stripped = (removeElements(listOf("thoughtSignature")) as? JsonObject) ?: this
     return stripped
 }
+
+internal fun ProviderSetting.Google.generationRequest(
+    url: String,
+    params: TextGenerationParams,
+    body: RequestBody,
+): Request = Request.Builder().url(url)
+    .headers(mergeCustomHeaders(params.customHeaders))
+    .configureSessionHeaders(url, params.sessionId)
+    .configureReferHeaders(baseUrl)
+    .post(body)
+    .build()
 
 class GoogleProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Google> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
@@ -253,39 +256,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             return@withContext interactionsAPI.generateText(providerSetting, messages, params)
         }
 
-        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params) {
-            buildCompletionRequestBody(it, params, providerSetting)
-        }
-
-        val url = buildUrl(
-            providerSetting = providerSetting,
-            path = if (providerSetting.vertexAI) {
-                "publishers/google/models/${params.model.modelId}:generateContent"
-            } else {
-                "models/${params.model.modelId}:generateContent"
-            }
-        )
-
-        val request = transformRequest(
-            providerSetting = providerSetting,
-            request = Request.Builder()
-                .url(url)
-                .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-                .configureSessionHeaders(url.toString(), params.sessionId)
-                .post(requestBody)
-                .configureReferHeaders(providerSetting.baseUrl)
-                .build()
-        )
-
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.string()
-            throw Exception(enhanceGoogleErrorMessage("Failed to get response: ${response.code} $errorBody"))
-        }
-
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
+        val request = contentRequest(providerSetting, messages, params, stream = false)
+        val bodyJson = client.generateJson(request, ::enhanceGoogleErrorMessage)
         val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: error("No candidates in response")
         TextGenerationResult(
@@ -304,129 +276,42 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     ): Flow<StreamChunk> = if (providerSetting.usesInteractionsApi()) {
         interactionsAPI.streamText(providerSetting, messages, params)
     } else {
-        streamGenerateContent(providerSetting, messages, params)
+        client.streamChunks(TAG, decoder = {
+            GoogleStreamDecoder(
+                responseId = Uuid.random().toString(),
+                model = params.model.modelId,
+                signatureOrigin = providerSetting.thoughtSignatureOrigin(),
+            )
+        }, parseFailure = ::streamFailure) {
+            contentRequest(providerSetting, messages, params, stream = true)
+        }
     }
 
-    private fun streamGenerateContent(
-        providerSetting: ProviderSetting.Google,
+    private suspend fun contentRequest(
+        setting: ProviderSetting.Google,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
-        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params, streamLogTag = TAG) {
-            buildCompletionRequestBody(it, params, providerSetting)
+        stream: Boolean,
+    ): Request {
+        val body = fileManager.prepareRequestBody(setting, messages, params, if (stream) TAG else null) {
+            buildCompletionRequestBody(it, params, setting)
         }
+        val method = if (stream) "streamGenerateContent" else "generateContent"
+        val prefix = if (setting.vertexAI) "publishers/google/" else ""
+        val url = buildUrl(setting, "${prefix}models/${params.model.modelId}:$method").newBuilder().apply {
+            if (stream) addQueryParameter("alt", "sse")
+        }.build()
+        return transformRequest(setting, setting.generationRequest(url.toString(), params, body))
+    }
 
-        val url = buildUrl(
-            providerSetting = providerSetting,
-            path = if (providerSetting.vertexAI) {
-                "publishers/google/models/${params.model.modelId}:streamGenerateContent"
-            } else {
-                "models/${params.model.modelId}:streamGenerateContent"
-            }
-        ).newBuilder().addQueryParameter("alt", "sse").build()
-
-        val request = transformRequest(
-            providerSetting = providerSetting,
-            request = Request.Builder()
-                .url(url)
-                .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-                .configureSessionHeaders(url.toString(), params.sessionId)
-                .post(requestBody)
-                .configureReferHeaders(providerSetting.baseUrl)
-                .build()
-        )
-
-        val responseId = Uuid.random().toString()
-        val decoder = GoogleStreamDecoder(
-            responseId = responseId,
-            model = params.model.modelId,
-            signatureOrigin = providerSetting.thoughtSignatureOrigin(),
-        )
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                logResponseContent(TAG) { "onEvent: $data" }
-
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to parse stream event", e)
-                    close(e)
-                }
-            }
-
-            override fun onFailure(
-                eventSource: EventSource,
-                t: Throwable?,
-                response: Response?
-            ) {
-                var exception = t
-
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.message}")
-
-                try {
-                    if (t == null && response != null) {
-                        val bodyStr = response.body.stringSafe()
-                        if (!bodyStr.isNullOrEmpty()) {
-                            val bodyElement = json.parseToJsonElement(bodyStr)
-                            logResponseContent(TAG) { "onFailure: $bodyElement" }
-                            // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Keep JsonObject + JsonArray error extraction
-                            // (Gemini SSE errors frequently arrive wrapped in a top-level JSON array) + enhanceGoogleErrorMessage.
-                            val errorMessage = when (bodyElement) {
-                                is JsonObject ->
-                                    bodyElement["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                                        ?: bodyStr
-                                is JsonArray ->
-                                    bodyElement.firstOrNull()?.jsonObjectOrNull
-                                        ?.get("error")?.jsonObjectOrNull
-                                        ?.get("message")?.jsonPrimitiveOrNull?.contentOrNull
-                                        ?: bodyStr
-                                else -> bodyStr
-                            }
-                            exception = Exception(enhanceGoogleErrorMessage(errorMessage))
-                        } else {
-                            exception = Exception("Unknown error: ${response.code}")
-                        }
-                    }
-                } catch (e: Throwable) {
-                    e.printStackTrace()
-                    exception = e
-                } finally {
-                    close(exception ?: Exception("Stream failed"))
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                println("[onClosed] 连接已关闭")
-                sendChunks(decoder.onClosed())
-                close()
-            }
-        }
-
-        val eventSource = client.newEventSource(request, listener)
-
-        awaitClose {
-            println("[awaitClose] 关闭eventSource")
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+    // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Gemini SSE errors may be wrapped in a JSON array.
+    private fun streamFailure(raw: String): Throwable {
+        val body = json.parseToJsonElement(raw)
+        val detail = if (body is JsonArray) body.firstOrNull() else body
+        val message = detail?.jsonObjectOrNull?.get("error")?.jsonObjectOrNull
+            ?.get("message")?.jsonPrimitiveOrNull?.contentOrNull ?: raw
+        return Exception(enhanceGoogleErrorMessage(message))
+    }
 
     // 保留无 providerSetting 的重载供既有单测反射调用
     private fun buildCompletionRequestBody(
@@ -515,18 +400,15 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         // Client function tools and model built-in tools share the same array.
         val compatMode = capabilities.toolCompat
-        val useFunctionTools =
-            params.tools.isNotEmpty() && params.model.abilities.contains(ModelAbility.TOOL)
-        val allowBuiltInTools = capabilities.allowsBuiltInTools(useFunctionTools)
-        val useBuiltInTools = allowBuiltInTools && params.builtInTools.any {
-            it == BuiltInTools.Search || it == BuiltInTools.UrlContext
-        }
+        val useFunctionTools = params.functionTools.isNotEmpty()
+        val native = capabilities.allowedBuiltIns(params.builtInTools, useFunctionTools)
+        val useBuiltInTools = native.isNotEmpty()
         if (useFunctionTools || useBuiltInTools) {
             putJsonArray("tools") {
                 if (useFunctionTools) {
                     add(buildJsonObject {
                         putJsonArray("functionDeclarations") {
-                            params.tools.forEach { tool ->
+                            params.functionTools.forEach { tool ->
                                 add(buildJsonObject {
                                     put("name", JsonPrimitive(tool.name))
                                     put("description", JsonPrimitive(tool.description))
@@ -550,8 +432,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         }
                     })
                 }
-                if (allowBuiltInTools) {
-                    params.builtInTools.forEach { builtInTool ->
+                if (useBuiltInTools) {
+                    native.forEach { builtInTool ->
                         when (builtInTool) {
                             BuiltInTools.Search -> {
                                 add(buildJsonObject {
@@ -617,7 +499,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("threshold", "OFF")
             })
         }
-    }.mergeCustomBody(params.customBody)
+    }.withGenerationOptions(params, if (providerSetting?.gatewayActive == true) GATEWAY_FIELDS else emptySet())
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {

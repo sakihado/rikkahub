@@ -1,7 +1,10 @@
 package me.rerere.rikkahub.data.ai
 
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,36 +17,39 @@ import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
-import me.rerere.ai.provider.SearchDefault
-import me.rerere.rikkahub.data.ai.tools.searchTools
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.SearchMode
-import me.rerere.rikkahub.service.Choice
-import me.rerere.rikkahub.service.ConversationAction
-import me.rerere.rikkahub.service.ToolEnvironment
-import me.rerere.rikkahub.service.choose
-import me.rerere.rikkahub.service.options
-import me.rerere.rikkahub.web.dto.webOptions
-import me.rerere.search.SearchServiceOptions
 import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.QuotaQuery
+import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.OpenAIProvider
+import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.requestProtocol
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.tools.searchTools
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.options
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.web.dto.webOptions
+import me.rerere.search.SearchServiceOptions
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -55,10 +61,74 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.uuid.Uuid
 
 class LocalExecutionTargetTest {
+    @Test
+    fun `restricted override changes the actual route but not the stored protocol or existing Responses binding`() = kotlinx.coroutines.test.runTest {
+        val saved = ProviderSetting.OpenAI(
+            baseUrl = "https://example.test/v1", apiKey = "sample-key", useResponseApi = false,
+            chatCompletionsPath = "/classic", responsesPath = "/custom-responses", includeHistoryReasoning = true,
+        )
+        val model = Model("same", customBodies = listOf(
+            CustomBody("store", JsonPrimitive(true)), CustomBody("temperature", JsonPrimitive(0.7)),
+            CustomBody("tools", Json.parseToJsonElement("""[{"type":"web_search"}]""")),
+            CustomBody("model", JsonPrimitive("wrong-target")), CustomBody("stream", JsonPrimitive(true)),
+            CustomBody("seed", JsonPrimitive(42)),
+        ))
+        val owner = ProviderSetting.OpenAI()
+        val assistant = Assistant(chatModelId = model.id, temperature = 0.6f, maxTokens = 300)
+        fun settings(route: ProviderSetting.OpenAI) = Settings(assistants = listOf(assistant),
+            providers = listOf(owner.copy(models = listOf(model.copy(providerOverwrite = route)))))
+        val chat = settings(saved).newConversation(Uuid.random(), assistant.id, null)
+        val restricted = JsonInstant.decodeFromString<ProviderSetting.OpenAI>(
+            JsonInstant.encodeToString(saved.copy(restrictedResponses = true)),
+        )
+        val original = LocalTurnScope(settings(saved), chat)
+        val active = settings(restricted)
+        assertFalse(original.requestCurrent(active, chat))
+        assertTrue(LocalTurnScope(settings(saved.copy(useResponseApi = true)), chat).requestCurrent(active, chat))
+        assertFalse(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(responsesPath = "/changed")), chat))
+        assertTrue(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(chatCompletionsPath = "/unused")), chat))
+        assertFalse(restricted.useResponseApi)
+        assertEquals("/custom-responses", restricted.requestPath)
+        assertTrue(chat.options(active, true, ToolEnvironment()).supportsBuiltInSearch)
+
+        val requests = mutableListOf<Pair<String, String>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            assertEquals("Bearer sample-key", req.header("Authorization"))
+            assertNull(req.header("originator"))
+            requests += req.url.toString() to Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+            val response = if (req.url.encodedPath.endsWith("classic")) {
+                """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+            } else """{"id":"ok","model":"same","output":[]}"""
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(client, null) { _, _ -> error("API keys never acquire account credentials") }
+        suspend fun send(s: Settings) {
+            val target = s.requireChatTarget(chat)
+            val turn = ChatTurnContext(s, target, chat, null, LocalTurnScope(s, chat), { true }, emptyList(),
+                chat.options(s, true, ToolEnvironment(), target))
+            manager.getProviderByType(target.setting).generateText(target.setting, listOf(UIMessage.user("go")), turn.chatParams(turn.tools))
+        }
+        send(active)
+        val restored = restricted.copy(restrictedResponses = false)
+        assertEquals(saved, restored)
+        assertEquals("/classic", restored.requestPath)
+        send(settings(restored))
+        assertEquals(listOf("https://example.test/v1/custom-responses", "https://example.test/v1/classic"), requests.map { it.first })
+        val body = Json.parseToJsonElement(requests.first().second).jsonObject
+        assertEquals("false", body.getValue("store").toString())
+        assertEquals("false", body.getValue("stream").toString())
+        assertEquals("same", body.getValue("model").jsonPrimitive.content)
+        assertEquals("42", body.getValue("seed").toString())
+        assertTrue("input" in body && "tools" !in body && "temperature" !in body && "max_output_tokens" !in body)
+        val classic = Json.parseToJsonElement(requests.last().second).jsonObject
+        assertTrue("messages" in classic && "tools" !in classic)
+        assertEquals("0.7", classic.getValue("temperature").toString())
+    }
+
     @Test
     fun `same-name model switches apply defaults to external tools and the outgoing Responses request`() = kotlinx.coroutines.test.runTest {
         val a = JsonInstant.decodeFromString<Model>("""{"modelId":"same","abilities":["TOOL"],"tools":[{"type":"search"}]}""")
@@ -101,7 +171,10 @@ class LocalExecutionTargetTest {
         assertEquals(service.id, back.config?.searchService)
         checkTurn(back, SearchMode.BUILT_IN)
         assertTrue(scope.searchCurrent(s, off) && scope.searchCurrent(s, back))
-        assertFalse(scope.searchCurrent(s, off.choose(s, ConversationAction.Search(false, false))))
+        assertTrue(scope.searchCurrent(s, off.choose(s, ConversationAction.Search(true, false))))
+        val revoked = off.choose(s, ConversationAction.Search(false, false))
+        assertFalse(scope.searchCurrent(s, revoked))
+        assertFalse(scope.searchCurrent(s, revoked.choose(s, ConversationAction.Configure(a.id))))
         assertFalse(scope.searchCurrent(s.copy(searchServices = emptyList()), same))
         assertFalse(LocalTurnScope(s, back).searchCurrent(s, back.choose(s, ConversationAction.Search(null, false))))
     }
@@ -178,9 +251,8 @@ class LocalExecutionTargetTest {
                 .body(responseBody.toResponseBody("application/json".toMediaType()))
                 .build()
         }.build()
-        val openAi = OpenAIProvider(client)
-        @Suppress("UNCHECKED_CAST")
-        val dispatchedProvider = openAi as Provider<ProviderSetting>
+        val manager = ProviderManager(client, null) { _, _ -> error("not an account") }
+        val dispatchedProvider = manager.getProviderByType<ProviderSetting>(target.setting)
         var toolRuns = 0
         val lookup = Tool(
             name = "lookup",
@@ -261,6 +333,13 @@ class LocalExecutionTargetTest {
         val googleTarget = checkNotNull(Settings(providers = listOf(googleSetting)).targetFor(googleModel))
         assertEquals(ProviderProtocol.GOOGLE_INTERACTIONS, googleTarget.capabilities.protocol)
         assertEquals(legacyGoogleRouteKey(googleTarget.setting as ProviderSetting.Google, googleTarget.model), googleTarget.routeKey())
+
+        val vertex = googleSetting.copy(vertexAI = true, useServiceAccount = false)
+        val fallback = LocalExecutionTarget(googleModel, vertex, false)
+        assertEquals(ProviderProtocol.GOOGLE_GENERATE_CONTENT, fallback.capabilities.protocol)
+        assertEquals(legacyGoogleRouteKey(vertex, googleModel), fallback.routeKey())
+        val gateway = googleSetting.copy(gatewayCompatibility = true)
+        assertFalse(googleTarget.routeKey() == googleTarget.copy(setting = gateway).routeKey())
 
         val savedPending = UIMessagePart.Tool(
             toolCallId = "saved-call",

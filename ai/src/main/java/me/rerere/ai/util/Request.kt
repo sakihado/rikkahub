@@ -8,13 +8,12 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.common.http.await
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.ResponseBody
-import okhttp3.internal.http.RealResponseBody
 
 fun List<CustomHeader>.toHeaders(): Headers {
     return Headers.Builder().apply {
@@ -71,12 +70,15 @@ internal suspend fun OkHttpClient.fetchBody(request: Request): String = withCont
     }
 }
 
-fun ResponseBody.stringSafe(): String? {
-    return when (this) {
-        is RealResponseBody -> string()
-        else -> null
-    }
-}
+// The model, tool grants and submitted history are selected before encoding, never by
+// assistant/model JSON overrides. Other parameters keep the normal recursive merge.
+private val generationEnvelope = setOf(
+    "model", "stream", "messages", "input", "contents", "tools", "functions", "web_search_options",
+    "previous_response_id", "previous_interaction_id",
+)
+
+internal fun JsonObject.withGenerationOptions(params: TextGenerationParams, reserved: Set<String> = emptySet()): JsonObject =
+    mergeCustomBody(params.customBody.filterNot { it.key.lowercase() in generationEnvelope || it.key.lowercase() in reserved })
 
 fun JsonObject.mergeCustomBody(bodies: List<CustomBody>): JsonObject {
     if (bodies.isEmpty()) return this

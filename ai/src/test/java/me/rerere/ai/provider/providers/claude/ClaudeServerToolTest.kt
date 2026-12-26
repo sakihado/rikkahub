@@ -240,10 +240,10 @@ class ClaudeServerToolTest {
         val body = buildRequest(
             providerSetting = ProviderSetting.Claude(),
             messages = listOf(UIMessage.user("search")),
-            params = TextGenerationParams(model = Model(
-                modelId = "claude-test",
-                tools = setOf(BuiltInTools.Search),
-            )),
+            params = TextGenerationParams(
+                model = Model(modelId = "claude-test"),
+                builtInTools = setOf(BuiltInTools.Search),
+            ),
         )
 
         val tool = body["tools"]?.jsonArray?.single()?.jsonObject

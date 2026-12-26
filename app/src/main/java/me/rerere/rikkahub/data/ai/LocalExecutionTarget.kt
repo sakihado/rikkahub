@@ -1,9 +1,13 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.requestPath
+import me.rerere.ai.provider.usesInteractionsApi
+import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -11,7 +15,6 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.utils.JsonInstant
-import kotlin.uuid.Uuid
 
 /** Resolved for one local execution. Not a serializable conversation setting or a permission grant. */
 internal class LocalExecutionTarget(
@@ -93,10 +96,12 @@ internal fun LocalExecutionTarget.routeKey(): String {
         setting.id.toString(), model.id.toString(), model.modelId, endpoint?.baseUrl, endpoint?.apiKey,
         JsonInstant.encodeToString(setting.customHeaders), JsonInstant.encodeToString(model.customHeaders),
     ) + when (val p = setting) {
+        // call-v2 stored boolean strings, not enum names. Vertex fallback predates gateway
+        // mode: keep its raw flag (service account and location are already bound below).
         is ProviderSetting.Google -> listOf("google", p.vertexAI.toString(), p.projectId, p.location,
-            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey, p.useInteractionsApi.toString())
-        is ProviderSetting.OpenAI -> listOf("openai", p.useResponseApi.toString(),
-            if (p.useResponseApi) p.responsesPath else p.chatCompletionsPath)
+            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey,
+            (if (p.vertexAI) p.useInteractionsApi else p.usesInteractionsApi()).toString())
+        is ProviderSetting.OpenAI -> listOf("openai", p.usesResponsesApi().toString(), p.requestPath)
         is ProviderSetting.Claude -> listOf("claude")
         is ProviderSetting.Account -> listOf(if (p is ProviderSetting.ChatGPT) "chatgpt" else "grok",
             p.credential?.let { it.accountId ?: it.email ?: it.accessToken })

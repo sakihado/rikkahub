@@ -6,6 +6,7 @@ import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.data.ai.subagent.displayLabel
 import me.rerere.rikkahub.service.acp.validAcpDirectory
 import me.rerere.rikkahub.data.model.SearchMode
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -87,6 +88,17 @@ internal fun ConversationConfig.restoreChoices(): List<Choice> = buildList {
     entries(overrides.quickMessages) { Choice.Quick(it, null) }
 }
 
+// conversation_history is always registered for local chat with function support.
+internal fun ConversationConfig.searchUnavailable(settings: Settings, capabilities: ProviderCapabilities?): String? = when {
+    searchMode == SearchMode.OFF -> null
+    capabilities == null -> "当前会话无法使用本地模型搜索"
+    builtIn && (!capabilities.supportsBuiltInSearch || !capabilities.allowsBuiltInTools(capabilities.supportsFunctions)) ->
+        "内置搜索不适用于当前协议或工具兼容模式"
+    web && !capabilities.supportsFunctions -> "外部搜索需要模型支持函数工具"
+    web && settings.searchServices.singleOrNull { it.id == searchService } == null -> "所选搜索服务不可用"
+    else -> null
+}
+
 private val SERVER_NAME = Regex("[a-zA-Z0-9]+")
 
 internal fun Conversation.options(
@@ -103,16 +115,7 @@ internal fun Conversation.options(
     val capabilities = target?.capabilities
     val enabled = role != null && target != null
     val functions = enabled && capabilities?.supportsFunctions == true
-    // conversation_history is always registered when function tools are supported.
-    val searchUnavailable = when {
-        config.searchMode == SearchMode.OFF -> null
-        !enabled -> "当前会话无法使用本地模型搜索"
-        config.builtIn && (capabilities?.supportsBuiltInSearch != true || !capabilities.allowsBuiltInTools(functions)) ->
-            "内置搜索不适用于当前协议或工具兼容模式"
-        config.web && !functions -> "外部搜索需要模型支持函数工具"
-        config.web && settings.searchServices.singleOrNull { it.id == config.searchService } == null -> "所选搜索服务不可用"
-        else -> null
-    }
+    val searchUnavailable = config.searchUnavailable(settings, capabilities.takeIf { enabled })
     val canHost = environment.workspaceReady && environment.localWorkspace && environment.hostSupported && acp == null
     val host = canHost && environment.hostReady && config.workspaceHostAccess
     val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)

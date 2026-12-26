@@ -143,7 +143,8 @@ class GoogleSignatureRecoveryTest {
     @Test
     fun `Vertex standard mode keeps both tools without requesting server invocation signatures`() {
         val params = TextGenerationParams(
-            model = model.copy(tools = setOf(BuiltInTools.Search)),
+            model = model,
+            builtInTools = setOf(BuiltInTools.Search),
             tools = listOf(Tool(name = "noop", description = "test", execute = { error("Must not execute") })),
         )
         val body = build(listOf(UIMessage.user("question")), params = params)

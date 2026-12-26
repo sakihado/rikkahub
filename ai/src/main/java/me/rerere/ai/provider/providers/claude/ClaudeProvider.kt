@@ -1,19 +1,12 @@
 package me.rerere.ai.provider.providers.claude
 
-import me.rerere.ai.provider.providers.claudeUsage
 import android.content.Context
 import android.util.Log
+import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
@@ -46,9 +39,12 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.providers.PartGroup
+import me.rerere.ai.provider.providers.claudeUsage
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.runQuotaQuery
-import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.generateJson
+import me.rerere.ai.provider.stream.postJson
+import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ImageGenerationItem
@@ -68,26 +64,19 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logRequestBody
-import me.rerere.ai.util.logResponseContent
-import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.withGenerationOptions
 import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.stringSafe
-import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
-import me.rerere.common.http.sse.newEventSource
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import kotlin.time.Clock
 
 private const val TAG = "ClaudeProvider"
+// https://platform.claude.com/docs/en/api/messages/create and /docs/en/build-with-claude/prompt-caching
+// Messages-compatible gateways: use explicit tool/system/message breakpoints only (four max),
+// not automatic top-level caching. Generated tool declarations and cache placement win.
 private const val ANTHROPIC_VERSION = "2023-06-01"
+private const val SEARCH_VERSION = "web_search_20250305"
+private val MESSAGES_FIELDS = setOf("cache_control", "system", "tool_choice", "mcp_servers", "thinking", "context_management")
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
 
@@ -300,26 +289,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult {
-        val requestBody = buildMessageRequest(providerSetting, messages, params)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .configureReferHeaders(providerSetting.baseUrl)
-            .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
-            .build()
-
-        logRequestBody(TAG, "generateText") { json.encodeToString(requestBody) }
-
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
-        }
-
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+        val bodyJson = client.generateJson(messageRequest(providerSetting, messages, params, stream = false))
 
         // 从 JsonObject 中提取必要的信息
         val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -349,88 +319,23 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
-        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .addHeader("Content-Type", "application/json")
-            .configureReferHeaders(providerSetting.baseUrl)
-            .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
-            .build()
+    ) = client.streamChunks(TAG, ::ClaudeStreamDecoder) {
+        messageRequest(providerSetting, messages, params, stream = true)
+    }
 
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
-
-        // 整个请求体那一行会被 logcat 截断，再逐条打印一遍消息
-        requestBody["messages"]!!.jsonArray.forEach { message ->
-            logRequestBody(TAG, "streamText") { message.toString() }
-        }
-
-        val decoder = ClaudeStreamDecoder()
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                logResponseContent(TAG) { "onEvent: type=$type, data=$data" }
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: Throwable) {
-                    close(e)
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                t?.printStackTrace()
-                Log.e(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response")
-
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        logResponseContent(TAG) { "Error response: $bodyElement" }
-                        exception = bodyElement.parseErrorDetail()
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
-                } finally {
-                    close(exception)
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
-            }
-        }
-
-        val eventSource = client.newEventSource(request, listener)
-
-        awaitClose {
-            Log.d(TAG, "Closing eventSource")
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+    private fun messageRequest(
+        setting: ProviderSetting.Claude,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ): Request = Request.Builder()
+        .url("${setting.baseUrl}/messages")
+        .headers(setting.mergeCustomHeaders(params.customHeaders))
+        .header("x-api-key", keyRoulette.next(setting.apiKey, setting.id.toString()))
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .configureReferHeaders(setting.baseUrl)
+        .configureSessionHeaders(setting.baseUrl, params.sessionId)
+        .postJson(TAG, buildMessageRequest(setting, messages, params, stream))
 
     private fun buildMessageRequest(
         providerSetting: ProviderSetting.Claude,
@@ -447,7 +352,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             put("max_tokens", params.maxTokens ?: 64_000)
 
             // 顶层 cache_control: 让 Anthropic 自动管理缓存断点
-            if (providerSetting.promptCaching) {
+            if (providerSetting.promptCaching && !providerSetting.messagesCompatibility) {
                 put("cache_control", cacheControlEphemeral(providerSetting.promptCacheTtl))
             }
 
@@ -507,11 +412,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             // 处理工具
-            val useFunctionTools =
-                params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
+            val useFunctionTools = params.functionTools.isNotEmpty()
             val toolDefinitions = buildList {
                 if (useFunctionTools) {
-                    params.tools.forEach { tool ->
+                    params.functionTools.forEach { tool ->
                         add(buildJsonObject {
                             put("name", tool.name)
                             put("description", tool.description)
@@ -522,7 +426,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 params.builtInTools.forEach { builtInTool ->
                     when (builtInTool) {
                         BuiltInTools.Search -> add(buildJsonObject {
-                            put("type", "web_search_20250305")
+                            put("type", SEARCH_VERSION)
                             put("name", "web_search")
                         })
                         BuiltInTools.UrlContext,
@@ -546,7 +450,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody)
+        }.withGenerationOptions(params, if (providerSetting.messagesCompatibility) MESSAGES_FIELDS else emptySet())
     }
 
     private fun cacheControlEphemeral(promptCacheTtl: ClaudePromptCacheTtl) = buildJsonObject {

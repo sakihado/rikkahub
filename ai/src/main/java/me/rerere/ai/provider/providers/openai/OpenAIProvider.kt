@@ -25,11 +25,9 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.runQuotaQuery
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.ImageGenerationItem
-import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
@@ -97,41 +95,20 @@ class OpenAIProvider(
             keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
         }
 
+    private fun protocol(setting: ProviderSetting.OpenAI): OpenAIImpl =
+        if (setting.usesResponsesApi()) responseAPI else chatCompletionsAPI
+
     override suspend fun streamText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
-        params: TextGenerationParams
-    ): Flow<StreamChunk> = if (providerSetting.usesResponsesApi()) {
-        responseAPI.streamText(
-            providerSetting = providerSetting,
-            messages = messages,
-            params = params
-        )
-    } else {
-        chatCompletionsAPI.streamText(
-            providerSetting = providerSetting,
-            messages = messages,
-            params = params
-        )
-    }
+        params: TextGenerationParams,
+    ) = protocol(providerSetting).streamText(providerSetting, messages, params)
 
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
-        params: TextGenerationParams
-    ): TextGenerationResult = if (providerSetting.usesResponsesApi()) {
-        responseAPI.generateText(
-            providerSetting = providerSetting,
-            messages = messages,
-            params = params
-        )
-    } else {
-        chatCompletionsAPI.generateText(
-            providerSetting = providerSetting,
-            messages = messages,
-            params = params
-        )
-    }
+        params: TextGenerationParams,
+    ) = protocol(providerSetting).generateText(providerSetting, messages, params)
 
     override suspend fun generateEmbedding(
         providerSetting: ProviderSetting.OpenAI,

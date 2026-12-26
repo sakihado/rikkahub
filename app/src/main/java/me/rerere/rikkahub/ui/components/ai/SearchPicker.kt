@@ -126,7 +126,7 @@ private fun SearchPicker(
             .padding(horizontal = 8.dp)
             .padding(bottom = 16.dp),
     ) {
-        val enabled = currentMode != SearchMode.OFF
+        val enabled = options.exposed.search != SearchMode.OFF
         // 子页面头部已经有标题，这里不再重复
         PickerValueHeader(
             title = null,

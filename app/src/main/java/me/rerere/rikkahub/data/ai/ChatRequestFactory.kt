@@ -81,6 +81,7 @@ internal fun compressionBindingCurrent(
     model: Model,
 ): Boolean = scope.requestCurrent(settings, current) &&
     current.messageNodes == snapshot.messageNodes && current.contextState == snapshot.contextState &&
+    current.config?.searchMode == snapshot.config?.searchMode &&
     settings.localTarget(current, stream = false)?.model == model
 
 /**
@@ -148,8 +149,7 @@ class ChatRequestFactory(
             bindingIsCurrent = {
                 val (latest, current) = live()
                 if (options == null) compressionBindingCurrent(scope, conversation, latest, current, model)
-                else scope.requestCurrent(latest, current) &&
-                    (options.exposed.search == SearchMode.OFF || scope.searchCurrent(latest, current))
+                else scope.requestCurrent(latest, current, checkSearch = options.exposed.search != SearchMode.OFF)
             },
             strictInputLimit = { live().second.contextState.policy.strictInputTokens },
             // Idle actions have their own snapshot authorization. Running handoffs require live opt-in.
@@ -347,13 +347,14 @@ class ChatRequestFactory(
 }
 
 internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationParams {
+    val native = if (options?.exposed?.search == SearchMode.BUILT_IN) model.tools + BuiltInTools.Search else model.tools
     return TextGenerationParams(
         model = model,
         temperature = assistant.temperature,
         topP = assistant.topP,
         maxTokens = assistant.maxTokens,
         tools = stepTools,
-        builtInTools = if (options?.exposed?.search == SearchMode.BUILT_IN) model.tools + BuiltInTools.Search else model.tools,
+        builtInTools = target.capabilities.allowedBuiltIns(native, stepTools.isNotEmpty()),
         reasoningLevel = scope.choices.reasoning,
         customHeaders = buildList {
             addAll(assistant.customHeaders)

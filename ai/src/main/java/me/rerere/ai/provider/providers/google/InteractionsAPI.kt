@@ -1,15 +1,8 @@
 package me.rerere.ai.provider.providers.google
 
-import me.rerere.ai.provider.providers.googleUsage
-import android.util.Log
+import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
@@ -21,8 +14,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
@@ -35,8 +26,10 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.providers.PartGroup
+import me.rerere.ai.provider.providers.googleUsage
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
-import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.generateJson
+import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
@@ -52,28 +45,15 @@ import me.rerere.ai.ui.VisualBookImageMetadata
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
-import me.rerere.ai.util.configureReferHeaders
-import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logResponseContent
-import me.rerere.ai.util.mergeCustomBody
-import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.stringSafe
-import me.rerere.common.http.await
+import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
-import me.rerere.common.http.sse.newEventSource
 import me.rerere.common.http.stringOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import kotlin.time.Clock
 
 private const val TAG = "InteractionsAPI"
 
@@ -105,104 +85,28 @@ internal class InteractionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params) {
-            buildRequestBody(it, params, stream = false)
-        }
-        val request = buildRequest(providerSetting, params, requestBody)
-
-        // await() waits for the response headers; reading the body can still block.
-        client.newCall(request).await().use { response ->
-            if (!response.isSuccessful) {
-                throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
-            }
-            val bodyJson = json.parseToJsonElement(response.body.string()).jsonObject
-            parseInteraction(bodyJson, fallbackModel = params.model.modelId)
-        }
+        val response = client.generateJson(buildRequest(providerSetting, messages, params, stream = false))
+        parseInteraction(response, fallbackModel = params.model.modelId)
     }
 
     fun streamText(
         providerSetting: ProviderSetting.Google,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
-        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params, streamLogTag = TAG) {
-            buildRequestBody(it, params, stream = true)
-        }
-        val request = buildRequest(providerSetting, params, requestBody)
-
-        val decoder = InteractionsStreamDecoder(fallbackModel = params.model.modelId)
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                logResponseContent(TAG) { "onEvent: $id/$type $data" }
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to parse stream event", e)
-                    close(e)
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        exception = json.parseToJsonElement(bodyRaw).parseErrorDetail()
-                    } else if (t == null && response != null) {
-                        exception = Exception("Unknown error: ${response.code}")
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                } finally {
-                    close(exception ?: Exception("Stream failed"))
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
-            }
-        }
-
-        val eventSource = client.newEventSource(request, listener)
-
-        awaitClose {
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+    ): Flow<StreamChunk> = client.streamChunks(TAG, { InteractionsStreamDecoder(fallbackModel = params.model.modelId) }) {
+        buildRequest(providerSetting, messages, params, stream = true)
+    }
 
     private suspend fun buildRequest(
         providerSetting: ProviderSetting.Google,
+        messages: List<UIMessage>,
         params: TextGenerationParams,
-        requestBody: RequestBody,
+        stream: Boolean,
     ): Request {
-        val url = providerSetting.interactionsUrl()
-        val request = Request.Builder()
-            .url(url)
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .configureSessionHeaders(url, params.sessionId)
-            .post(requestBody)
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
-        return authorize(providerSetting, request)
+        val body = fileManager.prepareRequestBody(providerSetting, messages, params, if (stream) TAG else null) {
+            buildRequestBody(it, params, stream)
+        }
+        return authorize(providerSetting, providerSetting.generationRequest(providerSetting.interactionsUrl(), params, body))
     }
 
     internal fun buildRequestBody(
@@ -245,8 +149,7 @@ internal class InteractionsAPI(
         }
 
         // Interactions API 的 tools 是扁平数组，函数工具和内置工具写在同一个 key 下
-        val useFunctionTools =
-            params.tools.isNotEmpty() && params.model.abilities.contains(ModelAbility.TOOL)
+        val useFunctionTools = params.functionTools.isNotEmpty()
         val builtInTools = params.builtInTools.mapNotNull { builtInTool ->
             when (builtInTool) {
                 BuiltInTools.Search -> "google_search"
@@ -257,7 +160,7 @@ internal class InteractionsAPI(
         if (useFunctionTools || builtInTools.isNotEmpty()) {
             putJsonArray("tools") {
                 if (useFunctionTools) {
-                    params.tools.forEach { tool ->
+                    params.functionTools.forEach { tool ->
                         add(buildJsonObject {
                             put("type", "function")
                             put("name", tool.name)
@@ -273,7 +176,7 @@ internal class InteractionsAPI(
         }
 
         // safety_settings 只在 Vertex 上可用，Gemini API 的 Interactions 会直接拒绝该参数
-    }.mergeCustomBody(params.customBody)
+    }.withGenerationOptions(params)
 
     // Interactions API 只接受 thinking_level，没有 thinkingBudget
     private fun thinkingLevel(params: TextGenerationParams): String? = when (params.reasoningLevel) {

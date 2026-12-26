@@ -699,7 +699,7 @@
   <string name="setting_page_assistant">Assistant</string>
   <string name="setting_page_assistant_desc">Set up personalized assistants (agents)</string>
   <string name="setting_page_built_in_tools">Built-in Tools</string>
-  <string name="setting_page_built_in_tools_desc">Select built-in tools supported by the model. These tools are directly provided by the API without requiring app support. Currently, this feature is only supported by the official Gemini API.</string>
+  <string name="setting_page_built_in_tools_desc">Choose built-in tools provided by the model API. Availability depends on the protocol and tool combination.</string>
   <string name="setting_page_built_in_tools_image_generation">Image Generation</string>
   <string name="setting_page_built_in_tools_image_generation_desc">Enable image generation capability</string>
   <string name="setting_page_built_in_tools_search">Search</string>
@@ -1822,7 +1822,7 @@
   <string name="setting_provider_google_builtin_tool_compat_prefer_tools">Tools Only</string>
   <string name="setting_provider_google_builtin_tool_compat_standard_desc">Automatically adapt to the API: request server-side tool invocations for Gemini Developer API and compatible proxies; omit this option for Vertex AI.</string>
   <string name="setting_provider_google_builtin_tool_compat_snake_case_desc">Send snake_case tool_config.include_server_side_tool_invocations=true for proxies that reject camelCase.</string>
-  <string name="setting_provider_google_builtin_tool_compat_prefer_tools_desc">Skip Google built-in tools whenever function tools are present (falls back to external search if enabled).</string>
+  <string name="setting_provider_google_builtin_tool_compat_prefer_tools_desc">Skip built-in tools when function tools are present. No automatic fallback to external search.</string>
   <string name="setting_provider_google_thought_signature_policy">Cross-channel thought signature</string>
   <string name="setting_provider_google_thought_signature_skip_foreign">Skip Foreign</string>
   <string name="setting_provider_google_thought_signature_keep_text">Keep Text</string>

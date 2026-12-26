@@ -1,13 +1,13 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.rikkahub.data.ai.targetFor
+import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ModelReference
 import me.rerere.rikkahub.data.model.Overrides
+import me.rerere.rikkahub.data.model.SearchCommand
 import me.rerere.rikkahub.data.model.applyDefaults
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.key
@@ -38,9 +38,9 @@ val Conversation.hostAccess: HostAccess get() = when {
     else -> HostAccess.PROBE
 }
 
-internal fun Settings.selectableModel(id: Uuid) = requireNotNull(findModelById(id)?.let { targetFor(it) }) {
-    "请选择可用的聊天模型"
-}.model
+internal fun Settings.selectableModel(id: Uuid) = requireNotNull(providers.firstNotNullOfOrNull { owner ->
+    owner.models.firstOrNull { it.id == id && it.availableOn(owner) }
+}) { "请选择可用的聊天模型" }
 
 internal fun Conversation.choose(settings: Settings, change: Choice): Conversation {
     val base = bindConfig(settings)
@@ -56,10 +56,11 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         )
     }
     val o = config.overrides
+    var explicitSearch = false
     fun search(web: Boolean?, builtIn: Boolean?): Overrides {
         if (web == null && builtIn == null) return o
         // Legacy one-flag commands are a selection, not two independent permissions.
-        config = config.copy(searchRevision = config.searchRevision + 1)
+        explicitSearch = true
         return o.copy(web = web == true && builtIn != true, builtIn = builtIn == true)
     }
     val next = when (change) {
@@ -97,7 +98,7 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
             Choice.Field.REASONING -> o.copy(reasoning = null)
             Choice.Field.SEARCH_SERVICE -> o.copy(searchService = null)
             Choice.Field.SEARCH -> {
-                config = config.copy(searchRevision = config.searchRevision + 1)
+                explicitSearch = true
                 o.copy(web = null, builtIn = null)
             }
             Choice.Field.TARGET -> o.copy(target = null)
@@ -114,12 +115,15 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         }
         Choice.ReapplyTools -> {
             val preset = checkNotNull(settings.getAssistantById(assistantId)) { "预设已删除，请重新选择" }
-            return base.copy(config = config.applyDefaults(preset, false, settings.modelSearch(config.modelId))
-                .copy(searchRevision = config.searchRevision + 1,
-                    defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id))
+            val defaults = config.applyDefaults(preset, false, settings.modelSearch(config.modelId))
+            return base.copy(config = defaults.copy(
+                searchCommand = SearchCommand(defaults.searchMode),
+                defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
+            ))
         }
     }
-    return base.copy(config = config.copy(overrides = next))
+    val result = config.copy(overrides = next)
+    return base.copy(config = if (explicitSearch) result.copy(searchCommand = SearchCommand(result.searchMode)) else result)
 }
 
 /** A preview is a local capability, not a client-supplied replacement conversation. */

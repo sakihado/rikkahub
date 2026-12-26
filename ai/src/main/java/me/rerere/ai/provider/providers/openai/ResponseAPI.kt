@@ -1,17 +1,9 @@
 package me.rerere.ai.provider.providers.openai
 
-import me.rerere.ai.provider.providers.openAiUsage
-import android.util.Log
+import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonNull
@@ -22,7 +14,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -39,7 +30,11 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
-import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.providers.openAiUsage
+import me.rerere.ai.provider.requestPath
+import me.rerere.ai.provider.stream.generateJson
+import me.rerere.ai.provider.stream.postJson
+import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.ReasoningType
@@ -54,29 +49,13 @@ import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
-import me.rerere.ai.util.configureReferHeaders
-import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logRequestBody
-import me.rerere.ai.util.logResponseContent
-import me.rerere.ai.util.mergeCustomBody
-import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.stringSafe
-import me.rerere.common.http.await
+import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonObjectOrNull
-import me.rerere.common.http.jsonPrimitiveOrNull
-import me.rerere.common.http.sse.newEventSource
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import kotlin.time.Clock
 
 private const val TAG = "ResponseAPI"
 
@@ -109,131 +88,38 @@ class ResponseAPI(
     ): Flow<StreamChunk> = streamText(providerSetting.toResponsesEndpoint(params), messages, params)
 
     private fun ProviderSetting.OpenAI.toResponsesEndpoint(params: TextGenerationParams) = ResponsesEndpoint(
-        url = "$baseUrl$responsesPath",
-        capabilities = resolveResponseProviderCapabilities(baseUrl.toHttpUrl().host),
-        configureRequest = {
-            headers(mergeCustomHeaders(params.customHeaders))
-            addHeader("Authorization", "Bearer ${keyRoulette.next(apiKey, id.toString())}")
-            configureReferHeaders(baseUrl)
-            configureSessionHeaders(baseUrl, params.sessionId)
-        },
+        url = "$baseUrl$requestPath",
+        capabilities = resolveResponseProviderCapabilities(baseUrl.toHttpUrl().host, restrictedResponses),
+        configureRequest = { openAIHeaders(this@toResponsesEndpoint, params, keyRoulette) },
     )
+
+    private suspend fun request(
+        endpoint: ResponsesEndpoint,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ): Request {
+        val body = buildRequestBody(endpoint.capabilities, messages, params, stream)
+        return Request.Builder().url(endpoint.url)
+            .apply { endpoint.configureRequest(this) }
+            .postJson(TAG, body)
+    }
 
     internal suspend fun generateText(
         endpoint: ResponsesEndpoint,
         messages: List<UIMessage>,
-        params: TextGenerationParams
+        params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        val requestBody = buildRequestBody(
-            capabilities = endpoint.capabilities,
-            messages = messages,
-            params = params,
-            stream = false,
-        )
-        val request = Request.Builder()
-            .url(endpoint.url)
-            .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("Content-Type", "application/json")
-            .build()
-
-        logRequestBody(TAG, "generateText") { json.encodeToString(requestBody) }
-
-        // await() waits for the response headers; reading the body can still block.
-        client.newCall(request).await().use { response ->
-            if (!response.isSuccessful) {
-                throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
-            }
-
-            val bodyStr = response.body.string()
-            logResponseContent(TAG) { "generateText: $bodyStr" }
-            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-            parseResponseOutput(bodyJson)
-        }
+        parseResponseOutput(client.generateJson(request(endpoint, messages, params, stream = false)))
     }
 
     internal fun streamText(
         endpoint: ResponsesEndpoint,
         messages: List<UIMessage>,
-        params: TextGenerationParams
-    ): Flow<StreamChunk> = callbackFlow {
-        val requestBody = buildRequestBody(
-            capabilities = endpoint.capabilities,
-            messages = messages,
-            params = params,
-            stream = true,
-        )
-        val request = Request.Builder()
-            .url(endpoint.url)
-            .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .build()
-
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
-
-        val decoder = ResponseApiStreamDecoder()
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                logResponseContent(TAG) { "onEvent: $id/$type $data" }
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: Throwable) {
-                    close(e)
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
-
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        logResponseContent(TAG) { "onFailure: $bodyElement" }
-                        exception = bodyElement.parseErrorDetail()
-                        Log.i(TAG, "onFailure: $exception")
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
-                } finally {
-                    close(exception)
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
-            }
-        }
-
-        val eventSource = client.newEventSource(request, listener)
-
-        awaitClose {
-            println("[awaitClose] 关闭eventSource ")
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        params: TextGenerationParams,
+    ): Flow<StreamChunk> = client.streamChunks(TAG, ::ResponseApiStreamDecoder) {
+        request(endpoint, messages, params, stream = true)
+    }
 
     internal fun buildRequestBody(
         capabilities: ResponseProviderCapabilities,
@@ -294,12 +180,11 @@ class ResponseAPI(
             // tools
             // Response API 的 tools 是扁平数组, 函数工具和内置工具可以共存, 必须写在同一个 key 下,
             // 否则后写入的会覆盖前者
-            val useFunctionTools =
-                params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
+            val useFunctionTools = params.functionTools.isNotEmpty()
             if (useFunctionTools || params.builtInTools.isNotEmpty()) {
                 putJsonArray("tools") {
                     if (useFunctionTools) {
-                        params.tools.forEach { tool ->
+                        params.functionTools.forEach { tool ->
                             add(buildJsonObject {
                                 put("type", "function")
                                 put("name", tool.name)
@@ -337,7 +222,7 @@ class ResponseAPI(
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody)
+        }.withGenerationOptions(params, capabilities.reserved)
     }
 
     internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
@@ -795,6 +680,7 @@ internal data class ResponseProviderCapabilities(
     val systemMessageRole: String? = null,
     // 是否接受 temperature、top_p 和 max_output_tokens
     val supportsSamplingParams: Boolean = true,
+    val reserved: Set<String> = emptySet(),
     // 非推理模型也请求加密推理内容：不保存会话时，自带推理的模型要靠它接上多轮推理
     val alwaysIncludeEncryptedContent: Boolean = false,
     // 推理档位对应的 reasoning.effort（参数依次是档位、模型 id），返回 null 时不带
@@ -804,8 +690,16 @@ internal data class ResponseProviderCapabilities(
     ) -> String? = { level, _ -> level.effort.takeIf { level != ReasoningLevel.AUTO } },
 )
 
-internal fun resolveResponseProviderCapabilities(host: String): ResponseProviderCapabilities {
-    return when (host) {
+// Public Responses Create contract: stateless input + encrypted reasoning. This opt-in
+// subset avoids sampling/output-limit fields, without borrowing any account headers.
+// https://platform.openai.com/docs/api-reference/responses/create
+internal val STATELESS_RESPONSES_FIELDS = setOf(
+    "store", "conversation", "include", "reasoning", "instructions", "temperature", "top_p", "max_output_tokens",
+    "max_tokens", "max_completion_tokens", "stream_options", "parallel_tool_calls", "tool_choice", "truncation",
+)
+
+internal fun resolveResponseProviderCapabilities(host: String, restricted: Boolean = false): ResponseProviderCapabilities {
+    val normal = when (host) {
         "ark.cn-beijing.volces.com" -> ResponseProviderCapabilities(
             supportsReasoningSummary = false,
             supportEncryptedContent = false
@@ -813,4 +707,9 @@ internal fun resolveResponseProviderCapabilities(host: String): ResponseProvider
 
         else -> ResponseProviderCapabilities()
     }
+    return if (!restricted) normal else normal.copy(
+        supportsSamplingParams = false,
+        alwaysIncludeEncryptedContent = true,
+        reserved = STATELESS_RESPONSES_FIELDS,
+    )
 }

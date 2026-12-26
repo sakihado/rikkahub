@@ -7,6 +7,9 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.effectiveToolCompat
+import me.rerere.ai.provider.gatewayActive
+import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.historyPayloads
@@ -58,10 +61,10 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String, 
     val protocol = fingerprint(buildString {
         appendLine(LocalExecutionTarget(model, provider, false).routeKey())
         appendLine(when (provider) {
-            is ProviderSetting.OpenAI -> provider.includeHistoryReasoning
+            is ProviderSetting.OpenAI -> if (provider.usesResponsesApi()) provider.restrictedResponses else provider.includeHistoryReasoning
             is ProviderSetting.Google -> listOf(provider.useNativeFileUpload, provider.useInlineFileUpload,
-                provider.crossChannelThoughtPolicy, provider.builtInToolCompatMode)
-            is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl)
+                provider.crossChannelThoughtPolicy, provider.effectiveToolCompat, provider.gatewayActive)
+            is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl, provider.messagesCompatibility)
             is ProviderSetting.Account -> Unit
         })
         appendLine(listOf(model.abilities, model.inputModalities, model.outputModalities, params.reasoningLevel))

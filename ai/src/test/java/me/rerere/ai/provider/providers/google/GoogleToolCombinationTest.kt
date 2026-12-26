@@ -39,7 +39,8 @@ class GoogleToolCombinationTest {
         val body = invokeBuildRequestBody(
             messages = listOf(UIMessage.user("search and call a tool")),
             params = TextGenerationParams(
-                model = toolModel(tools = setOf(BuiltInTools.Search)),
+                model = toolModel(),
+                builtInTools = setOf(BuiltInTools.Search),
                 tools = listOf(testTool()),
             ),
         )
@@ -59,7 +60,8 @@ class GoogleToolCombinationTest {
         val builtInOnly = invokeBuildRequestBody(
             messages = listOf(UIMessage.user("search")),
             params = TextGenerationParams(
-                model = toolModel(tools = setOf(BuiltInTools.Search)),
+                model = toolModel(),
+                builtInTools = setOf(BuiltInTools.Search),
             ),
         )
         val functionOnly = invokeBuildRequestBody(
@@ -120,7 +122,7 @@ class GoogleToolCombinationTest {
         }))
 
         val decoder = GoogleStreamDecoder("response-1", "gemini-3.7-flash")
-        val handler = StreamChunkHandler(toolModel(tools = setOf(BuiltInTools.Search)))
+        val handler = StreamChunkHandler(toolModel())
         var messages = listOf(UIMessage.user("search and save"))
         decoder.accept(event).chunks.forEach { messages = handler.handle(messages, it) }
         decoder.onClosed().forEach { messages = handler.handle(messages, it) }
@@ -180,10 +182,9 @@ class GoogleToolCombinationTest {
         return method.invoke(provider, messages) as JsonArray
     }
 
-    private fun toolModel(tools: Set<BuiltInTools> = emptySet()) = Model(
+    private fun toolModel() = Model(
         modelId = "gemini-3.7-flash",
         abilities = listOf(ModelAbility.TOOL),
-        tools = tools,
     )
 
     private fun testTool() = Tool(

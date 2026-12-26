@@ -315,7 +315,8 @@ class GoogleCompatAndThoughtSignatureTest {
     @Test
     fun `builtInToolCompatMode controls toolConfig format and built-in tool suppression`() {
         val params = TextGenerationParams(
-            model = toolModel(tools = setOf(BuiltInTools.Search)),
+            model = toolModel(),
+            builtInTools = setOf(BuiltInTools.Search),
             tools = listOf(testTool()),
         )
         val messages = listOf(UIMessage.user("search and save"))
@@ -398,10 +399,9 @@ class GoogleCompatAndThoughtSignatureTest {
         return method.invoke(provider, messages, params, providerSetting) as JsonObject
     }
 
-    private fun toolModel(tools: Set<BuiltInTools> = emptySet()) = Model(
+    private fun toolModel() = Model(
         modelId = "gemini-4-pro",
         abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
-        tools = tools,
     )
 
     private fun testTool() = Tool(

@@ -680,7 +680,7 @@
   <string name="setting_page_assistant">助手</string>
   <string name="setting_page_assistant_desc">设置个性化助手 (智能体)</string>
   <string name="setting_page_built_in_tools">内置工具</string>
-  <string name="setting_page_built_in_tools_desc">选择模型支持的内置工具, 这些工具直接由API内置，无需APP提供，当前这个功能仅支持Gemini官方API。</string>
+  <string name="setting_page_built_in_tools_desc">选择由模型 API 提供的内置工具。实际可用性取决于协议和工具组合。</string>
   <string name="setting_page_built_in_tools_image_generation">图像生成</string>
   <string name="setting_page_built_in_tools_image_generation_desc">启用图像生成功能</string>
   <string name="setting_page_built_in_tools_search">搜索</string>
@@ -1809,7 +1809,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_google_builtin_tool_compat_prefer_tools">优先工具</string>
   <string name="setting_provider_google_builtin_tool_compat_standard_desc">按 API 自动适配：Gemini Developer API 和兼容中转站请求服务端工具调用明细；Vertex AI 不主动请求，避免搜索中间签名回传错误。</string>
   <string name="setting_provider_google_builtin_tool_compat_snake_case_desc">改为发送 tool_config.include_server_side_tool_invocations，适配仅识别蛇形命名的中转站。</string>
-  <string name="setting_provider_google_builtin_tool_compat_prefer_tools_desc">存在函数工具时自动跳过内置工具（若开启了联网搜索，会自动回退为外部搜索工具）。</string>
+  <string name="setting_provider_google_builtin_tool_compat_prefer_tools_desc">有函数工具时跳过内置工具，不会自动改用外部搜索。</string>
   <string name="setting_provider_google_thought_signature_policy">跨渠道思考签名处理</string>
   <string name="setting_provider_google_thought_signature_skip_foreign">跳过外域</string>
   <string name="setting_provider_google_thought_signature_keep_text">保留文本</string>

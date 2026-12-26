@@ -40,7 +40,8 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.ai.targetOn
+import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.theme.extendColors
 import me.rerere.rikkahub.utils.UiState
@@ -73,17 +74,24 @@ fun ProviderConnectionTestDialog(
         streamingText = ""
     }
 
+    val available = model?.availableOn(internalProvider) == true
     RikkaConfirmDialog(
         show = true,
         title = stringResource(R.string.setting_provider_page_test_connection),
         confirmText = stringResource(R.string.setting_provider_page_test),
         dismissText = stringResource(R.string.cancel),
         onDismiss = onDismissRequest,
-        confirmEnabled = model != null,
+        confirmEnabled = available,
         onConfirm = test@{
-            val testModel = model ?: return@test
-            // 和聊天一致：模型设置了提供商重写时用重写后的配置（API Key、Base URL 等）发请求
-            val providerSetting = testModel.findProvider(listOf(internalProvider)) ?: internalProvider
+            val target = model?.targetOn(internalProvider) ?: return@test
+            val testModel = target.model
+            val providerSetting = target.setting
+            val params = TextGenerationParams(
+                model = testModel,
+                customHeaders = testModel.customHeaders,
+                customBody = testModel.customBodies,
+                reasoningLevel = ReasoningLevel.AUTO,
+            )
             val provider = providerManager.getProviderByType(providerSetting)
             resetStates()
             scope.launch {
@@ -96,12 +104,7 @@ fun ProviderConnectionTestDialog(
                                 UIMessage.system("You are a helpful assistant"),
                                 UIMessage.user("hello"),
                             ),
-                            params = TextGenerationParams(
-                                model = testModel,
-                                customHeaders = testModel.customHeaders,
-                                customBody = testModel.customBodies,
-                                reasoningLevel = ReasoningLevel.AUTO
-                            )
+                            params = params
                         )
                         val text = result.message.parts
                             .filterIsInstance<UIMessagePart.Text>()
@@ -118,12 +121,7 @@ fun ProviderConnectionTestDialog(
                                 UIMessage.system("You are a helpful assistant"),
                                 UIMessage.user("hello"),
                             ),
-                            params = TextGenerationParams(
-                                model = testModel,
-                                customHeaders = testModel.customHeaders,
-                                customBody = testModel.customBodies,
-                                reasoningLevel = ReasoningLevel.AUTO
-                            )
+                            params = params
                         )
                         flow.collect { chunk ->
                             if (chunk is StreamChunk.TextDelta) {
@@ -147,13 +145,7 @@ fun ProviderConnectionTestDialog(
                                 UIMessage.system("You are a helpful assistant"),
                                 UIMessage.user("Use the get_current_time tool."),
                             ),
-                            params = TextGenerationParams(
-                                model = testModel,
-                                tools = listOf(testTool),
-                                customHeaders = testModel.customHeaders,
-                                customBody = testModel.customBodies,
-                                reasoningLevel = ReasoningLevel.AUTO
-                            )
+                            params = params.copy(tools = listOf(testTool))
                         )
                         val message = result.message
                         val toolCall = message.parts
@@ -192,6 +184,7 @@ fun ProviderConnectionTestDialog(
             ) {
                 model = it
             }
+            if (model != null && !available) Text("模型或渠道不可用，请检查启用状态和账号配置。")
 
             TestResultItem(
                 label = stringResource(R.string.setting_provider_page_test_non_streaming),

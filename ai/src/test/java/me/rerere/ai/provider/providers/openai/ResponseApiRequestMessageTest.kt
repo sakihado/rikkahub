@@ -570,8 +570,8 @@ class ResponseApiRequestMessageTest {
                 modelId = "test-model",
                 displayName = "test-model",
                 abilities = listOf(ModelAbility.TOOL),
-                tools = builtInTools
             ),
+            builtInTools = builtInTools,
             tools = tools
         )
     }

@@ -42,6 +42,9 @@ import me.rerere.ai.provider.UsageWindow
 import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.provider.supportsQuota
+import me.rerere.ai.provider.gatewayActive
+import me.rerere.ai.provider.requestPath
+import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.account.AccountLoginStatus
 import me.rerere.rikkahub.data.ai.account.ChatGPTAuth
@@ -330,36 +333,46 @@ private fun ProviderConfigureOpenAI(
         )
         textFieldItem(
             label = R.string.setting_provider_page_api_path,
-            value = if (provider.useResponseApi) provider.responsesPath else provider.chatCompletionsPath,
+            value = provider.requestPath,
             onValueChange = {
                 onEdit(
-                    if (provider.useResponseApi) {
+                    if (provider.usesResponsesApi()) {
                         provider.copy(responsesPath = it.trim())
                     } else {
                         provider.copy(chatCompletionsPath = it.trim())
                     }
                 )
             },
-            enabled = !provider.builtIn,
+            enabled = !provider.builtIn && !provider.restrictedResponses,
         )
     }
 
     CardGroup {
         switchItem(
-            checked = provider.useResponseApi,
-            onCheckedChange = {
-                onEdit(provider.copy(useResponseApi = it))
-                if (it && provider.baseUrl.toHttpUrlOrNull()?.host != "api.openai.com") {
-                    toaster.show(message = responseAPIWarning, type = ToastType.Warning)
-                }
+            checked = provider.restrictedResponses,
+            onCheckedChange = { onEdit(provider.copy(restrictedResponses = it)) },
+            headlineContent = { Text("受限 Responses 兼容") },
+            supportingContent = {
+                Text("使用已配置的 Responses 路径，不存储响应，不发送温度、Top P 或输出上限。冲突的自定义参数不生效，关闭后恢复原设置。")
             },
-            headlineContent = { Text(stringResource(R.string.setting_provider_page_response_api)) },
         )
-        switchItem(
-            checked = provider.includeHistoryReasoning,
-            onCheckedChange = { onEdit(provider.copy(includeHistoryReasoning = it)) },
-            headlineContent = { Text(stringResource(R.string.setting_provider_page_include_history_reasoning)) },
-        )
+        if (!provider.restrictedResponses) {
+            switchItem(
+                checked = provider.useResponseApi,
+                onCheckedChange = {
+                    onEdit(provider.copy(useResponseApi = it))
+                    if (it && provider.baseUrl.toHttpUrlOrNull()?.host != "api.openai.com") {
+                        toaster.show(message = responseAPIWarning, type = ToastType.Warning)
+                    }
+                },
+                headlineContent = { Text(stringResource(R.string.setting_provider_page_response_api)) },
+            )
+            switchItem(
+                checked = provider.includeHistoryReasoning,
+                onCheckedChange = { onEdit(provider.copy(includeHistoryReasoning = it)) },
+                headlineContent = { Text(stringResource(R.string.setting_provider_page_include_history_reasoning)) },
+            )
+        }
         formItem(
             headlineContent = { Text(stringResource(R.string.setting_provider_page_visual_book_title)) },
             supportingContent = {
@@ -565,6 +578,12 @@ private fun ProviderConfigureClaude(
 
     CardGroup {
         switchItem(
+            checked = provider.messagesCompatibility,
+            onCheckedChange = { onEdit(provider.copy(messagesCompatibility = it)) },
+            headlineContent = { Text("Messages 网关兼容") },
+            supportingContent = { Text("按 Messages 声明工具；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。") },
+        )
+        switchItem(
             checked = provider.promptCaching,
             onCheckedChange = { onEdit(provider.copy(promptCaching = it)) },
             headlineContent = { Text(stringResource(R.string.setting_provider_page_claude_prompt_caching)) },
@@ -693,7 +712,15 @@ private fun ProviderConfigureGoogle(
                 headlineContent = { Text(stringResource(R.string.setting_provider_page_use_service_account)) },
             )
         }
-        if (!provider.vertexAI || useServiceAccount) {
+        if (!provider.vertexAI) {
+            switchItem(
+                checked = provider.gatewayCompatibility,
+                onCheckedChange = { onEdit(provider.copy(gatewayCompatibility = it)) },
+                headlineContent = { Text("Google 网关兼容（实验性）") },
+                supportingContent = { Text("使用 generateContent；有函数工具时不混用内置工具。关闭后恢复原协议和工具配置。") },
+            )
+        }
+        if (!provider.gatewayActive && (!provider.vertexAI || useServiceAccount)) {
             switchItem(
                 checked = provider.useInteractionsApi,
                 onCheckedChange = { onEdit(provider.copy(useInteractionsApi = it)) },
@@ -847,39 +874,41 @@ private fun ProviderConfigureGoogle(
     }
 
     CardGroup {
-        formItem(
-            headlineContent = { Text(stringResource(R.string.setting_provider_google_builtin_tool_compat)) },
-            supportingContent = {
-                Text(
-                    stringResource(
-                        when (provider.builtInToolCompatMode) {
-                            GoogleBuiltInToolCompatMode.STANDARD ->
-                                R.string.setting_provider_google_builtin_tool_compat_standard_desc
-                            GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
-                                R.string.setting_provider_google_builtin_tool_compat_snake_case_desc
-                            GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
-                                R.string.setting_provider_google_builtin_tool_compat_prefer_tools_desc
-                        }
+        if (!provider.gatewayActive) {
+            formItem(
+                headlineContent = { Text(stringResource(R.string.setting_provider_google_builtin_tool_compat)) },
+                supportingContent = {
+                    Text(
+                        stringResource(
+                            when (provider.builtInToolCompatMode) {
+                                GoogleBuiltInToolCompatMode.STANDARD ->
+                                    R.string.setting_provider_google_builtin_tool_compat_standard_desc
+                                GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
+                                    R.string.setting_provider_google_builtin_tool_compat_snake_case_desc
+                                GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
+                                    R.string.setting_provider_google_builtin_tool_compat_prefer_tools_desc
+                            }
+                        )
                     )
-                )
-            },
-        ) {
-            ConnectedChoiceButtons(
-                options = GoogleBuiltInToolCompatMode.entries,
-                selected = provider.builtInToolCompatMode,
-                onSelect = { onEdit(provider.copy(builtInToolCompatMode = it)) },
-            ) { mode, selected ->
-                ConnectedChoiceLabel(
-                    text = when (mode) {
-                        GoogleBuiltInToolCompatMode.STANDARD ->
-                            stringResource(R.string.setting_provider_google_builtin_tool_compat_standard)
-                        GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
-                            stringResource(R.string.setting_provider_google_builtin_tool_compat_snake_case)
-                        GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
-                            stringResource(R.string.setting_provider_google_builtin_tool_compat_prefer_tools)
-                    },
-                    selected = selected,
-                )
+                },
+            ) {
+                ConnectedChoiceButtons(
+                    options = GoogleBuiltInToolCompatMode.entries,
+                    selected = provider.builtInToolCompatMode,
+                    onSelect = { onEdit(provider.copy(builtInToolCompatMode = it)) },
+                ) { mode, selected ->
+                    ConnectedChoiceLabel(
+                        text = when (mode) {
+                            GoogleBuiltInToolCompatMode.STANDARD ->
+                                stringResource(R.string.setting_provider_google_builtin_tool_compat_standard)
+                            GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
+                                stringResource(R.string.setting_provider_google_builtin_tool_compat_snake_case)
+                            GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
+                                stringResource(R.string.setting_provider_google_builtin_tool_compat_prefer_tools)
+                        },
+                        selected = selected,
+                    )
+                }
             }
         }
         formItem(

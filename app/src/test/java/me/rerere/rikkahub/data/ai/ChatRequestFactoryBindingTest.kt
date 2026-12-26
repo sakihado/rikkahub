@@ -22,7 +22,7 @@ import kotlin.uuid.Uuid
 
 class ChatRequestFactoryBindingTest {
     @Test
-    fun `idle compression compares the session projected search model`() {
+    fun `idle compression compares detached models and the selected search mode separately`() {
         val model = Model(modelId = "search-model", tools = setOf(BuiltInTools.Search))
         val assistant = Assistant(chatModelId = model.id, enableWebSearch = true)
         val settings = Settings(
@@ -38,6 +38,8 @@ class ChatRequestFactoryBindingTest {
         assertTrue(BuiltInTools.Search in model.tools)
         assertFalse(BuiltInTools.Search in target.model.tools)
         assertTrue(compressionBindingCurrent(scope, source, settings, source, target.model))
+        val changed = source.choose(settings, ConversationAction.Search(web = false, builtIn = true))
+        assertFalse(compressionBindingCurrent(scope, source, settings, changed, target.model))
     }
 
     @Test

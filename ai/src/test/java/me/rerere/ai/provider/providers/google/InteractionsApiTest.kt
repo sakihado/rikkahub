@@ -75,8 +75,8 @@ class InteractionsApiTest {
                 model = Model(
                     modelId = "gemini-3.8-flash",
                     abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
-                    tools = setOf(BuiltInTools.Search, BuiltInTools.UrlContext),
                 ),
+                builtInTools = setOf(BuiltInTools.Search, BuiltInTools.UrlContext),
                 temperature = 0.5f,
                 maxTokens = 1024,
                 tools = listOf(testTool()),

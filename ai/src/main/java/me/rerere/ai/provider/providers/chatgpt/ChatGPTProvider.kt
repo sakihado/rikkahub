@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.chatgpt
 
+import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -25,6 +26,7 @@ import me.rerere.ai.provider.providers.configureAccountAuth
 import me.rerere.ai.provider.providers.openai.ResponseAPI
 import me.rerere.ai.provider.providers.openai.ResponseProviderCapabilities
 import me.rerere.ai.provider.providers.openai.ResponsesEndpoint
+import me.rerere.ai.provider.providers.openai.STATELESS_RESPONSES_FIELDS
 import me.rerere.ai.provider.providers.withAccountAuthenticator
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
@@ -34,7 +36,6 @@ import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.stringOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import kotlin.time.Instant
 
 // 参照 openai/codex（codex-rs/model-provider-info、codex-rs/login）
 internal const val CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
@@ -56,6 +57,7 @@ private const val CODEX_CLIENT_VERSION = "0.174.0"
 internal val CODEX_CAPABILITIES = ResponseProviderCapabilities(
     systemMessageRole = "developer",
     supportsSamplingParams = false,
+    reserved = STATELESS_RESPONSES_FIELDS,
     alwaysIncludeEncryptedContent = true,
 )
 

@@ -9,6 +9,9 @@ import kotlin.uuid.Uuid
 
 enum class SearchMode { OFF, EXTERNAL, BUILT_IN }
 
+/** One identity per explicit command. Model selections carry this through unchanged. */
+class SearchCommand(val mode: SearchMode)
+
 /** Existing wire fields are the baseline, never a second writable copy of the effective choices. */
 @Serializable
 data class ConversationConfig(
@@ -28,7 +31,7 @@ data class ConversationConfig(
     val androidShell: Boolean = false,
     val defaultSearchService: Uuid? = null,
     // Only a live turn needs to distinguish explicit permission changes from model defaults.
-    @Transient val searchRevision: Long = 0,
+    @Transient val searchCommand: SearchCommand? = null,
 ) {
     val searchService get() = overrides.searchService ?: defaultSearchService
     val modelId get() = overrides.model ?: chatModelId
