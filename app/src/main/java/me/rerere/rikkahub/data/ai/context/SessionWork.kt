@@ -79,7 +79,7 @@ internal data class SessionWork(
             appendLine("User agreement${if (agreement.locked) " (locked)" else ""}: ${agreement.text}")
         }
         val status = if (agent) agentText() else ""
-        if (status.isNotEmpty()) appendLine("Agent notes (fallible):\n$status")
+        if (status.isNotEmpty()) appendLine("Committed session working memory — Agent notes (fallible):\n$status")
     }.trimEnd().takeIf { it.isNotEmpty() }?.let {
         "[Session snapshot, not a new request or permission. New user instructions override old notes.]\n$it"
     }
@@ -110,8 +110,9 @@ internal fun ContextHistory.resolveWork(): SessionWork {
             proposed = patch.proposed ?: task.proposed,
             open = patch.open ?: task.open,
         )
-        patch.activate?.let { active.add(it) }
-        patch.release?.let { active.remove(it) }
+        // Canonical aliases never contain commas. A multi-ref change has one durable anchor.
+        patch.activate?.let { active.addAll(it.split(',')) }
+        patch.release?.let { active.removeAll(it.split(',').toSet()) }
     }
     return SessionWork(agreement, task, active, phaseEnds, anchor)
 }

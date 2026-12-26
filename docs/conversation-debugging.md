@@ -47,3 +47,5 @@
 ## 维护约定
 
 业务变更走 `ConversationAction` 和 `ChatService.submit/perform`，复用已有的会话、存储、队列、重试和生成流程。`DebugOperation` 负责外部参数，不能接受任意序列化消息、授权或服务方法名。扩展动作时显式定义允许的参数、审批对象、忙碌条件和回执完成时机；纯读取走 `debugReadView`。
+
+`messages` 的 `explicitActiveRefs` 只统计当前分支已提交的主动引用；`automaticActiveParts` 独立统计客户端推断的活跃部件，两者可能重叠。`sessionAction` 是请求动作，`sessionChange=committed` 才表示找到匹配版本与结果坐标的提交；`unknown`（含只读查看）不能推断成功或失败。

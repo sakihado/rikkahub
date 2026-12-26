@@ -16,6 +16,11 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.isOmitted
+import me.rerere.rikkahub.data.ai.context.MaterialUse
+import me.rerere.rikkahub.data.ai.context.materialUses
+import me.rerere.rikkahub.data.ai.context.hasPrefix
+import me.rerere.rikkahub.data.ai.context.ProtectionWindow
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
@@ -141,7 +146,7 @@ internal fun StepRequest.debugShape(
     putJsonArray("tools") { params.tools.take(128).forEach { add(JsonPrimitive(it.name.take(128))) } }
 }
 
-private fun List<UIMessagePart>.partList() = kotlinx.serialization.json.buildJsonArray {
+private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uuid? = null) = kotlinx.serialization.json.buildJsonArray {
     forEachIndexed { index, part ->
         add(buildJsonObject {
             put("index", index)
@@ -156,6 +161,15 @@ private fun List<UIMessagePart>.partList() = kotlinx.serialization.json.buildJso
                     put("pending", part.isPending)
                     put("interrupted", part.isInterrupted)
                     put("executed", part.isExecuted)
+                    if (history != null && part.toolName == SESSION_STATE) {
+                        val action = ((part.inputAsJson() as? JsonObject)?.get("action") as? JsonPrimitive)?.content
+                        put("sessionAction", action?.takeIf { it in setOf("view", "update", "activate", "release", "end_phase") } ?: "unknown")
+                        val committed = history.state.work.any {
+                            it.branch.lastOrNull() == id && it.throughParts == index + 1 && history.ids.hasPrefix(it.branch) &&
+                                history.workSources.matches(it)
+                        }
+                        put("sessionChange", if (committed) "committed" else "unknown")
+                    }
                 }
                 is UIMessagePart.ServerTool -> put("name", part.toolName)
                 is UIMessagePart.Notice -> put("title", part.title.take(256))
@@ -189,11 +203,15 @@ internal suspend fun debugReadView(
         DebugView.MESSAGES -> {
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
+            val recent = ProtectionWindow(history, RequestBudget(0, 1, 0, Long.MAX_VALUE)).batches
+            val automatic = history.materialUses(recent, explicit = emptySet())
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
                 node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, message) }
             }.drop(offset).take(limit + 1).toList()
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
+                put("explicitActiveRefs", history.work.active.size)
+                put("automaticActiveParts", automatic.values.count { it == MaterialUse.ACTIVE })
                 if (rows.size > limit) put("nextOffset", offset + limit)
                 putJsonArray("messages") {
                     rows.take(limit).forEach { (node, index, message) ->
@@ -228,7 +246,7 @@ internal suspend fun debugReadView(
                                 put("committedPartCount", message.committedPartCount!!)
                             }
                             put("canContinue", message.id == chat.currentMessages.lastOrNull()?.id && message.canContinueFromBreakpoint())
-                            put("parts", message.parts.partList())
+                            put("parts", message.parts.partList(history, message.id))
                             status?.let {
                                 val exported = if (includeText) it else it.copy(summary = null)
                                 put("context", JsonInstant.encodeToJsonElement(exported))

@@ -53,8 +53,10 @@ class SessionWorkTest {
         val host = SessionStateTool()
         val definition = host.definition("bound") { committed to committed.branch.last().id }.boundTo("bound") { true }
         val calls = listOf(
+            """{"action":"view"}""",
+            """{"action":"activate","ref":"call:read,${question.bodyRef()}"}""",
+            """{"action":"release","ref":"${question.bodyRef()}"}""",
             """{"action":"update","confirmed":"blue","source":"${question.bodyRef()}","proposed":"maybe mint","progress":"done A"}""",
-            """{"action":"activate","ref":"$ref"}""",
         )
         val model = Model(modelId = "fixture")
         var steps = 0
@@ -70,7 +72,7 @@ class SessionWorkTest {
                         emit(StreamChunk.ToolCallEnd("id$i"))
                     }
                 } else {
-                    assertEquals(2, state.work.size)
+                    assertEquals(3, state.work.size)
                     assertTrue(messages.last().isSynthetic)
                     val note = messages.filter { it.isSynthetic }.joinToString { it.toText() }
                     for (field in listOf("user rule", "Confirmed (${question.bodyRef()}): blue", "Proposed only: maybe mint", "done A", ref)) {
@@ -91,7 +93,7 @@ class SessionWorkTest {
                 val change = host.committed(message, committed)
                 if (change != null) {
                     assertEquals(1, message.stepCount)
-                    assertTrue(message.getTools()[state.work.size].isExecuted)
+                    assertTrue(message.getTools()[change.throughParts - 1].isExecuted)
                     state = state.copy(work = state.work + change)
                     committed = ContextHistory(committed.original, state)
                 }
@@ -100,7 +102,7 @@ class SessionWorkTest {
         }
         runAgent(AgentRequest(provider, ProviderSetting.OpenAI(), initial.original, listOf(definition)), hooks).last()
         assertEquals(2, steps)
-        assertEquals(listOf(1, 2), state.work.map { it.throughParts })
+        assertEquals(listOf(2, 3, 4), state.work.map { it.throughParts })
         assertEquals(setOf(ref), committed.work.active)
         val reloaded = ContextHistory(committed.original, readContext(JsonInstant.encodeToString(state), emptyList()))
         assertEquals(committed.work, reloaded.work)

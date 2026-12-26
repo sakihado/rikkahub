@@ -26,7 +26,7 @@ import kotlin.uuid.Uuid
 internal const val SESSION_STATE = "session_state"
 private const val ACCEPTED = "Session change accepted."
 private const val VIEW = "See current session snapshot."
-private const val EMPTY = "No current session notes."
+private const val EMPTY = "Working memory available; empty. Use update to write."
 private const val FULL = "Release an older reference first"
 private const val MISSING = "Unavailable or ambiguous ref"
 private const val DECISION = "Use a user decision source, or proposed instead"
@@ -104,10 +104,13 @@ internal class SessionStateTool {
     fun definition(binding: String, current: () -> Pair<ContextHistory, Uuid?>) = Tool(
         name = SESSION_STATE,
         description = """
-            Current branch only. Use sparingly for important changes in ongoing work, not ordinary chat.
-            view: inspect notes. update: patch short fields (empty clears); confirmed requires a user source.
-            activate/release: prioritize a history ref without pinning it. end_phase: close this phase, clear
-            agent notes and active refs; no summarization. Cannot edit user agreements or grant permission.
+            临时记忆 / 会话工作笔记 (session working memory): persists across turns on this branch, not files
+            or memory_* long-term memory. Use directly when asked to test/view/record, or at milestones.
+            view works even when empty. update patches named fields (empty clears); confirmed needs user evidence.
+            Accepted means staged; check the next committed snapshot. Errors do not confirm a change.
+            Independently activate key designs, code or unresolved errors needed across steps, not every read.
+            release lowers priority; neither pins. end_phase clears agent notes and refs, not user agreements;
+            no summary or permission granted.
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(buildJsonObject {
@@ -122,7 +125,7 @@ internal class SessionStateTool {
                         put("type", "string")
                         put("description", when (key) {
                             "source" -> "For confirmed: last_user, user message ref or answered ask_user ref"
-                            "ref" -> "Existing conversation_history evidence ref to activate or release"
+                            "ref" -> "Comma-separated evidence refs (12 active max). Also call:<unique tool call ID> or path:<unique read path>"
                             else -> "Update $key (max 600 characters)"
                         })
                     })
@@ -166,7 +169,17 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
             it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
         }?.bodyRef() else value
         require(!ref.isNullOrBlank()) { "An evidence ref is required" }
-        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull { it.matches(ref) }) { MISSING }
+        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull {
+            when {
+                !decision && ref.startsWith("call:") && ref.length > 5 -> {
+                    val source = it.source()
+                    val tool = source.partIndex?.let { i -> byId.getValue(source.messageId).parts[i] }
+                    tool is UIMessagePart.Tool && tool.toolCallId == ref.drop(5)
+                }
+                !decision && ref.startsWith("path:") -> it.name == "workspace_read_file" && it.path == ref.drop(5)
+                else -> it.matches(ref)
+            }
+        }) { MISSING }
         val source = item.source()
         val message = byId.getValue(source.messageId)
         val part = source.partIndex?.let { message.parts[it] }
@@ -188,12 +201,16 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
                 proposed = field("proposed"), open = field("open"),
             ).also { require(it != WorkPatch()) { "No state fields" } }
         }
-        "activate" -> {
-            val ref = resolve(field("ref"))
-            require(ref in work.active || work.active.size < ACTIVE_LIMIT) { FULL }
-            WorkPatch(activate = ref)
+        "activate", "release" -> {
+            val refs = requireNotNull(field("ref")) { MISSING }.split(',')
+            require(refs.size <= ACTIVE_LIMIT) { FULL }
+            val canonical = refs.map { resolve(it.trim()) }.distinct()
+            val value = canonical.joinToString(",")
+            if (field("action") == "release") WorkPatch(release = value) else {
+                require((work.active + canonical).size <= ACTIVE_LIMIT) { FULL }
+                WorkPatch(activate = value)
+            }
         }
-        "release" -> WorkPatch(release = resolve(field("ref")))
         "end_phase" -> WorkPatch(endPhase = true)
         else -> error("Unsupported session action")
     }
