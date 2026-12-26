@@ -12,12 +12,15 @@ internal data class InputCapacity(
     val providerInputLimit: Int?,
     val outputReserve: Int,
     val strictInputLimit: Int?,
+    // Keep the channel ceiling even if the user picked a smaller planning window.
+    val providerWindow: Int? = null,
 ) {
-    val available: Int get() = minOf(
-        window?.let { (it - outputReserve).coerceAtLeast(0) } ?: Int.MAX_VALUE,
-        providerInputLimit ?: Int.MAX_VALUE,
-        strictInputLimit ?: Int.MAX_VALUE,
+    private fun availableIn(size: Int?) = size?.let { (it - outputReserve).coerceAtLeast(0) } ?: Int.MAX_VALUE
+
+    val chatSendLimit: Int get() = minOf(
+        availableIn(providerWindow), providerInputLimit ?: Int.MAX_VALUE, strictInputLimit ?: Int.MAX_VALUE,
     )
+    val available: Int get() = minOf(availableIn(window), chatSendLimit)
 }
 
 // Legacy non-default values remain effective. Old 1M values are ambiguous, not provider reports.
@@ -40,6 +43,6 @@ internal fun Model.inputCapacity(reserve: Int? = null, strict: Int? = null): Inp
     return InputCapacity(
         window, source, input,
         reserve?.takeIf { it > 0 } ?: minOf(4096, (window ?: Int.MAX_VALUE) / 8),
-        strict?.takeIf { it > 0 },
+        strict?.takeIf { it > 0 }, providerWindow = channel,
     )
 }

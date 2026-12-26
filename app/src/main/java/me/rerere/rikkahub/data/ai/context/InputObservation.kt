@@ -128,6 +128,7 @@ internal fun RequestBudget.idleUsage(history: ContextHistory, chat: Conversation
 private fun RequestBudget.addOutput(reply: UIMessage, messages: List<UIMessage>, provider: ProviderSetting): RequestBudget {
     val budget = this
     val input = reply.lastUsage?.reportedInput ?: return budget
+    if (input.looksAggregated(reply.estimatedInput ?: budget.localTokens)) return budget.copy(ignoredInput = input)
     val at = messages.indexOfLast { it.id == reply.id }
     val sent = messages.getOrNull(at) ?: return budget
     // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
@@ -164,13 +165,32 @@ internal data class InputTrend(
     val warm: Boolean = false,
 )
 
-internal data class InputObservation(val prefix: InputPrefix, val local: Long, val reported: Int, val trend: InputTrend)
+/** A single HTTP response may bill multiple internal passes. Compare to the estimate for that
+ * same request (including tools and any known growth), not to the previous bill. Require both a
+ * large absolute discrepancy and a doubling; small framing differences aren't useful evidence. */
+internal fun Int.looksAggregated(expected: Int): Boolean =
+    toLong() - expected >= maxOf(8192, expected)
+
+internal data class InputObservation(
+    val prefix: InputPrefix,
+    val local: Long,
+    val reported: Int,
+    val trend: InputTrend,
+    val fallback: Int? = null,
+)
 
 /** Call only for the chosen request after its provider step is committed. Missing input clears the anchor. */
 internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val input = usage?.reportedInput ?: return null
+    val key = prefix ?: return null
+    val local = costs?.total ?: return null
+    // First observation of native media can legitimately dwarf the flat local allowance.
+    // On an outlier keep the prior size correction, never the anomalous growth or cache trend.
+    if (!newMedia && input.looksAggregated(inputTokens)) {
+        return InputObservation(key, local, input, InputTrend(), fallback = inputTokens)
+    }
     val read = (usage.details?.cacheRead ?: usage.cachedTokens).takeIf { it in 1..input && it > input - it } ?: 0
-    return InputObservation(prefix ?: return null, costs?.total ?: return null, input, trend.copy(
+    return InputObservation(key, local, input, trend.copy(
         // Only underestimation needs extra headroom. An overestimate must not become fresh pressure.
         error = (input - inputTokens).coerceAtLeast(0), cacheRead = read, warm = read > 0 && trend.cacheRead > 0,
     ))
@@ -181,12 +201,17 @@ internal fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): R
     val limit = limits?.available ?: minOf(inputLimit, strict?.takeIf { it > 0 } ?: Int.MAX_VALUE)
     // Always subtract the uncorrected estimate. The delta already contains all replayed output,
     // including completed tool results, not necessarily the provider's billed completion tokens.
-    val base = previous?.takeIf { costs != null && prefix?.extends(it.prefix) == true }
-    if (base == null) return copy(inputLimit = limit, capacity = limits)
-    val delta = checkNotNull(costs).total - base.local
-    val next = (base.reported + delta).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val base = previous
+    if (base == null || prefix == null || costs == null || !prefix.extends(base.prefix)) {
+        return copy(inputLimit = limit, capacity = limits)
+    }
+    val delta = costs.total - base.local
+    val anchor = base.fallback ?: base.reported
+    val next = (anchor + delta).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     // Retain a decaying peak so a tiny acknowledgement after a large result doesn't erase the signal.
-    val growth = maxOf(next - base.reported, base.trend.growth / 2)
-    return copy(inputLimit = limit, capacity = limits, inputTokens = next, reportedBase = base.reported,
-        trend = base.trend.copy(growth = growth))
+    val growth = maxOf(next - anchor, base.trend.growth / 2)
+    return copy(inputLimit = limit, capacity = limits, inputTokens = next,
+        reportedBase = base.reported.takeIf { base.fallback == null },
+        ignoredInput = base.reported.takeIf { base.fallback != null },
+        newMedia = prefix.media.size > base.prefix.media.size, trend = base.trend.copy(growth = growth))
 }

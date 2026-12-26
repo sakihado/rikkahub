@@ -323,7 +323,7 @@ internal suspend fun ContextHistory.planMaintenance(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (options == null && !current.fits) throw error
+            if (options == null && !current.canSendChat) throw error
             handoff = null
             skipReason = "handoff_failed"
             onFailure(error)
@@ -368,6 +368,6 @@ internal suspend fun ContextHistory.planMaintenance(
 }
 
 internal fun RequestBudget.improves(previous: RequestBudget): Boolean {
-    if (previous.fits && !fits) return false
+    if (previous.canSendChat && !canSendChat || previous.fits && !fits) return false
     return if (previous.bodyBytes > previous.bodyLimit) bodyBytes < previous.bodyBytes else localTokens < previous.localTokens
 }

@@ -7,6 +7,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.sum
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -55,18 +56,22 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
     }
     // Display-only approximation. Only prepareStep sees the compiled prompt and can validate a prefix.
     val last = tail?.lastUsage ?: tail?.lastRequestUsage()
-    val input = last?.reportedInput ?: tail?.estimatedInput
+    val input = last?.reportedInput?.takeUnless { reported ->
+        tail?.estimatedInput?.let { reported.looksAggregated(it) } == true &&
+            history.units.none { it.part.isAttachmentPart() }
+    } ?: tail?.estimatedInput
     val estimate = if (input != null) {
         (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     } else ContextProjection(history).historyTokens()
-    val window = report?.let { it.promptTokens + it.completionTokens } ?: estimate
+    val measured = report?.takeIf { input == it.reportedInput }
+    val window = measured?.let { it.promptTokens + it.completionTokens } ?: estimate
     val total = replies.fold(null as TokenUsage?) { sum, message -> sum.sum(message.usage) }
     val missing = replies.any { message ->
         (message.usage == null && (message.stepCount ?: 0) > 0) ||
             (message.usage == null && message.stopReason !in TERMINAL_INTERRUPTED_STOPS && message.parts.isNotEmpty())
     }
     return ConversationUsage(
-        window, report != null, limit?.takeIf { it > 0 && config?.acp == null },
+        window, measured != null, limit?.takeIf { it > 0 && config?.acp == null },
         history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.usage,
         if (missing) total?.copy(partial = true, details = null) else total,
         last, estimate,

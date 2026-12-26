@@ -619,6 +619,59 @@ class TurnEngineTest {
     }
 
     @Test
+    fun `aggregate server search usage cannot interrupt the next tool step or change accounting`() = runTest {
+        val route = model.copy(contextLength = 1_000_000, contextLengthExplicit = true)
+        val channel = providerSetting.copy(models = listOf(route), useResponseApi = true)
+        val assistant = Assistant(chatModelId = route.id)
+        val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id, providers = listOf(channel))
+        val initial = Conversation(assistantId = assistant.id,
+            messageNodes = listOf(MessageNode.of(UIMessage.user("文".repeat(50_000)))),
+            contextState = ConversationContext(policy = ConversationContextPolicy(triggerTokens = 100_000))).bindConfig(settings)
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+        session.initialize(load = { initial })
+        val provider = ScriptedProvider()
+        provider.enqueueStream {
+            repeat(4) { i ->
+                emit(StreamChunk.ServerToolStart("web-$i", "web_search"))
+                emit(StreamChunk.ServerToolEnd("web-$i", status = ServerToolStatus.COMPLETED))
+            }
+            emitToolCall("local", "inspect", "{}")
+            emit(StreamChunk.Usage(TokenUsage(1_050_000, 99, cachedTokens = 1_000_000)))
+            emit(StreamChunk.Finish("tool_calls"))
+        }
+        provider.enqueueStream {
+            emitText("done", "ok")
+            emit(StreamChunk.Usage(TokenUsage(52_000, 5)))
+            emit(StreamChunk.Finish("stop"))
+        }
+        var ran = 0
+        val tools = listOf(buildTool("inspect", isReadOnly = true) { ran++; listOf(UIMessagePart.Text("result")) })
+        val requests = mutableListOf<StepRequest>()
+        val outcome = engine.runTurn(session, "outlier") { chat ->
+            val turn = ChatTurnContext(settings, checkNotNull(settings.localTarget(chat, false)), chat, null,
+                LocalTurnScope(settings, chat), { true }, tools)
+            val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected handoff") }, "compressing")
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, channel, history, tools) to object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
+                        StepRequest(projection.render(), TextGenerationParams(route, tools = tools)).measure(channel, trackPrefix = true)
+                    }.also { requests += it }
+                }
+            }, onDurableStep = maintenance::onDurableStep)
+        }
+        assertEquals(TurnOutcome.Completed, outcome)
+        assertEquals(1, ran)
+        assertEquals(2, requests.size)
+        assertTrue(checkNotNull(requests.last().estimatedInput) in 50_000..60_000)
+        assertTrue(requests.last().messages.last().getTools().single().isExecuted)
+        val saved = checkNotNull(store.persisted)
+        assertTrue(saved.contextState.records.isEmpty())
+        assertEquals(1_102_000, saved.currentMessages.last().usage?.promptTokens)
+        assertEquals(52_000, session.inputObservation?.reported)
+    }
+
+    @Test
     fun `preserves reasoning signatures, server tools, annotations, images, notices, tool batches, and non-duplicated UsageRecorder accounting`() = runTest {
         val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("research"))))
         val store = FakeConversationStore(initial)
