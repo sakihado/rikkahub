@@ -8,11 +8,12 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
 /** Step boundaries are recorded by AgentLoop, not inferred from runs of adjacent calls. */
-fun UIMessage.hasReliableSteps(): Boolean {
+fun UIMessage.hasReliableSteps(): Boolean = parts.none { it is UIMessagePart.ServerTool } && hasLocalTimeline()
+
+fun UIMessage.hasLocalTimeline(): Boolean {
     var step = -1
     var next = 0
     for ((index, part) in parts.withIndex()) {
-        if (part is UIMessagePart.ServerTool) return false
         if (part !is UIMessagePart.Tool) continue
         val current = part.stepIndex ?: return false
         if (current < 0 || current < step || index < next || part.toolCallId.isBlank() ||
@@ -29,6 +30,24 @@ private val serverKeys = presentationKeys + setOf("server_tool_protocol", "serve
     "server_tool_result", "server_tool_result_index")
 
 private fun UIMessagePart.plainText() = this is UIMessagePart.Text && metadata.orEmpty().keys.all { it in textKeys }
+
+/** Mixed transcripts retain call envelopes and every server block. Only a plain prefix
+ * separated from the first server item by a complete local batch can be shortened. */
+fun UIMessage.localPrefixLimit(): Int {
+    val first = parts.indexOfFirst { it is UIMessagePart.ServerTool }
+    if (first < 0) return parts.size
+    if (committedPartCount != parts.size || !hasLocalTimeline() || parts.any {
+            when (it) {
+                is UIMessagePart.ServerTool -> !it.canTrimServerTool() || it.metadata.orEmpty().keys.any { key -> key !in serverKeys }
+                is UIMessagePart.Tool -> !it.canTrimClientTool() || it.followingPartCount != 0 ||
+                    it.metadata.orEmpty().keys.any { key -> key !in presentationKeys }
+                else -> !it.plainText()
+            }
+        }) return 0
+    val prefix = parts.take(first).filterIsInstance<UIMessagePart.Tool>()
+    val guard = prefix.lastOrNull()?.stepIndex ?: return 0
+    return parts.indexOfFirst { it is UIMessagePart.Tool && it.stepIndex == guard }
+}
 
 /** Only replace a complete plain batch. Thinking, signatures and protocol tails belong to their own step. */
 fun UIMessage.foldableBatches(tail: Boolean, eligible: (Int) -> Boolean): List<IntRange> {

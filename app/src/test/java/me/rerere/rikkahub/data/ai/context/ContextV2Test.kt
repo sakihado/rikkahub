@@ -43,6 +43,31 @@ class ContextV2Test {
     private fun ContextHistory.sent() = applyHistoryTrim(ContextProjection(this).render())
 
     @Test
+    fun `server search does not erase the last eight local steps or permit splitting opaque chains`() = runTest {
+        val calls = (1..10).map { tool(it, id = "call$it") }
+        val server = UIMessagePart.ServerTool("search", "search", status = me.rerere.ai.ui.ServerToolStatus.COMPLETED)
+        fun mixed(middle: List<UIMessagePart>): ContextHistory {
+            val parts = calls.take(4) + middle + calls.drop(4)
+            return ContextHistory(listOf(UIMessage.user("task"), UIMessage.assistant("").copy(
+                parts = parts, committedPartCount = parts.size)), state)
+        }
+        val history = mixed(listOf(server))
+        fun recent(h: ContextHistory) = ProtectionWindow(h, RequestBudget(1, 100000, 0, Long.MAX_VALUE)).batches.map { it.step }
+        assertEquals((3..10).toList(), recent(history))
+        assertEquals(recent(mixed(emptyList())), recent(history))
+        assertEquals(listOf(0, 1), history.trimPreview(null).steps.map { it.partIndex })
+        assertEquals(listOf(1, 2), ContextPlanner.completedPrefixes(history).map { it.throughParts })
+        val sent = history.manualTrim(null).sent().last()
+        assertEquals(server, sent.parts[4])
+        assertEquals(calls.drop(2), sent.getTools().drop(2))
+        assertNotEquals(calls.first().output, sent.getTools().first().output)
+        val locked = mixed(listOf(UIMessagePart.Reasoning("signed"), server))
+        assertEquals(recent(history), recent(locked))
+        assertTrue(locked.trimPreview(null).steps.isEmpty())
+        assertTrue(ContextPlanner.completedPrefixes(locked).isEmpty())
+    }
+
+    @Test
     fun `preview manual trim and automatic preparation select the same canonical parallel batch`() = runTest {
         val question = UIMessage.user("compare the results")
         val reply = UIMessage.assistant("").copy(

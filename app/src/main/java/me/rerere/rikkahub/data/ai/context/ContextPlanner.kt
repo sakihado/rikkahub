@@ -7,7 +7,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.TrimmableStepSize
-import me.rerere.ai.util.hasReliableSteps
+import me.rerere.ai.util.hasLocalTimeline
+import me.rerere.ai.util.localPrefixLimit
 import me.rerere.rikkahub.data.model.CompletedBatch
 
 internal object ContextPlanner {
@@ -34,8 +35,9 @@ internal object ContextPlanner {
         val reply = messages[index]
         if (user.role != MessageRole.USER || reply.role != MessageRole.ASSISTANT ||
             reply.committedPartCount != reply.parts.size || history.position(reply) != history.position(user) + 1 ||
-            !reply.hasReliableSteps()) return emptyList()
+            !reply.hasLocalTimeline()) return emptyList()
         val groups = history.units(reply.id).filter { it.part is UIMessagePart.Tool }.groupBy { it.batch }
+        val limit = reply.localPrefixLimit()
         val complete = groups.values.takeWhile { group -> group.none { it.part.incomplete } }
         val covered = history.units(reply.id).takeWhile { it.covered }.size
         // The shared window also protects recent groups across messages. For the live reply never
@@ -47,7 +49,7 @@ internal object ContextPlanner {
                 val last = group.last()
                 val tool = last.part as UIMessagePart.Tool
                 val cut = last.index + 1 + tool.followingPartCount
-                if (cut <= covered || cut !in 1 until reply.parts.size) return@mapNotNull null
+                if (cut > limit || cut <= covered || cut !in 1 until reply.parts.size) return@mapNotNull null
                 CompletedBatch(user.id, reply.id, cut, tool.toolCallId)
             }
     }
@@ -105,7 +107,7 @@ internal class ProtectionWindow(
             message.stopReason == AssistantStopReason.AWAITING_APPROVAL
         when {
             message.hasUncommittedParts || live && message.committedPartCount == null -> true
-            message.hasReliableSteps() -> false
+            message.hasLocalTimeline() -> false
             else -> live || index > current || message.getTools().any { it.stepIndex != null || it.incomplete }
         }
     }.mapTo(mutableSetOf()) { it.id }

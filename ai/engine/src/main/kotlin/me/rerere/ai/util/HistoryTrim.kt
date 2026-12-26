@@ -160,6 +160,7 @@ fun UIMessage.inspectToolPayloads(
     allowFold: (Int) -> Boolean = { true },
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
+    val prefixLimit = localPrefixLimit()
     val folds = foldableBatches(tail) { index ->
         include(index) && if (parts[index].isHistoryTrimmed()) parts[index].foldRequested else allowFold(index)
     }.filter { group ->
@@ -205,7 +206,7 @@ fun UIMessage.inspectToolPayloads(
         val name: String
         when (part) {
             is UIMessagePart.Tool -> {
-                if (!part.canTrimClientTool()) continue
+                if (i >= prefixLimit || !part.canTrimClientTool()) continue
                 active += part.callCost().bytes
                 output = result(part)
                 callId = part.toolCallId

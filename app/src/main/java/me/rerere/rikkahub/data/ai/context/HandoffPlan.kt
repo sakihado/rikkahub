@@ -101,6 +101,7 @@ internal suspend fun ContextHistory.handoffPlan(
         if (available.isEmpty()) return
         // Never split a signed replay, incomplete execution, trailing protocol parts, or a multi-call group containing a decision.
         val locked = (group - available.toSet()).mapNotNull { it.batch }.toSet()
+        if (available.size != group.size && group.any { it.part is UIMessagePart.ServerTool }) return
         if (available.size != group.size && group.any { !it.part.metadata.isNullOrEmpty() ||
                 it.part.incomplete ||
                 it.part is UIMessagePart.Reasoning || it.part is UIMessagePart.Tool &&
