@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -35,7 +36,9 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.CitationScope
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
@@ -45,15 +48,16 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.executionSegmentAt
 import me.rerere.ai.ui.executionSourceAt
-import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.ai.chatParams
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
@@ -311,18 +315,13 @@ class TurnEngineTest {
         assertTrue(recoveredReply.getTools().single().outcomeUnknown)
 
         // Even if breakpoint resume is triggered, outcomeUnknown converts to Pending approval (zero auto-replay).
-        val preparedResume = checkNotNull(recoveredReply.prepareForResume())
-        val replyNodeId = reopenedSession.committed.value.messageNodes.last().id
-        reopenedSession.update { it.upsertMessage(replyNodeId, preparedResume) }
-        reopenedSession.flush()
-        assertTrue(reopenedSession.committed.value.isAwaitingToolApproval)
-
         val replaySafeTool = buildTool("write_file", isReadOnly = false) {
             crashedToolCalls++
             listOf(UIMessagePart.Text("replayed"))
         }
-        val resumeOutcome = engine.runTurn(reopenedSession, turnId = "t-resume", resumeMessageId = recoveredReply.id) {
+        val resumeOutcome = engine.runTurn(reopenedSession, turnId = "t-resume", breakpoint = recoveredReply) {
             PreparedTurn(
+                resumeTarget = ResumeTarget(providerSetting.executionSource(model), listOf(replaySafeTool)),
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(
                         provider = provider2,
@@ -334,8 +333,30 @@ class TurnEngineTest {
             )
         }
         assertEquals(TurnOutcome.AwaitingApproval(setOf("call-2")), resumeOutcome)
+        assertTrue(reopenedStore.persisted!!.isAwaitingToolApproval)
         assertEquals("Interrupted side-effect tool must never auto-replay without fresh approval", 1, crashedToolCalls)
         assertEquals(1, provider2.calls)
+
+        // Same model UUID on a different endpoint is a handover, not an approval retry.
+        val other = providerSetting.copy(baseUrl = "https://new.example/v1")
+        val next = ScriptedProvider().apply {
+            enqueueStream { emitText("status", "check the file"); emit(StreamChunk.Finish("stop")) }
+        }
+        val pending = reopenedSession.committed.value.currentMessages.last()
+        val handover = engine.runTurn(reopenedSession, "new-route", breakpoint = pending) {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(next, other, history, listOf(replaySafeTool)) to object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) =
+                        StepRequest(messages, TextGenerationParams(model, tools = listOf(replaySafeTool))).measure(other).step
+                }
+            }, resumeTarget = ResumeTarget(other.executionSource(model), listOf(replaySafeTool)))
+        }
+        assertEquals(TurnOutcome.Completed, handover)
+        assertEquals(1, crashedToolCalls)
+        val evidence = next.inputs.single().last()
+        assertTrue(evidence.getTools().isEmpty() && "Outcome unknown" in evidence.toText())
+        val closed = reopenedStore.persisted!!.currentMessages.last().getTools().single()
+        assertTrue(closed.retired && closed.outcomeUnknown && !closed.isPending && !closed.isExecuted)
     }
 
     @Test
@@ -832,16 +853,18 @@ class TurnEngineTest {
     @Test
     fun `committed sources survive an interrupted draft node reload and edit without a model catalogue`() = runTest {
         val older = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("legacy")))
-        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(older), MessageNode.of(UIMessage.user("research"))))
+        val first = model.copy(displayName = "First")
+        val assistant = Assistant(chatModelId = first.id)
+        val initial = Conversation(assistantId = assistant.id,
+            messageNodes = listOf(MessageNode.of(older), MessageNode.of(UIMessage.user("research"))))
         val store = FakeConversationStore(initial)
         val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
         session.initialize(load = { initial })
         val a = ProviderSetting.Google(name = "Channel A", useInteractionsApi = true, gatewayCompatibility = true,
             baseUrl = "https://hidden.example", apiKey = "not-a-real-key")
-        val first = model.copy(displayName = "First")
         val provider = ScriptedProvider().apply {
             enqueueStream {
-                emitToolCall("id", "lookup", "{}")
+                emitToolCall("id", "write", "{}")
                 emitText("text", "A")
                 emit(StreamChunk.Usage(TokenUsage(12, 4)))
                 emit(StreamChunk.Finish("tool_calls"))
@@ -852,10 +875,14 @@ class TurnEngineTest {
                 throw IOException("offline")
             }
         }
-        val read = buildTool("lookup", isReadOnly = true) { listOf(UIMessagePart.Text("result")) }
+        var writes = 0
+        val write = buildTool("write", isReadOnly = false) {
+            writes++
+            listOf(UIMessagePart.Text("write-receipt"))
+        }
         val stopped = engine.runTurn(session, "A") {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-                AgentRequest(provider, a, history, listOf(read)) to SimpleHooks(first)
+                AgentRequest(provider, a, history, listOf(write)) to SimpleHooks(first)
             })
         }
         assertTrue(stopped is TurnOutcome.Failed)
@@ -864,24 +891,44 @@ class TurnEngineTest {
         assertNull(interrupted.executionSourceAt(2))
         assertEquals(2, interrupted.executionSegments.single().endExclusive)
         assertEquals(12, interrupted.lastUsage?.promptTokens)
-        val prefix = checkNotNull(interrupted.prepareForResume())
+        val node = store.persisted!!.messageNodes.last()
+        val second = Model(modelId = "second", displayName = "Second", abilities = listOf(ModelAbility.TOOL))
+        val b = ProviderSetting.Claude(name = "Channel B", models = listOf(second))
+        val settings = Settings(assistants = listOf(assistant), providers = listOf(b)) // A was deleted.
+        val next = ScriptedProvider()
+        session.update { it.choose(settings, ConversationAction.Configure(modelId = second.id)) }
+        assertEquals(node, session.committed.value.messageNodes.last())
+        assertEquals(0, next.calls)
+        next.enqueueStream { throw IOException("first packet failed") }
+        val failed = engine.runTurn(session, "B-fail", breakpoint = interrupted) { chat ->
+            localTurn(session, chat, settings, next, listOf(write))
+        }
+        assertEquals(interrupted.id, (failed as TurnOutcome.Failed).resumeMessageId)
+        val prefix = store.persisted!!.currentMessages.last()
+        assertEquals(interrupted.parts.take(2), prefix.parts)
+        assertEquals(interrupted.executionSegments, prefix.executionSegments)
+        assertEquals(interrupted.usage, prefix.usage)
         assertEquals(2, prefix.resumePoints.single().throughParts)
         assertEquals(AssistantStopReason.ERROR, prefix.resumePoints.single().reason)
-        session.update { it.upsertMessage(it.messageNodes.last().id, prefix) }
-        // Synthetic second target on a completed tool batch. No switch policy or live handoff.
-        val b = ProviderSetting.Claude(name = "Channel B")
-        val second = Model(modelId = "second", displayName = "Second")
-        provider.enqueueStream {
+        next.enqueueStream {
             emitText("text", "B")
             emit(StreamChunk.Usage(TokenUsage(21, 3)))
             emit(StreamChunk.Finish("stop"))
         }
-        val completed = engine.runTurn(session, "B", resumeMessageId = prefix.id) {
-            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-                AgentRequest(provider, b, history) to SimpleHooks(second)
-            })
+        val completed = engine.runTurn(session, "B", breakpoint = prefix) { chat ->
+            localTurn(session, chat, settings, next, listOf(write))
         }
         assertEquals(TurnOutcome.Completed, completed)
+        assertEquals(1, writes)
+        assertEquals(2, provider.calls)
+        assertEquals(2, next.calls)
+        for (request in next.inputs) {
+            assertEquals("write-receipt", (request.last().getTools().single().output.single() as UIMessagePart.Text).text)
+            assertFalse("draft" in request.last().toText())
+        }
+        assertEquals(node.id, store.persisted!!.messageNodes.last().id)
+        assertEquals(1, store.persisted!!.messageNodes.last().messages.size)
+        assertEquals(3, store.persisted!!.messageNodes.size)
         val rows = planNodeWrites(null, store.persisted!!).inserts
         assertFalse(rows.last().messages.contains("hidden.example"))
         assertFalse(rows.last().messages.contains("not-a-real-key"))
@@ -912,6 +959,111 @@ class TurnEngineTest {
         assertEquals(a.id, edited.executionSourceAt(1)?.providerId)
         assertEquals(b.id, edited.executionSourceAt(2)?.providerId)
         assertEquals(reply, branch.messageNodes.last().messages.first())
+    }
+
+    @Test
+    fun `ordinary approval cannot implicitly switch models and the original target can still resume`() = runTest {
+        val session = newLoadedSession()
+        val provider = ScriptedProvider().apply {
+            enqueueStream { emitToolCall("write", "write", "{}"); emit(StreamChunk.Finish("tool_calls")) }
+            enqueueStream { emitText("done", "saved"); emit(StreamChunk.Finish("stop")) }
+        }
+        var writes = 0
+        val tools = listOf(buildTool("write", isReadOnly = false, needsApproval = true) {
+            writes++
+            listOf(UIMessagePart.Text("receipt"))
+        })
+        fun prepared(target: Model) = PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+            AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(target)
+        }, resumeTarget = ResumeTarget(providerSetting.executionSource(target), tools))
+        assertTrue(engine.runTurn(session, "A") { prepared(model) } is TurnOutcome.AwaitingApproval)
+        assertTrue(engine.resolveToolApproval(session, "write", ToolApprovalState.Approved) {
+            val blocked = engine.runTurn(session, "approval") { prepared(model.copy(id = Uuid.random())) }
+            assertTrue(blocked is TurnOutcome.Failed)
+        })
+        assertEquals(0, writes)
+        assertEquals(1, provider.calls)
+        val tail = session.committed.value.currentMessages.last()
+        assertEquals(TurnOutcome.Completed, engine.runTurn(session, "resume-A", breakpoint = tail) { prepared(model) })
+        assertEquals(1, writes)
+        assertEquals(1, session.committed.value.currentMessages.last().executionSegments.size)
+    }
+
+    @Test
+    fun `handover closes the old batch before dispatch and a reused provider id requires a new decision`() = runTest {
+        // Both targets expose exactly the same tools, even the same (null) scope. A stale
+        // approval would execute here if we relied on a changed permission digest alone.
+        val other = model.copy(id = Uuid.random())
+        val assistant = Assistant(chatModelId = model.id)
+        val settings = Settings(assistants = listOf(assistant), providers = listOf(
+            providerSetting.copy(models = listOf(model, other)),
+        ))
+        val initial = Conversation(assistantId = assistant.id,
+            messageNodes = listOf(MessageNode.of(UIMessage.user("publish after review")))).bindConfig(settings)
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+        session.initialize(load = { initial })
+        val executed = mutableListOf<String>()
+        val tools = listOf(buildAskUserTool(), buildTool("publish", isReadOnly = false, needsApproval = true) { input ->
+            assertTrue(store.persisted!!.currentMessages.last().getTools().last().outcomeUnknown)
+            executed += input.jsonObject.getValue("item").jsonPrimitive.content
+            listOf(UIMessagePart.Text("published"))
+        })
+        val a = ScriptedProvider().apply {
+            enqueueStream {
+                emitToolCall("approved", "publish", """{"item":"old"}""")
+                emitToolCall("question", "ask_user", "{}")
+                emitToolCall("pending", "publish", """{"item":"stale"}""")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+        }
+        val b = ScriptedProvider().apply {
+            enqueueStream {
+                emitToolCall("pending", "publish", """{"item":"fresh"}""")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            enqueueStream { emitText("done", "done"); emit(StreamChunk.Finish("stop")) }
+        }
+        val waiting = engine.runTurn(session, "A") { localTurn(session, it, settings, a, tools) }
+        assertTrue(waiting is TurnOutcome.AwaitingApproval)
+        assertTrue(engine.resolveToolApproval(session, "approved", ToolApprovalState.Approved) { error("pending sibling") })
+        assertTrue(engine.resolveToolApproval(session, "question", ToolApprovalState.Answered("only fresh")) { error("pending sibling") })
+        val original = store.persisted!!.currentMessages.last()
+        session.update { it.choose(settings, ConversationAction.Configure(modelId = other.id)) }
+        assertEquals(original, session.committed.value.currentMessages.last())
+        assertTrue(engine.runTurn(session, "setup", breakpoint = original) { throw IOException("unavailable") } is TurnOutcome.Failed)
+        assertEquals(original, session.committed.value.currentMessages.last())
+
+        val result = CompletableDeferred<TurnOutcome>()
+        assertTrue(session.startBreakpointJob(original.id) { stopped ->
+            launch(start = CoroutineStart.LAZY) {
+                result.complete(engine.runTurn(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
+            }
+        })
+        val pending = result.await() as TurnOutcome.AwaitingApproval
+        assertTrue(executed.isEmpty())
+        val firstInput = b.inputs.single().last()
+        assertTrue(firstInput.getTools().isEmpty())
+        assertTrue("User answer: only fresh" in firstInput.toText())
+        assertTrue("NOT_EXECUTED" in firstInput.toText())
+        val saved = store.persisted!!.currentMessages.last()
+        val fresh = saved.getTools().last()
+        assertEquals("pending", fresh.toolCallId)
+        assertEquals(setOf(fresh.approvalId), pending.toolCallIds)
+        assertTrue(fresh.isPending && fresh.approvalId != "pending")
+        val reopened = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(saved))
+        assertEquals(original.getTools().map { it.copy(retired = true) }, reopened.getTools().dropLast(1))
+        assertEquals(fresh, reopened.getTools().last())
+        assertFalse(engine.resolveToolApproval(session, "pending", ToolApprovalState.Approved) { error("stale card") })
+        assertTrue(engine.resolveToolApproval(session, fresh.approvalId, ToolApprovalState.Approved) {
+            assertEquals(TurnOutcome.Completed, engine.runTurn(session, "B-approved") { chat ->
+                localTurn(session, chat, settings, b, tools)
+            })
+        })
+        assertEquals(listOf("fresh"), executed)
+        assertEquals(1, a.calls)
+        assertEquals("pending", b.inputs.last().last().getTools().single().toolCallId)
+        assertEquals(listOf(model.id, other.id), store.persisted!!.currentMessages.last().executionSegments.map { it.source.modelId })
     }
 
     @Test
@@ -1097,6 +1249,26 @@ class TurnEngineTest {
         }
     }
 
+    private fun localTurn(
+        session: ConversationSession,
+        chat: Conversation,
+        settings: Settings,
+        provider: ScriptedProvider,
+        tools: List<Tool>,
+    ): PreparedTurn {
+        val scope = LocalTurnScope(settings, chat)
+        val turn = ChatTurnContext(settings, settings.requireChatTarget(chat), chat, null, scope,
+            { scope.requestCurrent(settings, session.committed.value) }, tools)
+        val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected paid summary") }, "compressing")
+        return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+            AgentRequest(provider, turn.providerSetting, history, tools) to object : AgentHooks {
+                override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
+                    StepRequest(projection.render(), turn.chatParams(tools)).measure(turn.providerSetting, trackPrefix = true)
+                }
+            }
+        }, resumeTarget = turn.resumeTarget(tools), onDurableStep = maintenance::onDurableStep)
+    }
+
     private suspend fun kotlinx.coroutines.test.TestScope.newLoadedSession(): ConversationSession {
         val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("go"))))
         val store = FakeConversationStore(initial)
@@ -1138,8 +1310,8 @@ class TurnEngineTest {
         private val onStreamExited: () -> Unit = {},
     ) : Provider<ProviderSetting> {
         private val scripts = ArrayDeque<suspend FlowCollector<StreamChunk>.() -> Unit>()
-        var calls = 0
-            private set
+        val inputs = mutableListOf<List<UIMessage>>()
+        val calls get() = inputs.size
 
         fun enqueueStream(script: suspend FlowCollector<StreamChunk>.() -> Unit) {
             scripts.addLast(script)
@@ -1158,7 +1330,7 @@ class TurnEngineTest {
             messages: List<UIMessage>,
             params: TextGenerationParams,
         ): Flow<StreamChunk> {
-            calls++
+            inputs += messages
             val script = scripts.removeFirst()
             return flow {
                 onStreamEntered()

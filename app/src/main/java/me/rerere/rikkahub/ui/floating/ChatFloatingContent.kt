@@ -253,7 +253,7 @@ fun ChatFloatingPanel(
                         state.pendingTools.forEach { tool ->
                             PendingToolCard(
                                 tool = tool,
-                                onApproval = { approved -> onToolApproval(tool.toolCallId, approved) },
+                                onApproval = { approved -> onToolApproval(tool.approvalId, approved) },
                                 onOpenConversation = onOpenConversation,
                             )
                         }

@@ -69,4 +69,4 @@ private fun Conversation.debugKey(model: Model?, permissions: List<String>, inpu
 /** An interrupted or persisted tool call cannot acquire a new grant while resuming its old message. */
 internal fun UIMessagePart.Tool.isNewDebugCard(existing: Set<String>): Boolean =
     toolName == DEBUG_ACTION_TOOL_NAME && isPending && !outcomeUnknown && !isInterrupted &&
-        toolCallId.isNotBlank() && toolCallId !in existing && metadata?.containsKey("debug_request_id") != true
+        toolCallId.isNotBlank() && approvalId !in existing && metadata?.containsKey("debug_request_id") != true

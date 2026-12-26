@@ -89,7 +89,7 @@ internal fun Conversation.approvalTarget(
     source: ApprovalGate.Source = ApprovalGate.Source.GENERIC,
 ): Pair<Uuid, UIMessagePart.Tool>? {
     val target = currentMessages.asSequence().filter { it.role == MessageRole.ASSISTANT }.flatMap { message ->
-        message.getTools().asSequence().filter { it.toolCallId == toolCallId && !it.isExecuted }.map { message.id to it }
+        message.getTools().asSequence().filter { it.approvalId == toolCallId && !it.retired && !it.isExecuted }.map { message.id to it }
     }.singleOrNull() ?: return null
     val tool = target.second
     val interaction = when (tool.toolName) {

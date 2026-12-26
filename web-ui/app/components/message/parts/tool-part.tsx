@@ -298,7 +298,7 @@ function AskUserToolStep({
   const [answers, setAnswers] = React.useState<Record<string, string>>({});
   const [multiAnswers, setMultiAnswers] = React.useState<Record<string, string[]>>({});
 
-  const isPending = tool.output.length === 0 && tool.approvalState.type === "pending";
+  const isPending = !tool.retired && tool.output.length === 0 && tool.approvalState.type === "pending";
   const isAnswered = tool.approvalState.type === "answered";
 
   const firstQuestion = questions[0]?.question ?? "...";
@@ -320,7 +320,7 @@ function AskUserToolStep({
     const payload = JSON.stringify({
       answers: Object.fromEntries(questions.map((q) => [q.id, getAnswer(q)])),
     });
-    void onToolApproval(tool.toolCallId, true, "", payload);
+    void onToolApproval(tool.interactionId ?? tool.toolCallId, true, "", payload);
   };
 
   const setAnswer = (questionId: string, value: string) => {
@@ -484,7 +484,8 @@ export function ToolPart({
   const title = getToolTitle(tool.toolName, args, t);
   // Diagnostic requests can only be answered by the app's dedicated card or an in-memory lease.
   const localProposal = tool.toolName === "debug_action" || tool.toolName === "debug_send_request";
-  const isPending = local && !localProposal && tool.output.length === 0 && tool.approvalState.type === "pending";
+  const isPending =
+    local && !localProposal && !tool.retired && tool.output.length === 0 && tool.approvalState.type === "pending";
   const isDenied = tool.approvalState.type === "denied";
   const deniedReason =
     tool.approvalState.type === "denied" ? (tool.approvalState.reason ?? "") : "";
@@ -504,7 +505,7 @@ export function ToolPart({
   const handleApprove = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (!onToolApproval) return;
-    await onToolApproval(tool.toolCallId, true, "");
+    await onToolApproval(tool.interactionId ?? tool.toolCallId, true, "");
   };
 
   const handleDeny = async (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -512,7 +513,7 @@ export function ToolPart({
     if (!onToolApproval) return;
     const reason = window.prompt(t("tool_part.deny_reason_prompt"), "");
     if (reason === null) return;
-    await onToolApproval(tool.toolCallId, false, reason);
+    await onToolApproval(tool.interactionId ?? tool.toolCallId, false, reason);
   };
 
   return (

@@ -43,7 +43,7 @@ internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): 
     }?.takeIf { it.task.length <= 4096 && it.profile.length <= 32 && (it.path?.length ?: 0) <= 1024 }
     val live = activity?.takeIf { it.parentId == id && it.runId == runId }
     // Approval updates the tool, not the parent's previous AWAITING_APPROVAL stop reason.
-    val inFlight = !call.isExecuted && !call.isInterrupted && call.outcomeUnknown &&
+    val inFlight = call.needsLocalHandling && !call.isInterrupted && call.outcomeUnknown &&
         call.approvalState == ToolApprovalState.Approved &&
         (stopReason == AssistantStopReason.RUNNING || stopReason == AssistantStopReason.AWAITING_APPROVAL)
     var result: SubagentResult? = null
@@ -52,7 +52,7 @@ internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): 
         inFlight && live?.phase == RunPhase.STOPPING -> TaskStatus.STOPPING
         inFlight && live?.phase == RunPhase.RETURNED -> TaskStatus.SETTLING
         call.outcomeUnknown -> TaskStatus.UNKNOWN
-        call.isInterrupted -> TaskStatus.INTERRUPTED
+        call.isInterrupted || call.retired -> TaskStatus.INTERRUPTED
         call.approvalState is ToolApprovalState.Denied -> TaskStatus.DENIED
         call.isPending -> TaskStatus.WAITING_APPROVAL
         !call.isExecuted -> TaskStatus.QUEUED

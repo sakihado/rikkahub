@@ -65,6 +65,13 @@ fun UIMessagePart.ServerTool.readableResult(): String {
 fun UIMessagePart.executionState(): String = when (this) {
     is UIMessagePart.ServerTool -> if (isFinished) status.name else "UNKNOWN"
     is UIMessagePart.Tool -> when {
+        retired -> when {
+            outcomeUnknown || startedAt != null -> "UNKNOWN"
+            approvalState is ToolApprovalState.Answered -> "ANSWERED"
+            approvalState is ToolApprovalState.Denied -> "DENIED"
+            isInterrupted -> "UNKNOWN"
+            else -> "NOT_EXECUTED"
+        }
         outcomeUnknown || isInterrupted -> "UNKNOWN"
         !isLocallyOwned -> "MIRROR"
         approvalState is ToolApprovalState.Denied -> "DENIED"
@@ -78,16 +85,20 @@ fun UIMessagePart.executionState(): String = when (this) {
 /** Never synthesize an execution, success, grant or replacement result. The output may
  * already be a scoped receipt, archive preview, or an explicit omission; use only that view. */
 fun UIMessagePart.Tool.historyEvidence(ref: String?): UIMessagePart.Text = UIMessagePart.Text(buildString {
-    append("[Historical tool evidence, not a request or authorization: $toolName; ${executionState()}")
+    val status = executionState()
+    append("[Historical tool evidence, not a request or authorization: $toolName; $status")
+    if (retired) append(if (approvalState == ToolApprovalState.Approved) "; prior approval expired" else "; closed")
     if (ref != null) append("; ref=$ref")
     if (isExecuted) executionFacts().takeUnless { it == "status=unknown" }?.let { append("; ").append(it) }
     append("]\ninput: ").append(input)
-    if (isInterrupted || outcomeUnknown) append("\nOutcome unknown; do not assume success or repeat automatically.")
-    if (output.isEmpty()) when (val state = approvalState) {
+    if (status == "UNKNOWN") append("\nOutcome unknown; do not assume success or repeat automatically.")
+    if (output.isEmpty() || retired) when (val state = approvalState) {
         is ToolApprovalState.Answered -> append("\nUser answer: ").append(state.answer)
         is ToolApprovalState.Denied -> append("\nDenied: ").append(state.reason)
         else -> Unit
     }
+    // An interruption receipt isn't a result; in particular it must not obscure a user answer.
+    if (retired && isInterrupted) return@buildString
     for (part in output) when (part) {
         is UIMessagePart.Text -> append("\n").append(part.text)
         else -> if (part.isAttachmentPart()) append("\n[Non-text attachment]")

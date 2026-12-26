@@ -22,7 +22,7 @@ fun UIMessage.generationPhase(): GenerationPhase {
     val lastReasoning = parts.filterIsInstance<UIMessagePart.Reasoning>().lastOrNull()
     val lastText = parts.filterIsInstance<UIMessagePart.Text>().lastOrNull()
     return when {
-        lastTool != null && !lastTool.isExecuted -> GenerationPhase.RunningTool(
+        lastTool != null && !lastTool.isExecuted && !lastTool.retired -> GenerationPhase.RunningTool(
             toolName = lastTool.toolName.substringAfterLast("__"),
             input = lastTool.input,
         )

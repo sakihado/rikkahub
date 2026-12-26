@@ -181,7 +181,7 @@ private fun finishedSummary(steps: List<ThinkingStep>): String {
 /** 步骤是否还在进行中；等待审批的工具不算，它会单独显示出来 */
 private fun ThinkingStep.isRunning(): Boolean = when (this) {
     is ThinkingStep.ReasoningStep -> reasoning.finishedAt == null
-    is ThinkingStep.ToolStep -> !tool.isExecuted && !tool.isPending
+    is ThinkingStep.ToolStep -> !tool.isExecuted && !tool.retired && !tool.isPending
     is ThinkingStep.ServerToolStep -> !tool.isFinished
     is ThinkingStep.NoticeStep -> false
 }

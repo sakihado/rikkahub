@@ -151,7 +151,7 @@ export const MessageParts = React.memo(({
                     <ToolContextButton index={step.index} />
                     <ToolStepPart
                       tool={step.tool}
-                      loading={loading && step.tool.output.length === 0}
+                      loading={loading && !step.tool.retired && step.tool.output.length === 0}
                       onToolApproval={onToolApproval}
                       isFirst={isFirst}
                       isLast={isLast}

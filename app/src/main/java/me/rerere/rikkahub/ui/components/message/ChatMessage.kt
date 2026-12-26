@@ -425,7 +425,7 @@ private fun ChatMessageBlock(
                                 tool = step.tool,
                                 parent = message,
                                 partIndex = step.index,
-                                loading = loading && !step.tool.isExecuted,
+                                loading = loading && !step.tool.isExecuted && !step.tool.retired,
                                 assistant = assistant,
                                 onToolApproval = onToolApproval,
                                 onToolAnswer = onToolAnswer,

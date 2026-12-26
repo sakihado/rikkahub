@@ -71,8 +71,8 @@ internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: St
             reply == history.original.last() && reply.committedPartCount == reply.parts.size)
         index = reply.parts.indices.single { i ->
             val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
-            call.isLocallyOwned && call.toolName == name && call.executionScope == binding &&
-                call.startedAt != null && call.outcomeUnknown && !call.isExecuted && !call.isInterrupted &&
+            call.needsLocalHandling && call.toolName == name && call.executionScope == binding &&
+                call.startedAt != null && call.outcomeUnknown && !call.isInterrupted &&
                 (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
                 call.inputAsJson() == input
         }

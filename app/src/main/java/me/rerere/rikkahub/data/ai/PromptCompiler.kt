@@ -94,5 +94,5 @@ private fun List<UIMessage>.withWorkspaceTail(state: String?): List<UIMessage> {
 
 internal fun UIMessage.isPrefill(): Boolean {
     val part = parts.lastOrNull()
-    return role == MessageRole.ASSISTANT && part !is UIMessagePart.Notice && !(part is UIMessagePart.Tool && part.isExecuted)
+    return role == MessageRole.ASSISTANT && part !is UIMessagePart.Notice && !(part is UIMessagePart.Tool && (part.isExecuted || part.retired))
 }

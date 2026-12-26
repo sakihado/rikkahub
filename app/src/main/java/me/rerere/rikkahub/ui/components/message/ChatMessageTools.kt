@@ -293,7 +293,7 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
             {
                 ApprovalActions(
                     onReject = { showDenyDialog = true },
-                    onApprove = { onToolApproval(tool.toolCallId, true, "") },
+                    onApprove = { onToolApproval(tool.approvalId, true, "") },
                 )
             }
         } else if (task?.canStop == true) {
@@ -363,11 +363,11 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         Column(Modifier.padding(8.dp)) {
             Text(stringResource(R.string.agent_unknown_result), color = MaterialTheme.colorScheme.error)
             FlowRow {
-                TextButton(onClick = { onToolApproval(tool.toolCallId, false,
+                TextButton(onClick = { onToolApproval(tool.approvalId, false,
                     "Previous attempt may have taken effect. Do not replay it; verify state before continuing.") }) {
                     Text(stringResource(R.string.agent_tool_skip))
                 }
-                FilledTonalButton(onClick = { onToolApproval(tool.toolCallId, true, "") }) {
+                FilledTonalButton(onClick = { onToolApproval(tool.approvalId, true, "") }) {
                     Text(stringResource(R.string.agent_tool_rerun))
                 }
             }
@@ -375,11 +375,11 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     }
     if (showDenyDialog && isPending && onToolApproval != null) {
         ToolDenyReasonDialog(
-            callId = tool.toolCallId,
+            callId = tool.approvalId,
             onDismiss = { showDenyDialog = false },
             onConfirm = { reason ->
                 showDenyDialog = false
-                onToolApproval(tool.toolCallId, false, reason)
+                onToolApproval(tool.approvalId, false, reason)
             }
         )
     }
@@ -510,13 +510,13 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
     }
     val failed = !pending && label != R.string.chat_message_debug_accepted && !loading
     val interactive = pending && !continuous && metadata != null && ready && onApproval != null
-    var openGrant by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
-    var submitted by remember(tool.toolCallId, cardId) { mutableStateOf(false) }
+    var openGrant by remember(tool.approvalId, cardId) { mutableStateOf(false) }
+    var submitted by remember(tool.approvalId, cardId) { mutableStateOf(false) }
     val expanded = interaction.expanded ?: false
     fun decide(approved: Boolean, options: DebugGrantOptions? = null) {
         if (submitted || !pending || onApproval == null || (approved && !ready)) return
         submitted = true
-        onApproval(DebugCardDecision(tool.toolCallId, cardId, approved, options))
+        onApproval(DebugCardDecision(tool.approvalId, cardId, approved, options))
     }
     if (openGrant && interactive && !singleOnly && !submitted) {
         DebugGrantDialog(
@@ -548,8 +548,8 @@ private fun ChainOfThoughtScope.DebugSendRequestToolStep(
                 // A composed (or even measured) row is not evidence that the user saw this card.
                 var visible by remember(cardId, exposure) { mutableStateOf(false) }
                 if (interactive && exposure != null) {
-                    LaunchedEffect(cardId, exposure, tool.toolCallId) {
-                        exposure.reportWhenVisible(tool.toolCallId) { visible }
+                    LaunchedEffect(cardId, exposure, tool.approvalId) {
+                        exposure.reportWhenVisible(tool.approvalId) { visible }
                     }
                 }
                 ApprovalActions(
@@ -747,7 +747,7 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                                     }
                                 })
                             }
-                            onToolAnswer(tool.toolCallId, answerPayload.toString())
+                            onToolAnswer(tool.approvalId, answerPayload.toString())
                         },
                         enabled = questions.all { q ->
                             when (q.selectionType) {

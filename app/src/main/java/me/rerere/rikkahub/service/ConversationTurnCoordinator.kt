@@ -19,11 +19,9 @@ import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.ai.requireChatTarget
-import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.prepareForResume
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
@@ -38,7 +36,6 @@ import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
-import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
 import me.rerere.rikkahub.service.acp.AcpTurnHost
@@ -267,39 +264,10 @@ internal class ConversationTurnCoordinator(
         val started = session.startBreakpointJob(messageId) { target ->
             launchGenerationJob(conversationId, true) {
                 try {
-                    val updated = session.tryUpdate { conversation ->
-                        if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
-                        settingsStore.settingsFlow.value.requireChatTarget(conversation)
-                        val node = conversation.messageNodes.lastOrNull() ?: return@tryUpdate null
-                        if (node.currentMessage != target) return@tryUpdate null
-                        val prepared = target.prepareForResume() ?: return@tryUpdate null
-                        conversation.upsertMessage(node.id, prepared)
-                    } ?: return@launchGenerationJob
-                    session.flush()
                     clearResumeErrors(conversationId, messageId)
-                    if (!updated.isAwaitingToolApproval) {
-                        runTurn(session, resumeMessageId = messageId, debugRequestId = debugRequestId)
-                        emitGenerationDone(conversationId)
-                    } else {
-                        diagnostics.progress(debugRequestId, "waiting_approval", DebugExecution.WAITING_APPROVAL, messageId, persisted = true)
-                    }
+                    runTurn(session, breakpoint = target, debugRequestId = debugRequestId)
+                    emitGenerationDone(conversationId)
                 } catch (e: Exception) {
-                    // Preparation/persistence can fail before runTurn owns the message.
-                    session.update { conversation ->
-                        conversation.updateMessageById(messageId) { message ->
-                            if (message.stopReason == AssistantStopReason.RUNNING) {
-                                message.copy(
-                                    stopReason = if (e is CancellationException) {
-                                        AssistantStopReason.CANCELLED
-                                    } else {
-                                        AssistantStopReason.ERROR
-                                    }
-                                )
-                            } else {
-                                message
-                            }
-                        }
-                    }
                     reportFailure(session, e, R.string.error_title_generation)
                 }
             }.also { trackGeneration(it, debugRequestId) }
@@ -336,7 +304,7 @@ internal class ConversationTurnCoordinator(
             }
             val previousJob = session.getJob()
             val hasOtherPendingTools = session.committed.value.currentMessages.any { message ->
-                message.getTools().any { it.isPending && it.toolCallId != toolCallId }
+                message.getTools().any { it.isPending && it.approvalId != toolCallId }
             }
 
             val job = launchGenerationJob(conversationId, !hasOtherPendingTools) {
@@ -369,7 +337,7 @@ internal class ConversationTurnCoordinator(
     suspend fun runTurn(
         session: ConversationSession,
         regenerateNodeId: Uuid? = null,
-        resumeMessageId: Uuid? = null,
+        breakpoint: UIMessage? = null,
         debugRequestId: String? = null,
         external: PreparedTurn? = null,
     ): TurnOutcome {
@@ -380,7 +348,7 @@ internal class ConversationTurnCoordinator(
             session = session,
             turnId = turnToken,
             regenerateNodeId = regenerateNodeId,
-            resumeMessageId = resumeMessageId,
+            breakpoint = breakpoint,
             beforeBegin = { settings = settingsStore.awaitLoaded() },
             approvalHandler = turnApprovalHandler(conversationId, debugRequestId != null),
             callbacks = object : TurnCallbacks {
@@ -521,20 +489,21 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val excludedTools = if (debugRequestId == null) emptySet() else allDebugTools
+            val executors = turn.executorTools(if (debugRequestId == null) emptySet() else allDebugTools)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
                     messages = history,
                     processingStatus = session.processingStatus,
                     takePendingParts = session.inbox::takeNotices,
-                    excludedToolNames = excludedTools,
+                    executorTools = executors,
                     prepareContext = maintenance::prepare,
                 )
             }
             PreparedTurn(
                 backend = backend,
                 senderName = senderName,
+                resumeTarget = turn.resumeTarget(executors),
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
                     postTurnCoordinator.onTurnCompleted(conversationId, turn.scope.memoryId != null, committed)

@@ -187,7 +187,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         val call = part as UIMessagePart.Tool
         put("name", excerpt(call.toolName, 96))
         put("owner", call.owner.name)
-        if (state != "RETURNED") return@buildJsonObject
+        if (state != "RETURNED" && state != "ANSWERED") return@buildJsonObject
         if (call.toolName == "delegate_task") {
             val task = message.subagentTask(unit.index)
             put("childStatus", task?.status?.name ?: "UNAVAILABLE")

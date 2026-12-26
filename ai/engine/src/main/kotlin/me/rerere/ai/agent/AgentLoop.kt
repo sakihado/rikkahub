@@ -4,6 +4,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -33,9 +34,9 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.committedAnnotations
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.hasCompleteCall
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isInputRejection
-import me.rerere.ai.util.json
 
 private class TruncatedToolStep(val preview: UIMessage) : RuntimeException()
 
@@ -48,6 +49,18 @@ internal class AgentLoop(
 ) {
     private val binding = GenerationBinding(request.checkBinding)
     private val history: List<UIMessage>
+    // Provider call ids are not unique across executions. A stale action (even one queued
+    // behind this turn) must not address a fresh proposal. Index the input once, not per step.
+    private val previousApprovalIds by lazy {
+        buildSet {
+            for (message in request.messages) {
+                if (message.role != MessageRole.ASSISTANT) continue
+                for (part in message.parts) {
+                    if (part is UIMessagePart.Tool && part.isLocallyOwned) add(part.approvalId)
+                }
+            }
+        }
+    }
 
     // 本轮的助手消息；新的一轮在第一次请求模型时才创建
     private var message: UIMessage?
@@ -74,7 +87,7 @@ internal class AgentLoop(
             if (current != null && current.parts.any { it.needsLocalHandling() }) {
                 val batch = planTools(current)
                 val pending = batch.mapNotNullTo(LinkedHashSet()) { (_, plan) ->
-                    plan.call.takeIf { it.isPending }?.toolCallId
+                    plan.call.takeIf { it.isPending }?.approvalId
                 }
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
                 executeTools(batch)
@@ -169,24 +182,28 @@ internal class AgentLoop(
         val parts = finished.parts.mapIndexed { index, part ->
             if (index < base.parts.size || part !is UIMessagePart.Tool) part else {
                 if (part.isLocallyOwned) {
-                    require(part.toolName.isNotBlank() && runCatching {
-                        json.parseToJsonElement(part.input.ifBlank { "{}" }) is kotlinx.serialization.json.JsonObject
-                    }.getOrDefault(false)) { "Invalid tool arguments JSON for ${part.toolName}" }
+                    require(part.hasCompleteCall()) { "Invalid tool arguments JSON for ${part.toolName}" }
                 }
-                val policy = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.delegation else null
+                val definition = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName } else null
+                val policy = definition?.delegation
                 val call = if (policy == null) part.copy(delegation = null) else part.copy(
-                    // Neither a provider nor an imported tool result can issue approval or assign a run identity.
                     delegation = DelegationStamp(
                         scope = policy.binding(finished.id, part),
                         modelLabel = policy.modelLabel,
                         workspaceRef = policy.workspaceRef,
                     ),
-                    approvalState = ToolApprovalState.Auto,
                     output = emptyList(), outcomeUnknown = false, startedAt = null, finishedAt = null,
                 )
-                val scope = if (part.isLocallyOwned) request.tools.find { it.name == part.toolName }?.executionScope else null
-                call.copy(executionScope = scope, stepIndex = generated.stepCount, followingPartCount = finished.parts
-                    .asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count())
+                // Neither a provider nor an imported tool result can issue a local approval.
+                call.copy(
+                    executionScope = definition?.executionScope, stepIndex = generated.stepCount,
+                    approvalState = if (part.isLocallyOwned) ToolApprovalState.Auto else part.approvalState,
+                    retired = false,
+                    interactionId = if (part.isLocallyOwned && part.toolCallId in previousApprovalIds) {
+                        Uuid.random().toString()
+                    } else null,
+                    followingPartCount = finished.parts.asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count(),
+                )
             }
         }
         // Only the validated, transformed suffix becomes history. Neither a retry nor an
@@ -401,10 +418,10 @@ fun List<UIMessage>.withoutToolMirrors(): List<UIMessage> {
 private fun UIMessagePart.isToolMirror() = this is UIMessagePart.Tool && !isLocallyOwned
 
 private fun UIMessagePart.needsLocalHandling() =
-    this is UIMessagePart.Tool && isLocallyOwned && !isExecuted
+    this is UIMessagePart.Tool && needsLocalHandling
 
 private fun UIMessagePart?.isModelsTurn() =
-    (this is UIMessagePart.Tool && isExecuted) || this is UIMessagePart.Notice
+    (this is UIMessagePart.Tool && (isExecuted || retired)) || this is UIMessagePart.Notice
 
 internal fun errorOutput(error: String): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject { put("error", error) }.toString()))

@@ -61,6 +61,8 @@ export interface ToolPart extends BaseMessagePart {
   input: string;
   output: UIMessagePart[];
   approvalState: ToolApprovalState;
+  retired?: boolean;
+  interactionId?: string;
   owner?: ToolExecutionOwner;
 }
 

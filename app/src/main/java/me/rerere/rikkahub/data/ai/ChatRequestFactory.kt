@@ -27,6 +27,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.collectTextGeneration
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.withoutUncommittedPreview
@@ -109,6 +111,15 @@ class ChatTurnContext internal constructor(
     val assistant get() = scope.assistant
     val model get() = target.model
     val providerSetting get() = target.setting
+    internal val requestHeaders get() = assistant.customHeaders + model.customHeaders
+
+    internal fun executorTools(excluded: Set<String>) = tools.filterNot {
+        it.name in excluded || (it.delegation != null && excluded.isNotEmpty())
+    }.sortedBy { it.name }
+
+    internal fun resumeTarget(executors: List<Tool>) = ResumeTarget(
+        providerSetting.executionSource(model, requestHeaders), executors,
+    )
 }
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -221,11 +232,8 @@ class ChatRequestFactory(
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         prepareContext: suspend (List<UIMessage>, StepRequest?, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
-        excludedToolNames: Set<String> = emptySet(),
+        executorTools: List<Tool>,
     ): Pair<AgentRequest, AgentHooks> {
-        val executorTools = turn.tools.filterNot {
-            it.name in excludedToolNames || (it.delegation != null && excludedToolNames.isNotEmpty())
-        }.sortedBy { it.name }
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         var estimatedInput: Int? = null
@@ -363,10 +371,7 @@ internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationPa
         tools = stepTools,
         builtInTools = target.capabilities.allowedBuiltIns(native, stepTools.isNotEmpty()),
         reasoningLevel = scope.choices.reasoning,
-        customHeaders = buildList {
-            addAll(assistant.customHeaders)
-            addAll(model.customHeaders)
-        },
+        customHeaders = requestHeaders,
         customBody = buildList {
             addAll(assistant.customBodies)
             addAll(model.customBodies)

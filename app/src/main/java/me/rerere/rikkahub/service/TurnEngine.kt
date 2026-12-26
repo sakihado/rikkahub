@@ -8,11 +8,14 @@ import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.canContinueFromBreakpoint
+import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
+import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.service.acp.AcpPermission
@@ -32,7 +35,7 @@ sealed interface TurnEvent {
     data class Finished(
         val message: UIMessage,
         val reason: AgentFinishReason,
-        val existingToolCallIds: Set<String> = emptySet(),
+        val existingApprovalIds: Set<String> = emptySet(),
         val availableToolNames: Set<String> = emptySet(),
     ) : TurnEvent
 }
@@ -83,6 +86,7 @@ internal fun TurnOutcome.Settled.debugStage(): String =
 internal class PreparedTurn(
     val backend: TurnBackend,
     val senderName: String = "",
+    val resumeTarget: ResumeTarget? = null,
     val onDurableStep: suspend (UIMessage) -> Unit = {},
     val onCompleted: suspend (Conversation) -> Unit = {},
 )
@@ -90,7 +94,7 @@ internal class PreparedTurn(
 internal interface TurnApprovalHandler {
     fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean = false
 
-    suspend fun preparePendingMessage(message: UIMessage, existingToolCallIds: Set<String>): UIMessage = message
+    suspend fun preparePendingMessage(message: UIMessage, existingApprovalIds: Set<String>): UIMessage = message
 
     suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean = false
 }
@@ -144,7 +148,7 @@ internal class TurnEngine {
         session: ConversationSession,
         turnId: String,
         regenerateNodeId: Uuid? = null,
-        resumeMessageId: Uuid? = null,
+        breakpoint: UIMessage? = null,
         beforeBegin: suspend () -> Unit = {},
         approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
         callbacks: TurnCallbacks = NoOpTurnCallbacks,
@@ -156,24 +160,49 @@ internal class TurnEngine {
         var senderName = ""
         var savedInFinally = false
         callbacks.onTurnAccepted(turnId, stage)
-        session.resetReplyId(resumeMessageId)
+        session.resetReplyId(breakpoint?.id)
+        var resuming: UIMessage? = null
         try {
             beforeBegin()
-            val conversation = session.update { latest ->
-                val untilNode = regenerateNodeId
-                    ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
-                    ?.takeIf { it != -1 }
-                    ?: latest.messageNodes.size
-                check(resumeMessageId == null || latest.messageNodes.lastOrNull()?.currentMessage?.id == resumeMessageId) {
-                    "Resume target changed"
+            val conversation: Conversation
+            val continuation: PreparedTurn?
+            if (breakpoint == null) {
+                continuation = null
+                conversation = session.update { latest ->
+                    val untilNode = regenerateNodeId
+                        ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
+                        ?.takeIf { it != -1 }
+                        ?: latest.messageNodes.size
+                    val base = latest.copy(chatSuggestions = emptyList())
+                    if (base.config?.acp != null) base else base.withoutUnresumableToolCalls(untilNode)
                 }
-                val base = latest.copy(chatSuggestions = emptyList())
-                if (base.config?.acp != null) base else base.withoutUnresumableToolCalls(untilNode, resumeMessageId)
+            } else {
+                // Bind once, before changing the stopped reply. Setup may suspend or fail;
+                // recheck the selected branch and preserve concurrent edits to other fields.
+                val start = session.committed.value
+                check(regenerateNodeId == null && start.config?.acp == null &&
+                    start.messageNodes.lastOrNull()?.currentMessage == breakpoint) { "Resume target changed" }
+                continuation = prepare(start)
+                val owner = checkNotNull(continuation.resumeTarget)
+                conversation = session.update { latest ->
+                    check(latest.config?.acp == null && start.sameReplyBase(latest, breakpoint.id)) { "Resume target changed" }
+                    val node = latest.messageNodes.last()
+                    val prefix = checkNotNull(node.currentMessage.prepareForResume(owner))
+                    latest.upsertMessage(node.id, prefix).copy(chatSuggestions = emptyList())
+                }
+                resuming = conversation.currentMessages.last()
+                session.flush()
+                val pending = conversation.pendingToolCalls
+                if (pending.isNotEmpty()) {
+                    val outcome = TurnOutcome.AwaitingApproval(pending.mapTo(linkedSetOf()) { it.approvalId })
+                    callbacks.onOutcome(turnId, outcome, breakpoint.id)
+                    return outcome
+                }
             }
 
             var target = replyTargetOf(conversation, regenerateNodeId)
             active = session.beginReply(turnId, conversation, target.nodeId, target.continuedMessageId)
-            val prepared = prepare(conversation)
+            val prepared = continuation ?: prepare(conversation)
             senderName = prepared.senderName
 
             var finishReason: AgentFinishReason? = null
@@ -212,7 +241,7 @@ internal class TurnEngine {
                                     finishReason = event.reason
                                     val intercept = approvalHandler.shouldIntercept(event.reason, event.availableToolNames)
                                     val visibleMessage = if (intercept) {
-                                        approvalHandler.preparePendingMessage(event.message, event.existingToolCallIds)
+                                        approvalHandler.preparePendingMessage(event.message, event.existingApprovalIds)
                                     } else {
                                         event.message
                                     }
@@ -227,6 +256,9 @@ internal class TurnEngine {
                             }
                         }
                     }
+                    // Only an explicit breakpoint can retire foreign calls. Approval callbacks
+                    // (including an automatic decision) must never redirect an old execution.
+                    if (target.continuedMessageId != null) prepared.resumeTarget?.requireOwnership(target.history.last())
                     prepared.backend.run(target.history, sink)
                     if (answeredAutomatically && !session.committed.value.isAwaitingToolApproval) {
                         val latest = session.committed.value
@@ -265,7 +297,7 @@ internal class TurnEngine {
             callbacks.onOutcome(turnId, TurnOutcome.Cancelled(stage), generatedReplyId)
             withContext(NonCancellable) {
                 try {
-                    session.persistInterruption(active, resumeMessageId, AssistantStopReason.CANCELLED)
+                    session.persistInterruption(active, resuming, AssistantStopReason.CANCELLED)
                 } catch (_: Exception) {
                 }
             }
@@ -276,7 +308,7 @@ internal class TurnEngine {
             if (!savedInFinally) callbacks.onGenerationAborted(turnId, senderName)
             session.inbox.pause()
             try {
-                session.persistInterruption(active, resumeMessageId, AssistantStopReason.ERROR)
+                session.persistInterruption(active, resuming, AssistantStopReason.ERROR)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -315,16 +347,16 @@ internal class TurnEngine {
 // Setup may fail before the backend collector (and its inner finally) is entered.
 internal suspend fun ConversationSession.persistInterruption(
     turn: ReplyTurn?,
-    resumeId: Uuid?,
+    resuming: UIMessage?,
     reason: AssistantStopReason,
 ) {
     if (turn != null) {
         if (interruptReply(turn, reason)) finishGeneration(turn)
-    } else if (resumeId != null) {
+    } else if (resuming != null) {
         tryUpdate { latest ->
             val tail = latest.messageNodes.lastOrNull() ?: return@tryUpdate null
             val message = tail.currentMessage
-            if (message.id != resumeId || message.stopReason != AssistantStopReason.RUNNING) return@tryUpdate null
+            if (message != resuming || message.stopReason != AssistantStopReason.RUNNING) return@tryUpdate null
             latest.upsertMessage(tail.id, message.interruptedReply(message, reason))
         }?.let { flush() }
     }

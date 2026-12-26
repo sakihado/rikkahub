@@ -186,6 +186,7 @@ sealed class UIMessagePart {
 
     @Serializable
     @SerialName("tool")
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     data class Tool(
         val toolCallId: String,
         val toolName: String,
@@ -204,22 +205,30 @@ sealed class UIMessagePart {
         val outcomeUnknown: Boolean = false,
         val owner: ToolExecutionOwner = ToolExecutionOwner.RIKKAHUB_LOCAL,
         // Keep legacy tool JSON (including context fingerprints) byte-compatible.
-        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val delegation: DelegationStamp? = null,
-        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val executionScope: String? = null,
+        // An unfinished call left behind at a handover. Keep its decision, input, and any
+        // uncertainty as evidence, without fabricating an output or changing its owner.
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val retired: Boolean = false,
+        // Only needed when a provider reuses a prior card's id. Never sent as a protocol id.
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val interactionId: String? = null,
     ) : UIMessagePart() {
         val isLocallyOwned: Boolean get() = owner == ToolExecutionOwner.RIKKAHUB_LOCAL
         /** Whether the tool has been executed (has output) */
         val isExecuted: Boolean get() = output.isNotEmpty()
 
+        val needsLocalHandling: Boolean get() = isLocallyOwned && !retired && !isExecuted
+        val approvalId: String get() = interactionId ?: toolCallId
+
         /** Whether the tool is pending a decision from the local runtime. */
-        val isPending: Boolean get() = isLocallyOwned && !isExecuted && approvalState is ToolApprovalState.Pending
+        val isPending: Boolean get() = needsLocalHandling && approvalState is ToolApprovalState.Pending
 
         /** Whether generation can resume and handle this tool immediately */
-        val canResumeExecution: Boolean get() = isLocallyOwned && !isExecuted && approvalState.canResumeToolExecution()
+        val canResumeExecution: Boolean get() = needsLocalHandling && approvalState.canResumeToolExecution()
 
         /** Parse input string as JsonElement */
         fun inputAsJson(): JsonElement = runCatching {

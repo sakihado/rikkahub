@@ -41,7 +41,7 @@ object ApprovalGate {
 
     internal fun planLocal(call: UIMessagePart.Tool, lookup: (String) -> Tool?): LocalCall? {
         // Ownership is checked BEFORE name lookup, approval callbacks, or outcomeUnknown handling.
-        if (!call.isLocallyOwned || call.isExecuted) return null
+        if (!call.needsLocalHandling) return null
         val state = call.approvalState
         if (!call.outcomeUnknown && (state is ToolApprovalState.Denied || state is ToolApprovalState.Answered)) {
             return LocalCall(call)

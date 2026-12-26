@@ -677,7 +677,7 @@ class ConversationSession(
     internal fun startBreakpointJob(messageId: Uuid, createLazyJob: (UIMessage) -> Job): Boolean {
         if (!isInitialized || getJob() != null) return false
         val target = committed.value.messageNodes.lastOrNull()?.currentMessage ?: return false
-        if (target.id != messageId || !target.canContinueFromBreakpoint()) return false
+        if (target.id != messageId || !target.canContinueFromBreakpoint(includePending = true)) return false
         setJob(createLazyJob(target), cancelPrevious = false)
         return true
     }

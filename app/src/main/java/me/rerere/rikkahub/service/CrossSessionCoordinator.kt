@@ -241,8 +241,8 @@ internal class CrossSessionCoordinator(
 
             override suspend fun preparePendingMessage(
                 message: UIMessage,
-                existingToolCallIds: Set<String>,
-            ): UIMessage = registerDebugProposals(observerId, message, existingToolCallIds)
+                existingApprovalIds: Set<String>,
+            ): UIMessage = registerDebugProposals(observerId, message, existingApprovalIds)
 
             override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
                 var resolved = false
@@ -251,9 +251,9 @@ internal class CrossSessionCoordinator(
                         tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true ||
                         tool.metadata?.get("debug_single_only")?.jsonPrimitive?.booleanOrNull == true
                     ) continue
-                    val proposal = diagnostics.proposal(observerId, tool.toolCallId) ?: continue
+                    val proposal = diagnostics.proposal(observerId, tool.approvalId) ?: continue
                     if (proposal.leaseId == null || proposal.action.requiresManualSingleApproval) continue
-                    val decision = DebugCardDecision(tool.toolCallId, proposal.requestId, approved = true)
+                    val decision = DebugCardDecision(tool.approvalId, proposal.requestId, approved = true)
                     if (resolveDebugSend(session, decision, automatic = true)) resolved = true
                 }
                 return resolved
@@ -284,7 +284,7 @@ internal class CrossSessionCoordinator(
                         val version = command.action.approvalVersion(current, inbox, job, settings, scope, command.preview)
                         refreshDiagnostics(session)
                         diagnostics.ensureProposal(
-                            observerId, part.toolCallId, target, command.preview, reason, version, command.action, scope,
+                            observerId, part.approvalId, target, command.preview, reason, version, command.action, scope,
                         )
                     }
                 } catch (e: CancellationException) {
@@ -609,7 +609,7 @@ private fun debugAck(
 
 private fun Conversation.withDebugAnswer(toolCallId: String, requestId: String, answer: String): Conversation? {
     fun matches(tool: UIMessagePart.Tool): Boolean = tool.isLocallyOwned && tool.toolName == DEBUG_ACTION_TOOL_NAME &&
-        tool.toolCallId == toolCallId && tool.approvalState is ToolApprovalState.Answered &&
+        tool.approvalId == toolCallId && tool.approvalState is ToolApprovalState.Answered &&
         tool.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull == requestId
 
     val target = currentMessages.lastOrNull { message -> message.getTools().any(::matches) } ?: return null

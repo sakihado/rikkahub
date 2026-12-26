@@ -29,11 +29,15 @@ import me.rerere.ai.provider.QuotaQuery
 import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.OpenAIProvider
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.measure
@@ -406,7 +410,11 @@ class LocalExecutionTargetTest {
         // The decision is made after readback, then persisted and read once more before dispatch.
         val approved = waiting.message.getTools().single().copy(approvalState = ToolApprovalState.Approved)
         val reopenedApproved = JsonInstant.decodeFromString<UIMessagePart.Tool>(JsonInstant.encodeToString<UIMessagePart>(approved))
-        val approvedReply = waiting.message.copy(parts = listOf(reopenedApproved))
+        val stopped = waiting.message.copy(parts = listOf(reopenedApproved), committedPartCount = 1,
+            stopReason = AssistantStopReason.ERROR)
+        val approvedReply = checkNotNull(stopped.prepareForResume(ResumeTarget(
+            target.setting.executionSource(target.model), listOf(lookup),
+        )))
         val result = runAgent(request(approvedReply, lookup), hooks).toList()
             .filterIsInstance<AgentEvent.Finished>().single()
         assertEquals(AgentFinishReason.Paused, result.reason)

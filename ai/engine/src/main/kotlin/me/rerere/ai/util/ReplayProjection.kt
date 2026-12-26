@@ -88,7 +88,7 @@ internal fun ReplayTarget.evidenceCalls(message: UIMessage): Set<Int> {
             step != null && step < 0 || group.withIndex().any { (n, i) ->
                 val tool = call(i)
                 val tail = tool.followingPartCount
-                !tool.isLocallyOwned || !tool.isExecuted || tool.isInterrupted || tool.outcomeUnknown ||
+                !tool.isLocallyOwned || tool.retired || !tool.isExecuted || tool.isInterrupted || tool.outcomeUnknown ||
                     tool.approvalState == ToolApprovalState.Pending || tool.toolName.isBlank() ||
                     tool.toolCallId.isBlank() || ids?.add(tool.toolCallId) == false ||
                     tail !in 0 until parts.size - i || (1..tail).any { parts[i + it] is UIMessagePart.Tool } ||

@@ -22,8 +22,8 @@ internal class LocalModelBackendAdapter(
 ) : TurnBackend {
     override suspend fun run(messages: List<UIMessage>, sink: TurnEventSink) {
         val (request, hooks) = createExecution(messages)
-        val existingToolCallIds = request.messages.lastOrNull()?.getTools().orEmpty()
-            .mapTo(LinkedHashSet()) { it.toolCallId }
+        val existingApprovalIds = request.messages.lastOrNull()?.getTools().orEmpty()
+            .mapTo(LinkedHashSet()) { it.approvalId }
         val availableToolNames = request.tools.mapTo(LinkedHashSet()) { it.name }
         // [FORK-MERGE-POLICY: CHECKPOINTS] Keep synchronous durableHooks + single runAgent collector;
         // drop upstream's flowOn collector & 30s saveTurnCheckpoint (never leave two runAgent loops).
@@ -47,7 +47,7 @@ internal class LocalModelBackendAdapter(
                         TurnEvent.Finished(
                             message = event.message,
                             reason = event.reason,
-                            existingToolCallIds = existingToolCallIds,
+                            existingApprovalIds = existingApprovalIds,
                             availableToolNames = availableToolNames,
                         )
                     )
