@@ -53,7 +53,7 @@ import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonObjectOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -89,7 +89,7 @@ class ResponseAPI(
 
     private fun ProviderSetting.OpenAI.toResponsesEndpoint(params: TextGenerationParams) = ResponsesEndpoint(
         url = "$baseUrl$requestPath",
-        capabilities = resolveResponseProviderCapabilities(baseUrl.toHttpUrl().host, restrictedResponses),
+        capabilities = responseCapabilities(),
         configureRequest = { openAIHeaders(this@toResponsesEndpoint, params, keyRoulette) },
     )
 
@@ -697,6 +697,9 @@ internal val STATELESS_RESPONSES_FIELDS = setOf(
     "store", "conversation", "include", "reasoning", "instructions", "temperature", "top_p", "max_output_tokens",
     "max_tokens", "max_completion_tokens", "stream_options", "parallel_tool_calls", "tool_choice", "truncation",
 )
+
+internal fun ProviderSetting.OpenAI.responseCapabilities() =
+    resolveResponseProviderCapabilities(baseUrl.toHttpUrlOrNull()?.host.orEmpty(), restrictedResponses)
 
 internal fun resolveResponseProviderCapabilities(host: String, restricted: Boolean = false): ResponseProviderCapabilities {
     val normal = when (host) {

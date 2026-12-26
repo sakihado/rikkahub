@@ -64,7 +64,7 @@ class ClaudeThinkingReplayTest {
         )
         val history = listOf(UIMessage.user("first"))
 
-        val result = generateClaudeWithPauseTurn(history, model) {
+        val result = generateClaudeWithPauseTurn(history, model) { _, _ ->
             TextGenerationResult("resp-1", model.modelId, provider.parseMessage(content), "end_turn")
         }
 
@@ -83,7 +83,7 @@ class ClaudeThinkingReplayTest {
         val history = listOf(UIMessage.user("first"))
         var calls = 0
 
-        val result = generateClaudeWithPauseTurn(history, model) { messages ->
+        val result = generateClaudeWithPauseTurn(history, model) { messages, _ ->
             if (calls++ == 0) {
                 TextGenerationResult("resp-1", model.modelId, provider.parseMessage(first), "pause_turn")
             } else {

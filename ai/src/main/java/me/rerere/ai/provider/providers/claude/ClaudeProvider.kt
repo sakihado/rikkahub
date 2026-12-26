@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
@@ -30,6 +31,7 @@ import me.rerere.ai.core.merge
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ClaudePromptCacheTtl
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -64,8 +66,8 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.withGenerationOptions
 import me.rerere.ai.util.mergeCustomHeaders
+import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -77,6 +79,9 @@ private const val TAG = "ClaudeProvider"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val SEARCH_VERSION = "web_search_20250305"
 private val MESSAGES_FIELDS = setOf("cache_control", "system", "tool_choice", "mcp_servers", "thinking", "context_management")
+internal val ProviderSetting.Claude.messagesReservedFields: Set<String>
+    get() = if (messagesCompatibility) MESSAGES_FIELDS else emptySet()
+
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
 
@@ -84,7 +89,7 @@ internal suspend fun generateClaudeWithPauseTurn(
     messages: List<UIMessage>,
     model: Model,
     maxContinuations: Int = MAX_PAUSE_TURN_CONTINUATIONS,
-    request: suspend (List<UIMessage>) -> TextGenerationResult,
+    request: suspend (List<UIMessage>, continuation: Boolean) -> TextGenerationResult,
 ): TextGenerationResult {
     require(maxContinuations >= 0) { "maxContinuations must be non-negative" }
 
@@ -94,7 +99,7 @@ internal suspend fun generateClaudeWithPauseTurn(
     var nextServerToolBlockIndex = 0
 
     repeat(maxContinuations + 1) { continuationCount ->
-        val rawResult = request(requestMessages)
+        val rawResult = request(requestMessages, continuationCount > 0)
         val result = rawResult.copy(
             message = rawResult.message.rebaseClaudeServerToolIndexes(nextServerToolBlockIndex),
         )
@@ -124,7 +129,7 @@ internal fun streamClaudeWithPauseTurn(
     messages: List<UIMessage>,
     model: Model,
     maxContinuations: Int = MAX_PAUSE_TURN_CONTINUATIONS,
-    request: (List<UIMessage>) -> Flow<StreamChunk>,
+    request: (List<UIMessage>, continuation: Boolean) -> Flow<StreamChunk>,
 ): Flow<StreamChunk> = flow {
     require(maxContinuations >= 0) { "maxContinuations must be non-negative" }
 
@@ -139,7 +144,7 @@ internal fun streamClaudeWithPauseTurn(
         var finish: StreamChunk.Finish? = null
         val responseIndexOffset = nextServerToolBlockIndex
 
-        request(requestMessages).collect { rawChunk ->
+        request(requestMessages, continuationCount > 0).collect { rawChunk ->
             val chunk = rawChunk.rebaseClaudeServerToolIndexes(responseIndexOffset)
             chunk.maxClaudeServerToolIndex()?.let { maxIndex ->
                 nextServerToolBlockIndex = maxOf(nextServerToolBlockIndex, maxIndex + 1)
@@ -279,19 +284,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        generateClaudeWithPauseTurn(messages, params.model) { requestMessages ->
-            generateTextOnce(providerSetting, requestMessages, params)
+        generateClaudeWithPauseTurn(messages, params.model) { history, continuation ->
+            val request = messageRequest(providerSetting, history, params, stream = false, continuation = continuation)
+            parseResponse(client.generateJson(request))
         }
     }
 
-    private suspend fun generateTextOnce(
-        providerSetting: ProviderSetting.Claude,
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
-    ): TextGenerationResult {
-        val bodyJson = client.generateJson(messageRequest(providerSetting, messages, params, stream = false))
-
-        // 从 JsonObject 中提取必要的信息
+    private fun parseResponse(bodyJson: JsonObject): TextGenerationResult {
         val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
         val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
         val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
@@ -311,31 +310,31 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = streamClaudeWithPauseTurn(messages, params.model) { requestMessages ->
-        streamTextOnce(providerSetting, requestMessages, params)
+    ): Flow<StreamChunk> = streamClaudeWithPauseTurn(messages, params.model) { history, continuation ->
+        client.streamChunks(TAG, ::ClaudeStreamDecoder) {
+            messageRequest(providerSetting, history, params, stream = true, continuation = continuation)
+        }
     }
 
-    private fun streamTextOnce(
-        providerSetting: ProviderSetting.Claude,
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
-    ) = client.streamChunks(TAG, ::ClaudeStreamDecoder) {
-        messageRequest(providerSetting, messages, params, stream = true)
-    }
-
-    private fun messageRequest(
+    private suspend fun messageRequest(
         setting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
         stream: Boolean,
-    ): Request = Request.Builder()
-        .url("${setting.baseUrl}/messages")
-        .headers(setting.mergeCustomHeaders(params.customHeaders))
-        .header("x-api-key", keyRoulette.next(setting.apiKey, setting.id.toString()))
-        .header("anthropic-version", ANTHROPIC_VERSION)
-        .configureReferHeaders(setting.baseUrl)
-        .configureSessionHeaders(setting.baseUrl, params.sessionId)
-        .postJson(TAG, buildMessageRequest(setting, messages, params, stream))
+        continuation: Boolean,
+    ): Request {
+        val request = Request.Builder()
+            .url("${setting.baseUrl}/messages")
+            .headers(setting.mergeCustomHeaders(params.customHeaders))
+            .header("x-api-key", keyRoulette.next(setting.apiKey, setting.id.toString()))
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .configureReferHeaders(setting.baseUrl)
+            .configureSessionHeaders(setting.baseUrl, params.sessionId)
+            .postJson(TAG, buildMessageRequest(setting, messages, params, stream))
+        // pause_turn replays the assistant inside one logical step, outside AgentLoop's retry gate.
+        if (continuation) currentCoroutineContext()[GenerationBinding]?.check?.invoke()
+        return request
+    }
 
     private fun buildMessageRequest(
         providerSetting: ProviderSetting.Claude,
@@ -450,7 +449,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     }
                 }
             }
-        }.withGenerationOptions(params, if (providerSetting.messagesCompatibility) MESSAGES_FIELDS else emptySet())
+        }.withGenerationOptions(params, providerSetting.messagesReservedFields)
     }
 
     private fun cacheControlEphemeral(promptCacheTtl: ClaudePromptCacheTtl) = buildJsonObject {

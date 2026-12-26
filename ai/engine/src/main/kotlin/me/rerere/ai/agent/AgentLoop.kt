@@ -1,9 +1,15 @@
 package me.rerere.ai.agent
 
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.buildJsonObject
@@ -11,6 +17,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.DelegationStamp
@@ -22,10 +29,6 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.util.isInputRejection
 import me.rerere.ai.util.json
-import kotlin.time.Clock
-import kotlin.time.Duration
-import kotlin.time.TimeMark
-import kotlin.time.TimeSource
 
 private class TruncatedToolStep(val preview: UIMessage) : RuntimeException()
 
@@ -36,6 +39,7 @@ internal class AgentLoop(
     private val hooks: AgentHooks,
     private val events: FlowCollector<AgentEvent>,
 ) {
+    private val binding = GenerationBinding(request.checkBinding)
     private val history: List<UIMessage>
 
     // 本轮的助手消息；新的一轮在第一次请求模型时才创建
@@ -220,7 +224,7 @@ internal class AgentLoop(
                 var firstChunk: TimeMark? = null
                 request.checkBinding()
                 hooks.onProgress(AgentProgress.PROVIDER_CALL)
-                request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                request.provider.streamText(request.providerSetting, messages, params).flowOn(binding).collect { chunk ->
                     try {
                         if (firstChunk == null) {
                             received()
@@ -260,7 +264,7 @@ internal class AgentLoop(
             requestMark = TimeSource.Monotonic.markNow()
             request.checkBinding()
             hooks.onProgress(AgentProgress.PROVIDER_CALL)
-            request.provider.generateText(request.providerSetting, messages, params)
+            withContext(binding) { request.provider.generateText(request.providerSetting, messages, params) }
         }
         received()
         val requestTime = requestMark.elapsedNow()

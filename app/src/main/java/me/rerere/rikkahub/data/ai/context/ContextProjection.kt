@@ -148,7 +148,7 @@ internal suspend fun StepRequest.measure(
         bodyLimit = model.requestBodyLimitBytes,
         capacity = capacity,
         costs = costs,
-        prefix = if (trackPrefix && provider != null) inputPrefix(provider, payload.schema, payload.messages) else null,
+        prefix = if (trackPrefix && provider != null) inputPrefix(provider, payload) else null,
     ))
 }
 

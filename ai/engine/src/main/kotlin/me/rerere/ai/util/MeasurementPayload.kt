@@ -38,16 +38,18 @@ private fun List<UIMessage>.measurementPayload(
         if (parts == message.parts) message else message.copy(parts = parts)
     }
     val schema = params?.measurementSchema(target.provider).orEmpty()
-    val bodyFields = params?.customBody?.sumOf {
-        it.key.toByteArray().size.toLong() + it.value.toString().toByteArray().size + 4
-    } ?: 0L
-    return MeasurementPayload(visible, schema, target, opaqueBytes + schema.toByteArray().size + bodyFields)
+    val options = if (params == null || params.customBody.isEmpty()) "" else
+        target.generationOverrides(params).takeUnless { it.isEmpty() }?.toString().orEmpty()
+    // The fragment joins an existing object: replace the surrounding braces with a comma.
+    val bodyFields = if (options.isEmpty()) 0L else options.toByteArray().size - 1L
+    return MeasurementPayload(visible, schema, options, target, opaqueBytes + schema.toByteArray().size + bodyFields)
 }
 
 /** A counting view only. Dispatch still consumes the original StepRequest. */
 class MeasurementPayload internal constructor(
     val messages: List<UIMessage>,
     val schema: String,
+    val generationOptions: String,
     private val target: ReplayTarget,
     private val overhead: Long,
 ) {

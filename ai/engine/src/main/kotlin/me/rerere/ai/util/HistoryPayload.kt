@@ -8,6 +8,7 @@ import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
@@ -26,6 +27,7 @@ class ReplayTarget(
     internal val provider: ProviderSetting?,
     googleOrigin: (ProviderSetting.Google) -> String,
     private val googleServerParts: (UIMessagePart.ServerTool, ThoughtReplayContext) -> List<JsonObject>,
+    internal val generationOverrides: (TextGenerationParams) -> JsonObject,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
     internal val protocol = provider?.requestProtocol()

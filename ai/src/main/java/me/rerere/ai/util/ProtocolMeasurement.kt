@@ -12,6 +12,7 @@ import java.io.File
 
 fun ProviderSetting?.replayTarget() = ReplayTarget(
     this, ProviderSetting.Google::thoughtSignatureOrigin, UIMessagePart.ServerTool::toGoogleServerToolParts,
+    generationOverrides = this::generationOverrides,
 ) {
     reasoningReplayFormat(it.baseUrl.toHttpUrlOrNull()?.host) == ReasoningReplayFormat.OPENROUTER_DETAILS
 }

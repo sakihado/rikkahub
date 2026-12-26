@@ -284,7 +284,7 @@ class ClaudeServerToolTest {
             ),
         )
 
-        val result = generateClaudeWithPauseTurn(listOf(UIMessage.user("search")), model) { messages ->
+        val result = generateClaudeWithPauseTurn(listOf(UIMessage.user("search")), model) { messages, _ ->
             requests += messages
             responses[requests.lastIndex]
         }
@@ -361,7 +361,7 @@ class ClaudeServerToolTest {
             ),
         )
 
-        val chunks = streamClaudeWithPauseTurn(listOf(UIMessage.user("search")), model) { messages ->
+        val chunks = streamClaudeWithPauseTurn(listOf(UIMessage.user("search")), model) { messages, _ ->
             requests += messages
             passes[requests.lastIndex]
         }.toList()

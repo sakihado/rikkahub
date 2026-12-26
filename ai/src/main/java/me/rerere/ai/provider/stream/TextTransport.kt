@@ -16,6 +16,7 @@ import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.await
 import me.rerere.common.http.sse.newEventSource
+import me.rerere.common.http.sse.sseFailureBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,10 +62,9 @@ internal fun OkHttpClient.streamChunks(
         }
 
         override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-            // The SSE reader strips the body once a stream is open. Never read that placeholder.
-            val detail = if (response != null && !response.isSuccessful) runCatching {
-                response.body.string().takeIf { it.isNotBlank() }?.let(parseFailure)
-            }.getOrNull() else null
+            val detail = response?.sseFailureBody?.let { body ->
+                runCatching { body.string().takeIf { it.isNotBlank() }?.let(parseFailure) }.getOrNull()
+            }
             close(detail ?: t ?: Exception("Stream failed: HTTP ${response?.code}"))
         }
 

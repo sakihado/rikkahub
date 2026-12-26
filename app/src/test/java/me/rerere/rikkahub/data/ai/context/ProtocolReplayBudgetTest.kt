@@ -1,12 +1,16 @@
 package me.rerere.rikkahub.data.ai.context
 
+import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.OAuthCredential
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.chatgpt.ChatGPTProvider
@@ -26,6 +30,7 @@ import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +42,47 @@ class ProtocolReplayBudgetTest {
     private val accounts = listOf(ProviderSetting.ChatGPT(), ProviderSetting.Grok())
     private val large = "x".repeat(1_100_000)
     private val client = OkHttpClient()
+
+    @Test
+    fun `only transmitted custom options change request bytes and input prefix`() = runTest {
+        val messages = listOf(UIMessage.user("synthetic"))
+        val bodies = mutableListOf<ByteArray>()
+        val io = client.newBuilder().addInterceptor { chain ->
+            bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readByteArray()
+            // Stop at the actual transport boundary, independent of the response format.
+            throw IOException("captured")
+        }.build()
+        val manager = ProviderManager(io, null) { _, _ -> OAuthCredential(accessToken = "fixture") }
+        suspend fun compare(route: ProviderSetting, key: String, sent: Boolean = false) {
+            suspend fun sample(value: String): RequestBudget {
+                val step = StepRequest(messages, params.copy(customBody = listOf(CustomBody(key, JsonPrimitive(value)))))
+                val budget = step.measure(route, trackPrefix = true).budget
+                val failure = runCatching {
+                    manager.getProviderByType(route).generateText(route, messages, step.params)
+                }.exceptionOrNull()
+                assertEquals("captured", failure?.message)
+                return budget
+            }
+            bodies.clear()
+            val small = sample("x")
+            val big = sample(large)
+            assertEquals(2, bodies.size)
+            val delta = bodies.last().size - bodies.first().size
+            assertEquals(if (sent) large.length - 1 else 0, delta)
+            assertEquals(delta.toLong(), big.bodyBytes - small.bodyBytes)
+            assertTrue(small.fits && small.prefix != null)
+            assertEquals(!sent, big.fits)
+            assertEquals(!sent, big.prefix == small.prefix)
+            if (!sent) assertTrue(bodies.first().contentEquals(bodies.last()))
+        }
+        val normal = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+        compare(normal.copy(restrictedResponses = true), "instructions")
+        compare(normal, "instructions", sent = true)
+        compare(normal.copy(useResponseApi = false), "tools")
+        compare(ProviderSetting.ChatGPT(), "instructions")
+        compare(ProviderSetting.Claude(apiKey = "test", messagesCompatibility = true), "cache_control")
+        compare(ProviderSetting.Google(apiKey = "test", gatewayCompatibility = true), "toolConfig")
+    }
 
     // Use the same builders and endpoint capabilities as the provider tests without making
     // internal adapters public or needing account credentials, Android logging or network IO.

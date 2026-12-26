@@ -2,11 +2,13 @@ package me.rerere.rikkahub.data.ai
 
 import android.content.Context
 import android.util.Log
+import kotlin.time.Clock
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import me.rerere.ai.ui.withoutUncommittedPreview
+import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
@@ -16,17 +18,18 @@ import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.Model
-import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.ai.provider.Provider
-import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -40,23 +43,22 @@ import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.accessKey
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.transformers.ImageOcr
-import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.RemoteEnvironmentCache
+import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
 import me.rerere.rikkahub.data.ai.transformers.renderBook
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
-import me.rerere.rikkahub.data.ai.tools.accessKey
 import me.rerere.rikkahub.service.ConversationOptions
-import kotlin.time.Clock
-import kotlin.uuid.Uuid
 
 private const val TAG = "ChatRequestFactory"
 private const val COMPRESSION_MAX_TOKENS = 4096
@@ -300,16 +302,21 @@ class ChatRequestFactory(
         val prepared = buildCompressionStep(turn, messages, compressPrompt)
         trace("handoff_input", prepared.budget.inputTokens)
         prepared.budget.requireFits()
+        fun checkBinding() {
+            check(turn.bindingIsCurrent() && turn.compressionAllowed()) { "Compression authorization changed" }
+            requireAvailableInput(prepared.budget.inputTokens, turn.strictInputLimit())
+        }
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
-            check(turn.bindingIsCurrent() && turn.compressionAllowed()) { "Compression authorization changed" }
-            requireAvailableInput(prepared.budget.inputTokens, turn.strictInputLimit())
-            usageRecorder.wrap(
-                providerManager.getProviderByType(turn.providerSetting),
-                UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-            ).generateCompression(turn.providerSetting, prepared.step, turn.target.stream)
+            checkBinding()
+            withContext(GenerationBinding(::checkBinding)) {
+                usageRecorder.wrap(
+                    providerManager.getProviderByType(turn.providerSetting),
+                    UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
+                ).generateCompression(turn.providerSetting, prepared.step, turn.target.stream)
+            }
         }
         if (isIncompleteHandoff(result.finishReason)) {
             throw me.rerere.rikkahub.data.ai.context.ContextStateException(

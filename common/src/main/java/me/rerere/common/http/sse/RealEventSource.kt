@@ -162,6 +162,11 @@ internal class RealEventSource(
     }
 }
 
+/** Only HTTP and pre-stream content-type failures retain the original response body.
+ * Once the SSE reader owns it, even cancellation before onOpen gets a stripped response. */
+val Response.sseFailureBody: ResponseBody?
+    get() = body.takeUnless { it is UnreadableResponseBody }
+
 private fun Response.stripBody(): Response =
     newBuilder()
         .body(UnreadableResponseBody(body.contentType(), body.contentLength()))

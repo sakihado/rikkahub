@@ -1,5 +1,7 @@
 package me.rerere.ai.provider
 
+import java.io.IOException
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -7,6 +9,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.StreamChunk
@@ -16,8 +23,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,6 +51,54 @@ class GenerationDispatchTest {
             Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(response.toResponseBody(type.toMediaType())).build()
         }.build()
+
+    @Test
+    fun `HTTP errors and non-streaming JSON on 200 both trigger one smaller step before any events`() = runTest {
+        for (code in listOf(200, 400)) {
+            val bodies = mutableListOf<String>()
+            val io = OkHttpClient.Builder().addInterceptor { chain ->
+                bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+                val reject = bodies.size == 1
+                val response = if (reject) {
+                    """{"error":{"message":"too large","code":"context_length_exceeded"}}""".toResponseBody("application/json".toMediaType())
+                } else {
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"done\"}}\n\n".toResponseBody("text/event-stream".toMediaType())
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(if (reject) code else 200).message("fixture").body(response).build()
+            }.build()
+            val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
+            val route: ProviderSetting = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+            var repairs = 0
+            val result = runAgent(AgentRequest(manager.getProviderByType(route), route, input), object : AgentHooks {
+                override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(model))
+                override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest): StepRequest {
+                    repairs++
+                    return rejected.copy(messages = messages.takeLast(1))
+                }
+            }).last()
+            assertTrue(result is AgentEvent.Finished)
+            assertEquals(1, repairs)
+            assertEquals(2, bodies.size)
+            assertTrue("be brief" in bodies.first() && "be brief" !in bodies.last())
+        }
+    }
+
+    @Test
+    fun `disconnect after SSE opens preserves the transport failure`() = runTest {
+        val io = OkHttpClient.Builder().addInterceptor { chain ->
+            val stream = object : ForwardingSource(Buffer()) {
+                override fun read(sink: Buffer, byteCount: Long): Long = throw IOException("lost SSE connection")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(stream.buffer().asResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
+        val route = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+        val failure = runCatching { manager.getProviderByType(route).streamText(route, input, params).toList() }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals("lost SSE connection", failure?.message)
+    }
 
     @Test
     fun `same Responses stream transport keeps account auth and API key requests isolated across collections`() = runTest {

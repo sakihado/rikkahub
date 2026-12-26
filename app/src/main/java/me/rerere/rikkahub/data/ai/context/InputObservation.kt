@@ -12,6 +12,7 @@ import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.MeasurementPayload
 import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.replayTarget
@@ -54,7 +55,8 @@ private fun List<UIMessagePart>.mediaVersions(out: MutableList<String>): Boolean
     return true
 }
 
-internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String, visible: List<UIMessage>): InputPrefix? {
+internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: MeasurementPayload): InputPrefix? {
+    val visible = payload.messages
     val media = mutableListOf<String>()
     if (!visible.all { it.parts.mediaVersions(media) }) return null
     val model = params.model
@@ -69,8 +71,8 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String, 
         })
         appendLine(listOf(model.abilities, model.inputModalities, model.outputModalities, params.reasoningLevel))
         appendLine(JsonInstant.encodeToString(params.customHeaders))
-        appendLine(JsonInstant.encodeToString(params.customBody))
-        append(schema)
+        appendLine(payload.generationOptions)
+        append(payload.schema)
     })
     // A compiler note can follow a growing reply. Count its payload, compare it separately,
     // and never infer mobility from user text or skip other synthetic messages (e.g. handoffs).

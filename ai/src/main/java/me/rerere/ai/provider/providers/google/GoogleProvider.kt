@@ -60,6 +60,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.VisualBookImageMetadata
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
@@ -67,6 +68,7 @@ import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomHeaders
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.withGenerationOptions
 import me.rerere.common.http.await
@@ -85,6 +87,9 @@ private const val TAG = "GoogleProvider"
 
 // https://ai.google.dev/api/generate-content — avoid mixed-tool and cached-context overrides.
 private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent", "cached_content")
+internal val ProviderSetting.Google?.googleReservedFields: Set<String>
+    get() = if (this?.gatewayActive == true) GATEWAY_FIELDS else emptySet()
+
 private const val SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
 
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
@@ -306,11 +311,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Gemini SSE errors may be wrapped in a JSON array.
     private fun streamFailure(raw: String): Throwable {
-        val body = json.parseToJsonElement(raw)
-        val detail = if (body is JsonArray) body.firstOrNull() else body
-        val message = detail?.jsonObjectOrNull?.get("error")?.jsonObjectOrNull
-            ?.get("message")?.jsonPrimitiveOrNull?.contentOrNull ?: raw
-        return Exception(enhanceGoogleErrorMessage(message))
+        val detail = json.parseToJsonElement(raw).parseErrorDetail()
+        return HttpException(enhanceGoogleErrorMessage(detail.message ?: raw), detail.code)
     }
 
     // 保留无 providerSetting 的重载供既有单测反射调用
@@ -499,7 +501,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("threshold", "OFF")
             })
         }
-    }.withGenerationOptions(params, if (providerSetting?.gatewayActive == true) GATEWAY_FIELDS else emptySet())
+    }.withGenerationOptions(params, providerSetting.googleReservedFields)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {
