@@ -34,6 +34,7 @@ internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size
 })
 
 internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
+    val config = this.config
     val history = ContextHistory(this)
     val replies = history.branch.filter { it.role == MessageRole.ASSISTANT }
     val tail = history.branch.lastOrNull()?.takeIf { message ->

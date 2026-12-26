@@ -231,8 +231,10 @@ class ConversationSession(
         require(next.id == id)
         val acp = before.config?.acp
         val changed = acp != null && before.changedAcpScope(next)
-        val updated = if (changed && next.config?.acp != null) {
-            next.copy(config = next.config.copy(acp = next.config.acp.invalidated()))
+        val config = next.config
+        val nextAcp = config?.acp
+        val updated = if (changed && nextAcp != null) {
+            next.copy(config = config.copy(acp = nextAcp.invalidated()))
         } else next
         val invalidated = activeReply?.settled == false && (changed || !before.sameReplyBase(updated, replyMessageId.value))
         if (invalidated) {

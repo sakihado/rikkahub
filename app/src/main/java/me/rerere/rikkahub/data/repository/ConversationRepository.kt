@@ -25,6 +25,7 @@ import me.rerere.rikkahub.data.db.fts.MessageSearchResult
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.files
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ConversationSummary
@@ -336,7 +337,7 @@ class ConversationRepository(
             updateAt = conversation.updateAt.toEpochMilli(),
             assistantId = conversation.assistantId.toString(),
             dataScopeId = conversation.dataScopeId?.toString(),
-            originalConfig = conversation.originalConfig,
+            originalConfig = conversation.originalConfigForStorage(),
             chatSuggestions = JsonInstant.encodeToString(conversation.chatSuggestions).replaceLoneSurrogates(),
             isPinned = conversation.isPinned,
             customSystemPrompt = conversation.customSystemPrompt ?: "",
@@ -365,7 +366,7 @@ class ConversationRepository(
         conversationDAO.updateConfig(
             assistantId = conversation.assistantId.toString(),
             dataScopeId = conversation.dataScopeId?.toString(),
-            originalConfig = conversation.originalConfig,
+            originalConfig = conversation.originalConfigForStorage(),
             id = conversation.id.toString(),
             config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),

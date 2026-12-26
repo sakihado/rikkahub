@@ -1,0 +1,43 @@
+package me.rerere.rikkahub.data.model
+
+import android.net.Uri
+import androidx.core.net.toUri
+import me.rerere.ai.ui.UIMessagePart
+
+internal val Conversation.files: List<Uri>
+    get() = messageNodes
+        .flatMap { node -> node.messages.flatMap { it.parts } }
+        .localFileUrls()
+        .map { it.toUri() }
+
+/** 本地附件引用，包含工具结果中的嵌套附件。 */
+internal fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {
+    this@localFileUrls.forEach { part ->
+        val url = when (part) {
+            is UIMessagePart.Image -> part.url
+            is UIMessagePart.Document -> part.url
+            is UIMessagePart.Video -> part.url
+            is UIMessagePart.Audio -> part.url
+            is UIMessagePart.Tool -> {
+                addAll(part.output.localFileUrls())
+                null
+            }
+
+            else -> null
+        }
+        if (url?.startsWith("file://") == true) add(url)
+    }
+}
+
+/** 替换本地附件的地址，覆盖范围与 [localFileUrls] 一致，包含工具结果中的嵌套附件。 */
+internal fun UIMessagePart.mapLocalFileUrls(transform: (String) -> String): UIMessagePart {
+    fun String.mapped() = if (startsWith("file://")) transform(this) else this
+    return when (this) {
+        is UIMessagePart.Image -> copy(url = url.mapped())
+        is UIMessagePart.Document -> copy(url = url.mapped())
+        is UIMessagePart.Video -> copy(url = url.mapped())
+        is UIMessagePart.Audio -> copy(url = url.mapped())
+        is UIMessagePart.Tool -> copy(output = output.map { it.mapLocalFileUrls(transform) })
+        else -> this
+    }
+}

@@ -57,7 +57,7 @@ sealed class LocalToolOption {
 }
 
 /** Only a recognized entry grants a tool. Keep the original list format on write. */
-internal object LenientLocalToolOptionListSerializer :
+object LenientLocalToolOptionListSerializer :
     KSerializer<List<LocalToolOption>> by ListSerializer(LocalToolOption.serializer()) {
     override fun deserialize(decoder: Decoder): List<LocalToolOption> {
         if (decoder !is JsonDecoder) return ListSerializer(LocalToolOption.serializer()).deserialize(decoder)

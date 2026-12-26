@@ -27,7 +27,8 @@ internal fun ContextHistory.bindEvidence(slice: CoveredSlice): StageEvidence {
 
 internal fun ContextHistory.matchesStage(entry: ContextCheckpoint): Boolean {
     val evidence = entry.evidence ?: return false
-    if (entry.parentId != null || entry.replaced.isNullOrEmpty()) return false
+    val replaced = entry.replaced
+    if (entry.parentId != null || replaced.isNullOrEmpty()) return false
     var previous = -1
     for (source in evidence) {
         val message = byId[source.messageId] ?: return false
@@ -40,7 +41,7 @@ internal fun ContextHistory.matchesStage(entry: ContextCheckpoint): Boolean {
     entry.batch?.let { batch ->
         if (batch.userId !in inputs || inputs[batch.replyId]?.parts?.lastOrNull() != batch.throughParts - 1) return false
     }
-    return entry.replaced.all { slice -> inputs[slice.messageId]?.parts == slice.parts }
+    return replaced.all { slice -> inputs[slice.messageId]?.parts == slice.parts }
 }
 
 /** A fork changes local URLs. Never rebind an already stale version or require an unrelated skipped row. */

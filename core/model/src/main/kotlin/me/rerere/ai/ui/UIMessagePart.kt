@@ -152,6 +152,7 @@ sealed class UIMessagePart {
         val approvalState: ToolApprovalState = ToolApprovalState.Auto,
         override var metadata: JsonObject? = null
     ) : UIMessagePart()
+
     @Deprecated("Use UIMessagePart.Tool instead")
     @Serializable
     @SerialName("tool_result")

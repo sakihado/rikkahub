@@ -83,7 +83,7 @@ class ConversationConfigTest {
             config = raw, dataScopeId = assistant.id.toString())
         val messages = listOf(me.rerere.ai.ui.UIMessage.user("old branch").toMessageNode())
         val loaded = conversationEntityToConversation(row, messages).bindConfig(settings())
-        assertEquals(raw, loaded.originalConfig)
+        assertEquals(raw, loaded.originalConfigForStorage())
         assertEquals(messages, loaded.messageNodes)
         assertNull(loaded.dataScopeId)
         assertNull(settings().localTarget(loaded, true))
@@ -233,11 +233,12 @@ class ConversationConfigTest {
         val switched = plan.commit(settings, chat)
         assertNull(switched.dataScopeId)
         assertFalse(switched.workspaceHostAccess)
-        assertEquals(modelB.id, switched.config!!.modelId)
-        assertEquals(ReasoningLevel.LOW, switched.config.reasoning)
-        assertEquals(setOf("skill"), switched.config.skills)
+        val selectedConfig = requireNotNull(switched.config)
+        assertEquals(modelB.id, selectedConfig.modelId)
+        assertEquals(ReasoningLevel.LOW, selectedConfig.reasoning)
+        assertEquals(setOf("skill"), selectedConfig.skills)
         assertEquals(listOf(LocalToolOption.Clipboard, LocalToolOption.Subagents()), plan.tools)
-        assertEquals(plan.tools, switched.config.localTools)
+        assertEquals(plan.tools, selectedConfig.localTools)
         val restarted = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(switched))
         assertEquals(switched.config, restarted.config)
         assertNull(restarted.dataScopeId)
@@ -247,7 +248,7 @@ class ConversationConfigTest {
         assertEquals(plan.tools, restarted.bindConfig(latest).config!!.localTools)
         val reapplied = restarted.choose(latest, Choice.ReapplyTools)
         assertEquals(listOf(LocalToolOption.Tts), reapplied.config!!.localTools)
-        assertEquals(modelB.id, reapplied.config.modelId)
+        assertEquals(modelB.id, reapplied.config!!.modelId)
     }
 
     @Test
@@ -313,7 +314,7 @@ class ConversationConfigTest {
         val switched = loaded.preview(after, remaining.id).commit(after, loaded)
         val restarted = conversationEntityToConversation(row.copy(assistantId = switched.assistantId.toString(),
             dataScopeId = switched.dataScopeId?.toString(), config = JsonInstant.encodeToString(switched.config)), listOf(node)).bindConfig(after)
-        assertEquals("{}", restarted.originalConfig)
+        assertEquals("{}", restarted.originalConfigForStorage())
         assertNull(restarted.dataScopeId)
         assertNull(LocalTurnScope(after, restarted).historyScope)
         assertNull(LocalTurnScope(after, restarted).memoryId)
