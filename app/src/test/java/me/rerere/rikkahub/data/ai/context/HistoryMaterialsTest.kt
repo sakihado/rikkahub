@@ -11,9 +11,11 @@ import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -54,10 +56,10 @@ class HistoryMaterialsTest {
         val h = ContextHistory(messages, state.copy(policy = state.policy.copy(triggerTokens = 1800)))
         val preview = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, null)
         assertEquals(listOf(1, 0), preview.targets.map { it.partIndex })
-        val before = h.active.estimateRequestBytes(null).bytes
-        val after = preview.candidate.active.requestHistory().estimateRequestBytes(null).bytes
+        val before = h.active.estimateRequestBytes(null.replayTarget(), AndroidRequestFiles).bytes
+        val after = preview.candidate.active.requestHistory().estimateRequestBytes(null.replayTarget(), AndroidRequestFiles).bytes
         assertEquals(before - after, preview.targets.sumOf { it.savedBytes })
-        assertEquals(after, preview.candidate.active.estimateRequestBytes(null).bytes)
+        assertEquals(after, preview.candidate.active.estimateRequestBytes(null.replayTarget(), AndroidRequestFiles).bytes)
         assertEquals(before - after, preview.stats.activeBytes - preview.candidate.trimStats(null).activeBytes)
         assertEquals(2, preview.candidate.active.inspectHistoryTrim(null).trimmedCount)
         val params = TextGenerationParams(Model(contextLength = 16000))

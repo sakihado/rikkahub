@@ -76,8 +76,7 @@ internal class TurnAttachments(
                             val file = localFile(part.url)
                             val path = file?.takeIf { it.parentFile?.name == "upload" }?.let { " path=\"/upload/${it.name}\"" }.orEmpty()
                             val tag = "<UploadFile name=\"${part.fileName}\"$path"
-                            if (capabilities.pdf != ProviderCapabilities.Pdf.TEXT &&
-                                (part.mime.equals("application/pdf", true) || part.fileName.endsWith(".pdf", true))) {
+                            if (capabilities.pdf.accepts(part)) {
                                 if (path.isNotEmpty()) prefix += UIMessagePart.Text("$tag note=\"Attached natively via Gemini File API\" />").from(ProjectedText.ATTACHMENT)
                                 body += part
                                 continue

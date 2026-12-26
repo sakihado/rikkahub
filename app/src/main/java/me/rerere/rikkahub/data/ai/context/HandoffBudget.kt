@@ -2,9 +2,9 @@ package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.compressionMessages
 import me.rerere.rikkahub.data.ai.compressionReserve
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
@@ -12,12 +12,12 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 /** Chat savings and compressor capacity are independent. Never spend a model call to probe a cut. */
 internal class HandoffBudget(
     private val model: Model = Model(),
-    val provider: ProviderSetting? = null,
+    private val provider: ProviderSetting? = null,
     private val chat: RequestBudget? = null,
     target: Int = 0,
     private val strictInputTokens: Int? = null,
 ) {
-    val pdf = ProviderCapabilities.resolve(provider, model).pdf
+    val replay = provider.replayTarget()
     val reserve = model.compressionReserve()
     // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)

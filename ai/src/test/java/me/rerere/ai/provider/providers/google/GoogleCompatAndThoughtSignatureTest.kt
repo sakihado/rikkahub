@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -31,7 +32,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.json
+import me.rerere.ai.util.measurementPayload
+import me.rerere.ai.util.replayTarget
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,7 +139,7 @@ class GoogleCompatAndThoughtSignatureTest {
     }
 
     @Test
-    fun `switching from proxy to vertex skips foreign thought and uses skip validator on first tool`() {
+    fun `switching from proxy to vertex skips foreign thought and uses skip validator on first tool`() = runTest {
         val proxySetting = ProviderSetting.Google(
             id = Uuid.random(),
             baseUrl = "https://proxy.example.com/v1beta",
@@ -215,11 +219,18 @@ class GoogleCompatAndThoughtSignatureTest {
             ),
         )
 
-        val body = invokeBuildRequestBody(
-            messages = listOf(UIMessage.user("run"), assistantFromProxy),
-            params = TextGenerationParams(model = toolModel()),
-            providerSetting = vertexSetting,
-        )
+        val messages = listOf(UIMessage.user("run"), assistantFromProxy)
+        val before = json.encodeToString(messages)
+        val params = TextGenerationParams(model = toolModel())
+        val local = messages.measurementPayload(proxySetting.replayTarget())
+        val foreign = messages.measurementPayload(vertexSetting.replayTarget())
+        assertTrue(local.messages.last().parts.first() is UIMessagePart.Reasoning)
+        assertFalse(foreign.messages.last().parts.any { it is UIMessagePart.Reasoning })
+        assertTrue(local.bodyBytes(AndroidRequestFiles, exact = true) > foreign.bodyBytes(AndroidRequestFiles, exact = true))
+        val original = invokeBuildRequestBody(messages, params, proxySetting)
+        assertTrue(original.toString().contains("proxy-tool-sig-1"))
+        val body = invokeBuildRequestBody(messages, params, vertexSetting)
+        assertEquals(before, json.encodeToString(messages))
         val contents = body["contents"]!!.jsonArray
         // [0] user, [1] model(serverTool + 2 functionCalls), [2] user(2 functionResponses), [3] model(text)
         val firstModelParts = contents[1].jsonObject["parts"]!!.jsonArray

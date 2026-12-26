@@ -5,8 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.providers.google.ThoughtReplayContext
-import me.rerere.ai.provider.providers.google.thoughtSignatureOrigin
+import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
@@ -19,10 +18,22 @@ import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/** Request-local facts from the same adapter as the sender. Never put a target in a stored message or budget. */
+class ReplayTarget(
+    internal val provider: ProviderSetting?,
+    googleOrigin: (ProviderSetting.Google) -> String,
+    openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
+) {
+    internal val thoughts = (provider as? ProviderSetting.Google)?.let {
+        ThoughtReplayContext(googleOrigin(it), it.crossChannelThoughtPolicy)
+    }
+    internal val useReasoningDetails = provider is ProviderSetting.OpenAI && !provider.useResponseApi &&
+        provider.includeHistoryReasoning && openRouterDetails(provider)
+}
 
 /** Protocol adapters discard foreign server items. A discarded block cannot fund a trim. */
-fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
+internal fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
     val protocol = metadataAs<ServerToolMetadata>()?.protocol
     return when (provider) {
         null -> true
@@ -74,10 +85,11 @@ fun UIMessagePart.ServerTool.replayPayload(tokensOnly: Boolean = false): Pair<St
 
 /** Count transport-only signatures carried outside reasoning and server blocks. Their presence
  * depends on the selected protocol and message, not on the length of the visible tool result. */
-internal fun UIMessage.googlePartSignatureBytes(provider: ProviderSetting.Google): Long {
+internal fun UIMessage.googlePartSignatureBytes(target: ReplayTarget): Long {
+    val provider = target.provider as? ProviderSetting.Google ?: return 0L
     if (ignoreGoogleThoughtSignatures || parts.none { !it.metadata.isNullOrEmpty() }) return 0L
     val interactions = provider.usesInteractionsApi()
-    val replay = ThoughtReplayContext(provider.thoughtSignatureOrigin(), provider.crossChannelThoughtPolicy)
+    val replay = checkNotNull(target.thoughts)
     var bytes = 0L
     for (part in parts) {
         if (part.metadata.isNullOrEmpty()) continue
@@ -95,11 +107,10 @@ internal fun UIMessage.googlePartSignatureBytes(provider: ProviderSetting.Google
 }
 
 /** Measurement only. Never send these copies, persist them, or turn opaque data into chat text. */
-fun UIMessage.historyPayloads(provider: ProviderSetting?, transportOnly: ((Long) -> Unit)? = null): List<UIMessagePart> {
+fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Unit)? = null): List<UIMessagePart> {
+    val provider = target.provider
     if (provider == null || parts.none { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }) return parts
-    val replay = (provider as? ProviderSetting.Google)?.let {
-        ThoughtReplayContext(it.thoughtSignatureOrigin(), it.crossChannelThoughtPolicy).forMessage(this)
-    }
+    val replay = target.thoughts?.forMessage(this)
     fun opaqueBytes(data: String?) {
         if (data != null) transportOnly?.invoke(data.toByteArray().size.toLong())
     }
@@ -116,7 +127,7 @@ fun UIMessage.historyPayloads(provider: ProviderSetting?, transportOnly: ((Long)
         } else if (chatThought || !provider.includeHistoryReasoning) null else {
             chatThought = true
             val details = part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails
-            if (!details.isNullOrEmpty() && provider.baseUrl.toHttpUrlOrNull()?.host == "openrouter.ai") {
+            if (!details.isNullOrEmpty() && target.useReasoningDetails) {
                 val visible = JsonArray(details.map { item ->
                     if (item !is JsonObject) item else {
                         val fields = item - "signature"

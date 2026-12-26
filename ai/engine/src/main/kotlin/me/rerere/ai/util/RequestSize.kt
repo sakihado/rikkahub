@@ -1,6 +1,5 @@
 package me.rerere.ai.util
 
-import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.ProviderSetting
@@ -9,8 +8,13 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.metadataAs
-import java.io.File
 import kotlin.uuid.Uuid
+
+/** Only local file facts are external. The engine owns routing, omission and base64 accounting. */
+interface RequestFiles {
+    fun length(url: String): Long
+    fun imageBase64Bytes(url: String, exact: Boolean, passthroughLossless: Boolean): Long?
+}
 
 /**
  * 一次请求体的体积估算。
@@ -43,11 +47,12 @@ private const val FILE_DATA_PART_BYTES = 256L
 /**
  * 估算这些消息作为一次请求发出时的 body 体积。
  *
- * @param provider 当前会话的提供商；用于判断附件是否会走 Gemini File API（走 fileData 时几乎不占体积）
+ * @param target 当前请求的回放目标；用于判断附件是否会走 Gemini File API（走 fileData 时几乎不占体积）
  * @param exact true 时会对图片做一次真实编码（结果进缓存，发送时直接复用），否则用经验值估算
  */
 suspend fun List<UIMessage>.estimateRequestBytes(
-    provider: ProviderSetting?,
+    target: ReplayTarget,
+    files: RequestFiles,
     exact: Boolean = false,
 ): RequestSizeEstimate = withContext(Dispatchers.IO) {
     var bytes = 0L
@@ -70,7 +75,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
                         bytes += placeholderBytes(part)
                         continue
                     }
-                    val (size, isApproximate) = part.estimateBytes(provider, exact)
+                    val (size, isApproximate) = part.estimateBytes(target.provider, files, exact)
                     bytes += size
                     approximate = approximate || isApproximate
                 }
@@ -80,7 +85,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
                     walk(part.output)
                 }
 
-                is UIMessagePart.ServerTool -> if (part.replayedBy(provider)) bytes += part.serverCost().bytes
+                is UIMessagePart.ServerTool -> if (part.replayedBy(target.provider)) bytes += part.serverCost().bytes
 
                 else -> Unit
             }
@@ -89,7 +94,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
 
     forEach { message ->
         val sent = message.renderHistoryTrim({ SIZING_REF })
-        if (provider is ProviderSetting.Google) bytes += sent.googlePartSignatureBytes(provider)
+        bytes += sent.googlePartSignatureBytes(target)
         walk(sent.parts)
     }
 
@@ -106,6 +111,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
  */
 suspend fun List<UIMessage>.listAttachments(
     provider: ProviderSetting?,
+    files: RequestFiles,
     include: (Uuid, Int) -> Boolean = { _, _ -> true },
 ): List<AttachmentSize> =
     withContext(Dispatchers.IO) {
@@ -121,7 +127,7 @@ suspend fun List<UIMessage>.listAttachments(
                     messageIndex = messageIndex,
                     partIndex = partIndex,
                     label = part.attachmentLabel(),
-                    bytes = part.estimateBytes(provider, exact = false).first,
+                    bytes = part.estimateBytes(provider, files, exact = false).first,
                     omitted = part.isOmitted(),
                 )
             }
@@ -148,7 +154,7 @@ fun UIMessagePart.attachmentLabel(): String = when (this) {
     else -> ""
 }
 
-internal fun placeholderBytes(part: UIMessagePart): Long =
+private fun placeholderBytes(part: UIMessagePart): Long =
     part.attachmentLabel().toByteArray().size.toLong() + 64
 
 /** 该附件是否会以 Gemini File API 的 fileData 形式发送（body 里只有一个 URI） */
@@ -166,6 +172,7 @@ private fun usesFileData(provider: ProviderSetting?, part: UIMessagePart): Boole
 
 private fun UIMessagePart.estimateBytes(
     provider: ProviderSetting?,
+    files: RequestFiles,
     exact: Boolean,
 ): Pair<Long, Boolean> {
     if (usesFileData(provider, this)) {
@@ -177,32 +184,25 @@ private fun UIMessagePart.estimateBytes(
                 // data URL 已经是 base64，直接按字符串长度算
                 part.url.length.toLong() to false
             } else {
-                val file = File(part.url.toUri().path ?: return 0L to false)
-                val mime = file.guessImageMimeTypeOrNull() ?: "image/jpeg"
                 val passthrough = part.isVisualBookImagePart()
-                estimateImageBase64Bytes(file, mime, exact, passthroughLossless = passthrough) to (!exact && !passthrough)
+                val bytes = files.imageBase64Bytes(part.url, exact, passthrough) ?: return 0L to false
+                bytes to (!exact && !passthrough)
             }
         }
 
-        is UIMessagePart.Video -> rawFileBytes(part.url)
+        is UIMessagePart.Video -> files.rawFileBytes(part.url)
 
-        is UIMessagePart.Audio -> rawFileBytes(part.url)
+        is UIMessagePart.Audio -> files.rawFileBytes(part.url)
 
         // 非 PDF 文档会走本地解析成文本，体积取决于解析结果，这里按原文件大小估算
-        is UIMessagePart.Document -> rawFileBytes(part.url)
+        is UIMessagePart.Document -> files.rawFileBytes(part.url)
 
         else -> 0L to false
     }
 }
 
-private fun rawFileBytes(url: String): Pair<Long, Boolean> {
+private fun RequestFiles.rawFileBytes(url: String): Pair<Long, Boolean> {
     if (!url.startsWith("file://")) return 0L to false
-    val file = File(url.toUri().path ?: return 0L to false)
-    if (!file.exists()) return 0L to false
     // Base64 膨胀 4/3
-    return (file.length() / 3 * 4) to false
+    return (length(url) / 3 * 4) to false
 }
-
-/** 单个附件在请求体里大概占多少字节 */
-suspend fun UIMessagePart.estimateAttachmentBytes(provider: ProviderSetting?): Long =
-    withContext(Dispatchers.IO) { estimateBytes(provider, exact = false).first }

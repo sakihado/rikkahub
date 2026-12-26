@@ -1,10 +1,9 @@
-package me.rerere.ai.provider.providers.google
+package me.rerere.ai.provider
 
-import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.ui.UIMessage
 
 /** Request-local policy; never mutates stored signatures or the original message parts. */
-internal data class ThoughtReplayContext(
+data class ThoughtReplayContext(
     val currentOrigin: String? = null,
     val policy: GoogleCrossChannelThoughtPolicy = GoogleCrossChannelThoughtPolicy.PASSTHROUGH,
     val ignoreSignatures: Boolean = false,
@@ -17,7 +16,7 @@ internal data class ThoughtReplayContext(
             policy
         }
 
-    fun isAdaptationEnabled(): Boolean = ignoreSignatures ||
+    private fun isAdaptationEnabled(): Boolean = ignoreSignatures ||
         (currentOrigin != null && policy != GoogleCrossChannelThoughtPolicy.PASSTHROUGH)
 
     fun isForeignOrUnknown(origin: String?): Boolean = ignoreSignatures ||

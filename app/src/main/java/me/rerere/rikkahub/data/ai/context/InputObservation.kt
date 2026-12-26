@@ -5,6 +5,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.util.historyPayloads
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.model.Conversation
@@ -73,8 +74,9 @@ internal fun PreparedModelRequest.restoreUsage(
     // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
     if (sent.parts.size != reply.parts.size || reply.outputStart !in sent.parts.indices) return budget
     val output = sent.copy(parts = sent.parts.drop(reply.outputStart))
-    val delta = estimateParts(output.historyPayloads(provider)) + step.messages.subList(at + 1, step.messages.size)
-        .sumOf { 6L + estimateParts(it.historyPayloads(provider)) }
+    val target = provider.replayTarget()
+    val delta = estimateParts(output.historyPayloads(target)) + step.messages.subList(at + 1, step.messages.size)
+        .sumOf { 6L + estimateParts(it.historyPayloads(target)) }
     val next = (input + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     if (budget.inputTokens > budget.inputLimit && next < budget.inputTokens) return budget
     return budget.copy(inputTokens = next, reportedBase = input, restored = true)

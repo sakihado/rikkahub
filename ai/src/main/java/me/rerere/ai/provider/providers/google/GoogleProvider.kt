@@ -1,6 +1,5 @@
 package me.rerere.ai.provider.providers.google
 
-import me.rerere.ai.provider.providers.googleUsage
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +33,6 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.ProviderCapabilities
-import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.Modality
@@ -43,13 +40,17 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
+import me.rerere.ai.provider.providers.googleUsage
 import me.rerere.ai.provider.runQuotaQuery
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -70,11 +71,11 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
-import me.rerere.ai.util.logResponseContent
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull

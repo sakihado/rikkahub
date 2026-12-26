@@ -4,7 +4,9 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.measurementPayload
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.rikkahub.data.model.CoveredSlice
@@ -110,12 +112,12 @@ internal suspend fun ContextHistory.handoffPlan(
         // Trim flags are not the payload. Count only visible content and do not credit a retained
         // message's envelope or the interruption note added specifically for the summarizer.
         val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
-        var opaqueBytes = 0L
-        val visible = listOf(counted).requestHistory().expandNotices().payloads(budget.provider, budget.pdf) { opaqueBytes += it }
+        val payload = listOf(counted).requestHistory().expandNotices().measurementPayload(budget.replay)
+        val visible = payload.messages
         if (visible.isEmpty()) return
         val partial = selected.size < units(message.id).count { !it.covered }
         tokens += visible.messageTokens() - if (partial) 6L else 0L
-        if (budget.needBytes > 0) bytes += opaqueBytes + visible.bodyBytes(budget.provider, exact = true) - if (partial) 32L else 0L
+        if (budget.needBytes > 0) bytes += payload.bodyBytes(AndroidRequestFiles, exact = true) - if (partial) 32L else 0L
         source += if (part.stopReason in TERMINAL_INTERRUPTED_STOPS) {
             part.copy(
                 parts = part.parts + UIMessagePart.Text(

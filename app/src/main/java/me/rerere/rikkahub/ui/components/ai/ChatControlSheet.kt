@@ -39,8 +39,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.RequestSizeEstimate
 import me.rerere.ai.util.estimateRequestBytes
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -126,7 +128,7 @@ internal fun ChatControlSheet(
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
     val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider) {
         value = withContext(Dispatchers.IO) {
-            ContextProjection(ContextHistory(conversation)).render().estimateRequestBytes(provider)
+            ContextProjection(ContextHistory(conversation)).render().estimateRequestBytes(provider.replayTarget(), AndroidRequestFiles)
         }
     }
 
