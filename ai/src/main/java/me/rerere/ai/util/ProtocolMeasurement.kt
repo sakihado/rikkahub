@@ -3,12 +3,16 @@ package me.rerere.ai.util
 import androidx.core.net.toUri
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.providers.google.thoughtSignatureOrigin
+import me.rerere.ai.provider.providers.google.toGoogleServerToolParts
 import me.rerere.ai.provider.providers.openai.ReasoningReplayFormat
 import me.rerere.ai.provider.providers.openai.reasoningReplayFormat
+import me.rerere.ai.ui.UIMessagePart
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 
-fun ProviderSetting?.replayTarget() = ReplayTarget(this, ProviderSetting.Google::thoughtSignatureOrigin) {
+fun ProviderSetting?.replayTarget() = ReplayTarget(
+    this, ProviderSetting.Google::thoughtSignatureOrigin, UIMessagePart.ServerTool::toGoogleServerToolParts,
+) {
     reasoningReplayFormat(it.baseUrl.toHttpUrlOrNull()?.host) == ReasoningReplayFormat.OPENROUTER_DETAILS
 }
 

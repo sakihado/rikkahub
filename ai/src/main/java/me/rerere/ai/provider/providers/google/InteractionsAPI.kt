@@ -56,7 +56,6 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
@@ -68,10 +67,9 @@ import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
 import me.rerere.common.http.stringOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -107,12 +105,9 @@ internal class InteractionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        val resolvedMessages = fileManager.resolveFileParts(
-            providerSetting = providerSetting,
-            customHeaders = params.customHeaders,
-            messages = messages,
-        )
-        val requestBody = buildRequestBody(resolvedMessages, params, stream = false)
+        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params) {
+            buildRequestBody(it, params, stream = false)
+        }
         val request = buildRequest(providerSetting, params, requestBody)
 
         // await() waits for the response headers; reading the body can still block.
@@ -130,15 +125,10 @@ internal class InteractionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<StreamChunk> = callbackFlow {
-        val resolvedMessages = fileManager.resolveFileParts(
-            providerSetting = providerSetting,
-            customHeaders = params.customHeaders,
-            messages = messages,
-        )
-        val requestBody = buildRequestBody(resolvedMessages, params, stream = true)
+        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params, streamLogTag = TAG) {
+            buildRequestBody(it, params, stream = true)
+        }
         val request = buildRequest(providerSetting, params, requestBody)
-
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
 
         val decoder = InteractionsStreamDecoder(fallbackModel = params.model.modelId)
 
@@ -202,14 +192,14 @@ internal class InteractionsAPI(
     private suspend fun buildRequest(
         providerSetting: ProviderSetting.Google,
         params: TextGenerationParams,
-        requestBody: JsonObject,
+        requestBody: RequestBody,
     ): Request {
         val url = providerSetting.interactionsUrl()
         val request = Request.Builder()
             .url(url)
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .configureSessionHeaders(url, params.sessionId)
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(requestBody)
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
         return authorize(providerSetting, request)

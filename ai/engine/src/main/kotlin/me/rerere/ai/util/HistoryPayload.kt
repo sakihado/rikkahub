@@ -3,10 +3,12 @@ package me.rerere.ai.util
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.provider.usesInteractionsApi
+import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -23,28 +25,38 @@ import me.rerere.ai.ui.metadataAs
 class ReplayTarget(
     internal val provider: ProviderSetting?,
     googleOrigin: (ProviderSetting.Google) -> String,
+    private val googleServerParts: (UIMessagePart.ServerTool, ThoughtReplayContext) -> List<JsonObject>,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
     internal val thoughts = (provider as? ProviderSetting.Google)?.let {
         ThoughtReplayContext(googleOrigin(it), it.crossChannelThoughtPolicy)
     }
-    internal val useReasoningDetails = provider is ProviderSetting.OpenAI && !provider.useResponseApi &&
+    internal val responses = provider?.usesResponsesApi() == true
+    internal val useReasoningDetails = provider is ProviderSetting.OpenAI && !responses &&
         provider.includeHistoryReasoning && openRouterDetails(provider)
+
+    internal fun serverBytes(part: UIMessagePart.ServerTool, message: UIMessage): Long {
+        // GenerateContent can remove signatures inside either block. Count only the blocks
+        // the adapter would emit, not the parsed input/output or the original metadata.
+        if (provider is ProviderSetting.Google && !provider.usesInteractionsApi()) {
+            return googleServerParts(part, checkNotNull(thoughts).forMessage(message))
+                .sumOf { it.toString().toByteArray().size.toLong() }
+        }
+        return if (part.replayedBy(provider)) part.replayBytes() else 0L
+    }
 }
 
 /** Protocol adapters discard foreign server items. A discarded block cannot fund a trim. */
 internal fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
-    val protocol = metadataAs<ServerToolMetadata>()?.protocol
-    return when (provider) {
-        null -> true
-        is ProviderSetting.Claude -> protocol == null || protocol == ServerToolProtocol.ANTHROPIC_MESSAGES
-        is ProviderSetting.OpenAI -> provider.useResponseApi &&
-            (protocol == null || protocol == ServerToolProtocol.OPENAI_RESPONSES)
-        is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
-            val meta = metadataAs<ServerToolMetadata>()
-            protocol == ServerToolProtocol.GOOGLE_INTERACTIONS && meta?.call != null && meta.result != null
+    val meta = metadataAs<ServerToolMetadata>()
+    val protocol = meta?.protocol
+    return when {
+        provider == null -> true
+        provider.usesResponsesApi() -> protocol == null || protocol == ServerToolProtocol.OPENAI_RESPONSES
+        provider is ProviderSetting.Claude -> protocol == null || protocol == ServerToolProtocol.ANTHROPIC_MESSAGES
+        provider is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
+            protocol == ServerToolProtocol.GOOGLE_INTERACTIONS && meta.call != null && meta.result != null
         } else {
-            val meta = metadataAs<ServerToolMetadata>()
             (protocol == null || protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT) &&
                 (meta?.call != null || meta?.result != null)
         }
@@ -75,12 +87,19 @@ fun UIMessagePart.ServerTool.replayPayload(tokensOnly: Boolean = false): Pair<St
     val call = meta?.call
     val input = this.input
     // Responses emits a single raw item, not another copy of its parsed output.
-    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES && call != null) return render(call) to ""
+    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES) {
+        return if (call != null) render(call) to "" else input?.toString().orEmpty() to output?.toString().orEmpty()
+    }
     val sent = if (meta?.protocol == ServerToolProtocol.ANTHROPIC_MESSAGES && call != null && input != null) {
         JsonObject(call + ("input" to input))
     } else call
     val request = sent?.let(::render) ?: input?.toString().orEmpty()
     return request to (meta?.result?.let(::render) ?: output?.toString().orEmpty())
+}
+
+internal fun UIMessagePart.ServerTool.replayBytes(): Long {
+    val (call, result) = replayPayload()
+    return call.toByteArray().size.toLong() + result.toByteArray().size
 }
 
 /** Count transport-only signatures carried outside reasoning and server blocks. Their presence
@@ -110,21 +129,26 @@ internal fun UIMessage.googlePartSignatureBytes(target: ReplayTarget): Long {
 fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Unit)? = null): List<UIMessagePart> {
     val provider = target.provider
     if (provider == null || parts.none { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }) return parts
+    // Responses only serializes reasoning and server items in assistant content groups.
+    if (target.responses && role != MessageRole.ASSISTANT) {
+        return parts.filterNot { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }
+    }
     val replay = target.thoughts?.forMessage(this)
     fun opaqueBytes(data: String?) {
         if (data != null) transportOnly?.invoke(data.toByteArray().size.toLong())
     }
     var chatThought = false
     val encrypted = mutableMapOf<String, Boolean>()
-    fun reasoning(part: UIMessagePart.Reasoning): String? = when (provider) {
-        is ProviderSetting.OpenAI -> if (provider.useResponseApi) {
+    fun reasoning(part: UIMessagePart.Reasoning): String? = when {
+        target.responses -> {
             val meta = part.metadataAs<OpenAIReasoningMetadata>()
             val opaque = meta?.encryptedContent
             val previous = meta?.reasoningId?.let { encrypted.putIfAbsent(it, opaque != null) }
             val summary = part.reasoningType == ReasoningType.SUMMARY_TEXT
             if (previous == null) opaqueBytes(opaque)
             if (summary || !(previous ?: (opaque != null))) part.reasoning else ""
-        } else if (chatThought || !provider.includeHistoryReasoning) null else {
+        }
+        provider is ProviderSetting.OpenAI -> if (chatThought || !provider.includeHistoryReasoning) null else {
             chatThought = true
             val details = part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails
             if (!details.isNullOrEmpty() && target.useReasoningDetails) {
@@ -138,12 +162,12 @@ fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Un
                 visible
             } else part.reasoning
         }
-        is ProviderSetting.Claude -> {
+        provider is ProviderSetting.Claude -> {
             val meta = part.metadataAs<ClaudeReasoningMetadata>()
             opaqueBytes(meta?.redactedData ?: meta?.signature)
             if (meta?.redactedData != null) "" else part.reasoning
         }
-        is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
+        provider is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
             if (ignoreGoogleThoughtSignatures) part.reasoning else {
                 part.metadataAs<GoogleInteractionsMetadata>()?.signature?.let { opaqueBytes(it); part.reasoning }
             }

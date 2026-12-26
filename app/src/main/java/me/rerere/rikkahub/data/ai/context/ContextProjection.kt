@@ -14,6 +14,7 @@ import me.rerere.ai.util.estimateTextTokens
 import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayTarget
+import me.rerere.ai.util.requestBodyLimitBytes
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
@@ -138,14 +139,13 @@ internal suspend fun StepRequest.measure(
     val model = params.model
     val payload = measurementPayload(provider.replayTarget())
     val body = payload.bodyBytes(AndroidRequestFiles, model.requestSizeLimitMb > 0)
-    val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
     val capacity = model.inputCapacity(outputReserve, strictInputTokens)
     val costs = payload.messages.inputCosts(payload.schema)
     return PreparedModelRequest(this, RequestBudget(
         inputTokens = costs.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         inputLimit = capacity.available,
         bodyBytes = body,
-        bodyLimit = byteLimit,
+        bodyLimit = model.requestBodyLimitBytes,
         capacity = capacity,
         costs = costs,
         prefix = if (trackPrefix && provider != null) inputPrefix(provider, payload.schema, payload.messages) else null,

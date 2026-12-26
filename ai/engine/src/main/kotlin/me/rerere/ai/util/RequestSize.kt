@@ -2,6 +2,7 @@ package me.rerere.ai.util
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
@@ -9,6 +10,10 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.metadataAs
 import kotlin.uuid.Uuid
+
+/** The same headroom applies to the projected request and a late change of transport. */
+val Model.requestBodyLimitBytes: Long
+    get() = if (requestSizeLimitMb > 0) requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
 
 /** Only local file facts are external. The engine owns routing, omission and base64 accounting. */
 interface RequestFiles {
@@ -60,7 +65,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
     var omitted = 0
     var approximate = false
 
-    suspend fun walk(parts: List<UIMessagePart>) {
+    suspend fun walk(message: UIMessage, parts: List<UIMessagePart>) {
         for (part in parts) {
             when (part) {
                 is UIMessagePart.Text -> bytes += part.text.toByteArray().size.toLong()
@@ -82,10 +87,10 @@ suspend fun List<UIMessage>.estimateRequestBytes(
 
                 is UIMessagePart.Tool -> {
                     bytes += part.callCost().bytes
-                    walk(part.output)
+                    walk(message, part.output)
                 }
 
-                is UIMessagePart.ServerTool -> if (part.replayedBy(target.provider)) bytes += part.serverCost().bytes
+                is UIMessagePart.ServerTool -> bytes += target.serverBytes(part, message)
 
                 else -> Unit
             }
@@ -95,7 +100,7 @@ suspend fun List<UIMessage>.estimateRequestBytes(
     forEach { message ->
         val sent = message.renderHistoryTrim({ SIZING_REF })
         bytes += sent.googlePartSignatureBytes(target)
-        walk(sent.parts)
+        walk(sent, sent.parts)
     }
 
     RequestSizeEstimate(

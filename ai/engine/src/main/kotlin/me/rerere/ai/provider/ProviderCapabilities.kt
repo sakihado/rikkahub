@@ -79,6 +79,13 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     }
 }
 
+// Resolve the wire protocol explicitly. A new account type need not use Responses.
+fun ProviderSetting.usesResponsesApi(): Boolean = when (this) {
+    is ProviderSetting.OpenAI -> useResponseApi
+    is ProviderSetting.ChatGPT, is ProviderSetting.Grok -> true
+    is ProviderSetting.Google, is ProviderSetting.Claude -> false
+}
+
 // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
 private val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")
 

@@ -144,11 +144,9 @@ internal fun UIMessagePart.Tool.callCost() =
 
 fun UIMessagePart.Tool.callTokens() = callCost().tokens
 
-internal fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
-    val (call, result) = replayPayload()
+private fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
     val (input, output) = replayPayload(tokensOnly = true)
-    return PayloadCost(call.toByteArray().size.toLong() + result.toByteArray().size,
-        estimateTextTokens(input) + estimateTextTokens(output))
+    return PayloadCost(replayBytes(), estimateTextTokens(input) + estimateTextTokens(output))
 }
 
 /** No file reads: a non-text result is not recoverable in full through conversation_history. */

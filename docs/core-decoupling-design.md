@@ -112,7 +112,7 @@
 
 1. **Responses 账号路径漏算**。对照 `ChatGPTProvider`、`GrokProvider` 和 `ResponseAPI.addAssistantItems/addServerToolItem`，核查 `HistoryPayload.kt` 的 `historyPayloads`、`replayedBy` 及 `HistoryTrim.kt`。按实际协议而非账号类型识别回放。加密推理按实际发送次数计传输字节，不当正文 Token；实际回放的服务端工具不能整块漏掉，裁剪收益沿用同一口径，不放宽保护条件。
 2. **Google 跨渠道签名多算**。对照 `GoogleProvider.toGoogleServerToolParts` 与 `RequestSize.kt` 的 `serverCost` 调用。代理切到 Vertex、策略要求剥离外来签名时，服务端工具 `call/result` 中被剥离的 `thoughtSignature` 不计入传输量；原渠道仍回传的签名要计入。保留工具正文和历史原件。
-3. **原生上传回退 Inline（待验证）**。`RequestSize.usesFileData` 按引用估算，但 `GoogleFileManager.resolveFileMetadata` 在两开关均开启、原生上传失败时可能改发 Base64。用离线替身验证；若能绕过上限，在回退后、发出模型请求前按实际传输形态复核整包预算。保留正常原生上传收益，单文件限制不能代替整包检查。若需扩大执行链改造，单列剩余风险，不阻塞前两项。
+3. **原生上传回退 Inline（已复现并拦截）**。`RequestSize.usesFileData` 按引用估算，但两开关均开启、原生上传失败时实际改发 Base64；两个各 420,000 字节的附件曾以 544 字节通过 1 MB 预算，真实 JSON 为 1,120,491 字节。GenerateContent 和 Interactions 在流式/非流式路径均于模型请求发出前复核附件解析后的同一份整包 JSON；保留正常原生文件引用收益，不在估算阶段上传文件或重复编码。
 
 **验收**：复用 `PromptCompilerTest`、`ChatGPTProviderTest`、`GrokProviderTest`、`GoogleCompatAndThoughtSignatureTest` 的样本或构造器。固定其余内容，每次只把一个字段从 1 个 ASCII 字符放大到 1,100,000 个；对照真实请求 JSON 与 `StepRequest.measure()` 的字节增量和 1 MB 限制下的 `fits`。Responses 两项应随报文增长并超限；Vertex 已剥离的签名不应使小请求超限。确认原件不变，不要求总字节逐一相等。仅断言请求对象相同或跨渠道总量下降不足以覆盖这些问题。完成后停在 K05.1。
 

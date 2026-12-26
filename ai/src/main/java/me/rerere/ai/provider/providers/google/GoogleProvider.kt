@@ -70,7 +70,6 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.logResponseContent
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
@@ -84,10 +83,8 @@ import me.rerere.common.http.sse.newEventSource
 import me.rerere.common.http.stringOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -107,6 +104,34 @@ internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
         val host = runCatching { baseUrl.trim().toHttpUrl().host }.getOrDefault(baseUrl.trim())
         "google:${id}:$host"
     }
+}
+
+internal fun UIMessagePart.ServerTool.toGoogleServerToolParts(
+    replayContext: ThoughtReplayContext,
+): List<JsonObject> {
+    if (replayContext.ignoreSignatures) {
+        return output?.let { result ->
+            listOf(buildJsonObject {
+                put("text", "[Previous server tool result: $toolName]\n$result")
+            })
+        }.orEmpty()
+    }
+
+    val metadata = metadataAs<ServerToolMetadata>()
+    val protocol = metadata?.protocol
+    if (protocol != null && protocol != ServerToolProtocol.GOOGLE_GENERATE_CONTENT) {
+        return emptyList()
+    }
+    val stripForeignSignature = replayContext.isForeignOrUnknown(metadata?.signatureOrigin)
+    return buildList {
+        metadata?.call?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
+        metadata?.result?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
+    }
+}
+
+private fun JsonObject.stripThoughtSignature(): JsonObject {
+    val stripped = (removeElements(listOf("thoughtSignature")) as? JsonObject) ?: this
+    return stripped
 }
 
 class GoogleProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Google> {
@@ -228,12 +253,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             return@withContext interactionsAPI.generateText(providerSetting, messages, params)
         }
 
-        val resolvedMessages = fileManager.resolveFileParts(
-            providerSetting = providerSetting,
-            customHeaders = params.customHeaders,
-            messages = messages,
-        )
-        val requestBody = buildCompletionRequestBody(resolvedMessages, params, providerSetting)
+        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params) {
+            buildCompletionRequestBody(it, params, providerSetting)
+        }
 
         val url = buildUrl(
             providerSetting = providerSetting,
@@ -250,9 +272,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .url(url)
                 .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
                 .configureSessionHeaders(url.toString(), params.sessionId)
-                .post(
-                    json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
-                )
+                .post(requestBody)
                 .configureReferHeaders(providerSetting.baseUrl)
                 .build()
         )
@@ -292,12 +312,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<StreamChunk> = callbackFlow {
-        val resolvedMessages = fileManager.resolveFileParts(
-            providerSetting = providerSetting,
-            customHeaders = params.customHeaders,
-            messages = messages,
-        )
-        val requestBody = buildCompletionRequestBody(resolvedMessages, params, providerSetting)
+        val requestBody = fileManager.prepareRequestBody(providerSetting, messages, params, streamLogTag = TAG) {
+            buildCompletionRequestBody(it, params, providerSetting)
+        }
 
         val url = buildUrl(
             providerSetting = providerSetting,
@@ -314,14 +331,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .url(url)
                 .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
                 .configureSessionHeaders(url.toString(), params.sessionId)
-                .post(
-                    json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
-                )
+                .post(requestBody)
                 .configureReferHeaders(providerSetting.baseUrl)
                 .build()
         )
-
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
 
         val responseId = Uuid.random().toString()
         val decoder = GoogleStreamDecoder(
@@ -1155,34 +1168,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             })
         }
-
-    private fun UIMessagePart.ServerTool.toGoogleServerToolParts(
-        replayContext: ThoughtReplayContext = ThoughtReplayContext(),
-    ): List<JsonObject> {
-        if (replayContext.ignoreSignatures) {
-            return output?.let { result ->
-                listOf(buildJsonObject {
-                    put("text", "[Previous server tool result: $toolName]\n$result")
-                })
-            }.orEmpty()
-        }
-
-        val metadata = metadataAs<ServerToolMetadata>()
-        val protocol = metadata?.protocol
-        if (protocol != null && protocol != ServerToolProtocol.GOOGLE_GENERATE_CONTENT) {
-            return emptyList()
-        }
-        val stripForeignSignature = replayContext.isForeignOrUnknown(metadata?.signatureOrigin)
-        return buildList {
-            metadata?.call?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-            metadata?.result?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-        }
-    }
-
-    private fun JsonObject.stripThoughtSignature(): JsonObject {
-        val stripped = (removeElements(listOf("thoughtSignature")) as? JsonObject) ?: this
-        return stripped
-    }
 
     private fun JsonObject.toGoogleThoughtMetadata(
         signatureOrigin: String? = null,

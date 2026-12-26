@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.GoogleFileDataMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -24,7 +25,9 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.json
+import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.mergeCustomHeaders
+import me.rerere.ai.util.requestBodyLimitBytes
 import me.rerere.common.http.await
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType
@@ -105,11 +108,33 @@ internal class GoogleFileManager(
         }
     }
 
+    /** Both Google APIs resolve files before encoding. Check the exact body we will post, not
+     * individual files: a failed upload can turn several cheap references into inline data. */
+    suspend fun prepareRequestBody(
+        provider: ProviderSetting.Google,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        streamLogTag: String? = null,
+        buildBody: (List<UIMessage>) -> JsonObject,
+    ): RequestBody {
+        val resolved = resolveFileParts(provider, params.customHeaders, messages)
+        val encoded = json.encodeToString(buildBody(resolved))
+        val body = encoded.toRequestBody("application/json".toMediaType())
+        val limit = params.model.requestBodyLimitBytes
+        val bytes = body.contentLength()
+        require(bytes <= limit) {
+            "Request body ($bytes bytes) exceeds the request budget ($limit bytes) after file resolution. " +
+                "Reduce attachments or tool outputs."
+        }
+        if (streamLogTag != null) logRequestBody(streamLogTag, "streamText") { encoded }
+        return body
+    }
+
     /**
      * 在构建 Gemini 请求前，将消息中的本地 Video / Audio / Document(PDF) 预上传到 Gemini File API，
      * 并将返回的 `fileUri` 和 `mimeType` 附加到部件的 metadata 中。
      */
-    suspend fun resolveFileParts(
+    private suspend fun resolveFileParts(
         providerSetting: ProviderSetting.Google,
         customHeaders: List<CustomHeader>,
         messages: List<UIMessage>,
