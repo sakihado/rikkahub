@@ -58,7 +58,7 @@ import me.rerere.rikkahub.ui.components.ai.ChatControlSheet
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ContextPolicyPicker
-import me.rerere.rikkahub.ui.components.ai.SearchMode
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.components.message.ContextHost
@@ -497,7 +497,7 @@ private fun ChatPageContent(
                     onConfigureAcp = vm::configureAcp,
                     onUpdateSearchMode = { mode ->
                         vm.updateSearch(
-                            enableWebSearch = mode == SearchMode.LOCAL,
+                            enableWebSearch = mode == SearchMode.EXTERNAL,
                             builtInSearch = mode == SearchMode.BUILT_IN,
                         )
                     },

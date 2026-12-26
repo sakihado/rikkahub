@@ -17,6 +17,17 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.SearchDefault
+import me.rerere.rikkahub.data.ai.tools.searchTools
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
+import me.rerere.rikkahub.service.Choice
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.web.dto.webOptions
+import me.rerere.search.SearchServiceOptions
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
@@ -48,6 +59,53 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
 
 class LocalExecutionTargetTest {
+    @Test
+    fun `same-name model switches apply defaults to external tools and the outgoing Responses request`() = kotlinx.coroutines.test.runTest {
+        val a = JsonInstant.decodeFromString<Model>("""{"modelId":"same","abilities":["TOOL"],"tools":[{"type":"search"}]}""")
+        val b = Model("same", abilities = a.abilities, searchDefault = SearchDefault.OFF)
+        val owner = ProviderSetting.OpenAI(apiKey = "test", models = listOf(a, b), useResponseApi = true)
+        val role = Assistant(chatModelId = a.id, enableWebSearch = true)
+        val service = SearchServiceOptions.BingLocalOptions()
+        val s = Settings(assistants = listOf(role), providers = listOf(owner),
+            searchServices = listOf(SearchServiceOptions.TavilyOptions(), service))
+        var body = ""
+        val provider = OpenAIProvider(OkHttpClient.Builder().addInterceptor { chain ->
+            body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"id":"ok","model":"same","output":[]}""".toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        suspend fun checkTurn(chat: Conversation, expected: SearchMode) {
+            val target = s.requireChatTarget(chat)
+            val options = chat.options(s, true, ToolEnvironment(), target)
+            assertEquals(expected, options.exposed.search)
+            val web = options.webOptions()
+            assertEquals(expected == SearchMode.BUILT_IN, web.builtInSearch)
+            assertEquals(expected == SearchMode.EXTERNAL, web.externalSearch)
+            val tools = options.searchTools(s).toList()
+            assertEquals(web.externalSearch, tools.any { it.name == "search_web" })
+            val turn = ChatTurnContext(s, target, chat, null, LocalTurnScope(s, chat), { true }, tools, options)
+            provider.generateText(target.setting as ProviderSetting.OpenAI, listOf(UIMessage.user("test")), turn.chatParams(tools))
+            assertEquals(web.builtInSearch, "\"web_search\"" in body)
+            assertEquals(web.externalSearch, "\"search_web\"" in body)
+        }
+        val initial = s.newConversation(Uuid.random(), role.id, null)
+        checkTurn(initial, SearchMode.BUILT_IN)
+        val manual = initial.choose(s, ConversationAction.Configure(web = true, searchService = service.id))
+        checkTurn(manual, SearchMode.EXTERNAL)
+        val same = manual.choose(s, ConversationAction.Configure(a.id))
+        checkTurn(same, SearchMode.EXTERNAL)
+        val scope = LocalTurnScope(s, same)
+        val off = same.choose(s, ConversationAction.Configure(b.id))
+        checkTurn(off, SearchMode.OFF)
+        val back = off.choose(s, Choice.Restore(Choice.Field.MODEL))
+        assertEquals(service.id, back.config?.searchService)
+        checkTurn(back, SearchMode.BUILT_IN)
+        assertTrue(scope.searchCurrent(s, off) && scope.searchCurrent(s, back))
+        assertFalse(scope.searchCurrent(s, off.choose(s, ConversationAction.Search(false, false))))
+        assertFalse(scope.searchCurrent(s.copy(searchServices = emptyList()), same))
+        assertFalse(LocalTurnScope(s, back).searchCurrent(s, back.choose(s, ConversationAction.Search(null, false))))
+    }
+
     @Test
     fun `resolved override is detached and real provider dispatch follows it through tool replay`() = kotlinx.coroutines.test.runTest {
         val modelId = Uuid.parse("00000000-0000-4000-8000-000000000101")

@@ -53,6 +53,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.message.ContextPage
 import me.rerere.rikkahub.ui.components.message.LocalContextControls
@@ -177,15 +178,16 @@ internal fun ChatControlSheet(
                     onPreset = onPreset,
                     onBack = { page = ControlSheetPage.MAIN },
                 )
-                ControlSheetPage.SEARCH -> SearchPickerPage(
-                    enableSearch = assistant.enableWebSearch,
-                    settings = settings,
-                    model = chatModel,
-                    onUpdateSearchMode = onUpdateSearchMode,
-                    onSelectProvider = { page = ControlSheetPage.SEARCH_PROVIDER },
-                    onBack = { page = ControlSheetPage.MAIN },
-                    onDismissAll = onDismiss,
-                )
+                ControlSheetPage.SEARCH -> options?.let { current ->
+                    SearchPickerPage(
+                        options = current,
+                        settings = settings,
+                        onUpdateSearchMode = onUpdateSearchMode,
+                        onSelectProvider = { page = ControlSheetPage.SEARCH_PROVIDER },
+                        onBack = { page = ControlSheetPage.MAIN },
+                        onDismissAll = onDismiss,
+                    )
+                }
 
                 ControlSheetPage.SEARCH_PROVIDER -> SearchProviderPicker(
                     settings = settings,
@@ -255,7 +257,6 @@ internal fun ChatControlSheet(
                     ModelAndToolsSection(
                         conversation = conversation,
                         assistant = assistant,
-                        chatModel = chatModel,
                         settings = settings,
                         mcpManager = mcpManager,
                         options = options,
@@ -388,8 +389,7 @@ private fun Choice.restoreLabel(settings: me.rerere.rikkahub.data.datastore.Sett
     is Choice.Restore -> when (field) {
         Choice.Field.MODEL -> "模型"
         Choice.Field.REASONING -> "推理级别"
-        Choice.Field.WEB -> "联网搜索"
-        Choice.Field.BUILT_IN -> "内置搜索"
+        Choice.Field.SEARCH -> "联网搜索"
         Choice.Field.SEARCH_SERVICE -> "搜索服务"
         Choice.Field.TARGET -> "委派目标"
     }

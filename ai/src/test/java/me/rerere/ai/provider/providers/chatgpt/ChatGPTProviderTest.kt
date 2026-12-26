@@ -12,7 +12,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.UsageWindow
 import me.rerere.ai.provider.providers.openai.ResponseAPI
-import me.rerere.ai.provider.supportsBuiltInSearch
+import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.json
 import okhttp3.OkHttpClient
@@ -190,11 +190,12 @@ class ChatGPTProviderTest {
 
     @Test
     fun `built in search support by provider type`() {
-        assertTrue(ProviderSetting.ChatGPT().supportsBuiltInSearch)
-        assertTrue(ProviderSetting.Google().supportsBuiltInSearch)
-        assertTrue(ProviderSetting.Claude().supportsBuiltInSearch)
-        assertTrue(ProviderSetting.OpenAI(useResponseApi = true).supportsBuiltInSearch)
-        assertFalse(ProviderSetting.OpenAI(useResponseApi = false).supportsBuiltInSearch)
+        fun canSearch(setting: ProviderSetting) = ProviderCapabilities.resolve(setting, Model()).supportsBuiltInSearch
+        assertTrue(canSearch(ProviderSetting.ChatGPT()))
+        assertTrue(canSearch(ProviderSetting.Google()))
+        assertTrue(canSearch(ProviderSetting.Claude()))
+        assertTrue(canSearch(ProviderSetting.OpenAI(useResponseApi = true)))
+        assertFalse(canSearch(ProviderSetting.OpenAI(useResponseApi = false)))
     }
 
     @Test

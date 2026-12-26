@@ -14,6 +14,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.withoutModels
@@ -198,8 +200,24 @@ private fun ModelSettingsForm(
                     }
                 )
             }
-            ModelFormTab.BUILT_IN_TOOLS -> BuiltInToolsSettings(model.tools) {
-                onModelChange(model.copy(tools = it))
+            ModelFormTab.BUILT_IN_TOOLS -> {
+                val tools = model.tools - BuiltInTools.Search
+                CardGroup(title = { Text("默认联网搜索") }) {
+                    SearchDefault.entries.forEach { mode ->
+                        item(
+                            onClick = { onModelChange(model.copy(tools = tools, searchDefault = mode)) },
+                            trailingContent = { RadioButton(selected = mode == model.searchDefault, onClick = null) },
+                        ) {
+                            Text(when (mode) {
+                                SearchDefault.PRESET -> "跟随预设"
+                                SearchDefault.OFF -> stringResource(R.string.search_picker_status_off)
+                                SearchDefault.EXTERNAL -> stringResource(R.string.search_picker_local_title)
+                                SearchDefault.BUILT_IN -> stringResource(R.string.search_picker_model_title)
+                            })
+                        }
+                    }
+                }
+                BuiltInToolsSettings(tools) { onModelChange(model.copy(tools = it)) }
             }
         }
     }
@@ -250,10 +268,6 @@ private fun BuiltInToolsSettings(
     )
 
     val availableTools = listOf(
-        BuiltInTools.Search to Pair(
-            stringResource(R.string.setting_page_built_in_tools_search),
-            stringResource(R.string.setting_page_built_in_tools_search_desc)
-        ),
         BuiltInTools.UrlContext to Pair(
             stringResource(R.string.setting_page_built_in_tools_url_context),
             stringResource(R.string.setting_page_built_in_tools_url_context_desc)

@@ -179,11 +179,9 @@ class ChatToolFactory(
                 register(tool, id.toString()) { scope.historyCurrent(live().first) }
             }
         }
-        if (exposed.externalSearch) {
+        options.searchTools(settings).forEach { tool ->
             val service = settings.searchServices.single { it.id == choices.searchService }
-            createSearchTools(settings, choices.searchService).forEach { tool ->
-                register(tool, JsonInstant.encodeToString(service)) { live().let { (s, c) -> scope.searchCurrent(s, c) } }
-            }
+            register(tool, JsonInstant.encodeToString(service)) { live().let { (s, c) -> scope.searchCurrent(s, c) } }
         }
         for (option in exposed.local) {
             val shell = option == LocalToolOption.AndroidShell

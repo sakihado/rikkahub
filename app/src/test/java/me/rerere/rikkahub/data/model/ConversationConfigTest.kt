@@ -105,7 +105,7 @@ class ConversationConfigTest {
         assertEquals("current", turn.assistant.systemPrompt)
         assertEquals(assistant.localTools, scope.choices.localTools)
         assertTrue(params.tools.any { it.name == "search_web" })
-        assertFalse(BuiltInTools.Search in params.model.tools)
+        assertFalse(BuiltInTools.Search in params.builtInTools)
         assertEquals(ReasoningLevel.LOW, params.reasoningLevel)
         val changed = chat.choose(s, ConversationAction.Configure(reasoning = ReasoningLevel.HIGH))
         assertTrue(scope.searchCurrent(latest, changed))
@@ -135,12 +135,11 @@ class ConversationConfigTest {
             ConversationConfig(
                 chatModelId = modelA.id,
                 reasoningLevel = ReasoningLevel.HIGH,
-                enableWebSearch = true,
                 builtInSearch = true,
                 mcpServers = setOf(mcpServer),
                 workspaceId = workspace,
                 enabledSkills = setOf("skill"),
-                defaults = PresetDefaults(assistant.localTools),
+                defaults = PresetDefaults(assistant.localTools, web = true),
                 defaultSearchService = settings().searchServices.first().id,
             ),
             bound.config,
@@ -177,20 +176,24 @@ class ConversationConfigTest {
 
         val resolved = settings(changed).getAssistantOf(bound)
 
-        assertEquals(assistant.copy(systemPrompt = "changed"), resolved)
+        assertEquals(assistant.copy(systemPrompt = "changed", enableWebSearch = false), resolved)
         assertEquals(modelA, settings(changed).getChatModelOf(bound))
     }
 
     @Test
-    fun `bound built-in search overrides the model switch`() {
-        val bound = conversation().bindConfig(settings())
-        val disabled = bound.copy(config = bound.config?.copy(builtInSearch = false))
-        val withoutModelSearch = settings().copy(
-            providers = listOf(ProviderSetting.OpenAI(models = listOf(modelA.copy(tools = emptySet()), modelB))),
+    fun `legacy choices survive reopen and switching uses the captured preset not a later edit`() {
+        val config = JsonInstant.decodeFromString<ConversationConfig>(
+            """{"chatModelId":"${modelA.id}","enableWebSearch":true,"overrides":{"builtIn":false}}""",
         )
-
-        assertFalse(BuiltInTools.Search in settings().getChatModelOf(disabled)!!.tools)
-        assertTrue(BuiltInTools.Search in withoutModelSearch.getChatModelOf(bound)!!.tools)
+        val s = settings(assistant.copy(enableWebSearch = false))
+        val loaded = conversation().copy(config = config).bindConfig(s)
+        assertEquals(SearchMode.EXTERNAL, loaded.config?.searchMode)
+        val changed = loaded.choose(s, ConversationAction.Configure(modelB.id))
+        assertEquals(SearchMode.EXTERNAL, changed.config?.searchMode)
+        val combined = changed.choose(s, ConversationAction.Configure(modelA.id, web = true))
+        assertEquals(SearchMode.EXTERNAL, combined.config?.searchMode)
+        assertEquals(SearchMode.BUILT_IN, combined.choose(s, Choice.Restore(Choice.Field.SEARCH)).config?.searchMode)
+        assertEquals(modelA, s.getChatModelOf(combined))
     }
 
     @Test
@@ -376,8 +379,8 @@ class ConversationConfigTest {
         assertEquals(ConversationOptions.Source.OVERRIDE, available.source(Choice.Restore(Choice.Field.TARGET)))
         assertEquals(ConversationOptions.Source.BASELINE, available.source(Choice.Restore(Choice.Field.MODEL)))
         assertTrue(available.selected.builtIn)
-        assertFalse(available.exposed.builtInSearch)
-        assertTrue(available.exposed.externalSearch)
+        assertEquals(SearchMode.OFF, available.exposed.search)
+        assertTrue(available.exposed.searchUnavailable != null)
         assertEquals(setOf("test"), available.exposed.servers[mcpServer])
         assertTrue(LocalToolOption.PhoneUse in available.selected.localTools)
         assertFalse(LocalToolOption.PhoneUse in available.exposed.local)
@@ -390,7 +393,7 @@ class ConversationConfigTest {
         assertFalse(disabled.canGenerate)
         assertTrue(disabled.exposed.local.isEmpty())
         assertTrue(disabled.exposed.servers.isEmpty())
-        assertFalse(disabled.exposed.externalSearch)
+        assertEquals(SearchMode.OFF, disabled.exposed.search)
         assertEquals(available.selected, disabled.selected)
     }
 

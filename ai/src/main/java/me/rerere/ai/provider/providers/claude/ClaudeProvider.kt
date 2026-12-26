@@ -519,7 +519,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                         })
                     }
                 }
-                params.model.tools.forEach { builtInTool ->
+                params.builtInTools.forEach { builtInTool ->
                     when (builtInTool) {
                         BuiltInTools.Search -> add(buildJsonObject {
                             put("type", "web_search_20250305")

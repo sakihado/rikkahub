@@ -7,11 +7,13 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ModelReference
+import me.rerere.rikkahub.data.model.Overrides
 import me.rerere.rikkahub.data.model.applyDefaults
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.key
 import me.rerere.rikkahub.data.model.modelSearch
 import me.rerere.rikkahub.data.model.rebind
+import me.rerere.rikkahub.data.model.withSearchDefault
 import me.rerere.rikkahub.data.model.withoutPrivileges
 import kotlin.uuid.Uuid
 
@@ -24,7 +26,7 @@ sealed interface Choice : ConversationAction {
     data class Quick(val id: Uuid, val enabled: Boolean?) : Choice
     data class Workspace(val id: Uuid?) : Choice
     data class Restore(val field: Field) : Choice
-    enum class Field { MODEL, REASONING, WEB, BUILT_IN, TARGET, SEARCH_SERVICE }
+    enum class Field { MODEL, REASONING, SEARCH, TARGET, SEARCH_SERVICE }
     data object ReapplyTools : Choice
     data class Shield(val mode: HostAccess, val workspace: Uuid?) : Choice
 }
@@ -42,8 +44,24 @@ internal fun Settings.selectableModel(id: Uuid) = requireNotNull(findModelById(i
 
 internal fun Conversation.choose(settings: Settings, change: Choice): Conversation {
     val base = bindConfig(settings)
-    val config = checkNotNull(base.config)
+    var config = checkNotNull(base.config)
+    val model = when (change) {
+        is ConversationAction.Configure -> change.modelId ?: config.modelId
+        Choice.Restore(Choice.Field.MODEL) -> config.chatModelId
+        else -> config.modelId
+    }
+    if (model != config.modelId) {
+        config = config.withSearchDefault(settings.modelSearch(model)).copy(
+            overrides = config.overrides.copy(web = null, builtIn = null),
+        )
+    }
     val o = config.overrides
+    fun search(web: Boolean?, builtIn: Boolean?): Overrides {
+        if (web == null && builtIn == null) return o
+        // Legacy one-flag commands are a selection, not two independent permissions.
+        config = config.copy(searchRevision = config.searchRevision + 1)
+        return o.copy(web = web == true && builtIn != true, builtIn = builtIn == true)
+    }
     val next = when (change) {
         is ConversationAction.Configure -> {
             change.modelId?.let { settings.selectableModel(it) }
@@ -57,11 +75,12 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
                 require(settings.quickMessages.any { it.id == message.id })
                 o.quickMessages.set(message.id, message.enabled)
             }
-            o.copy(searchService = change.searchService ?: o.searchService, quickMessages = quick ?: o.quickMessages,
-                model = change.modelId ?: o.model, reasoning = change.reasoning ?: o.reasoning,
-                servers = servers, web = change.web ?: o.web, builtIn = change.builtIn ?: o.builtIn)
+            search(change.web, change.builtIn).copy(
+                searchService = change.searchService ?: o.searchService, quickMessages = quick ?: o.quickMessages,
+                model = change.modelId ?: o.model, reasoning = change.reasoning ?: o.reasoning, servers = servers,
+            )
         }
-        is ConversationAction.Search -> o.copy(web = change.web ?: o.web, builtIn = change.builtIn ?: o.builtIn)
+        is ConversationAction.Search -> search(change.web, change.builtIn)
         is Choice.Local -> {
             require(change.option != LocalToolOption.AndroidShell) { "请使用盾牌选择宿主能力" }
             o.copy(local = o.local.set(change.option.key, change.enabled))
@@ -77,8 +96,10 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
             Choice.Field.MODEL -> o.copy(model = null)
             Choice.Field.REASONING -> o.copy(reasoning = null)
             Choice.Field.SEARCH_SERVICE -> o.copy(searchService = null)
-            Choice.Field.WEB -> o.copy(web = null)
-            Choice.Field.BUILT_IN -> o.copy(builtIn = null)
+            Choice.Field.SEARCH -> {
+                config = config.copy(searchRevision = config.searchRevision + 1)
+                o.copy(web = null, builtIn = null)
+            }
             Choice.Field.TARGET -> o.copy(target = null)
         }
         is Choice.Workspace -> return if (config.workspaceId == change.id) base else base.copy(
@@ -94,7 +115,8 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         Choice.ReapplyTools -> {
             val preset = checkNotNull(settings.getAssistantById(assistantId)) { "预设已删除，请重新选择" }
             return base.copy(config = config.applyDefaults(preset, false, settings.modelSearch(config.modelId))
-                .copy(defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id))
+                .copy(searchRevision = config.searchRevision + 1,
+                    defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id))
         }
     }
     return base.copy(config = config.copy(overrides = next))

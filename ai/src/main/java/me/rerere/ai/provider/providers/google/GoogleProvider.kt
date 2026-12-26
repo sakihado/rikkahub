@@ -518,7 +518,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val useFunctionTools =
             params.tools.isNotEmpty() && params.model.abilities.contains(ModelAbility.TOOL)
         val allowBuiltInTools = capabilities.allowsBuiltInTools(useFunctionTools)
-        val useBuiltInTools = allowBuiltInTools && params.model.tools.any {
+        val useBuiltInTools = allowBuiltInTools && params.builtInTools.any {
             it == BuiltInTools.Search || it == BuiltInTools.UrlContext
         }
         if (useFunctionTools || useBuiltInTools) {
@@ -551,7 +551,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     })
                 }
                 if (allowBuiltInTools) {
-                    params.model.tools.forEach { builtInTool ->
+                    params.builtInTools.forEach { builtInTool ->
                         when (builtInTool) {
                             BuiltInTools.Search -> {
                                 add(buildJsonObject {

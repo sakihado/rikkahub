@@ -127,7 +127,7 @@ class WebSettingsTest {
         assertClean(body)
         assertEquals(model.id.toString(), choices.selected.chatModelId)
         assertEquals(setOf("selected", "manual", "canGenerate", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
-            "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
+            "searchUnavailable", "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
     }
 
     private fun assertClean(body: String) = assertEquals(0, Regex(sentinel).findAll(body).count())

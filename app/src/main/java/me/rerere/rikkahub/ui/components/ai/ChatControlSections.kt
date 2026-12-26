@@ -55,6 +55,7 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.AcpConfig
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.utils.formatBytes
@@ -97,7 +98,6 @@ internal fun AddContentSection(
 internal fun ModelAndToolsSection(
     conversation: Conversation,
     assistant: Assistant,
-    chatModel: Model?,
     settings: Settings,
     mcpManager: McpManager,
     options: ConversationOptions?,
@@ -106,7 +106,7 @@ internal fun ModelAndToolsSection(
     onOpenExtensions: () -> Unit,
     onOpenLocalTools: () -> Unit,
 ) {
-    val searchMode = searchModeOf(assistant.enableWebSearch, chatModel)
+    val searchMode = options?.exposed?.search ?: SearchMode.OFF
     val currentSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)
     val mcpStatus by mcpManager.syncingStatus.collectAsStateWithLifecycle()
     val mcpLoading = mcpStatus.values.any { it == McpStatus.Connecting }
@@ -117,7 +117,7 @@ internal fun ModelAndToolsSection(
         item(
             onClick = onOpenSearch,
             leadingContent = {
-                if (searchMode == SearchMode.LOCAL && currentSearchService != null) {
+                if (searchMode == SearchMode.EXTERNAL && currentSearchService != null) {
                     AutoAIIcon(name = currentSearchService.displayName, modifier = Modifier.size(24.dp))
                 } else {
                     Icon(HugeIcons.GlobalSearch, contentDescription = null)
@@ -125,9 +125,9 @@ internal fun ModelAndToolsSection(
             },
             supportingContent = {
                 Text(
-                    text = when (searchMode) {
+                    text = options?.exposed?.searchUnavailable ?: when (searchMode) {
                         SearchMode.OFF -> stringResource(R.string.search_picker_status_off)
-                        SearchMode.LOCAL -> currentSearchService?.displayName
+                        SearchMode.EXTERNAL -> currentSearchService?.displayName
                             ?: stringResource(R.string.search_picker_local_title)
                         SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_title)
                     },

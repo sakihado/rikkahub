@@ -25,6 +25,8 @@ data class Model(
     val providerContextLength: Int? = null,
     val providerInputLimit: Int? = null,
     val contextLengthExplicit: Boolean = false,
+    // Older entries stored this preference among the protocol tools.
+    val searchDefault: SearchDefault = if (BuiltInTools.Search in tools) SearchDefault.BUILT_IN else SearchDefault.PRESET,
 ) {
     companion object {
         const val DEFAULT_CONTEXT_LENGTH = 1_000_000
@@ -45,6 +47,9 @@ fun List<Model>.filterByKeywords(query: String): List<Model> {
         }
     }
 }
+
+@Serializable
+enum class SearchDefault { PRESET, OFF, EXTERNAL, BUILT_IN }
 
 @Serializable
 enum class ModelType {

@@ -15,7 +15,9 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderCapabilities
@@ -136,11 +138,6 @@ class ChatRequestFactory(
         val assistant = scope.assistant
         val target = settings.requireChatTarget(conversation)
         val model = target.model
-        val bindingIsCurrent = {
-            val (latest, current) = live()
-            if (forCompression) compressionBindingCurrent(scope, conversation, latest, current, model)
-            else scope.requestCurrent(latest, current)
-        }
         val capabilities = target.capabilities
         val options = if (forCompression) null else chatToolFactory.options(
             settings, conversation, false, executing = true, executionTarget = target,
@@ -148,7 +145,12 @@ class ChatRequestFactory(
         return ChatTurnContext(
             settings = settings,
             scope = scope,
-            bindingIsCurrent = bindingIsCurrent,
+            bindingIsCurrent = {
+                val (latest, current) = live()
+                if (options == null) compressionBindingCurrent(scope, conversation, latest, current, model)
+                else scope.requestCurrent(latest, current) &&
+                    (options.exposed.search == SearchMode.OFF || scope.searchCurrent(latest, current))
+            },
             strictInputLimit = { live().second.contextState.policy.strictInputTokens },
             // Idle actions have their own snapshot authorization. Running handoffs require live opt-in.
             compressionAllowed = { forCompression || live().second.contextState.policy.enabled },
@@ -351,6 +353,7 @@ internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationPa
         topP = assistant.topP,
         maxTokens = assistant.maxTokens,
         tools = stepTools,
+        builtInTools = if (options?.exposed?.search == SearchMode.BUILT_IN) model.tools + BuiltInTools.Search else model.tools,
         reasoningLevel = scope.choices.reasoning,
         customHeaders = buildList {
             addAll(assistant.customHeaders)

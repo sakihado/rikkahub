@@ -28,7 +28,6 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -50,9 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.compose.ui.util.fastForEachIndexed
-import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.supportsBuiltInSearch
+import me.rerere.rikkahub.data.model.SearchMode
+import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.AiSearch02
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -63,80 +61,17 @@ import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.pages.setting.SearchAbilityTagLine
 
-enum class SearchMode {
-    OFF,
-    LOCAL,
-    BUILT_IN,
-}
-
 private val modeShapes = SearchMode.entries.map { it.shape() }
-
-internal fun searchModeOf(enableSearch: Boolean, model: Model?): SearchMode = when {
-    // 模型已开启内置搜索（可能是不支持的模型残留的孤儿状态）
-    model?.tools?.contains(BuiltInTools.Search) == true -> SearchMode.BUILT_IN
-    enableSearch -> SearchMode.LOCAL
-    else -> SearchMode.OFF
-}
-
-// 加号 sheet 里的联网搜索入口
-@Composable
-internal fun SearchPickerListItem(
-    enableSearch: Boolean,
-    settings: Settings,
-    model: Model?,
-    shapes: ListItemShapes,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val mode = searchModeOf(enableSearch, model)
-    val currentService = settings.searchServices.getOrNull(settings.searchServiceSelected)
-
-    SegmentedListItem(
-        onClick = onClick,
-        shapes = shapes,
-        modifier = modifier,
-        leadingContent = {
-            if (mode == SearchMode.LOCAL && currentService != null) {
-                AutoAIIcon(
-                    name = currentService.displayName,
-                    modifier = Modifier.size(24.dp),
-                )
-            } else {
-                Icon(
-                    imageVector = mode.icon(),
-                    contentDescription = null,
-                )
-            }
-        },
-        supportingContent = {
-            Text(
-                text = when (mode) {
-                    SearchMode.OFF -> stringResource(R.string.search_picker_status_off)
-                    SearchMode.LOCAL -> currentService?.displayName
-                        ?: stringResource(R.string.search_picker_local_title)
-
-                    SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_title)
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-    ) {
-        Text(stringResource(R.string.use_web_search))
-    }
-}
 
 // 联网搜索页，作为子页面嵌在加号 sheet 里
 @Composable
 internal fun SearchPickerPage(
-    enableSearch: Boolean,
+    options: ConversationOptions,
     settings: Settings,
-    model: Model?,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onSelectProvider: () -> Unit,
     onBack: () -> Unit,
@@ -156,9 +91,8 @@ internal fun SearchPickerPage(
             },
         )
         SearchPicker(
-            enableSearch = enableSearch,
+            options = options,
             settings = settings,
-            model = model,
             onUpdateSearchMode = onUpdateSearchMode,
             onSelectProvider = onSelectProvider,
             onDismiss = onDismissAll,
@@ -168,23 +102,19 @@ internal fun SearchPickerPage(
 
 @Composable
 private fun SearchPicker(
-    enableSearch: Boolean,
+    options: ConversationOptions,
     settings: Settings,
-    model: Model?,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onSelectProvider: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val navBackStack = LocalNavController.current
 
-    val provider = model?.findProvider(settings.providers)
-    val supportsBuiltInSearch = provider?.supportsBuiltInSearch == true
-    val currentMode = searchModeOf(enableSearch, model)
-    // 模型支持内置搜索，或已开启内置搜索（后者保证残留状态也能被关闭）时显示模型搜索选项
-    val showModelSearch = model != null && (supportsBuiltInSearch || currentMode == SearchMode.BUILT_IN)
+    val currentMode = options.selected.searchMode
+    val showModelSearch = options.supportsBuiltInSearch || currentMode == SearchMode.BUILT_IN
     val modes = buildList {
         add(SearchMode.OFF)
-        add(SearchMode.LOCAL)
+        add(SearchMode.EXTERNAL)
         if (showModelSearch) add(SearchMode.BUILT_IN)
     }
 
@@ -201,16 +131,16 @@ private fun SearchPicker(
         PickerValueHeader(
             title = null,
             value = currentMode,
-            hint = when (currentMode) {
+            hint = options.exposed.searchUnavailable ?: when (currentMode) {
                 SearchMode.OFF -> stringResource(R.string.search_picker_off_description)
-                SearchMode.LOCAL -> stringResource(R.string.search_picker_local_description)
+                SearchMode.EXTERNAL -> stringResource(R.string.search_picker_local_description)
                 SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_description)
             },
             modifier = Modifier.padding(bottom = 16.dp),
             label = {
                 when (it) {
                     SearchMode.OFF -> stringResource(R.string.search_picker_status_off)
-                    SearchMode.LOCAL -> stringResource(R.string.search_picker_local_title)
+                    SearchMode.EXTERNAL -> stringResource(R.string.search_picker_local_title)
                     SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_title)
                 }
             },
@@ -279,7 +209,7 @@ private fun SearchPicker(
                     Text(
                         text = when (mode) {
                             SearchMode.OFF -> stringResource(R.string.search_picker_off)
-                            SearchMode.LOCAL -> stringResource(R.string.search_picker_local_title)
+                            SearchMode.EXTERNAL -> stringResource(R.string.search_picker_local_title)
                             SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_title)
                         },
                         // 三个按钮并排时较长的译文放不下，自动缩小字号
@@ -293,7 +223,7 @@ private fun SearchPicker(
         }
 
         AnimatedVisibility(
-            visible = currentMode == SearchMode.LOCAL,
+            visible = currentMode == SearchMode.EXTERNAL,
             enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
             exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
         ) {
@@ -343,13 +273,13 @@ private fun SearchPicker(
 
 private fun SearchMode.icon(): ImageVector = when (this) {
     SearchMode.OFF -> HugeIcons.SearchRemove
-    SearchMode.LOCAL -> HugeIcons.GlobalSearch
+    SearchMode.EXTERNAL -> HugeIcons.GlobalSearch
     SearchMode.BUILT_IN -> HugeIcons.AiSearch02
 }
 
 private fun SearchMode.shape(): RoundedPolygon = when (this) {
     SearchMode.OFF -> MaterialShapes.Circle
-    SearchMode.LOCAL -> MaterialShapes.Cookie6Sided
+    SearchMode.EXTERNAL -> MaterialShapes.Cookie6Sided
     SearchMode.BUILT_IN -> MaterialShapes.Cookie9Sided
 }
 

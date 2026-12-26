@@ -137,14 +137,6 @@ enum class GoogleVisualTextPdfResolution(
     LOW("MEDIA_RESOLUTION_LOW", "low"),
 }
 
-/**
- * 是否支持模型内置联网搜索（[BuiltInTools.Search]）。
- *
- * OpenAI 兼容提供商只有 Responses API 有 `web_search` 工具，Chat Completions 没有。
- */
-val ProviderSetting.supportsBuiltInSearch: Boolean
-    get() = requestProtocol() != ProviderProtocol.OPENAI_CHAT_COMPLETIONS
-
 @Serializable
 sealed class ProviderSetting {
     abstract val id: Uuid

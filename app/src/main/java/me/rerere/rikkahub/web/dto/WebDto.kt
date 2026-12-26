@@ -19,6 +19,7 @@ import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.model.MessageNode
@@ -454,6 +455,7 @@ internal data class WebOptions(
     val supportsBuiltInSearch: Boolean,
     val builtInSearch: Boolean,
     val externalSearch: Boolean,
+    val searchUnavailable: String?,
     val exposedServers: Set<String>,
     val availableModels: Set<String>,
 )
@@ -466,6 +468,6 @@ internal fun ConversationOptions.webOptions() = WebOptions(
             is Choice.Quick -> "QUICK:${choice.id}"
             else -> null
         }
-    }, canGenerate, supportsBuiltInSearch, exposed.builtInSearch, exposed.externalSearch,
+    }, canGenerate, supportsBuiltInSearch, exposed.search == SearchMode.BUILT_IN, exposed.search == SearchMode.EXTERNAL, exposed.searchUnavailable,
     exposed.servers.keys.mapTo(linkedSetOf()) { it.toString() }, availableModels.mapTo(linkedSetOf()) { it.toString() },
 )

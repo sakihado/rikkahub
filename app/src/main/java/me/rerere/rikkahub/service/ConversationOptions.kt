@@ -2,10 +2,10 @@ package me.rerere.rikkahub.service
 
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
-import me.rerere.rikkahub.data.ai.targetOn
+import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.data.ai.subagent.displayLabel
 import me.rerere.rikkahub.service.acp.validAcpDirectory
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -59,8 +59,8 @@ data class Exposure(
     val local: List<LocalToolOption>,
     val servers: Map<Uuid, Set<String>>,
     val skills: Set<String>,
-    val externalSearch: Boolean,
-    val builtInSearch: Boolean,
+    val search: SearchMode,
+    val searchUnavailable: String?,
     val workspace: Boolean,
     val host: Boolean,
     val memory: Boolean,
@@ -78,8 +78,7 @@ internal fun ConversationConfig.restoreChoices(): List<Choice> = buildList {
     }
     scalar(Choice.Field.MODEL, overrides.model)
     scalar(Choice.Field.REASONING, overrides.reasoning)
-    scalar(Choice.Field.WEB, overrides.web)
-    scalar(Choice.Field.BUILT_IN, overrides.builtIn)
+    scalar(Choice.Field.SEARCH, overrides.web ?: overrides.builtIn)
     scalar(Choice.Field.SEARCH_SERVICE, overrides.searchService)
     scalar(Choice.Field.TARGET, overrides.target)
     entries(overrides.local) { Choice.Local(it, null) }
@@ -103,10 +102,17 @@ internal fun Conversation.options(
     val target = executionTarget ?: settings.localTarget(chat, stream = false)
     val capabilities = target?.capabilities
     val enabled = role != null && target != null
-    val functions = enabled && ModelAbility.TOOL in target.model.abilities
+    val functions = enabled && capabilities?.supportsFunctions == true
     // conversation_history is always registered when function tools are supported.
-    val builtIn = enabled && config.builtIn && capabilities?.supportsBuiltInSearch == true &&
-        capabilities.allowsBuiltInTools(functions)
+    val searchUnavailable = when {
+        config.searchMode == SearchMode.OFF -> null
+        !enabled -> "当前会话无法使用本地模型搜索"
+        config.builtIn && (capabilities?.supportsBuiltInSearch != true || !capabilities.allowsBuiltInTools(functions)) ->
+            "内置搜索不适用于当前协议或工具兼容模式"
+        config.web && !functions -> "外部搜索需要模型支持函数工具"
+        config.web && settings.searchServices.singleOrNull { it.id == config.searchService } == null -> "所选搜索服务不可用"
+        else -> null
+    }
     val canHost = environment.workspaceReady && environment.localWorkspace && environment.hostSupported && acp == null
     val host = canHost && environment.hostReady && config.workspaceHostAccess
     val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)
@@ -120,9 +126,7 @@ internal fun Conversation.options(
     } else if (target == null) reasons += "模型已移除或停用，请重新选择"
     else if (enabled && !functions) reasons += "当前模型不支持函数工具"
     if (config.workspaceHostAccess && !host) reasons += "当前环境不支持宿主访问或尚未授权"
-    if (enabled && config.builtIn && !builtIn) reasons += "内置搜索不适用于当前协议或工具兼容模式"
-    val search = settings.searchServices.count { it.id == config.searchService } == 1
-    if (config.web && !builtIn && !search) reasons += "搜索服务已移除"
+    if (searchUnavailable != null) reasons += searchUnavailable
     val child = settings.childTarget(chat)
     val local = config.localTools.filter { option ->
         val reason = when (option) {
@@ -156,8 +160,8 @@ internal fun Conversation.options(
         local = local,
         servers = if (functions) tools else emptyMap(),
         skills = if (functions) config.skills.intersect(environment.skills) else emptySet(),
-        externalSearch = functions && search && capabilities?.needsExternalSearch(config.web, functions) == true,
-        builtInSearch = builtIn,
+        search = if (searchUnavailable == null) config.searchMode else SearchMode.OFF,
+        searchUnavailable = searchUnavailable,
         workspace = functions && environment.workspaceReady,
         host = enabled && host,
         memory = functions && inScope && role.enableMemory,
@@ -178,9 +182,9 @@ internal fun Conversation.options(
         canCompress = enabled,
         supportsBuiltInSearch = capabilities?.supportsBuiltInSearch == true,
         availableModels = settings.providers.flatMapTo(linkedSetOf()) { owner ->
-            owner.models.mapNotNull { it.targetOn(owner)?.model?.id }
+            owner.models.mapNotNull { if (it.availableOn(owner)) it.id else null }
         },
         delegateLabel = child?.displayLabel(),
-        warnUnsupportedTools = enabled && !functions && (config.web && !builtIn || config.localTools.isNotEmpty() || config.servers.isNotEmpty() || config.skills.isNotEmpty()),
+        warnUnsupportedTools = enabled && !functions && (config.web || config.localTools.isNotEmpty() || config.servers.isNotEmpty() || config.skills.isNotEmpty()),
     )
 }

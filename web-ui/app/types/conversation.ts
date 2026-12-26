@@ -54,6 +54,7 @@ export interface ConversationOptions {
   supportsBuiltInSearch: boolean;
   builtInSearch: boolean;
   externalSearch: boolean;
+  searchUnavailable?: string | null;
   exposedServers: string[];
   availableModels: string[];
 }

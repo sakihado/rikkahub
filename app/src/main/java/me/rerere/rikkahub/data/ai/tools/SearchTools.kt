@@ -9,6 +9,8 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.search.SearchService
@@ -17,8 +19,11 @@ import java.time.LocalDate
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
+internal fun ConversationOptions.searchTools(settings: Settings): Set<Tool> =
+    if (exposed.search == SearchMode.EXTERNAL) createSearchTools(settings, selected.searchService) else emptySet()
+
 fun createSearchTools(settings: Settings, serviceId: Uuid? = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id): Set<Tool> {
-    val options = settings.searchServices.find { it.id == serviceId } ?: return emptySet()
+    val options = settings.searchServices.singleOrNull { it.id == serviceId } ?: return emptySet()
     val service = SearchService.getService(options)
     // Only audited request-local implementations. Custom JS and new services stay exclusive.
     val parallel = options is SearchServiceOptions.BingLocalOptions || options is SearchServiceOptions.TavilyOptions

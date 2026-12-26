@@ -77,11 +77,11 @@ export function SearchPickerButton({
   const canUse = Boolean(config && settings && currentAssistant && !disabled);
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
-  const options = useConversationOptions(conversation, popoverProps.open);
+  const options = useConversationOptions(conversation, canUse);
   const builtInSearchEnabled = config?.builtInSearch === true;
   const searchEnabled = config?.enableWebSearch === true;
   const currentService = settings?.searchServices?.find((item) => item.id === config?.searchServiceId) ?? null;
-  const checked = searchEnabled || builtInSearchEnabled;
+  const checked = options?.externalSearch || options?.builtInSearch;
 
   React.useEffect(() => {
     if (!canUse) {
@@ -89,9 +89,14 @@ export function SearchPickerButton({
     }
   }, [canUse]);
 
-  const toggleSearchEnabledMutation = useMutation({
-    mutationFn: async ({ enabled }: { enabled: boolean }) => {
-      if (conversation) await api.post(`conversations/${conversation.id}/config`, { enableWebSearch: enabled });
+  const selectMode = useMutation({
+    mutationFn: async (mode: "off" | "external" | "builtin") => {
+      if (conversation) {
+        await api.post(`conversations/${conversation.id}/config`, {
+          enableWebSearch: mode === "external",
+          builtInSearch: mode === "builtin",
+        });
+      }
     },
     onError: (toggleError) => {
       setError(extractErrorMessage(toggleError, t("search.update_search_failed")));
@@ -109,20 +114,7 @@ export function SearchPickerButton({
     onSuccess: () => setError(null),
   });
 
-  const toggleBuiltInSearchMutation = useMutation({
-    mutationFn: async ({ enabled }: { enabled: boolean }) => {
-      if (conversation) await api.post(`conversations/${conversation.id}/config`, { builtInSearch: enabled });
-    },
-    onError: (toolError) => {
-      setError(extractErrorMessage(toolError, t("search.update_builtin_failed")));
-    },
-    onSuccess: () => setError(null),
-  });
-
-  const loading =
-    toggleSearchEnabledMutation.isPending ||
-    toggleBuiltInSearchMutation.isPending ||
-    selectServiceMutation.isPending;
+  const loading = selectMode.isPending || selectServiceMutation.isPending;
 
   return (
     <Popover {...popoverProps}>
@@ -140,16 +132,16 @@ export function SearchPickerButton({
             className,
           )}
         >
-          {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
+          {selectMode.isPending ? (
             <LoaderCircle className="size-4 animate-spin" />
-          ) : searchEnabled && currentService ? (
+          ) : options?.externalSearch && currentService ? (
             <AIIcon
               name={getServiceLabel(currentService, t)}
               size={16}
               className="bg-transparent"
               imageClassName="h-full w-full"
             />
-          ) : builtInSearchEnabled ? (
+          ) : options?.builtInSearch ? (
             <Search className="size-4" />
           ) : (
             <Earth className="size-4" />
@@ -161,7 +153,7 @@ export function SearchPickerButton({
         <PopoverTitle className="text-sm">{t("search.title")}</PopoverTitle>
 
         <div className="space-y-3">
-          <PickerErrorAlert error={error} />
+          <PickerErrorAlert error={error ?? options?.searchUnavailable ?? null} />
 
           {options?.supportsBuiltInSearch || builtInSearchEnabled ? (
             <div className="flex items-center gap-3 py-1">
@@ -177,7 +169,7 @@ export function SearchPickerButton({
                 disabled={disabled || loading}
                 onCheckedChange={(nextChecked) => {
                   if (!canUse) return;
-                  toggleBuiltInSearchMutation.mutate({ enabled: nextChecked });
+                  selectMode.mutate(nextChecked ? "builtin" : "off");
                 }}
               />
             </div>
@@ -192,7 +184,7 @@ export function SearchPickerButton({
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{t("search.web_title")}</div>
                   <div className="text-muted-foreground text-xs">
-                    {searchEnabled ? t("search.status_enabled") : t("search.status_disabled")}
+                    {options?.externalSearch ? t("search.status_enabled") : t("search.status_disabled")}
                   </div>
                 </div>
                 <Switch
@@ -200,7 +192,7 @@ export function SearchPickerButton({
                   disabled={disabled || loading}
                   onCheckedChange={(nextChecked) => {
                     if (!canUse) return;
-                    toggleSearchEnabledMutation.mutate({ enabled: nextChecked });
+                    selectMode.mutate(nextChecked ? "external" : "off");
                   }}
                 />
               </div>

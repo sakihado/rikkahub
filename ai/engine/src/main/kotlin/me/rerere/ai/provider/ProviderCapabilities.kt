@@ -36,14 +36,11 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
         ?: GoogleCrossChannelThoughtPolicy.PASSTHROUGH
     val toolCompat = (provider as? ProviderSetting.Google)?.builtInToolCompatMode ?: GoogleBuiltInToolCompatMode.STANDARD
     private val interactions = protocol == ProviderProtocol.GOOGLE_INTERACTIONS
-    val supportsBuiltInSearch = provider?.supportsBuiltInSearch != false
-    private val builtInSearch = supportsBuiltInSearch && BuiltInTools.Search in model.tools
+    val supportsBuiltInSearch = protocol != null && protocol != ProviderProtocol.OPENAI_CHAT_COMPLETIONS
+    val supportsFunctions = ModelAbility.TOOL in model.abilities
 
     fun allowsBuiltInTools(functionTools: Boolean) =
         interactions || !functionTools || toolCompat != GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
-
-    fun needsExternalSearch(enabled: Boolean, functionTools: Boolean = false) =
-        enabled && (!builtInSearch || !allowsBuiltInTools(functionTools))
 
     val book: Book? = when (provider) {
         is ProviderSetting.Google -> if (provider.vertexAI) null else {

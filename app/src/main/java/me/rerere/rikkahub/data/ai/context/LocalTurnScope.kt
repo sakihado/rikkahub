@@ -13,6 +13,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.workspace.WorkspaceLayout
 import kotlin.uuid.Uuid
 
@@ -28,7 +29,7 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
     val memoryId = assistant.memoryId.takeIf { dataScope == assistant.id && assistant.enableMemory }
     val historyScope = dataScope?.takeIf { it == assistant.id && assistant.enableRecentChatsReference }
     private val servers = settings.mcpServers.filter { it.id in choices.servers }
-    private val search = settings.searchServices.find { it.id == choices.searchService }?.takeIf { choices.web }
+    private val search = settings.searchServices.singleOrNull { it.id == choices.searchService }?.takeIf { choices.web }
     private val route = settings.localTarget(source, false, choices.modelId)?.routeKey()
     val projectPrompt = source.config?.projectPrompt
     val cwd = source.workspaceCwd
@@ -69,7 +70,13 @@ internal class LocalTurnScope(settings: Settings, source: Conversation) {
 
     fun searchCurrent(settings: Settings, current: Conversation): Boolean {
         val effective = current.bindConfig(settings).config ?: return false
-        return search != null && effective.web && search == settings.searchServices.find { it.id == effective.searchService }
+        // Only explicit commands revoke active search, not the next model's defaults.
+        if (choices.searchRevision != effective.searchRevision) return false
+        return when (choices.searchMode) {
+            SearchMode.OFF -> false
+            SearchMode.BUILT_IN -> true
+            SearchMode.EXTERNAL -> search != null && search == settings.searchServices.singleOrNull { it.id == effective.searchService }
+        }
     }
 
     fun historyCurrent(settings: Settings) = historyScope != null &&

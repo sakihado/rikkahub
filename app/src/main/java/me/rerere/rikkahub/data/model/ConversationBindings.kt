@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.model
 
-import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
@@ -8,20 +8,27 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import kotlin.uuid.Uuid
 
-private fun Assistant.defaults() = PresetDefaults(localTools.filterNot { it == LocalToolOption.AndroidShell }, quickMessageIds)
+private fun Assistant.defaults() = PresetDefaults(localTools.filterNot { it == LocalToolOption.AndroidShell }, quickMessageIds, enableWebSearch)
 
 internal fun ConversationConfig.withoutPrivileges() = copy(workspaceHostAccess = false, androidShell = false, acp = null)
 
-internal fun ConversationConfig.applyDefaults(preset: Assistant, switch: Boolean, search: Boolean) = copy(
+internal fun ConversationConfig.applyDefaults(preset: Assistant, switch: Boolean, search: SearchDefault) = copy(
     defaults = preset.defaults().let { if (switch) it else it.copy(quickMessages = defaults?.quickMessages.orEmpty()) },
-    enableWebSearch = preset.enableWebSearch,
-    builtInSearch = search,
     mcpServers = preset.mcpServers,
     enabledSkills = preset.enabledSkills,
     overrides = if (switch) overrides else Overrides(
         model = overrides.model, reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
     ),
-)
+).withSearchDefault(search)
+
+internal fun ConversationConfig.withSearchDefault(search: SearchDefault): ConversationConfig {
+    val presetWeb = defaults?.web ?: enableWebSearch
+    return copy(
+        defaults = defaults?.copy(web = presetWeb),
+        enableWebSearch = if (search == SearchDefault.PRESET) presetWeb else search == SearchDefault.EXTERNAL,
+        builtInSearch = search == SearchDefault.BUILT_IN,
+    )
+}
 
 internal fun Conversation.rebind(settings: Settings, preset: Assistant): Conversation {
     val base = bindConfig(settings)
@@ -31,7 +38,7 @@ internal fun Conversation.rebind(settings: Settings, preset: Assistant): Convers
         dataScopeId = base.dataScopeId.takeIf { preset.id == assistantId },
         modeInjectionIds = preset.modeInjectionIds,
         lorebookIds = preset.lorebookIds,
-        config = config.applyDefaults(preset, switch = true, search = config.builtInSearch).withoutPrivileges(),
+        config = config.applyDefaults(preset, switch = true, search = settings.modelSearch(config.modelId)).withoutPrivileges(),
     )
 }
 
@@ -68,11 +75,10 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
     val config = conversation.config ?: return getAssistantById(conversation.assistantId)?.let {
         findModelById(it.chatModelId ?: chatModelId)
     }
-    val model = findModelById(config.modelId) ?: return null
-    return model.copy(tools = if (config.builtIn) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search)
+    return findModelById(config.modelId)
 }
 
-internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.tools?.contains(BuiltInTools.Search) == true
+internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.searchDefault ?: SearchDefault.PRESET
 
 fun Conversation.bindConfig(settings: Settings): Conversation {
     val old = config
@@ -80,8 +86,8 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
     val preset = settings.getStoredAssistantOf(this)
     val model = settings.getAssistantById(assistantId)?.let { it.chatModelId ?: settings.chatModelId }
     if (old != null) return copy(config = old.copy(
-        defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
-        defaults = preset.defaults(), chatModelId = old.chatModelId ?: model,
+        defaultSearchService = old.defaultSearchService ?: settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
+        defaults = preset.defaults().copy(web = old.enableWebSearch), chatModelId = old.chatModelId ?: model,
         workspaceHostAccess = false, androidShell = false,
     ))
     return copy(

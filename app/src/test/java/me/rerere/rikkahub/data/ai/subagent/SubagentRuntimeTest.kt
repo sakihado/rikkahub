@@ -283,7 +283,7 @@ class SubagentRuntimeTest {
             localTools = listOf(LocalToolOption.Subagents(model.id)),
         )
         val enabled = Settings(
-            providers = listOf(setting.copy(models = listOf(model))), assistants = listOf(assistant),
+            providers = listOf(setting.copy(models = listOf(model.copy(searchDefault = me.rerere.ai.provider.SearchDefault.EXTERNAL)))), assistants = listOf(assistant),
             searchServices = listOf(SearchServiceOptions.BingLocalOptions()), searchServiceSelected = 0,
         )
         val disabled = enabled.copy(assistants = listOf(assistant.copy(localTools = emptyList())))

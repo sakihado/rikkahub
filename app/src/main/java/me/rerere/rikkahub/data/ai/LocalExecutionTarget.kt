@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
@@ -39,7 +40,7 @@ private fun Model.executionSnapshot() = copy(
     inputModalities = inputModalities.toList(),
     outputModalities = outputModalities.toList(),
     abilities = abilities.toList(),
-    tools = tools.toSet(),
+    tools = tools - BuiltInTools.Search,
     providerOverwrite = null,
 )
 
@@ -69,10 +70,14 @@ internal fun Settings.targetFor(model: Model, stream: Boolean = false): LocalExe
 }
 
 internal fun Model.targetOn(owner: ProviderSetting, stream: Boolean = false): LocalExecutionTarget? {
-    if (type != me.rerere.ai.provider.ModelType.CHAT || modelId.isBlank() || !owner.enabled) return null
+    if (!availableOn(owner)) return null
+    return LocalExecutionTarget(this, providerOverwrite ?: owner, stream)
+}
+
+internal fun Model.availableOn(owner: ProviderSetting): Boolean {
+    if (type != me.rerere.ai.provider.ModelType.CHAT || modelId.isBlank() || !owner.enabled) return false
     val setting = providerOverwrite ?: owner
-    if (!setting.enabled || (setting is ProviderSetting.Account && setting.credential == null)) return null
-    return LocalExecutionTarget(this, setting, stream)
+    return setting.enabled && (setting !is ProviderSetting.Account || setting.credential != null)
 }
 
 internal fun Settings.requireChatTarget(chat: Conversation): LocalExecutionTarget {

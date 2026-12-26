@@ -247,7 +247,7 @@ internal class InteractionsAPI(
         // Interactions API 的 tools 是扁平数组，函数工具和内置工具写在同一个 key 下
         val useFunctionTools =
             params.tools.isNotEmpty() && params.model.abilities.contains(ModelAbility.TOOL)
-        val builtInTools = params.model.tools.mapNotNull { builtInTool ->
+        val builtInTools = params.builtInTools.mapNotNull { builtInTool ->
             when (builtInTool) {
                 BuiltInTools.Search -> "google_search"
                 BuiltInTools.UrlContext -> "url_context"

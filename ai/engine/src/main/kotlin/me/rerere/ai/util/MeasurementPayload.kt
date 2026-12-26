@@ -68,7 +68,7 @@ private fun TextGenerationParams.measurementSchema(provider: ProviderSetting?): 
         }
         if (capabilities.allowsBuiltInTools(functions.isNotEmpty()) &&
             capabilities.protocol != ProviderProtocol.OPENAI_CHAT_COMPLETIONS) {
-            model.tools.forEach { appendLine(it) }
+            builtInTools.forEach { appendLine(it) }
         }
     }
 }

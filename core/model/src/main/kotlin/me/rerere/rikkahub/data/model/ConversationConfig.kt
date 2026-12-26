@@ -1,10 +1,13 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.data.ai.tools.local.LenientLocalToolOptionListSerializer
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import kotlin.uuid.Uuid
+
+enum class SearchMode { OFF, EXTERNAL, BUILT_IN }
 
 /** Existing wire fields are the baseline, never a second writable copy of the effective choices. */
 @Serializable
@@ -24,12 +27,20 @@ data class ConversationConfig(
     val overrides: Overrides = Overrides(),
     val androidShell: Boolean = false,
     val defaultSearchService: Uuid? = null,
+    // Only a live turn needs to distinguish explicit permission changes from model defaults.
+    @Transient val searchRevision: Long = 0,
 ) {
     val searchService get() = overrides.searchService ?: defaultSearchService
     val modelId get() = overrides.model ?: chatModelId
     val reasoning get() = overrides.reasoning ?: reasoningLevel
-    val web get() = overrides.web ?: enableWebSearch
-    val builtIn get() = overrides.builtIn ?: builtInSearch
+    // Old snapshots could have both flags set; their picker gave built-in search priority.
+    val searchMode get() = when {
+        overrides.builtIn ?: builtInSearch -> SearchMode.BUILT_IN
+        overrides.web ?: enableWebSearch -> SearchMode.EXTERNAL
+        else -> SearchMode.OFF
+    }
+    val web get() = searchMode == SearchMode.EXTERNAL
+    val builtIn get() = searchMode == SearchMode.BUILT_IN
     val servers get() = overrides.servers.applyTo(mcpServers)
     val skills get() = overrides.skills.applyTo(enabledSkills)
     val quickMessages get() = overrides.quickMessages.applyTo(defaults?.quickMessages.orEmpty())
@@ -48,6 +59,7 @@ data class PresetDefaults(
     @Serializable(with = LenientLocalToolOptionListSerializer::class)
     val local: List<LocalToolOption>,
     val quickMessages: Set<Uuid> = emptySet(),
+    val web: Boolean? = null, // Legacy snapshots have the preset value in enableWebSearch.
 ) {
     val delegateModel get() = local.filterIsInstance<LocalToolOption.Subagents>().singleOrNull()?.modelId
 }
