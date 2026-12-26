@@ -27,7 +27,7 @@ fun UIMessage.prepareForResume(): UIMessage? {
     // One boundary per interrupted prefix, even when repeated resume attempts fail before output.
     val points = resumePoints.filter { it.throughParts < prefix.size } + ResumePoint(prefix.size, checkNotNull(stopReason))
     return copy(
-        parts = prefix, finishedAt = null, resumePoints = points,
+        parts = prefix, annotations = committedAnnotations(), finishedAt = null, resumePoints = points,
         executionSegments = executionSegments.filter { it.endExclusive <= prefix.size },
         stopReason = if (pending) AssistantStopReason.AWAITING_APPROVAL else AssistantStopReason.RUNNING,
     )
@@ -39,6 +39,9 @@ fun UIMessage.withoutUncommittedPreview(): UIMessage {
     val count = committedPartCount ?: return this
     if (count !in 0 until parts.size || stopReason !in setOf(AssistantStopReason.ERROR,
             AssistantStopReason.CANCELLED, AssistantStopReason.TRUNCATED)) return this
-    if (count == 0 && getTools().isEmpty()) return this
-    return copy(parts = parts.take(count), executionSegments = executionSegments.filter { it.endExclusive <= count })
+    if (count == 0 && parts.all { it is UIMessagePart.Text || it is UIMessagePart.Reasoning }) {
+        return if (annotations.isEmpty()) this else copy(annotations = emptyList())
+    }
+    return copy(parts = parts.take(count), annotations = committedAnnotations(),
+        executionSegments = executionSegments.filter { it.endExclusive <= count })
 }

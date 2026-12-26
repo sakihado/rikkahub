@@ -2,12 +2,17 @@ package me.rerere.ai.util
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.requestProtocol
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isVisualBookImagePart
+import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.metadataAs
 import kotlin.uuid.Uuid
 
@@ -135,6 +140,7 @@ suspend fun List<UIMessage>.listAttachments(
             for (partIndex in message.parts.indices) {
                 val part = message.parts[partIndex]
                 if (!part.isAttachmentPart() || !include(message.id, partIndex)) continue
+                if (provider.mediaProjection(message.role, part) == MediaProjection.UNSUPPORTED) continue
                 result += AttachmentSize(
                     messageId = message.id,
                     messageIndex = messageIndex,
@@ -147,6 +153,30 @@ suspend fun List<UIMessage>.listAttachments(
         }
         result
     }
+
+internal enum class MediaProjection { NATIVE, EXTRACTED, UNSUPPORTED }
+
+/** Applies after OCR and visual-book conversion. A plain document remains beside its
+ * extracted text for adapters but contributes no native media to a request. */
+internal fun ProviderSetting?.mediaProjection(role: MessageRole, part: UIMessagePart): MediaProjection {
+    val protocol = this?.requestProtocol()
+    if (part is UIMessagePart.Document && !part.isVisualBookPdfPart() && !ProviderCapabilities.pdfMode(this).accepts(part)) {
+        return MediaProjection.EXTRACTED
+    }
+    if (protocol == null) return MediaProjection.NATIVE
+    val assistant = role == MessageRole.ASSISTANT
+    val native = when {
+        role == MessageRole.SYSTEM && protocol != ProviderProtocol.OPENAI_CHAT_COMPLETIONS -> false
+        part is UIMessagePart.Image -> true
+        protocol == ProviderProtocol.GOOGLE_GENERATE_CONTENT || protocol == ProviderProtocol.GOOGLE_INTERACTIONS ->
+            (!assistant || protocol == ProviderProtocol.GOOGLE_GENERATE_CONTENT) &&
+                (part !is UIMessagePart.Document || ProviderCapabilities.pdfMode(this).accepts(part))
+        part is UIMessagePart.Document -> !assistant || protocol == ProviderProtocol.CLAUDE_MESSAGES
+        part is UIMessagePart.Video -> !assistant && protocol == ProviderProtocol.OPENAI_CHAT_COMPLETIONS
+        else -> false
+    }
+    return if (native) MediaProjection.NATIVE else MediaProjection.UNSUPPORTED
+}
 
 fun UIMessagePart.isAttachmentPart(): Boolean =
     this is UIMessagePart.Image ||

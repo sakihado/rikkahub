@@ -42,7 +42,23 @@ fun UIMessagePart.ServerTool.readableResult(): String {
         ServerToolProtocol.OPENAI_RESPONSES -> meta.call?.get("output") ?: meta.call?.get("result")
         null -> null
     })
-    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES) read((meta.call?.get("action") as? JsonObject)?.get("sources"))
+    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES) {
+        val call = meta.call
+        read((call?.get("action") as? JsonObject)?.get("sources"))
+        // Never pass a whole result array to the generic walker: files, containers and
+        // executable code are not historical prose. Older rows have these only in call.
+        fun readStrings(items: JsonElement?, field: String, type: String? = null) {
+            for (item in (items as? JsonArray).orEmpty()) {
+                if (item !is JsonObject || type != null && item["type"] != JsonPrimitive(type)) continue
+                read((item[field] as? JsonPrimitive)?.takeIf { it.isString })
+            }
+        }
+        when (call?.get("type")) {
+            JsonPrimitive("file_search_call") -> readStrings(call["results"], "text")
+            JsonPrimitive("code_interpreter_call") -> readStrings(call["outputs"], "logs", "logs")
+            else -> Unit
+        }
+    }
     return values.joinToString("\n")
 }
 

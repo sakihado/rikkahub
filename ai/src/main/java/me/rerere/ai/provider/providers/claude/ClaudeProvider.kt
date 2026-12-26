@@ -49,7 +49,6 @@ import me.rerere.ai.provider.stream.postJson
 import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.ContinuationUsage
-import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
@@ -481,7 +480,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         promptCacheTtl: ClaudePromptCacheTtl
     ) = buildJsonArray {
         messages
-            .filter { (it.isValidToUpload() || it.parts.any { it is UIMessagePart.Reasoning && it.metadata?.containsKey("claude_redacted_data") == true }) && it.role != MessageRole.SYSTEM }
+            .filter { message ->
+                message.role != MessageRole.SYSTEM && (message.isValidToUpload() || message.parts.any {
+                    it is UIMessagePart.Reasoning && it.metadataAs<ClaudeReasoningMetadata>().hasClaudeThinking()
+                })
+            }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {
                     addAssistantMessage(message)
@@ -663,8 +666,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         }
     }
 
+    // Metadata schemas have optional fields and ignore unknown keys. Decodability alone
+    // cannot distinguish a signed empty thinking block from another protocol's placeholder.
+    private fun ClaudeReasoningMetadata?.hasClaudeThinking(): Boolean =
+        !this?.signature.isNullOrBlank() || !this?.redactedData.isNullOrBlank()
+
     private fun UIMessagePart.toContentBlock(): JsonObject? = when (this) {
-        is UIMessagePart.Text -> if (text.isEmpty() && metadataAs<GoogleThoughtMetadata>() != null) {
+        is UIMessagePart.Text -> if (text.isEmpty()) {
             null
         } else {
             buildJsonObject {
@@ -706,7 +714,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         is UIMessagePart.Reasoning -> {
             val claudeMetadata = metadataAs<ClaudeReasoningMetadata>()
             val redactedData = claudeMetadata?.redactedData
-            if (redactedData == null && reasoning.isEmpty() && metadataAs<GoogleThoughtMetadata>() != null) {
+            if (reasoning.isEmpty() && !claudeMetadata.hasClaudeThinking()) {
                 null
             } else {
                 buildJsonObject {

@@ -222,8 +222,9 @@ class GoogleCompatAndThoughtSignatureTest {
         )
 
         val params = TextGenerationParams(model = toolModel())
-        val messages = listOf(UIMessage.user("run"), assistantFromProxy.copy(executionSegments = listOf(
-            ExecutionSegment(0, assistantFromProxy.parts.size, proxySetting.executionSource(params.model)),
+        val question = UIMessage.user("run")
+        val messages = listOf(question, assistantFromProxy.copy(executionSegments = listOf(
+            ExecutionSegment(0, assistantFromProxy.parts.size, proxySetting.executionSource(params.model), userAnchor = question.id),
         )))
         val before = json.encodeToString(messages)
         val local = messages.measurementPayload(proxySetting.replayTarget(params))

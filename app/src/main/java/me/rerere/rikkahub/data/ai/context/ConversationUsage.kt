@@ -7,7 +7,6 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.sum
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.isAttachmentPart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -57,8 +56,7 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
     // Display-only approximation. Only prepareStep sees the compiled prompt and can validate a prefix.
     val last = tail?.lastUsage ?: tail?.lastRequestUsage()
     val input = last?.reportedInput?.takeUnless { reported ->
-        tail?.estimatedInput?.let { reported.looksAggregated(it) } == true &&
-            history.units.none { it.part.isAttachmentPart() }
+        tail?.estimatedInput?.let { reported.looksAggregated(it, tail.newInputMedia) } == true
     } ?: tail?.estimatedInput
     val estimate = if (input != null) {
         (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()

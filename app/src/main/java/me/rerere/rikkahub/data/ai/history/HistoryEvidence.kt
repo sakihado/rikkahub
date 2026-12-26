@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.executionFacts
 import me.rerere.ai.util.executionState
 import me.rerere.ai.util.readableResult
+import me.rerere.ai.ui.committedAnnotations
 import me.rerere.ai.ui.metadataAs
 import me.rerere.rikkahub.data.ai.context.bodySource
 import me.rerere.rikkahub.data.ai.context.callId
@@ -75,7 +76,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     }
     val outputRef by lazy { archive?.archiveId?.let(::archiveRef) }
     val path by lazy {
-        val args = (call?.inputAsJson() ?: server?.input) as? JsonObject
+        val args = call?.inputAsJson() as? JsonObject
         listOf("path", "file_path", "source_path", "cwd").firstNotNullOfOrNull { key ->
             (args?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
         }
@@ -133,7 +134,8 @@ internal fun UIMessage.committedForRecall(): UIMessage? {
             it is UIMessagePart.Text || it is UIMessagePart.Reasoning
         }) return this
     if (count !in 1..parts.size) return null
-    return copy(parts = parts.take(count), executionSegments = executionSegments.filter { it.endExclusive <= count })
+    return copy(parts = parts.take(count), annotations = committedAnnotations(),
+        executionSegments = executionSegments.filter { it.endExclusive <= count })
 }
 
 /** Input is already scoped to the live branch, regeneration prefix and both sets of exclusions. */

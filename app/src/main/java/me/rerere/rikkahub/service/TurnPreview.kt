@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.committedAnnotations
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -53,12 +54,15 @@ internal fun Conversation.sameReplyBase(other: Conversation, replyId: Uuid?): Bo
 /** Only the confirmed prefix can contain executable calls, even if streamed JSON already parses. */
 internal fun UIMessage.interruptedReply(base: UIMessage?, reason: AssistantStopReason): UIMessage {
     val prefix = base?.parts.orEmpty()
-    val tail = parts.drop(prefix.size).filterNot { it is UIMessagePart.Tool }
+    // An old reply without a checkpoint has no boundary at which a future request can
+    // strip a preview. Do not invent a resumable checkpoint for it.
+    val tail = if (base != null && base.committedPartCount == null) emptyList()
+        else parts.drop(prefix.size).filterNot { it is UIMessagePart.Tool }
     // The display overlay may even be the next step's validated MessageUpdated, delivered
     // just before a cancelled checkpoint. Only the committed base owns stats and sources.
     val safe = (base ?: UIMessage(id = id, role = role, parts = emptyList(), createdAt = createdAt)).copy(
         parts = prefix + tail,
-        annotations = annotations,
+        annotations = base?.committedAnnotations().orEmpty(),
         finishedAt = finishedAt,
         committedPartCount = if (base == null) 0 else base.committedPartCount,
         stopReason = reason,

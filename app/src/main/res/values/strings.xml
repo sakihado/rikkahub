@@ -1499,7 +1499,7 @@
   <string name="chat_message_tool_list_memory">Listed memories</string>
   <string name="memory_file_page_title">Title</string>
   <string name="memory_file_page_edit_warning">Try not to edit memories by hand. Ask the AI in chat to remember or change things for you instead.</string>
-  <string name="setting_provider_page_effective_limits">Effective window: %1$s · Provider input limit: %2$s</string>
+  <string name="setting_provider_page_effective_limits">Planning window: %1$s · Provider input limit: %2$s\nThe window guides context management. To cap chat input, set a strict limit in the conversation.</string>
   <string name="setting_provider_page_context_length">Context Length</string>
   <string name="setting_provider_page_context_length_custom">Custom</string>
   <string name="setting_media_page_asset_storage">Asset Storage</string>

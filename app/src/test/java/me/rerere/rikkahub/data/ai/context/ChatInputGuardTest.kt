@@ -9,6 +9,8 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -85,6 +87,35 @@ class ChatInputGuardTest {
         assertTrue(resumed.budget.inputTokens in 50000..51000)
         assertNull(resumed.budget.reportedBase)
         assertNull(resumed.record)
+    }
+
+    @Test
+    fun `only newly sent native media can explain a large window report after reload`() = runTest {
+        val bill = TokenUsage(1_050_000, 4, totalTokens = 1_050_004)
+        val params = TextGenerationParams(model)
+        val image = UIMessage.user("look").copy(parts = listOf(UIMessagePart.Image("data:image/png;base64,AQID")))
+        suspend fun measure(history: List<UIMessage>) = StepRequest(history, params).measure(provider, trackPrefix = true).budget
+        fun checkReport(history: List<UIMessage>, budget: RequestBudget, expected: Boolean) {
+            val answer = UIMessage.assistant("ok").copy(
+                lastUsage = bill, usage = bill, estimatedInput = budget.inputTokens, newInputMedia = budget.newMedia,
+            )
+            val restored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer))
+            val chat = Conversation.ofId(Uuid.random(), messages = (history + restored).map { it.toMessageNode() })
+            val ui = chat.usageSummary(1_000_000)
+            assertEquals(budget.observation(bill)?.fallback == null, ui.reported)
+            assertEquals(expected, ui.reported)
+            assertEquals(if (expected) bill.totalTokens else budget.inputTokens + 1, ui.window)
+            assertEquals(bill, ui.turn)
+            assertEquals(bill.promptTokens + history.sumOf { it.usage?.promptTokens ?: 0 }, ui.branch?.promptTokens)
+        }
+        val first = measure(listOf(image))
+        checkReport(listOf(image), first, true)
+        val prior = TokenUsage(1850, 2)
+        val later = listOf(image, UIMessage.assistant("seen").copy(usage = prior), UIMessage.user("next"))
+        checkReport(later, measure(later).forChat(null, first.observation(prior)), false)
+        val text = listOf(image.copy(parts = listOf(UIMessagePart.Text("already extracted"),
+            UIMessagePart.Document("file:///note.txt", "note.txt", "text/plain"))))
+        checkReport(text, measure(text), false)
     }
 
     @Test

@@ -367,59 +367,19 @@ class ChatCompletionsAPI(
         reasoningReplayFormat: ReasoningReplayFormat,
         supportInputModalities: List<Modality>,
     ) {
-        val groups = groupPartsByToolBoundary(message.parts)
-        val contentBuffer = mutableListOf<UIMessagePart>()
-        var reasoningPart: UIMessagePart.Reasoning? = null
-
-        for (group in groups) {
-            when (group) {
-                is PartGroup.Content -> {
-                    // 从当前 group 中提取 reasoning（保持顺序）
-                    if (includeReasoning && reasoningPart == null) {
-                        group.parts.filterIsInstance<UIMessagePart.Reasoning>().firstOrNull()?.let {
-                            reasoningPart = it
-                        }
-                    }
-                    group.parts
-                        .filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
-                        .forEach { contentBuffer.add(it) }
-                }
-
-                is PartGroup.Tools -> {
-                    if (group.results.isEmpty()) continue
-                    // 输出 assistant 消息（包含累积的内容 + tool_calls）
-                    buildAssistantMessageJson(
-                        contentParts = contentBuffer,
-                        tools = group.results,
-                        reasoningPart = reasoningPart,
-                        reasoningReplayFormat = reasoningReplayFormat,
-                    )?.let { assistantMessage ->
-                        add(assistantMessage)
-                    }
-                    contentBuffer.clear()
-                    reasoningPart = null // 清空，下一个 group 可能有新的 reasoning
-
-                    // 紧跟 tool 结果消息
-                    group.results.forEach { tool ->
-                        add(buildJsonObject {
-                            put("role", "tool")
-                            put("tool_call_id", tool.toolCallId)
-                            put("content", tool.toToolResultContent(supportInputModalities))
-                        })
-                    }
-                }
-            }
-        }
-
-        // 输出剩余内容
-        if (contentBuffer.isNotEmpty() || reasoningPart != null) {
+        message.parts.forEachChatBatch { range, tools, thought ->
             buildAssistantMessageJson(
-                contentParts = contentBuffer,
-                tools = emptyList(),
-                reasoningPart = reasoningPart,
+                contentParts = range.filter { it is UIMessagePart.Text || it is UIMessagePart.Image },
+                tools = tools,
+                reasoningPart = if (includeReasoning && thought != null) message.parts[thought] as UIMessagePart.Reasoning else null,
                 reasoningReplayFormat = reasoningReplayFormat,
-            )?.let { assistantMessage ->
-                add(assistantMessage)
+            )?.let { add(it) }
+            tools.forEach { tool ->
+                add(buildJsonObject {
+                    put("role", "tool")
+                    put("tool_call_id", tool.toolCallId)
+                    put("content", tool.toToolResultContent(supportInputModalities))
+                })
             }
         }
     }
@@ -753,6 +713,37 @@ class ChatCompletionsAPI(
         val texts = count { it is UIMessagePart.Text }
         return gonnaSend == texts && texts == 1
     }
+}
+
+/** Chat has one reasoning slot per assistant message. An interleaved function call
+ * doesn't close it: only the group's result barrier starts another assistant message. */
+private inline fun List<UIMessagePart>.forEachChatBatch(
+    emit: (List<UIMessagePart>, List<UIMessagePart.Tool>, Int?) -> Unit,
+) {
+    var start = 0
+    var end = 0
+    var thought: Int? = null
+    for (group in groupPartsByToolBoundary(this)) when (group) {
+        is PartGroup.Content -> {
+            if (thought == null) {
+                val first = group.parts.indexOfFirst { it is UIMessagePart.Reasoning }
+                if (first >= 0) thought = end + first
+            }
+            end += group.parts.size
+        }
+        is PartGroup.Tools -> {
+            end += group.tools.size
+            if (group.results.isEmpty()) continue
+            emit(subList(start, end), group.results, thought)
+            start = end
+            thought = null
+        }
+    }
+    if (start < size) emit(subList(start, size), emptyList(), thought)
+}
+
+internal fun chatReasoningIndices(parts: List<UIMessagePart>): Set<Int> = buildSet {
+    parts.forEachChatBatch { _, _, thought -> if (thought != null) add(thought) }
 }
 
 /** 历史 assistant 消息里的思考内容按什么格式回传给接口 */

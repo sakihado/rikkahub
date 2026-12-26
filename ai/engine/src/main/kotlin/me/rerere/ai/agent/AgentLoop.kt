@@ -20,6 +20,7 @@ import me.rerere.ai.core.sum
 import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.CitationScope
 import me.rerere.ai.ui.ContinuationUsage
 import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.ExecutionSegment
@@ -28,7 +29,9 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.committedAnnotations
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isInputRejection
@@ -190,8 +193,17 @@ internal class AgentLoop(
         // in-place approval/result checkpoint is a new source of assistant parts.
         val fresh = parts.subList(base.parts.size, parts.size)
         val hasOutput = fresh.any { it.hasModelOutput() }
+        val previousLinks = base.committedAnnotations()
+        val links = if (!hasOutput || generated.annotations.size <= base.annotations.size) previousLinks else {
+            val scope = CitationScope(base.parts.size, parts.size)
+            previousLinks + generated.annotations.drop(base.annotations.size).map { link ->
+                when (link) {
+                    is UIMessageAnnotation.UrlCitation -> link.copy(scope = scope)
+                }
+            }
+        }
         checkpoint(finished.copy(
-            parts = parts, committedPartCount = parts.size, finishedAt = now(),
+            parts = parts, annotations = links, committedPartCount = parts.size, finishedAt = now(),
             executionSegments = if (hasOutput) base.segmentsThrough(parts.size, source, step) else base.executionSegments,
             outputStart = base.parts.size,
             // An empty finish has no source range to calibrate. Preserve its actual usage,
@@ -199,6 +211,7 @@ internal class AgentLoop(
             lastUsage = generated.lastUsage,
             windowKey = generated.windowKey.takeIf { hasOutput },
             estimatedInput = generated.estimatedInput.takeIf { hasOutput },
+            newInputMedia = hasOutput && generated.newInputMedia,
             stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
         ))
     }
@@ -303,7 +316,7 @@ internal class AgentLoop(
         val stop = reason?.lowercase()
         if (stop in setOf("length", "max_tokens", "max_output_tokens", "model_context_window_exceeded") ||
             stop?.startsWith("incomplete") == true) throw TruncatedToolStep(base.copy(
-                parts = result.parts, annotations = result.annotations, finishedAt = result.finishedAt,
+                parts = result.parts, finishedAt = result.finishedAt,
                 committedPartCount = base.parts.size,
             ))
     }
@@ -413,20 +426,20 @@ private fun UIMessage.withStepStats(
     // A provider-internal continuation has a different input than the step we measured.
     windowKey = step?.windowKey.takeIf { continuation == null },
     estimatedInput = step?.estimatedInput.takeIf { continuation == null },
+    newInputMedia = continuation == null && step?.newInputMedia == true,
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
 
 private fun UIMessage.segmentsThrough(end: Int, source: ExecutionSource, step: StepRequest): List<ExecutionSegment> {
     val anchor = step.messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id
     val last = executionSegments.lastOrNull()
-    if (last != null && last.source.sameTarget(source) && last.endExclusive in 0..parts.size &&
+    if (last != null && last.intact && last.matchesAnchor(anchor) && last.source.sameTarget(source) &&
+        last.endExclusive in 0..parts.size &&
         (last.endExclusive until parts.size).all { parts[it] is UIMessagePart.Notice }) {
-        // A changed input can invalidate protocol continuation, not the historical origin.
-        return executionSegments.dropLast(1) + last.copy(
-            endExclusive = end, intact = last.intact && (last.userAnchor == null || last.userAnchor == anchor),
-        )
+        return executionSegments.dropLast(1) + last.copy(endExclusive = end)
     }
-    return executionSegments + ExecutionSegment(parts.size, end, source, userAnchor = anchor)
+    // The same source can start another protocol range after a changed question or an edit.
+    return executionSegments + ExecutionSegment(parts.size, end, source, userAnchor = anchor, noUserAnchor = anchor == null)
 }
 
 // Empty signed placeholders are real protocol content; empty stream starts are not.

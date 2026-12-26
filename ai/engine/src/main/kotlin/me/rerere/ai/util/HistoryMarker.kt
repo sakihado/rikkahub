@@ -30,11 +30,9 @@ fun UIMessagePart.executionFacts(): String = when (this) {
 
 /** 提取工具入参里的核心标识（如 path / command / query），让占位文本保留操作线索 */
 fun UIMessagePart.toolBriefHint(): String {
-    val obj: JsonObject = when (this) {
-        is UIMessagePart.Tool -> runCatching { inputAsJson().jsonObject }.getOrNull()
-        is UIMessagePart.ServerTool -> (input as? JsonObject)
-        else -> null
-    } ?: return ""
+    // A server-side query or path is private call data, including in a trim marker.
+    if (this !is UIMessagePart.Tool) return ""
+    val obj = runCatching { inputAsJson().jsonObject }.getOrNull() ?: return ""
 
     val candidate = listOf("path", "query", "url", "command", "pattern", "q", "file_path")
         .firstNotNullOfOrNull { key ->

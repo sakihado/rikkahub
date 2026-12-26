@@ -28,6 +28,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
@@ -35,6 +36,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.CitationScope
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
@@ -621,7 +623,8 @@ class TurnEngineTest {
 
     @Test
     fun `aggregate server search usage cannot interrupt the next tool step or change accounting`() = runTest {
-        val route = model.copy(contextLength = 1_000_000, contextLengthExplicit = true)
+        val route = model.copy(contextLength = 1_000_000, contextLengthExplicit = true,
+            inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
         val channel = providerSetting.copy(models = listOf(route), useResponseApi = true)
         val assistant = Assistant(chatModelId = route.id)
         val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id, providers = listOf(channel))
@@ -647,7 +650,10 @@ class TurnEngineTest {
             emit(StreamChunk.Finish("stop"))
         }
         var ran = 0
-        val tools = listOf(buildTool("inspect", isReadOnly = true) { ran++; listOf(UIMessagePart.Text("result")) })
+        val tools = listOf(buildTool("inspect", isReadOnly = true) {
+            ran++
+            listOf(UIMessagePart.Text("result"), UIMessagePart.Image("data:image/png;base64,AQID"))
+        })
         val requests = mutableListOf<StepRequest>()
         val outcome = engine.runTurn(session, "outlier") { chat ->
             val turn = ChatTurnContext(settings, checkNotNull(settings.localTarget(chat, false)), chat, null,
@@ -668,6 +674,8 @@ class TurnEngineTest {
         assertTrue(requests.last().messages.last().getTools().single().isExecuted)
         val saved = checkNotNull(store.persisted)
         assertTrue(saved.contextState.records.isEmpty())
+        assertFalse(requests.first().newInputMedia)
+        assertTrue(requests.last().newInputMedia && saved.currentMessages.last().newInputMedia)
         assertEquals(1_102_000, saved.currentMessages.last().usage?.promptTokens)
         assertEquals(52_000, session.inputObservation?.reported)
     }
@@ -807,7 +815,7 @@ class TurnEngineTest {
 
         val topImages = saved.parts.filterIsInstance<UIMessagePart.Image>()
         assertEquals(1, topImages.size)
-        assertEquals(listOf(citation), saved.annotations)
+        assertEquals(listOf(citation.copy(scope = CitationScope(saved.outputStart, saved.parts.size))), saved.annotations)
 
         assertEquals(320, saved.usage?.promptTokens)
         assertEquals(105, saved.usage?.completionTokens)

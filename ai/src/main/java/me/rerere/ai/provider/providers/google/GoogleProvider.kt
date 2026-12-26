@@ -941,7 +941,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 addVisualDocumentOptions()
             }
         }
-        val inline = fileMeta?.inlineData == true || (fileMeta == null && legacyInline)
+        val inline = fileMeta?.inlineData ?: legacyInline
         if (!inline) return null
         val data = dataProvider() ?: return null
         return buildJsonObject {

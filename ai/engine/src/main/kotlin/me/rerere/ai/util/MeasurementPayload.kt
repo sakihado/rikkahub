@@ -7,7 +7,6 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.rikkahub.utils.JsonInstant
 
 // A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
@@ -22,21 +21,19 @@ private fun List<UIMessage>.measurementPayload(
     target: ReplayTarget,
     params: TextGenerationParams?,
 ): MeasurementPayload {
-    val pdf = ProviderCapabilities.pdfMode(target.provider)
-    fun payload(part: UIMessagePart): UIMessagePart? = when (part) {
-        is UIMessagePart.Document -> part.takeIf {
-            it.isVisualBookPdfPart() || pdf.accepts(it)
-        }
-        is UIMessagePart.Tool -> if (part.output.any { it is UIMessagePart.Document || it is UIMessagePart.Reasoning }) {
-            part.copy(output = part.output.mapNotNull(::payload))
-        } else part
-        else -> part
-    }
     var opaqueBytes = 0L
     val visible = target.project(this).map { message ->
         val counted = message.countedHistory(target) { opaqueBytes += it }
-        if (counted.parts.none { it is UIMessagePart.Document || it is UIMessagePart.Tool }) counted
-        else counted.mapRequestParts(::payload)
+        fun native(part: UIMessagePart) = part !is UIMessagePart.Document ||
+            target.provider.mediaProjection(message.role, part) == MediaProjection.NATIVE
+        counted.mapRequestParts { _, part ->
+            when {
+                !native(part) -> null
+                part is UIMessagePart.Tool && target.provider == null && !part.output.all(::native) ->
+                    part.copy(output = part.output.filter(::native))
+                else -> part
+            }
+        }
     }
     val schema = params?.measurementSchema(target.provider).orEmpty()
     val options = if (params == null || params.customBody.isEmpty()) "" else

@@ -37,6 +37,8 @@ data class UIMessage(
     val lastUsage: TokenUsage? = null,
     val windowKey: String? = null,
     val estimatedInput: Int? = null,
+    // Last measured request introduced native media. Do not infer this from stored attachments.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val newInputMedia: Boolean = false,
     val outputStart: Int = 0,
     // 这条消息累计请求了多少次模型（多轮工具调用共用同一条消息）
     val stepCount: Int? = null,

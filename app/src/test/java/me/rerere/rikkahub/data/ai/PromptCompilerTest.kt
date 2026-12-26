@@ -300,7 +300,7 @@ class PromptCompilerTest {
     }
 
     private fun UIMessage.sourced(route: ProviderSetting) = copy(
-        executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(model))),
+        executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(model), noUserAnchor = true)),
     )
 
     @Test
@@ -407,6 +407,7 @@ class PromptCompilerTest {
         val compiled = compiler.compile(projection, params, null)
         val budget = compiled.measure(setting, trackPrefix = true).budget
         val withoutFile = compiled.copy(messages = compiled.messages.map { m -> m.copy(parts = m.parts - doc) })
+        assertEquals(withoutFile.measure(setting, trackPrefix = true).budget.prefix, budget.prefix)
         assertEquals(withoutFile.measure(setting).budget.bodyBytes, budget.bodyBytes)
         assertEquals(withoutFile.measure(setting).budget.inputTokens, budget.inputTokens)
         assertTrue(budget.costs!!.attachments > 0 && budget.costs.mediaMargin == 0L)

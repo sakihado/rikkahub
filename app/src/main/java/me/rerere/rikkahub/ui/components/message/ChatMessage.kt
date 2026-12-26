@@ -65,6 +65,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.displayAnnotations
 import me.rerere.ai.ui.hasGoogleThoughtSignatures
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.ai.util.isOmitted
@@ -210,7 +211,9 @@ internal fun ChatMessage(
                 onRestoreAttachment = onRestoreAttachment,
             )
 
-            if (last && message.annotations.isNotEmpty()) ChatMessageCitations(message.annotations)
+            if (last && message.annotations.isNotEmpty()) {
+                ChatMessageCitations(remember(message.annotations) { message.annotations.displayAnnotations() })
+            }
         }
         if (last) {
             val showActions = actionNode != null && if (lastMessage) !loading else !message.parts.isEmptyUIMessage()

@@ -77,7 +77,9 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: Measure
     // and never infer mobility from user text or skip other synthetic messages (e.g. handoffs).
     val notes = mutableListOf<String>()
     val boundaries = buildList {
-        for (message in messages) {
+        // The counted view retains protocol metadata but skips parser-only file companions
+        // and reasoning slots the encoder never emits.
+        for (message in visible) {
             val note = if (message.isSynthetic) message.parts.singleOrNull() else null
             if (note != null && note.projectedSource == ProjectedText.MOVING_NOTE.name) {
                 notes += "${message.role}:${note.version()}"
@@ -150,8 +152,8 @@ internal data class InputTrend(
 /** A single HTTP response may bill multiple internal passes. Compare to the estimate for that
  * same request (including tools and any known growth), not to the previous bill. Require both a
  * large absolute discrepancy and a doubling; small framing differences aren't useful evidence. */
-internal fun Int.looksAggregated(expected: Int): Boolean =
-    toLong() - expected >= maxOf(8192, expected)
+internal fun Int.looksAggregated(expected: Int, newMedia: Boolean = false): Boolean =
+    !newMedia && toLong() - expected >= maxOf(8192, expected)
 
 internal data class InputObservation(
     val prefix: InputPrefix,
@@ -168,7 +170,7 @@ internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val local = costs?.total ?: return null
     // First observation of native media can legitimately dwarf the flat local allowance.
     // On an outlier keep the prior size correction, never the anomalous growth or cache trend.
-    if (!newMedia && input.looksAggregated(inputTokens)) {
+    if (input.looksAggregated(inputTokens, newMedia)) {
         return InputObservation(key, local, input, InputTrend(), fallback = inputTokens)
     }
     val read = (usage.details?.cacheRead ?: usage.cachedTokens).takeIf { it in 1..input && it > input - it } ?: 0

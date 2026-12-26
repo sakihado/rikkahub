@@ -10,6 +10,7 @@ import me.rerere.ai.provider.providers.openai.ReasoningReplayFormat
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.claude.isClaudeServerToolResultType
 import me.rerere.ai.provider.providers.claude.isClaudeServerToolUseType
+import me.rerere.ai.provider.providers.openai.chatReasoningIndices
 import me.rerere.ai.provider.providers.openai.isOpenAIServerToolCall
 import me.rerere.ai.provider.providers.openai.reasoningReplayFormat
 import me.rerere.ai.ui.ServerToolMetadata
@@ -30,6 +31,7 @@ fun ProviderSetting?.replayTarget(params: TextGenerationParams? = null) = Replay
     this, params, ProviderSetting.Google::thoughtSignatureOrigin,
     generationOverrides = this::generationOverrides,
     nativeServer = ::nativeServer,
+    chatReasoningIndices = ::chatReasoningIndices,
 ) {
     reasoningReplayFormat(it.baseUrl.toHttpUrlOrNull()?.host) == ReasoningReplayFormat.OPENROUTER_DETAILS
 }

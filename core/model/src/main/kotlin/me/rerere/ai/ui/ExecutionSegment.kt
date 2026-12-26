@@ -34,7 +34,11 @@ data class ExecutionSegment(
     // another question after a branch edit, exclusion or handoff.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val userAnchor: Uuid? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val intact: Boolean = true,
+    // A legacy null is unknown. Only a request observed without a real user can attest absence.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val noUserAnchor: Boolean = false,
 ) {
+    fun matchesAnchor(user: Uuid?): Boolean = userAnchor == user && (user != null || noUserAnchor)
+
     fun originalIndex(index: Int): Int = originalStart + (index - start)
 }
 
@@ -111,6 +115,7 @@ fun UIMessage.projectParts(projected: List<UIMessagePart>, indexOf: (Int) -> Int
     }
     return copy(
         partialToolSteps = partial,
+        annotations = projectedAnnotations(indices),
         parts = projected, executionSegments = spans, resumePoints = emptyList(), outputStart = output,
         lastUsage = lastUsage.takeIf { executionSegments.isEmpty() || output in projected.indices },
         // Never promote a partial preview to a dispatchable prefix on a request-only copy.

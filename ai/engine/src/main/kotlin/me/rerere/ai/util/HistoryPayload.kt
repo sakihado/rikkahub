@@ -31,6 +31,7 @@ class ReplayTarget(
     googleOrigin: (ProviderSetting.Google) -> String,
     internal val generationOverrides: (TextGenerationParams) -> JsonObject,
     internal val nativeServer: (UIMessagePart.ServerTool, ProviderProtocol?, String?) -> Boolean,
+    internal val chatReasoningIndices: (List<UIMessagePart>) -> Set<Int>,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
     internal val protocol = provider?.requestProtocol()
@@ -133,9 +134,10 @@ internal fun UIMessage.countedHistory(target: ReplayTarget, transportOnly: (Long
     fun opaqueBytes(data: String?) {
         if (data != null) transportOnly(data.toByteArray().size.toLong())
     }
-    var chatThought = false
+    val selected = if (target.protocol == ProviderProtocol.OPENAI_CHAT_COMPLETIONS)
+        target.chatReasoningIndices(parts) else null
     val encrypted = mutableMapOf<String, Boolean>()
-    fun reasoning(part: UIMessagePart.Reasoning): String? = when {
+    fun reasoning(index: Int, part: UIMessagePart.Reasoning): String? = when {
         target.responses -> {
             val meta = part.metadataAs<OpenAIReasoningMetadata>()
             val opaque = meta?.encryptedContent
@@ -144,8 +146,7 @@ internal fun UIMessage.countedHistory(target: ReplayTarget, transportOnly: (Long
             if (previous == null) opaqueBytes(opaque)
             if (summary || !(previous ?: (opaque != null))) part.reasoning else ""
         }
-        provider is ProviderSetting.OpenAI -> if (chatThought || !provider.includeHistoryReasoning) null else {
-            chatThought = true
+        selected != null -> if (index !in selected) null else {
             val details = part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails
             if (!details.isNullOrEmpty() && target.useReasoningDetails) {
                 val visible = JsonArray(details.map { item ->
@@ -173,11 +174,10 @@ internal fun UIMessage.countedHistory(target: ReplayTarget, transportOnly: (Long
         }
         else -> part.reasoning
     }
-    return mapRequestParts { part ->
+    return mapRequestParts { index, part ->
         when (part) {
-            is UIMessagePart.Reasoning -> reasoning(part)?.let { if (it == part.reasoning) part else part.copy(reasoning = it) }
+            is UIMessagePart.Reasoning -> reasoning(index, part)?.let { if (it == part.reasoning) part else part.copy(reasoning = it) }
             is UIMessagePart.Tool -> {
-                chatThought = false
                 encrypted.clear()
                 part
             }
@@ -187,11 +187,11 @@ internal fun UIMessage.countedHistory(target: ReplayTarget, transportOnly: (Long
 }
 
 /** One-to-one replacements or omissions. Keep the common, unchanged case allocation free. */
-internal inline fun UIMessage.mapRequestParts(transform: (UIMessagePart) -> UIMessagePart?): UIMessage {
+internal inline fun UIMessage.mapRequestParts(transform: (Int, UIMessagePart) -> UIMessagePart?): UIMessage {
     var out: MutableList<UIMessagePart>? = null
     var indices: MutableList<Int>? = null
     for ((i, part) in parts.withIndex()) {
-        val next = transform(part)
+        val next = transform(i, part)
         if (next !== part && out == null) {
             out = parts.subList(0, i).toMutableList()
             indices = MutableList(i) { it }

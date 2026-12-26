@@ -155,7 +155,11 @@ internal class SessionContext(
         attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
-        return prepared.request.copy(windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)), estimatedInput = prepared.budget.inputTokens)
+        return prepared.request.copy(
+            windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)),
+            estimatedInput = prepared.budget.inputTokens,
+            newInputMedia = prepared.budget.newMedia,
+        )
     }
 
     /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */

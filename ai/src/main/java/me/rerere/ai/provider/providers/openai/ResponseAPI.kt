@@ -638,7 +638,9 @@ internal fun isOpenAIServerToolCall(type: String): Boolean =
 
 internal fun JsonObject.toOpenAIServerTool(): UIMessagePart.ServerTool {
     val type = get("type")?.jsonPrimitive?.contentOrNull ?: "server_tool_call"
-    val protocolFields = setOf("type", "id", "status", "result", "output")
+    // Plural result arrays stay in the original envelope. They are not call arguments;
+    // readableResult selects the public fields there for both new and persisted calls.
+    val protocolFields = setOf("type", "id", "status", "result", "output", "results", "outputs")
     val input = get("action") ?: JsonObject(filterKeys { it !in protocolFields })
         .takeUnless { it.isEmpty() }
     return UIMessagePart.ServerTool(

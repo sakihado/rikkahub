@@ -28,6 +28,7 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.CitationScope
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.GoogleInteractionsMetadata
@@ -118,7 +119,7 @@ class ProtocolReplayBudgetTest {
     }
 
     private fun sourced(route: ProviderSetting, parts: List<UIMessagePart>) = assistant.copy(
-        parts = parts, executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(params.model))),
+        parts = parts, executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(params.model), noUserAnchor = true)),
     )
 
     private suspend fun checkGrowth(
@@ -150,6 +151,51 @@ class ProtocolReplayBudgetTest {
         assertEquals(!sent, big.fits)
         if (opaque) assertEquals(small.inputTokens, big.inputTokens)
         else assertTrue(big.inputTokens > small.inputTokens && big.inputTokens <= big.inputLimit)
+    }
+
+    @Test
+    fun `unencodable historical media cannot grow the body tokens or prefix but native video still does`() = runTest {
+        val open = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+        val original = UIMessage.user("look")
+        val later = listOf(UIMessage.assistant("done"), UIMessage.user("next"))
+        suspend fun sample(route: ProviderSetting, data: String): Pair<String, RequestBudget> {
+            val message = original.copy(parts = original.parts + listOf(
+                UIMessagePart.Audio("data:audio/wav;base64,$data"), UIMessagePart.Video("data:video/mp4;base64,$data"),
+            ))
+            val step = StepRequest(listOf(message) + later, params)
+            val prepared = step.measure(route, trackPrefix = true)
+            val body = wire(route, prepared.step)
+            assertEquals(body, wire(route, step))
+            return body to prepared.budget
+        }
+        for (target in listOf(open, ProviderSetting.Claude(apiKey = "fixture"))) {
+            val (small, before) = sample(target, "AAAA")
+            val (big, after) = sample(target, large)
+            assertTrue("audio" in small && "video" in small && "base64" !in small)
+            assertEquals(small, big)
+            assertEquals(before.bodyBytes, after.bodyBytes)
+            assertEquals(before.inputTokens, after.inputTokens)
+            assertEquals(before.prefix, after.prefix)
+            assertTrue(checkNotNull(after.prefix).media.isEmpty())
+            after.requireChatFits()
+        }
+        val (video, native) = sample(open.copy(useResponseApi = false), large)
+        assertTrue("video_url" in video && "audio/wav" !in video && !native.canSendChat)
+        assertEquals(1, checkNotNull(native.prefix).media.size)
+    }
+
+    @Test
+    fun `Chat takes only the first reasoning until all parallel results then opens a fresh slot`() = runTest {
+        val route = ProviderSetting.OpenAI(useResponseApi = false, includeHistoryReasoning = true, apiKey = "test")
+        fun call(id: String) = UIMessagePart.Tool(id, "read", "{}", listOf(UIMessagePart.Text("returned-$id")), stepIndex = 1)
+        checkGrowth(route, sent = false, checkWire = { body ->
+            assertTrue("first-thought" in body && "next-thought" in body && "skipped" !in body)
+            assertTrue("returned-X" in body && "returned-Y" in body)
+        }) { data -> listOf(
+            UIMessagePart.Reasoning("first-thought"), call("X").copy(followingPartCount = 1),
+            UIMessagePart.Reasoning("skipped-$data"), call("Y").copy(followingPartCount = 1), UIMessagePart.Text("tail"),
+            UIMessagePart.Reasoning("next-thought"), UIMessagePart.Text("done"),
+        ) }
     }
 
     @Test
@@ -359,14 +405,51 @@ class ProtocolReplayBudgetTest {
     }
 
     @Test
+    fun `source links follow only the visible downgraded range in a mixed reply`() = runTest {
+        val a = ProviderSetting.OpenAI(apiKey = "one", useResponseApi = true)
+        val b = a.copy(apiKey = "two")
+        fun search(id: String) = UIMessagePart.ServerTool(id, "web_search", status = ServerToolStatus.COMPLETED,
+            metadata = ServerToolMetadata(ServerToolProtocol.OPENAI_RESPONSES, call = buildJsonObject {
+                put("type", "web_search_call"); put("id", id); put("status", "completed")
+            }).toMetadata())
+        val mixed = assistant.copy(parts = listOf(search("left"), search("right")), executionSegments = listOf(
+            ExecutionSegment(0, 1, a.executionSource(params.model), noUserAnchor = true),
+            ExecutionSegment(1, 2, b.executionSource(params.model), noUserAnchor = true),
+        ), annotations = listOf(
+            UIMessageAnnotation.UrlCitation("left source", "https://left.invalid", CitationScope(0, 1)),
+            UIMessageAnnotation.UrlCitation("right source", "https://right.invalid", CitationScope(1, 2)),
+            UIMessageAnnotation.UrlCitation("ambiguous", "https://unknown.invalid"),
+        ))
+        val tail = mixed.projectParts(listOf(mixed.parts.last())) { 1 }
+        for (message in listOf(mixed, tail)) {
+            val body = wire(a, StepRequest(listOf(message), params))
+            assertTrue("right.invalid" in body && "left.invalid" !in body && "unknown.invalid" !in body)
+        }
+        val excluded = ContextHistory(listOf(mixed), ConversationContext(excludedMessages = setOf(mixed.id)))
+        assertTrue(excluded.active.isEmpty())
+    }
+
+    @Test
     fun `interleaved parallel calls precede both results and foreign tool evidence earns only its own trim`() = runTest {
         val a = ProviderSetting.OpenAI(apiKey = "a", useResponseApi = true)
         val b = ProviderSetting.OpenAI(apiKey = "b", useResponseApi = true)
         fun call(id: String) = UIMessagePart.Tool(id, "lookup", "{}", listOf(UIMessagePart.Text("output-$id")), stepIndex = 1)
-        val mixed = sourced(a, listOf(call("first").copy(followingPartCount = 1), UIMessagePart.Text("between"), call("second")))
-        val body = wire(b, StepRequest(listOf(mixed), params))
-        val ordered = listOf("\"first\"", "between", "\"second\"", "output-first", "output-second").map { body.indexOf(it) }
-        assertTrue(ordered.first() >= 0 && ordered.zipWithNext().all { it.first < it.second })
+        val hosted = UIMessagePart.ServerTool("hosted", "search", output = JsonPrimitive("between"),
+            status = ServerToolStatus.COMPLETED)
+        val placeholder = UIMessagePart.Text("", metadata = GoogleThoughtMetadata("foreign").toMetadata())
+        val mixed = sourced(a, listOf(call("first").copy(followingPartCount = 2), hosted, placeholder, call("second")))
+        for (target in listOf(b, ProviderSetting.Claude(apiKey = "fixture"))) {
+            val request = StepRequest(listOf(mixed), params)
+            val measured = request.measure(target).step
+            val projected = measured.messages.single()
+            assertEquals(1, projected.getTools().first().followingPartCount)
+            assertEquals(null, projected.executionSourceAt(1))
+            assertEquals(3, projected.executionSegmentAt(2)?.originalIndex(2))
+            val body = wire(target, measured)
+            assertEquals(body, wire(target, request))
+            val ordered = listOf("\"first\"", "between", "\"second\"", "output-first", "output-second").map { body.indexOf(it) }
+            assertTrue(ordered.first() >= 0 && ordered.zipWithNext().all { it.first < it.second })
+        }
         val largeCall = call("action").copy(output = listOf(UIMessagePart.Text("page".repeat(2000))))
         val original = listOf(UIMessage.user("go"), sourced(a, listOf(largeCall, call("recent").copy(stepIndex = 2))),
             UIMessage.user("more"))

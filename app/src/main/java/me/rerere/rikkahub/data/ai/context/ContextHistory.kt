@@ -299,7 +299,7 @@ internal class ContextHistory(
             val previous = original[index]
             current?.id == previous.id && current.role == previous.role && current.parts == previous.parts &&
                 current.committedPartCount == previous.committedPartCount && current.stopReason == previous.stopReason &&
-                current.executionSegments == previous.executionSegments &&
+                current.executionSegments == previous.executionSegments && current.annotations == previous.annotations &&
                 current.ignoreGoogleThoughtSignatures == previous.ignoreGoogleThoughtSignatures
         }
     }

@@ -86,6 +86,7 @@ data class StepRequest(
     /** Optional identity of the history that contributed to the input budget. */
     val windowKey: String? = null,
     val estimatedInput: Int? = null,
+    val newInputMedia: Boolean = false,
 )
 
 sealed interface AgentEvent {

@@ -1052,7 +1052,7 @@ class AgentLoopTest {
         provider.stream { toolCall("reused", "lookup"); text("first"); finish() }
         val once = checkNotNull(runToEnd(batch).finished().message.prepareForResume())
         provider.stream { toolCall("reused", "lookup"); text("second"); finish() }
-        val twice = checkNotNull(runToEnd(batch.copy(messages = listOf(once), providerSetting = a.copy(name = "renamed")))
+        val twice = checkNotNull(runToEnd(batch.copy(messages = batch.messages + once, providerSetting = a.copy(name = "renamed")))
             .finished().message.prepareForResume())
         assertEquals(listOf(2, 4), twice.resumePoints.map { it.throughParts })
         assertEquals("A", twice.executionSegments.single().source.providerName)
@@ -1060,7 +1060,7 @@ class AgentLoopTest {
         assertTrue(twice.getTools().all { it.isExecuted })
         val b = a.copy(baseUrl = "https://replacement.example")
         provider.result(UIMessage.assistant("third"))
-        val done = runToEnd(batch.copy(providerSetting = b, messages = listOf(twice), stream = false)).finished().message
+        val done = runToEnd(batch.copy(providerSetting = b, messages = batch.messages + twice, stream = false)).finished().message
         assertEquals(listOf("first", "second", "third"), done.texts())
         assertEquals(listOf(0, 4), done.executionSegments.map { it.start })
         assertEquals(twice.parts, done.parts.take(4))

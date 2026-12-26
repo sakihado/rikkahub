@@ -138,7 +138,10 @@ class HistoryTrimTransformerTest {
         val transformed = applyHistoryTrim(listOf(trimmed)).single()
         assertEquals(2, transformed.parts.size)
         assertTrue(transformed.parts[0] is UIMessagePart.Text)
-        assertTrue((transformed.parts[0] as UIMessagePart.Text).text.contains("kotlin multiplatform"))
+        val marker = (transformed.parts[0] as UIMessagePart.Text).text
+        assertTrue("web_search" in marker && "COMPLETED" in marker && historyRef(message.id, serverTool) in marker)
+        assertFalse("kotlin multiplatform" in marker || encryptedBlob in marker)
+        assertTrue(encryptedBlob in serverTool.metadata.toString())
     }
 
     @Test
@@ -165,7 +168,7 @@ class HistoryTrimTransformerTest {
                 put("type", "web_search_tool_result"); put("tool_use_id", "s"); put("content", "x".repeat(6000))
             }).toMetadata())
         val signed = history(native).single().copy(executionSegments = listOf(ExecutionSegment(0, 1,
-            claude.executionSource(params.model))))
+            claude.executionSource(params.model), noUserAnchor = true)))
         assertEquals(1, listOf(signed).inspectHistoryTrim(claude.replayTarget(params)).totalCount)
         assertTrue(history(anthropic, anthropic.copy(toolCallId = "other")).inspectHistoryTrim(claude.replayTarget(params)).steps.isEmpty())
         val thought = UIMessagePart.Reasoning("", metadata = ClaudeReasoningMetadata(redactedData = "sealed").toMetadata())

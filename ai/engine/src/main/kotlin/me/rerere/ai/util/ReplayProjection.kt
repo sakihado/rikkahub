@@ -12,6 +12,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.citationScope
 import me.rerere.ai.ui.executionSegmentAt
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.ui.withoutUncommittedPreview
@@ -137,7 +138,7 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMes
     fun compatible(i: Int): Boolean {
         val segment = executionSegmentAt(i) ?: return false
         return segment.intact && key.source?.sameTarget(segment.source) == true &&
-            (segment.userAnchor == null || segment.userAnchor == user)
+            segment.matchesAnchor(user)
     }
     // A bad local batch also invalidates thinking leading up to it, and any signed tail.
     val broken = if (rejected.isEmpty()) emptySet() else buildSet {
@@ -149,13 +150,8 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMes
         }
     }
     var projected: MutableList<UIMessagePart>? = null
-    var origins: MutableList<Int?>? = null
-    var lostServer = false
-    fun put(index: Int?, part: UIMessagePart?) {
-        if (part == null) return
-        projected?.add(part)
-        origins?.add(index)
-    }
+    // A replacement still occupies the original step slot. Only omissions shorten a tool tail.
+    var positions: MutableList<Int>? = null
     for ((i, part) in parts.withIndex()) {
         val native = i !in broken && compatible(i)
         val keepSignature = native && google && !ignore && when (protocol) {
@@ -172,7 +168,6 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMes
                 else -> part
             }
             is UIMessagePart.ServerTool -> if (native && !ignore && key.nativeServer && nativeServer(part, protocol, thoughts?.currentOrigin)) part else {
-                lostServer = true
                 part.historyEvidence(toolReference(i)) { text -> parts.any { it is UIMessagePart.Text && text in it.text } }
             }
             is UIMessagePart.Tool -> when {
@@ -192,30 +187,42 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMes
                     else -> part.copy(metadata = meta)
                 }
             }
-            else -> attachment(part, keepSignature)
+            else -> attachment(part, keepSignature, role)
         }
         if (view !== part && projected == null) {
             projected = parts.subList(0, i).toMutableList()
-            origins = MutableList(i) { it }
+            positions = MutableList(i) { it }
         }
-        if (projected != null) put(i.takeIf { view !is UIMessagePart.Text || part is UIMessagePart.Text }, view)
+        if (view != null) {
+            projected?.add(view)
+            positions?.add(i)
+        }
     }
     val result = projected ?: return message
-    val slots = checkNotNull(origins)
-    if (lostServer) {
-        val links = annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().distinctBy { it.url }
-            .filter { link -> link.url.startsWith("https://") && result.none { it is UIMessagePart.Text && link.url in it.text } }
-        if (links.isNotEmpty()) put(null, UIMessagePart.Text(links.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }))
+    val slots = checkNotNull(positions)
+    if (annotations.isNotEmpty()) {
+        val evidence = slots.indices.filter { parts[slots[it]] is UIMessagePart.ServerTool && result[it] is UIMessagePart.Text }
+        if (evidence.isNotEmpty()) {
+            val links = annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().filter { link ->
+                val scope = citationScope(link) ?: return@filter false
+                evidence.any { slots[it] in scope } && link.url.startsWith("https://") &&
+                    result.none { it is UIMessagePart.Text && link.url in it.text }
+            }.distinctBy { it.url }
+            if (links.isNotEmpty()) result.add(UIMessagePart.Text(links.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }))
+        }
     }
     if (result.isEmpty()) return null
     // Dropping a signed empty part must not move the next step into this call's tail.
     for ((j, part) in result.withIndex()) if (part is UIMessagePart.Tool && part.followingPartCount > 0) {
-        val end = checkNotNull(slots[j]) + part.followingPartCount
+        val end = slots[j] + part.followingPartCount
         var n = 0
-        while (j + n < slots.lastIndex && (slots[j + n + 1] ?: Int.MAX_VALUE) <= end) n++
+        while (j + n < slots.lastIndex && slots[j + n + 1] <= end) n++
         if (n != part.followingPartCount) result[j] = part.copy(followingPartCount = n)
     }
-    return projectParts(result, slots::get)
+    // Neither evidence, attachment notes nor appended links have model provenance.
+    return projectParts(result) { i ->
+        slots.getOrNull(i)?.takeIf { result[i] !is UIMessagePart.Text || parts[it] is UIMessagePart.Text }
+    }
 }
 
 private fun ReplayTarget.toolOutput(parts: List<UIMessagePart>): List<UIMessagePart> {
@@ -223,7 +230,7 @@ private fun ReplayTarget.toolOutput(parts: List<UIMessagePart>): List<UIMessageP
     val projected = parts.mapNotNull { part ->
         when {
             part is UIMessagePart.Text -> part
-            part is UIMessagePart.Image && key.images -> attachment(part, false)
+            part is UIMessagePart.Image && key.images -> attachment(part, false, MessageRole.TOOL)
             part.isAttachmentPart() -> UIMessagePart.Text("[Attachment omitted: unsupported tool output]")
             else -> null
         }
@@ -231,11 +238,22 @@ private fun ReplayTarget.toolOutput(parts: List<UIMessagePart>): List<UIMessageP
     return if (projected == parts) parts else projected
 }
 
-private fun attachment(part: UIMessagePart, signed: Boolean): UIMessagePart {
+private fun ReplayTarget.attachment(part: UIMessagePart, signed: Boolean, role: MessageRole): UIMessagePart {
     // Historical URIs cannot certify an owner or an expiry. Only FileManager can add
     // references, after projection and only to this dispatch's copy.
     if (!part.isAttachmentPart()) return part
     if (part.isOmitted()) return UIMessagePart.Text("[Attachment omitted]")
+    // A parsed document stays beside its extracted text for adapters. It is not another
+    // attachment on the wire. All other unsupported media become a single readable note.
+    if (provider.mediaProjection(role, part) == MediaProjection.UNSUPPORTED) {
+        val kind = when (part) {
+            is UIMessagePart.Audio -> "audio"
+            is UIMessagePart.Video -> "video"
+            is UIMessagePart.Image -> "image"
+            else -> "document"
+        }
+        return UIMessagePart.Text("[Attachment omitted: this target cannot send $kind here]")
+    }
     val url = when (part) {
         is UIMessagePart.Document -> part.url
         is UIMessagePart.Image -> part.url
@@ -254,6 +272,5 @@ private fun attachment(part: UIMessagePart, signed: Boolean): UIMessagePart {
         is UIMessagePart.Video -> part.copy(metadata = meta)
         is UIMessagePart.Audio -> part.copy(metadata = meta)
         is UIMessagePart.Document -> part.copy(metadata = meta)
-        else -> part
     }
 }
