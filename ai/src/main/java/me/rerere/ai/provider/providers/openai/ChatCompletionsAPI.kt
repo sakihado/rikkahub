@@ -240,7 +240,8 @@ class ChatCompletionsAPI(
         stream: Boolean = false,
     ): JsonObject {
         val host = providerSetting.baseUrl.toHttpUrl().host
-        val isOpenRouter = host == "openrouter.ai"
+        val format = reasoningReplayFormat(host)
+        val isOpenRouter = format == ReasoningReplayFormat.OPENROUTER_DETAILS
         return buildJsonObject {
             put("model", params.model.modelId)
             put(
@@ -248,11 +249,7 @@ class ChatCompletionsAPI(
                 buildMessages(
                     messages = messages,
                     includeHistoryReasoning = providerSetting.includeHistoryReasoning,
-                    reasoningReplayFormat = when (host) {
-                        "openrouter.ai" -> ReasoningReplayFormat.OPENROUTER_DETAILS
-                        "api.mistral.ai" -> ReasoningReplayFormat.MISTRAL_THINKING_CHUNK
-                        else -> ReasoningReplayFormat.REASONING_CONTENT
-                    },
+                    reasoningReplayFormat = format,
                     supportInputModalities = params.model.inputModalities,
                 )
             )
@@ -880,6 +877,12 @@ class ChatCompletionsAPI(
 }
 
 /** 历史 assistant 消息里的思考内容按什么格式回传给接口 */
+internal fun reasoningReplayFormat(host: String?): ReasoningReplayFormat = when (host) {
+    "openrouter.ai" -> ReasoningReplayFormat.OPENROUTER_DETAILS
+    "api.mistral.ai" -> ReasoningReplayFormat.MISTRAL_THINKING_CHUNK
+    else -> ReasoningReplayFormat.REASONING_CONTENT
+}
+
 internal enum class ReasoningReplayFormat {
     /** 通用的 reasoning_content 字段 */
     REASONING_CONTENT,

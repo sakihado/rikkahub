@@ -3,13 +3,9 @@ package me.rerere.rikkahub.data.ai.context
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.ProviderCapabilities
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.util.callTokens
-import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.replayPayload
 
 /** Provenance on generated request text only. Never infer a category from a user-supplied string. */
@@ -22,29 +18,6 @@ internal fun UIMessagePart.Text.from(source: ProjectedText) = copy(
 )
 
 internal val UIMessagePart.projectedSource get() = (metadata?.get(CONTEXT_SOURCE) as? JsonPrimitive)?.content
-
-// A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
-// and visual books add another payload. Use the same view for transport and token estimates.
-internal fun List<UIMessage>.payloads(
-    provider: ProviderSetting?,
-    pdf: ProviderCapabilities.Pdf,
-    transportOnly: ((Long) -> Unit)? = null,
-): List<UIMessage> {
-    fun payload(part: UIMessagePart): UIMessagePart? = when (part) {
-        is UIMessagePart.Document -> part.takeIf {
-            it.isVisualBookPdfPart() || pdf != ProviderCapabilities.Pdf.TEXT &&
-                (it.mime.equals("application/pdf", true) || it.fileName.endsWith(".pdf", true))
-        }
-        is UIMessagePart.Tool -> if (part.output.any { it is UIMessagePart.Document || it is UIMessagePart.Reasoning }) {
-            part.copy(output = part.output.mapNotNull(::payload))
-        } else part
-        else -> part
-    }
-    return map { message ->
-        val parts = message.historyPayloads(provider, transportOnly).mapNotNull(::payload)
-        if (parts == message.parts) message else message.copy(parts = parts)
-    }
-}
 
 /** Local, mutually exclusive contributions. A provider observation adjusts the total, not their ratios. */
 internal data class InputCosts(

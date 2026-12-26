@@ -9,6 +9,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
@@ -122,7 +123,7 @@ internal suspend fun ProtectionWindow.attachmentTargets(provider: ProviderSettin
     val positions = history.active.mapIndexed { i, message -> message.id to i }.toMap()
     val caps = ProviderCapabilities.resolve(provider, model)
     val protected = history.units.filter { it.pinned || it.temporary }.mapTo(mutableSetOf()) { it.messageId }
-    return history.modelBranch.listAttachments(provider) { id, index ->
+    return history.modelBranch.listAttachments(provider, AndroidRequestFiles) { id, index ->
         val message = history.byId.getValue(id)
         val unit = history.units(id)[index]
         allows(unit) && id !in protected && !unit.covered && !message.hasUncommittedParts &&
@@ -132,9 +133,8 @@ internal suspend fun ProtectionWindow.attachmentTargets(provider: ProviderSettin
     }.map { item ->
         val part = history.units(item.messageId)[item.partIndex].part
         // Do not substitute file length for OCR, extracted text or visual book cost in an idle preview.
-        val converted = part is UIMessagePart.Image && !caps.acceptsImages || part is UIMessagePart.Document &&
-            (caps.pdf == ProviderCapabilities.Pdf.TEXT ||
-                !(part.mime.equals("application/pdf", true) || part.fileName.endsWith(".pdf", true)))
+        val converted = part is UIMessagePart.Image && !caps.acceptsImages ||
+            part is UIMessagePart.Document && !caps.pdf.accepts(part)
         val net = item.bytes - attachmentMarker(item.label, item.bytes).toByteArray().size
         item.copy(messageIndex = positions.getValue(item.messageId), savedBytes = net.takeIf { !converted && it > 0 })
     }

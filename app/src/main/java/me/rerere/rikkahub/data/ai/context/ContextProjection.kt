@@ -6,18 +6,17 @@ import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.requestNote
-import me.rerere.ai.provider.ModelAbility
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.estimateRequestBytes
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateTextTokens
 import me.rerere.ai.util.historyPayloads
+import me.rerere.ai.util.measurementPayload
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
-import me.rerere.rikkahub.utils.JsonInstant
 
 // Request-only metadata. Historical evidence is not an assistant template or a placeholder expression.
 internal fun UIMessagePart.Text.verbatim() = copy(metadata = JsonObject(metadata.orEmpty() +
@@ -137,25 +136,11 @@ internal suspend fun StepRequest.measure(
     trackPrefix: Boolean = false,
 ): PreparedModelRequest {
     val model = params.model
-    val capabilities = ProviderCapabilities.resolve(provider, model)
-    val functions = params.tools.takeIf { ModelAbility.TOOL in model.abilities }.orEmpty()
-    val schema = buildString {
-        for (tool in functions) {
-            append(JsonPrimitive(tool.name)).append(' ').append(JsonPrimitive(tool.description)).append(' ')
-            appendLine(JsonInstant.encodeToString(tool.parameters()))
-        }
-        if (capabilities.allowsBuiltInTools(functions.isNotEmpty()) &&
-            (provider !is ProviderSetting.OpenAI || provider.useResponseApi)) {
-            model.tools.forEach { appendLine(it) }
-        }
-    }
-    var opaqueBytes = 0L
-    val payload = messages.payloads(provider, capabilities.pdf) { opaqueBytes += it }
-    val body = opaqueBytes + payload.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size +
-        params.customBody.sumOf { it.key.toByteArray().size.toLong() + it.value.toString().toByteArray().size + 4 }
+    val payload = measurementPayload(provider.replayTarget())
+    val body = payload.bodyBytes(AndroidRequestFiles, model.requestSizeLimitMb > 0)
     val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
     val capacity = model.inputCapacity(outputReserve, strictInputTokens)
-    val costs = payload.inputCosts(schema)
+    val costs = payload.messages.inputCosts(payload.schema)
     return PreparedModelRequest(this, RequestBudget(
         inputTokens = costs.total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         inputLimit = capacity.available,
@@ -163,18 +148,18 @@ internal suspend fun StepRequest.measure(
         bodyLimit = byteLimit,
         capacity = capacity,
         costs = costs,
-        prefix = if (trackPrefix && provider != null && costs.mediaMargin == 0L) inputPrefix(provider, schema) else null,
+        prefix = if (trackPrefix && provider != null && costs.mediaMargin == 0L) inputPrefix(provider, payload.schema) else null,
     ))
 }
-
-internal suspend fun List<UIMessage>.bodyBytes(provider: ProviderSetting?, exact: Boolean): Long =
-    estimateRequestBytes(provider, exact).bytes + size * 32L
 
 internal fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
 
 /** The history contribution only. Do not repeat the attachment compiler or count UI-only payloads. */
-internal fun ContextProjection.historyTokens(provider: ProviderSetting? = null): Int = render().requestHistory().expandNotices()
-    .sumOf { 6L + estimateParts(it.historyPayloads(provider)) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+internal fun ContextProjection.historyTokens(provider: ProviderSetting? = null): Int {
+    val target = provider.replayTarget()
+    return render().requestHistory().expandNotices().sumOf { 6L + estimateParts(it.historyPayloads(target)) }
+        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.

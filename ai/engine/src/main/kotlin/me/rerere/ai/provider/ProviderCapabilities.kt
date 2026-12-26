@@ -1,10 +1,17 @@
 package me.rerere.ai.provider
 
 import me.rerere.ai.registry.ModelRegistry
+import me.rerere.ai.ui.UIMessagePart
 
 /** Request policy only. Rendering, upload and wire formats stay with their existing owners. */
 class ProviderCapabilities private constructor(provider: ProviderSetting?, model: Model) {
-    enum class Pdf { TEXT, NATIVE, INLINE }
+    enum class Pdf {
+        TEXT, NATIVE, INLINE;
+
+        fun accepts(document: UIMessagePart.Document) = this != TEXT &&
+            (document.mime.equals("application/pdf", true) || document.fileName.endsWith(".pdf", true))
+    }
+
     enum class BookLayout { GOOGLE_VECTOR, GOOGLE_BITMAP, IMAGE, CHAT_IMAGE, RESPONSES_IMAGE, OPENAI_BITMAP, CLAUDE_BITMAP }
     data class Book(
         val layout: BookLayout,
@@ -13,12 +20,7 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
         val detail: String? = null,
     )
 
-    val pdf = when {
-        provider !is ProviderSetting.Google || provider.vertexAI -> Pdf.TEXT
-        provider.useNativeFileUpload -> Pdf.NATIVE
-        provider.useInlineFileUpload -> Pdf.INLINE
-        else -> Pdf.TEXT
-    }
+    val pdf = pdfMode(provider)
     val acceptsImages = Modality.IMAGE in model.inputModalities
     val openAiHandoff = provider is ProviderSetting.OpenAI
     val thoughtPolicy = (provider as? ProviderSetting.Google)?.crossChannelThoughtPolicy
@@ -66,10 +68,19 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     }
 
     companion object {
+        internal fun pdfMode(provider: ProviderSetting?) = when {
+            provider !is ProviderSetting.Google || provider.vertexAI -> Pdf.TEXT
+            provider.useNativeFileUpload -> Pdf.NATIVE
+            provider.useInlineFileUpload -> Pdf.INLINE
+            else -> Pdf.TEXT
+        }
+
         fun resolve(provider: ProviderSetting?, model: Model) = ProviderCapabilities(provider, model)
     }
 }
 
 // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
-internal fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
-    (!vertexAI || (useServiceAccount && location in me.rerere.ai.provider.providers.google.VERTEX_INTERACTIONS_LOCATIONS))
+private val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")
+
+fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
+    (!vertexAI || (useServiceAccount && location in VERTEX_INTERACTIONS_LOCATIONS))

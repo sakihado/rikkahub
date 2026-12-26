@@ -16,9 +16,11 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isHistoryTrimmed
+import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.manualTrim
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -120,9 +122,9 @@ class HistoryTrimTransformerTest {
             parts = listOf(serverTool, UIMessagePart.Text("Search summary")),
         )
 
-        val beforeEstimate = listOf(message).estimateRequestBytes(provider = null)
+        val beforeEstimate = listOf(message).estimateRequestBytes(null.replayTarget(), AndroidRequestFiles)
         val trimmed = ContextHistory(listOf(message), ConversationContext()).manualTrim(null, 0).active.single()
-        val afterEstimate = listOf(trimmed).estimateRequestBytes(provider = null)
+        val afterEstimate = listOf(trimmed).estimateRequestBytes(null.replayTarget(), AndroidRequestFiles)
         assertTrue(afterEstimate.bytes < beforeEstimate.bytes - 7000)
 
         val stats = listOf(trimmed).inspectHistoryTrim(provider = null)
@@ -174,7 +176,7 @@ class HistoryTrimTransformerTest {
         })))
         val sent = applyHistoryTrim(listOf(marked)).single()
         assertEquals(tool.input, sent.getTools().single().input)
-        assertEquals(step.savedBytes, listOf(message).estimateRequestBytes(null).bytes - listOf(sent).estimateRequestBytes(null).bytes)
+        assertEquals(step.savedBytes, listOf(message).estimateRequestBytes(null.replayTarget(), AndroidRequestFiles).bytes - listOf(sent).estimateRequestBytes(null.replayTarget(), AndroidRequestFiles).bytes)
         val noGain = tool.copy(output = listOf(UIMessagePart.Text("""{"error":"${"错".repeat(170)}"}""")))
         assertTrue(listOf(message.copy(parts = listOf(noGain))).inspectHistoryTrim(null).steps.isEmpty())
     }

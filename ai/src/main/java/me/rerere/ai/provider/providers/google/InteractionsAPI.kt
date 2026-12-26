@@ -79,9 +79,6 @@ import kotlin.time.Clock
 
 private const val TAG = "InteractionsAPI"
 
-// Vertex 上的 Interactions API 只开放 global 和 us/eu 多区域，不支持 us-central1 这类单区域
-internal val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")
-
 /**
  * Gemini API 走 `{baseUrl}/interactions`；
  * Vertex 走 `/v1/projects/{project}/locations/{location}/interactions`，us/eu 多区域使用各自的 rep 域名。
