@@ -1,5 +1,11 @@
 # ai 模块
 
+## 先分清配置、执行目标和协议
+
+`ProviderSetting` 是持久化配置。`Model.providerOverwrite` 表示这个模型独立使用的连接，不是让模型改属另一个目录。`findProvider()` 查询到配置，不等于允许发送。新增模型调用入口应复用应用的有效目标解析，检查所属渠道和覆盖均可用，使用解析后的模型与连接，不要取出连接再配回原始模型。
+
+`ProviderManager` 按连接类型分发实现，**不负责判断模型是否可用**。同一个 OpenAI 配置类型可走两种协议；不同账号类型也可能共用 Responses。能力、回放和请求应依据同一有效协议，不能仅凭类型或界面开关推断。定位消费者见[生成链路](../docs/references/chat-generation-pipeline.md)，重构目标见[Provider 施工路线](../docs/provider-continuation-design.md)。
+
 ## Provider 身份验证
 
 提供商按凭据的来源分成两类：
@@ -16,14 +22,14 @@ ai 模块不接触设置存储，也不发起授权流程。
 
 | 概念                         | 位置                                     | 说明                                                                                  |
 |----------------------------|----------------------------------------|-------------------------------------------------------------------------------------|
-| `ProviderSetting`          | `provider/ProviderSetting.kt`          | 一个提供商的完整配置，随设置持久化。按**协议**区分类型，同一协议的不同厂商（官方、各家中转）是同一类型的不同实例                       |
+| `ProviderSetting`          | `provider/ProviderSetting.kt`          | 一个提供商的完整配置，随设置持久化。配置类型不等同于本次调用的实际协议                       |
 | `ProviderSetting.ApiKey`   | 同上                                     | API Key 类提供商的公共父类，持有 `apiKey`、`baseUrl` 和 `quotaQuery`                                     |
 | `ProviderSetting.Account`  | 同上                                     | 账号类提供商的公共父类，持有 `credential: OAuthCredential?`（`null` 表示未登录），只能通过 `withCredential` 替换 |
 | `OAuthCredential`          | 同上                                     | 登录得到的凭据，见下表。`toString()` 会遮住 token                                                 |
 | `AccountCredentialProvider` | `provider/AccountCredentialProvider.kt` | 由 app 层实现、经 `ProviderManager` 构造参数注入。Provider 每次发请求前向它要可用的凭据                         |
 | `KeyRoulette`              | `util/KeyRoulette.kt`                  | API Key 类在多个 key 之间轮换                                                              |
 | `customHeaders`            | `ProviderSetting` / `TextGenerationParams` | 用户自定义请求头。请求级的来自助手和模型，同名时覆盖提供商级的                                                   |
-| `Model.providerOverwrite`  | `provider/Model.kt`                    | 单个模型改用另一份提供商配置。它是**独立副本**，自带凭据，不随所属提供商变化                                         |
+| `Model.providerOverwrite`  | `provider/Model.kt`                    | 独立连接配置，自带凭据；父渠道的连接修改不改写它，但停用父渠道仍会使模型不可用                                         |
 | `ProviderQuota`            | `provider/ProviderQuota.kt`            | `Provider.getQuota` 的返回值，按语义分类型：`Balance`（余额）、`UsageLimits`（订阅用量窗口）                     |
 | `QuotaQuery`               | 同上                                     | API Key 类的自定义额度查询：URL、请求头（可引用 `{{baseUrl}}`、`{{apiKey}}`）和取值表达式                         |
 
@@ -197,9 +203,11 @@ SuperGrok 订阅，参照 can1357/oh-my-pi 的 xai-oauth，详见 `GrokProvider`
 
 | 模块     | 文件                                                       | 职责                                                                       |
 |--------|----------------------------------------------------------|--------------------------------------------------------------------------|
-| ai     | `provider/ProviderSetting.kt`                            | `OAuthCredential`、`ApiKey`、`Account`、`ChatGPT`、`Grok`、`supportsBuiltInSearch` |
+| ai:engine | `provider/ProviderSetting.kt`、`provider/Model.kt` | 供应商、模型及其覆盖配置 |
+| ai:engine | `provider/ProviderCapabilities.kt` | `requestProtocol`、`ProviderProtocol`、能力判断 |
 | ai     | `provider/AccountCredentialProvider.kt`                  | 凭据接口                                                                     |
-| ai     | `provider/ProviderQuota.kt`、`provider/QuotaQueryRunner.kt` | 额度类型、自定义查询的配置和执行                                                       |
+| ai:engine | `provider/ProviderQuota.kt` | 额度类型、自定义查询配置 |
+| ai     | `provider/QuotaQueryRunner.kt` | 执行自定义额度查询 |
 | ai     | `provider/ProviderManager.kt`                            | 注入 `AccountCredentialProvider`，按类型分发 Provider                              |
 | ai     | `provider/providers/AccountAuth.kt`                      | 账号类请求的鉴权头和 401 重试                                                      |
 | ai     | `provider/providers/chatgpt/ChatGPTProvider.kt`          | Codex 后端适配、订阅用量                                                         |
@@ -214,7 +222,7 @@ SuperGrok 订阅，参照 can1357/oh-my-pi 的 xai-oauth，详见 `GrokProvider`
 
 ### 新增一个账号类提供商
 
-1. ai：新增 `ProviderSetting.Account` 的子类（不要加 `baseUrl` 之类可以改变请求地址的字段），实现对应的 `Provider`，
+1. 在 `:ai:engine` 新增 `ProviderSetting.Account` 的子类（不要加 `baseUrl` 之类可以改变请求地址的字段），明确其实际协议。在 `:ai` 实现对应的 `Provider`，
    用 `withAccountAuthenticator` 包一层 client，请求都通过 `configureAccountAuth` 加鉴权（凭据从 `AccountCredentialProvider`
    获取，401 时自动刷新重试），然后在 `ProviderManager` 中注册。走 Responses API 的话复用 `ResponseAPI`，
    请求体的差异加到 `ResponseProviderCapabilities` 上，不要在生成后改写 JSON。
