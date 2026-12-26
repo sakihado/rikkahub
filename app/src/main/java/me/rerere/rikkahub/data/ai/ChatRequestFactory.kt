@@ -71,6 +71,16 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
     )
 }
 
+internal fun compressionBindingCurrent(
+    scope: LocalTurnScope,
+    snapshot: Conversation,
+    settings: Settings,
+    current: Conversation,
+    model: Model,
+): Boolean = scope.requestCurrent(settings, current) &&
+    current.messageNodes == snapshot.messageNodes && current.contextState == snapshot.contextState &&
+    settings.localTarget(current, stream = false)?.model == model
+
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
  *
@@ -128,10 +138,8 @@ class ChatRequestFactory(
         val model = target.model
         val bindingIsCurrent = {
             val (latest, current) = live()
-            // Idle compression is authorized for this snapshot only, including at the provider/retry boundary.
-            scope.requestCurrent(latest, current) && (!forCompression ||
-                current.messageNodes == conversation.messageNodes && current.contextState == conversation.contextState &&
-                latest.localTarget(current, stream = false, explicitModelId = scope.choices.modelId)?.model == model)
+            if (forCompression) compressionBindingCurrent(scope, conversation, latest, current, model)
+            else scope.requestCurrent(latest, current)
         }
         val capabilities = target.capabilities
         val options = if (forCompression) null else chatToolFactory.options(

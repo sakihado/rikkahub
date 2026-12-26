@@ -11,10 +11,11 @@ import me.rerere.ai.BuildConfig
  */
 internal inline fun logRequestBody(tag: String, name: String, body: () -> String) {
     if (BuildConfig.DEBUG) {
+        val text = "$name: ${body()}"
         try {
-            Log.i(tag, "$name: ${body()}")
+            Log.i(tag, text)
         } catch (_: RuntimeException) {
-            // Debug-only logging must never prevent the request from being sent.
+            // The Android log call is best-effort; request-body serialization errors still propagate.
         }
     }
 }
@@ -27,10 +28,11 @@ internal inline fun logRequestBody(tag: String, name: String, body: () -> String
  */
 internal inline fun logResponseContent(tag: String, message: () -> String) {
     if (BuildConfig.DEBUG) {
+        val text = message()
         try {
-            Log.d(tag, message())
+            Log.d(tag, text)
         } catch (_: RuntimeException) {
-            // Debug-only logging must not break response handling.
+            // The Android log call is best-effort; response formatting errors still propagate.
         }
     }
 }

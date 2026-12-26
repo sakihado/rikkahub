@@ -12,6 +12,7 @@ me.rerere.rikkahub.data.ai.SystemPromptVariablesTest
 me.rerere.rikkahub.data.ai.PromptCompilerTest
 me.rerere.rikkahub.data.ai.context.ProtocolReplayBudgetTest
 me.rerere.rikkahub.data.ai.LocalExecutionTargetTest
+me.rerere.rikkahub.data.ai.ChatRequestFactoryBindingTest
 me.rerere.rikkahub.data.ai.account.ProviderAccountManagerTest
 me.rerere.rikkahub.data.ai.tools.ExternalWebSearchTest
 me.rerere.rikkahub.data.ai.tools.ConversationSearchToolTest
