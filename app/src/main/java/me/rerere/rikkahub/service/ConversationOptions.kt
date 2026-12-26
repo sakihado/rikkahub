@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.service
 
 import kotlin.uuid.Uuid
-import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.targetOn
 import me.rerere.rikkahub.data.ai.subagent.displayLabel
 import me.rerere.rikkahub.service.acp.validAcpDirectory
@@ -94,13 +94,14 @@ internal fun Conversation.options(
     settings: Settings,
     canSwitch: Boolean,
     environment: ToolEnvironment,
+    executionTarget: LocalExecutionTarget? = null,
 ): ConversationOptions {
     val chat = bindConfig(settings)
     val config = checkNotNull(chat.config)
     val role = settings.getAssistantById(assistantId)
     val acp = config.acp
-    val target = settings.localTarget(chat, stream = false)
-    val capabilities = target?.let { ProviderCapabilities.resolve(it.setting, it.model) }
+    val target = executionTarget ?: settings.localTarget(chat, stream = false)
+    val capabilities = target?.capabilities
     val enabled = role != null && target != null
     val functions = enabled && ModelAbility.TOOL in target.model.abilities
     // conversation_history is always registered when function tools are supported.

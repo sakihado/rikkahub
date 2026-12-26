@@ -11,6 +11,7 @@ me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformerTest
 me.rerere.rikkahub.data.ai.SystemPromptVariablesTest
 me.rerere.rikkahub.data.ai.PromptCompilerTest
 me.rerere.rikkahub.data.ai.context.ProtocolReplayBudgetTest
+me.rerere.rikkahub.data.ai.LocalExecutionTargetTest
 me.rerere.rikkahub.data.ai.account.ProviderAccountManagerTest
 me.rerere.rikkahub.data.ai.tools.ExternalWebSearchTest
 me.rerere.rikkahub.data.ai.tools.ConversationSearchToolTest
@@ -29,6 +30,7 @@ me.rerere.rikkahub.data.ai.UsageRecorderTest
 me.rerere.rikkahub.data.ai.subagent.*Test
 me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.datastore.SettingsStoreTest
+me.rerere.rikkahub.ui.pages.setting.components.ProviderConfigureConvertToTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
 me.rerere.rikkahub.data.sync.PendingRestoreTest
 me.rerere.rikkahub.data.ai.history.*Test

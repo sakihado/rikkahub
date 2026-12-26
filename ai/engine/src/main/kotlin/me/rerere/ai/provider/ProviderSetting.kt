@@ -143,12 +143,7 @@ enum class GoogleVisualTextPdfResolution(
  * OpenAI 兼容提供商只有 Responses API 有 `web_search` 工具，Chat Completions 没有。
  */
 val ProviderSetting.supportsBuiltInSearch: Boolean
-    get() = when (this) {
-        is ProviderSetting.OpenAI -> useResponseApi
-        is ProviderSetting.Google -> true
-        is ProviderSetting.Claude -> true
-        is ProviderSetting.Account -> true
-    }
+    get() = requestProtocol() != ProviderProtocol.OPENAI_CHAT_COMPLETIONS
 
 @Serializable
 sealed class ProviderSetting {
@@ -419,3 +414,6 @@ sealed class ProviderSetting {
         }
     }
 }
+
+/** Runtime connection settings for a model must not recursively carry the provider's model list. */
+fun ProviderSetting.withoutModels(): ProviderSetting = copyProvider(models = emptyList())

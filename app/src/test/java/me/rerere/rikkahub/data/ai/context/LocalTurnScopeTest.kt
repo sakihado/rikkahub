@@ -210,6 +210,11 @@ class LocalTurnScopeTest {
     fun `ordinary provider edits and parent model changes keep the captured route but a changed endpoint does not`() {
         val initial = LocalTurnScope(settings, chat)
         val changed = chat.choose(settings, ConversationAction.Configure(next.id))
+        val captured = checkNotNull(settings.localTarget(chat, stream = false))
+        val selectedForNextTurn = checkNotNull(settings.localTarget(changed, stream = false))
+        assertEquals(original.id, captured.model.id)
+        assertEquals(next.id, selectedForNextTurn.model.id)
+        assertTrue(initial.requestCurrent(settings, changed))
         val p = settings.providers.single() as ProviderSetting.OpenAI
         val latest = p.copy(name = "renamed", models = listOf(original.copy(displayName = "new"), next.copy(contextLength = 500)))
         assertTrue(initial.requestCurrent(settings.copy(providers = listOf(latest)), changed))

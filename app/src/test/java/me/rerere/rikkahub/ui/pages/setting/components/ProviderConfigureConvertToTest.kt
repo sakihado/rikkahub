@@ -43,7 +43,7 @@ class ProviderConfigureConvertToTest {
         assertEquals(original.id, google.id)
         assertEquals(original.enabled, google.enabled)
         assertEquals(original.name, google.name)
-        assertEquals(original.models, google.models)
+        assertEquals(emptyList<Model>(), google.models)
         assertEquals(original.quotaQuery, google.quotaQuery)
         assertEquals(original.customHeaders, google.customHeaders)
         assertEquals(original.apiKey, google.apiKey)

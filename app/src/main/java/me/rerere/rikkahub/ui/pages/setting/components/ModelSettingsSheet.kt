@@ -38,6 +38,7 @@ import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.withoutModels
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Cancel01
@@ -139,7 +140,7 @@ internal fun ModelSettingsSheet(
                     enabled = draft != null || ((isEdit || model.modelId.isNotBlank()) && model.displayName.isNotBlank()),
                     onClick = {
                         if (draft != null) {
-                            model = model.copy(providerOverwrite = draft.copyProvider(name = draft.name.trim()))
+                            model = model.copy(providerOverwrite = draft.withoutModels().copyProvider(name = draft.name.trim()))
                             overrideDraft = null
                         } else {
                             onConfirm(model.copy(displayName = model.displayName.trim()))

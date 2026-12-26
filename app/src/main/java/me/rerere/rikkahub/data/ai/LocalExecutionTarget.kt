@@ -1,9 +1,12 @@
 package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.withoutModels
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -17,6 +20,8 @@ internal data class LocalExecutionTarget(
     val setting: ProviderSetting,
     val stream: Boolean,
 ) {
+    val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(setting, model)
+
     override fun toString() = "LocalExecutionTarget(model=${model.id}, provider=${setting.id}, stream=$stream)"
 }
 
@@ -38,7 +43,7 @@ internal fun Settings.targetFor(model: Model, stream: Boolean = false): LocalExe
 
 internal fun Model.targetOn(owner: ProviderSetting, stream: Boolean = false): LocalExecutionTarget? {
     if (type != me.rerere.ai.provider.ModelType.CHAT || modelId.isBlank() || !owner.enabled) return null
-    val setting = providerOverwrite?.copyProvider(models = emptyList()) ?: owner
+    val setting = providerOverwrite?.withoutModels() ?: owner
     if (!setting.enabled || (setting is ProviderSetting.Account && setting.credential == null)) return null
     return LocalExecutionTarget(this, setting, stream)
 }
@@ -57,9 +62,9 @@ internal fun LocalExecutionTarget.routeKey(): String {
         JsonInstant.encodeToString(setting.customHeaders), JsonInstant.encodeToString(model.customHeaders),
     ) + when (val p = setting) {
         is ProviderSetting.Google -> listOf("google", p.vertexAI.toString(), p.projectId, p.location,
-            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey, p.useInteractionsApi.toString())
-        is ProviderSetting.OpenAI -> listOf("openai", p.useResponseApi.toString(),
-            if (p.useResponseApi) p.responsesPath else p.chatCompletionsPath)
+            p.useServiceAccount.toString(), p.serviceAccountEmail, p.privateKey, capabilities.protocol.toString())
+        is ProviderSetting.OpenAI -> listOf("openai", capabilities.protocol.toString(),
+            if (capabilities.protocol == ProviderProtocol.OPENAI_RESPONSES) p.responsesPath else p.chatCompletionsPath)
         is ProviderSetting.Claude -> listOf("claude")
         is ProviderSetting.Account -> listOf(if (p is ProviderSetting.ChatGPT) "chatgpt" else "grok",
             p.credential?.let { it.accountId ?: it.email ?: it.accessToken })

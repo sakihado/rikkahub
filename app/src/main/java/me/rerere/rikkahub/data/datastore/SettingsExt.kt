@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.datastore
 
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.withoutModels
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.tts.provider.TTSProviderSetting
@@ -86,7 +87,7 @@ fun Model.findProvider(providers: List<ProviderSetting>, checkOverwrite: Boolean
     val provider = findModelProviderFromList(providers) ?: return null
     val providerOverwrite = this.providerOverwrite
     if (checkOverwrite && providerOverwrite != null) {
-        return providerOverwrite.copyProvider(models = emptyList())
+        return providerOverwrite.withoutModels()
     }
     return provider
 }

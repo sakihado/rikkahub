@@ -33,6 +33,26 @@ class ProviderCapabilitiesTest {
     }
 
     @Test
+    fun `effective protocol is shared by provider settings and static capabilities`() {
+        val chat = ProviderSetting.OpenAI(useResponseApi = false)
+        val responses = chat.copy(useResponseApi = true)
+        val generate = ProviderSetting.Google(useInteractionsApi = false)
+        val interactions = generate.copy(useInteractionsApi = true)
+        val vertexFallback = interactions.copy(vertexAI = true, useServiceAccount = false, location = "global")
+
+        assertEquals(ProviderProtocol.OPENAI_CHAT_COMPLETIONS, chat.requestProtocol())
+        assertEquals(chat.requestProtocol(), ProviderCapabilities.resolve(chat, model).protocol)
+        assertEquals(ProviderProtocol.OPENAI_RESPONSES, responses.requestProtocol())
+        assertEquals(responses.requestProtocol(), ProviderCapabilities.resolve(responses, model).protocol)
+        assertEquals(ProviderProtocol.GOOGLE_GENERATE_CONTENT, generate.requestProtocol())
+        assertEquals(ProviderProtocol.GOOGLE_INTERACTIONS, interactions.requestProtocol())
+        assertEquals(ProviderProtocol.GOOGLE_GENERATE_CONTENT, vertexFallback.requestProtocol())
+        assertEquals(ProviderProtocol.CLAUDE_MESSAGES, ProviderSetting.Claude().requestProtocol())
+        assertEquals(ProviderProtocol.OPENAI_RESPONSES, ProviderSetting.ChatGPT().requestProtocol())
+        assertEquals(ProviderProtocol.OPENAI_RESPONSES, ProviderSetting.Grok().requestProtocol())
+    }
+
+    @Test
     fun `Chat and Responses share handoff rules without sharing visual layout`() {
         val chat = ProviderSetting.OpenAI(visualBookMode = VisualBookMode.IMAGE, useResponseApi = false)
         val first = ProviderCapabilities.resolve(chat, model)

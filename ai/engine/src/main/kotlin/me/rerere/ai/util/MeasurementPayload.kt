@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderCapabilities
+import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
@@ -66,7 +67,7 @@ private fun TextGenerationParams.measurementSchema(provider: ProviderSetting?): 
             appendLine(JsonInstant.encodeToString(tool.parameters()))
         }
         if (capabilities.allowsBuiltInTools(functions.isNotEmpty()) &&
-            (provider !is ProviderSetting.OpenAI || provider.useResponseApi)) {
+            capabilities.protocol != ProviderProtocol.OPENAI_CHAT_COMPLETIONS) {
             model.tools.forEach { appendLine(it) }
         }
     }

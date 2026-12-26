@@ -134,8 +134,10 @@ class ChatRequestFactory(
                 current.messageNodes == conversation.messageNodes && current.contextState == conversation.contextState &&
                 latest.getChatModelOf(current) == model)
         }
-        val capabilities = ProviderCapabilities.resolve(target.setting, model)
-        val options = if (forCompression) null else chatToolFactory.options(settings, conversation, false, executing = true)
+        val capabilities = target.capabilities
+        val options = if (forCompression) null else chatToolFactory.options(
+            settings, conversation, false, executing = true, executionTarget = target,
+        )
         return ChatTurnContext(
             settings = settings,
             scope = scope,

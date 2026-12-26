@@ -154,19 +154,20 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
     }
     val convertedBaseUrl = source?.baseUrl?.convertToTargetBaseUrl(targetDefaultBaseUrl) ?: targetDefaultBaseUrl
 
+    // This editor configures one model's independent connection, not another provider model list.
     val converted: ProviderSetting.ApiKey = when (type) {
         ProviderSetting.OpenAI::class -> ProviderSetting.OpenAI(
-            id = this.id, enabled = this.enabled, name = this.name, models = this.models,
+            id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
             apiKey = apiKey, baseUrl = convertedBaseUrl
         )
         ProviderSetting.Google::class -> ProviderSetting.Google(
-            id = this.id, enabled = this.enabled, name = this.name, models = this.models,
+            id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
             apiKey = apiKey, baseUrl = convertedBaseUrl
         )
         ProviderSetting.Claude::class -> ProviderSetting.Claude(
-            id = this.id, enabled = this.enabled, name = this.name, models = this.models,
+            id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
             apiKey = apiKey, baseUrl = convertedBaseUrl
         )

@@ -3,6 +3,14 @@ package me.rerere.ai.provider
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 
+enum class ProviderProtocol {
+    OPENAI_CHAT_COMPLETIONS,
+    OPENAI_RESPONSES,
+    GOOGLE_GENERATE_CONTENT,
+    GOOGLE_INTERACTIONS,
+    CLAUDE_MESSAGES,
+}
+
 /** Request policy only. Rendering, upload and wire formats stay with their existing owners. */
 class ProviderCapabilities private constructor(provider: ProviderSetting?, model: Model) {
     enum class Pdf {
@@ -20,13 +28,14 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
         val detail: String? = null,
     )
 
+    val protocol = provider?.requestProtocol()
     val pdf = pdfMode(provider)
     val acceptsImages = Modality.IMAGE in model.inputModalities
     val openAiHandoff = provider is ProviderSetting.OpenAI
     val thoughtPolicy = (provider as? ProviderSetting.Google)?.crossChannelThoughtPolicy
         ?: GoogleCrossChannelThoughtPolicy.PASSTHROUGH
     val toolCompat = (provider as? ProviderSetting.Google)?.builtInToolCompatMode ?: GoogleBuiltInToolCompatMode.STANDARD
-    private val interactions = provider is ProviderSetting.Google && provider.usesInteractionsApi()
+    private val interactions = protocol == ProviderProtocol.GOOGLE_INTERACTIONS
     val supportsBuiltInSearch = provider?.supportsBuiltInSearch != false
     private val builtInSearch = supportsBuiltInSearch && BuiltInTools.Search in model.tools
 
@@ -54,7 +63,7 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
             val min = provider.visualBookMinChars.minChars
             when (provider.visualBookMode) {
                 VisualBookMode.OFF -> null
-                VisualBookMode.IMAGE -> if (provider.useResponseApi) Book(BookLayout.RESPONSES_IMAGE, min, detail = "original")
+                VisualBookMode.IMAGE -> if (protocol == ProviderProtocol.OPENAI_RESPONSES) Book(BookLayout.RESPONSES_IMAGE, min, detail = "original")
                     else Book(BookLayout.CHAT_IMAGE, min, detail = "high")
                 VisualBookMode.BITMAP_PDF -> Book(BookLayout.OPENAI_BITMAP, min)
             }
@@ -79,12 +88,17 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     }
 }
 
-// Resolve the wire protocol explicitly. A new account type need not use Responses.
-fun ProviderSetting.usesResponsesApi(): Boolean = when (this) {
-    is ProviderSetting.OpenAI -> useResponseApi
-    is ProviderSetting.ChatGPT, is ProviderSetting.Grok -> true
-    is ProviderSetting.Google, is ProviderSetting.Claude -> false
+// Resolve protocol once from the effective connection settings. A new account type need not use Responses.
+fun ProviderSetting.requestProtocol(): ProviderProtocol = when (this) {
+    is ProviderSetting.OpenAI -> if (useResponseApi) ProviderProtocol.OPENAI_RESPONSES
+        else ProviderProtocol.OPENAI_CHAT_COMPLETIONS
+    is ProviderSetting.ChatGPT, is ProviderSetting.Grok -> ProviderProtocol.OPENAI_RESPONSES
+    is ProviderSetting.Google -> if (usesInteractionsApi()) ProviderProtocol.GOOGLE_INTERACTIONS
+        else ProviderProtocol.GOOGLE_GENERATE_CONTENT
+    is ProviderSetting.Claude -> ProviderProtocol.CLAUDE_MESSAGES
 }
+
+fun ProviderSetting.usesResponsesApi(): Boolean = requestProtocol() == ProviderProtocol.OPENAI_RESPONSES
 
 // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
 private val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")

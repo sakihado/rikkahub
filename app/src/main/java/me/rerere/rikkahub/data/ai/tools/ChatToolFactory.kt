@@ -9,6 +9,7 @@ import me.rerere.rikkahub.service.ToolEnvironment
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.core.ApprovalGate.Requirement
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.subagent.sourceRef
@@ -99,7 +100,13 @@ class ChatToolFactory(
 ) {
     internal val hostReady get() = localTools.backend.isPrivileged
 
-    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean, executing: Boolean = false) =
+    internal suspend fun options(
+        settings: Settings,
+        chat: Conversation,
+        switchable: Boolean,
+        executing: Boolean = false,
+        executionTarget: LocalExecutionTarget? = null,
+    ) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val bound = chat.bindConfig(settings)
             val config = checkNotNull(bound.config)
@@ -118,7 +125,7 @@ class ChatToolFactory(
                 skills = if (executing && config.skills.isEmpty()) emptySet() else skillManager.listSkills().mapTo(hashSetOf()) { it.name },
                 connectedServers = mcpManager.syncingStatus.value.filterValues { it == McpStatus.Connected }.keys,
             )
-            bound.options(settings, switchable, environment)
+            bound.options(settings, switchable, environment, executionTarget)
         }
 
     internal suspend fun createTools(

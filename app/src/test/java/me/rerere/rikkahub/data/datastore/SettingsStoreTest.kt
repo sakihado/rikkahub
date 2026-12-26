@@ -315,6 +315,58 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `legacy model override survives ordinary edits and reopen while lookup strips nested models`() = runBlocking {
+        val modelId = Uuid.parse("00000000-0000-4000-8000-000000000201")
+        val parentId = Uuid.parse("00000000-0000-4000-8000-000000000202")
+        val overrideId = Uuid.parse("00000000-0000-4000-8000-000000000203")
+        val nested = Model(modelId = "legacy-nested")
+        val override = ProviderSetting.OpenAI(
+            id = overrideId,
+            name = "Per-model gateway",
+            apiKey = "model-secret",
+            baseUrl = "https://model.example/v9",
+            useResponseApi = true,
+            models = listOf(nested),
+        )
+        val model = Model(id = modelId, modelId = "same-remote-name", displayName = "Before", providerOverwrite = override)
+        val parent = ProviderSetting.Claude(id = parentId, name = "Parent", models = listOf(model))
+        val assistant = me.rerere.rikkahub.data.model.Assistant(
+            id = Uuid.parse("00000000-0000-4000-8000-000000000204"), chatModelId = modelId,
+        )
+        val store = open().store
+        store.update { it.copy(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(parent)) }
+
+        val loaded = reopened()
+        val loadedModel = loaded.providers.single().models.single()
+        assertEquals(modelId, loadedModel.id)
+        assertEquals("same-remote-name", loadedModel.modelId)
+        assertEquals(override, loadedModel.providerOverwrite)
+        assertEquals(modelId, loaded.assistants.single().chatModelId)
+        assertTrue(loadedModel.findProvider(loaded.providers)!!.models.isEmpty())
+
+        val editStore = open().store
+        editStore.update { current ->
+            val provider = current.providers.single()
+            val edited = provider.models.single().copy(displayName = "After")
+            current.copy(providers = listOf(provider.editModel(edited)))
+        }
+
+        val restored = reopened()
+        val restoredModel = restored.providers.single().models.single()
+        assertEquals(parentId, restored.providers.single().id)
+        assertEquals(modelId, restoredModel.id)
+        assertEquals("same-remote-name", restoredModel.modelId)
+        assertEquals("After", restoredModel.displayName)
+        assertEquals(overrideId, restoredModel.providerOverwrite?.id)
+        assertEquals("model-secret", (restoredModel.providerOverwrite as ProviderSetting.OpenAI).apiKey)
+        assertEquals("https://model.example/v9", (restoredModel.providerOverwrite as ProviderSetting.OpenAI).baseUrl)
+        assertEquals(true, (restoredModel.providerOverwrite as ProviderSetting.OpenAI).useResponseApi)
+        assertEquals(listOf(nested), restoredModel.providerOverwrite?.models)
+        assertEquals(modelId, restored.assistants.single().chatModelId)
+        assertTrue(restoredModel.findProvider(restored.providers)!!.models.isEmpty())
+    }
+
+    @Test
     fun `built-in providers are seeded only on first use and deletions survive reopen`() = runBlocking {
         val store = open().store
         store.awaitLoaded()

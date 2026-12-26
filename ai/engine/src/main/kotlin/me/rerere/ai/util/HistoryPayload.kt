@@ -5,10 +5,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
+import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.requestProtocol
 import me.rerere.ai.provider.ThoughtReplayContext
-import me.rerere.ai.provider.usesInteractionsApi
-import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -28,17 +28,19 @@ class ReplayTarget(
     private val googleServerParts: (UIMessagePart.ServerTool, ThoughtReplayContext) -> List<JsonObject>,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
+    internal val protocol = provider?.requestProtocol()
     internal val thoughts = (provider as? ProviderSetting.Google)?.let {
         ThoughtReplayContext(googleOrigin(it), it.crossChannelThoughtPolicy)
     }
-    internal val responses = provider?.usesResponsesApi() == true
-    internal val useReasoningDetails = provider is ProviderSetting.OpenAI && !responses &&
+    internal val responses = protocol == ProviderProtocol.OPENAI_RESPONSES
+    internal val useReasoningDetails = provider is ProviderSetting.OpenAI &&
+        protocol == ProviderProtocol.OPENAI_CHAT_COMPLETIONS &&
         provider.includeHistoryReasoning && openRouterDetails(provider)
 
     internal fun serverBytes(part: UIMessagePart.ServerTool, message: UIMessage): Long {
         // GenerateContent can remove signatures inside either block. Count only the blocks
         // the adapter would emit, not the parsed input/output or the original metadata.
-        if (provider is ProviderSetting.Google && !provider.usesInteractionsApi()) {
+        if (provider is ProviderSetting.Google && protocol == ProviderProtocol.GOOGLE_GENERATE_CONTENT) {
             return googleServerParts(part, checkNotNull(thoughts).forMessage(message))
                 .sumOf { it.toString().toByteArray().size.toLong() }
         }
@@ -50,17 +52,16 @@ class ReplayTarget(
 internal fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
     val meta = metadataAs<ServerToolMetadata>()
     val protocol = meta?.protocol
-    return when {
-        provider == null -> true
-        provider.usesResponsesApi() -> protocol == null || protocol == ServerToolProtocol.OPENAI_RESPONSES
-        provider is ProviderSetting.Claude -> protocol == null || protocol == ServerToolProtocol.ANTHROPIC_MESSAGES
-        provider is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
+    return when (provider?.requestProtocol()) {
+        null -> true
+        ProviderProtocol.OPENAI_RESPONSES -> protocol == null || protocol == ServerToolProtocol.OPENAI_RESPONSES
+        ProviderProtocol.OPENAI_CHAT_COMPLETIONS -> false
+        ProviderProtocol.CLAUDE_MESSAGES -> protocol == null || protocol == ServerToolProtocol.ANTHROPIC_MESSAGES
+        ProviderProtocol.GOOGLE_INTERACTIONS ->
             protocol == ServerToolProtocol.GOOGLE_INTERACTIONS && meta.call != null && meta.result != null
-        } else {
+        ProviderProtocol.GOOGLE_GENERATE_CONTENT ->
             (protocol == null || protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT) &&
                 (meta?.call != null || meta?.result != null)
-        }
-        else -> false
     }
 }
 
@@ -107,7 +108,7 @@ internal fun UIMessagePart.ServerTool.replayBytes(): Long {
 internal fun UIMessage.googlePartSignatureBytes(target: ReplayTarget): Long {
     val provider = target.provider as? ProviderSetting.Google ?: return 0L
     if (ignoreGoogleThoughtSignatures || parts.none { !it.metadata.isNullOrEmpty() }) return 0L
-    val interactions = provider.usesInteractionsApi()
+    val interactions = target.protocol == ProviderProtocol.GOOGLE_INTERACTIONS
     val replay = checkNotNull(target.thoughts)
     var bytes = 0L
     for (part in parts) {
@@ -167,7 +168,7 @@ fun UIMessage.historyPayloads(target: ReplayTarget, transportOnly: ((Long) -> Un
             opaqueBytes(meta?.redactedData ?: meta?.signature)
             if (meta?.redactedData != null) "" else part.reasoning
         }
-        provider is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
+        provider is ProviderSetting.Google -> if (target.protocol == ProviderProtocol.GOOGLE_INTERACTIONS) {
             if (ignoreGoogleThoughtSignatures) part.reasoning else {
                 part.metadataAs<GoogleInteractionsMetadata>()?.signature?.let { opaqueBytes(it); part.reasoning }
             }
