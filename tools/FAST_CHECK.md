@@ -5,13 +5,14 @@
 | scope | 实际覆盖 |
 | --- | --- |
 | `app`（默认） | GitHub Debug Kotlin/KSP 编译与 [App 核心组](app-core-tests.txt)，不是全部 App 测试 |
-| `ai` | Model、AI 单测，不编译 App |
+| `ai` | Model、Engine、AI 单测，不编译 App |
 | `resources` | App 资源链接与必要的 Manifest 处理，不打包 |
 | `web` | React Router 类型生成、TypeScript 和 SSE 测试，不运行 Gradle |
-| `pre-push` | Model、AI、App、资源；桌面默认含 workspace，ARM64 默认不含 |
+| `pre-push` | Model、Engine、AI、App、资源；桌面默认含 workspace，ARM64 默认不含 |
 
 ```bash
 ./tools/fast-check.sh app --tests '*ConversationSessionTest'
+./tools/fast-check.sh :ai:engine:test --tests '*AgentLoopTest'   # ai --tests 只过滤具体协议模块
 ./tools/fast-check.sh :ui:testDebugUnitTest --tests '*DataTableLayoutTest'
 ./tools/fast-check.sh pre-push                    # 新代码批次交付前，含分叉合并或冲突解决
 ./tools/fast-check.sh pre-push --with-web         # 改了 web-ui 则用这条替代上一条

@@ -33,6 +33,7 @@ python3 tools/code-nav.py impact TimelineProjection --limit 8
 | 消息记录 | 消息序列化 历史格式 部件版本 | Message#UIMessage UIMessagePart ContextUnit#version | UIMessageSerializationTest ConversationLegacyBaselineTest |
 | 会话配置与提示词 | 系统提示词 预设快照 助手配置 项目提示词 prompt | ConversationBindings#getAssistantOf SystemPromptVariables#resolve PromptCompiler#compile | ConversationConfigTest SystemPromptVariablesTest PromptCompilerTest |
 | 会话状态 | 会话持久化 已提交 预览态 落盘 committed preview session | ConversationSession#update ConversationSession#observeDisplay ConversationSessionManager | ConversationSessionTest ConversationSessionManagerTest |
+| 引擎与协议 | 流合并 请求契约 供应商配置 engine | Provider#TextGenerationParams ProviderSetting StreamChunkHandler ProviderManager | StreamChunkHandlerTest AgentLoopTest ProviderRequestGoldenTest |
 | 模型生成与续写 | 模型调用 生成循环 工具执行 继续生成 续写 重试 agentloop retry | ConversationTurnCoordinator#runTurn TurnEngine#runTurn AgentLoop#generateStep AgentLoop#executeTools | AgentLoopTest TurnEngineTest |
 | 工具审批 | 审批 批准 拒绝 工具授权 approval | ApprovalGate#planLocal ApprovalGate#acceptsDecision ConversationMessages#approvalTarget TurnEngine#resolveToolApproval | ConversationMessagesTest AgentLoopTest TurnEngineTest |
 | 上下文压缩 | 上下文裁剪 压缩 上下文预算 上下文管理 历史裁剪 摘要 context handoff trim | ContextManager#prepare MaintenancePlan#planMaintenance ContextPlanner#trim ContextHistory#display | ContextManagerTest ContextV2Test |

@@ -104,6 +104,7 @@ class FastCheckTest(unittest.TestCase):
         self.assert_success(self.run_check("ai"))
         args = self.gradle_args()
         self.assertIn(":core:model:test", args)
+        self.assertIn(":ai:engine:test", args)
         self.assertIn(":ai:testDebugUnitTest", args)
         self.assertFalse(any(x.startswith(":app:") for x in args))
 
@@ -116,7 +117,7 @@ class FastCheckTest(unittest.TestCase):
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
-        for task in [":core:model:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:engine:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
@@ -124,7 +125,7 @@ class FastCheckTest(unittest.TestCase):
     def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
         args = self.gradle_args()
-        for task in [":core:model:test", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:engine:test", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertNotIn(":workspace:testDebugUnitTest", args)

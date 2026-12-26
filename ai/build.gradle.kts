@@ -35,7 +35,7 @@ android {
 }
 
 dependencies {
-    api(project(":core:model"))
+    api(project(":ai:engine"))
     implementation(project(":common"))
 
     implementation(libs.androidx.core.ktx)
@@ -44,11 +44,6 @@ dependencies {
     api(libs.okhttp)
     api(libs.okhttp.sse)
     api(libs.okhttp.logging)
-
-    // kotlinx
-    api(libs.kotlinx.serialization.json)
-    api(libs.kotlinx.coroutines.core)
-    api(libs.kotlinx.datetime)
 
     // tests
     testImplementation(libs.junit)
