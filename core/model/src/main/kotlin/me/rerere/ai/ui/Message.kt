@@ -3,6 +3,9 @@ package me.rerere.ai.ui
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import me.rerere.ai.core.MessageRole
@@ -13,6 +16,7 @@ import kotlin.uuid.Uuid
 
 // 公共消息抽象, 具体的Provider实现会转换为API接口需要的DTO
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class UIMessage(
     val id: Uuid = Uuid.random(),
     val role: MessageRole,
@@ -21,9 +25,9 @@ data class UIMessage(
     val createdAt: LocalDateTime = Clock.System.now()
         .toLocalDateTime(TimeZone.currentSystemDefault()),
     val finishedAt: LocalDateTime? = null,
-    val modelId: Uuid? = null,
-    // 模型名称的快照：modelId 指向的模型被删除后，靠它继续显示这条消息由谁生成
-    val modelSnapshot: ModelSnapshot? = null,
+    // Pre-segmentation display hints only. A legacy prefix may coexist with new, known output.
+    @SerialName("modelId") val legacyModelId: Uuid? = null,
+    @SerialName("modelSnapshot") val legacyModelSnapshot: ModelSnapshot? = null,
     // 仅在 Google 请求回放时忽略本条回复的签名；保留原始 parts，可恢复。
     val ignoreGoogleThoughtSignatures: Boolean = false,
     val usage: TokenUsage? = null,
@@ -39,10 +43,19 @@ data class UIMessage(
     val committedPartCount: Int? = null,
     val stopReason: AssistantStopReason? = null,
     val translation: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val executionSegments: List<ExecutionSegment> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val resumePoints: List<ResumePoint> = emptyList(),
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
 ) {
+    // Single-label compatibility views, not proof of origin for an individual part.
+    val modelId get() = executionSegments.lastOrNull()?.source?.modelId ?: legacyModelId
+    val modelSnapshot get() = executionSegments.lastOrNull()?.source?.model ?: legacyModelSnapshot
+    val lastRequestSource get() = if (stepCount == null) null else executionSourceAt(outputStart)
+
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.mapNotNull { part ->
             when (part) {
@@ -94,8 +107,10 @@ data class UIMessage(
     /** Pre-step-count, plain replies could only have been a single request. Old tool
      * transcripts keep their totals, but have no trustworthy final-step measurement. */
     fun lastRequestUsage(): TokenUsage? {
+        if (executionSegments.isNotEmpty() && lastRequestSource == null) return null
         val report = lastUsage ?: usage?.takeIf {
-            stepCount == null && windowKey == null && parts.none { it is UIMessagePart.Tool || it is UIMessagePart.Notice }
+            stepCount == null && executionSegments.isEmpty() && windowKey == null && committedPartCount == null &&
+                parts.none { it is UIMessagePart.Tool || it is UIMessagePart.Notice }
         }
         return report?.takeIf { it.completeRequest }
     }

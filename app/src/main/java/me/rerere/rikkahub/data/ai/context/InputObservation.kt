@@ -8,10 +8,14 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.effectiveToolCompat
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.usesResponsesApi
+import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.executionSegmentAt
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.MeasurementPayload
 import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.isAttachmentPart
@@ -100,23 +104,24 @@ internal fun PreparedModelRequest.restoreUsage(
     provider: ProviderSetting,
 ): RequestBudget {
     if (budget.prefix == null || budget.prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
-    val reply = history.reportedReply(chat, step.params.model) ?: return budget
+    val reply = history.reportedReply(chat, provider.executionSource(step.params.model, step.params.customHeaders)) ?: return budget
     return budget.addOutput(reply, step.messages, provider)
 }
 
-private fun ContextHistory.reportedReply(chat: Conversation, model: Model): UIMessage? {
+private fun ContextHistory.reportedReply(chat: Conversation, target: ExecutionSource): UIMessage? {
     val index = branch.indexOfLast { it.role == MessageRole.ASSISTANT }
     val reply = branch.getOrNull(index) ?: return null
     if (reply.id in state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
-        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.modelId != model.id ||
-        reply.modelSnapshot?.let { it.modelId != model.modelId } == true ||
-        reply.windowKey != windowKey(chat, index + 1)) return null
-    return reply
+        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.windowKey != windowKey(chat, index + 1)) return null
+    if (reply.executionSegments.isNotEmpty()) return reply.takeIf { it.lastRequestSource?.sameTarget(target) == true }
+    // Keep legacy estimates under the original checks, without inventing a channel for them.
+    return reply.takeIf { it.legacyModelId == target.modelId &&
+        it.legacyModelSnapshot?.let { snapshot -> snapshot.modelId != target.model.modelId } != true }
 }
 
 internal fun RequestBudget.idleUsage(history: ContextHistory, chat: Conversation, model: Model, provider: ProviderSetting): RequestBudget {
     if (chat.config?.acp != null || history.units.any { it.part.isAttachmentPart() }) return this
-    val reply = history.reportedReply(chat, model) ?: return this
+    val reply = history.reportedReply(chat, provider.executionSource(model)) ?: return this
     return copy(costs = InputCosts(body = inputTokens.toLong())).addOutput(reply, ContextProjection(history).render(), provider)
 }
 
@@ -127,7 +132,9 @@ private fun RequestBudget.addOutput(reply: UIMessage, messages: List<UIMessage>,
     val sent = messages.getOrNull(at) ?: return budget
     // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
     if (sent.parts.size != reply.parts.size || reply.outputStart !in sent.parts.indices) return budget
-    val output = sent.copy(parts = sent.parts.drop(reply.outputStart))
+    if (reply.executionSegments.isNotEmpty() &&
+        sent.executionSegmentAt(reply.outputStart)?.originalIndex(reply.outputStart) != reply.outputStart) return budget
+    val output = sent.projectParts(sent.parts.drop(reply.outputStart)) { reply.outputStart + it }
     val target = provider.replayTarget()
     val delta = estimateParts(output.historyPayloads(target)) + messages.subList(at + 1, messages.size)
         .sumOf { 6L + estimateParts(it.historyPayloads(target)) }

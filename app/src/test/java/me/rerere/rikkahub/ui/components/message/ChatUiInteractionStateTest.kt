@@ -9,8 +9,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,6 +71,12 @@ class ChatUiInteractionStateTest {
         assertEquals(usage, snapshot?.lastUsage)
         assertNull(page.message(b.id).inlineUsage)
         assertNull(a.copy(stepCount = 2, lastUsage = null).inlineUsage(snapshot))
+        val first = ExecutionSegment(0, 1, ProviderSetting.Claude().executionSource(Model(modelId = "a")))
+        val second = ExecutionSegment(1, 2, ProviderSetting.Google().executionSource(Model(modelId = "b")))
+        val measured = a.copy(executionSegments = listOf(first))
+        val moved = measured.copy(parts = a.parts + UIMessagePart.Text("two"), outputStart = 1,
+            executionSegments = listOf(first, second), stepCount = 4, lastUsage = null)
+        assertNull(moved.inlineUsage(measured.inlineUsage(null)))
         page.retain(listOf(MessageNode.of(b)))
         assertNull(page.message(a.id).inlineUsage)
     }

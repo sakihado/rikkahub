@@ -48,6 +48,7 @@ import me.rerere.ai.provider.stream.generateJson
 import me.rerere.ai.provider.stream.postJson
 import me.rerere.ai.provider.stream.streamChunks
 import me.rerere.ai.ui.ClaudeReasoningMetadata
+import me.rerere.ai.ui.ContinuationUsage
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ServerToolMetadata
@@ -85,6 +86,13 @@ internal val ProviderSetting.Claude.messagesReservedFields: Set<String>
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
 
+// A pause can finish a server call from this step, never a historical call with a reused id.
+// Keep the prefill and its tool boundaries, but merge deltas only in the fresh response buffer.
+private fun List<UIMessage>.withClaudeResponse(response: UIMessage): List<UIMessage> {
+    val tail = lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT } ?: return this + response
+    return dropLast(1) + tail.copy(parts = tail.parts + response.parts)
+}
+
 internal suspend fun generateClaudeWithPauseTurn(
     messages: List<UIMessage>,
     model: Model,
@@ -109,17 +117,20 @@ internal suspend fun generateClaudeWithPauseTurn(
         combinedMessage = listOf(combinedMessage)
             .handleTextGenerationResult(result, model)
             .last()
-        combinedUsage = combinedUsage.sum(result.usage)
+        combinedUsage = combinedUsage.sum(result.usage)?.let { total ->
+            if (result.usage == null || continuationCount > 0 && combinedUsage == null) total.copy(partial = true) else total
+        }
 
         if (result.finishReason != CLAUDE_PAUSE_TURN || continuationCount == maxContinuations) {
             return result.copy(
                 message = combinedMessage.copy(usage = combinedUsage),
                 usage = combinedUsage,
+                continuation = if (continuationCount == 0) null else ContinuationUsage(result.usage),
             )
         }
 
         // pause_turn 要求原样回放当前 assistant 响应，不能额外插入 "Continue" user 消息。
-        requestMessages = requestMessages.handleTextGenerationResult(result, model)
+        requestMessages = messages.withClaudeResponse(combinedMessage)
     }
 
     error("unreachable")
@@ -135,11 +146,12 @@ internal fun streamClaudeWithPauseTurn(
 
     var requestMessages = messages
     var completedUsage: TokenUsage? = null
+    var responseMessages = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()))
+    var missingReport = false
     var nextServerToolBlockIndex = 0
 
     repeat(maxContinuations + 1) { continuationCount ->
         val handler = StreamChunkHandler(model)
-        var responseMessages = requestMessages
         var passUsage: TokenUsage? = null
         var finish: StreamChunk.Finish? = null
         val responseIndexOffset = nextServerToolBlockIndex
@@ -153,15 +165,19 @@ internal fun streamClaudeWithPauseTurn(
             when (chunk) {
                 is StreamChunk.Usage -> {
                     passUsage = passUsage.merge(chunk.usage)
-                    completedUsage.sum(passUsage)?.let { emit(StreamChunk.Usage(it)) }
+                    completedUsage.sum(passUsage)?.let { emit(StreamChunk.Usage(if (missingReport) it.copy(partial = true) else it)) }
                 }
 
                 is StreamChunk.Finish -> {
                     finish = chunk
+                    if (passUsage == null) {
+                        missingReport = true
+                        completedUsage?.let { emit(StreamChunk.Usage(it.copy(partial = true))) }
+                    }
                     if (!chunk.protocolCompleted || chunk.finishReason != CLAUDE_PAUSE_TURN ||
                         continuationCount == maxContinuations
                     ) {
-                        emit(chunk)
+                        emit(if (continuationCount == 0) chunk else chunk.copy(continuation = ContinuationUsage(passUsage)))
                     }
                 }
 
@@ -174,7 +190,7 @@ internal fun streamClaudeWithPauseTurn(
         }
 
         completedUsage = completedUsage.sum(passUsage)
-        requestMessages = responseMessages
+        requestMessages = messages.withClaudeResponse(responseMessages.single())
     }
 }
 

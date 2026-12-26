@@ -70,7 +70,7 @@ internal suspend fun maintainCommittedConversation(
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
     /**
-     * 落库前对会话的补全（例如补齐旧消息模型快照），结果同样写回内存。
+     * 落库前对会话的补全（例如绑定配置），结果同样写回内存。
      * 返回的变换在最新状态上原子执行，不能挂起。
      */
     suspend fun prepareWrite(): (Conversation) -> Conversation
@@ -319,13 +319,9 @@ class ConversationSession(
             check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
         }
         val latest = committed.value
-        val base = latest.messageNodes.lastOrNull { it.id == turn.nodeId }?.currentMessage
-        val enriched = if (base?.id == message.id && base.modelSnapshot != null && message.modelSnapshot == null) {
-            message.copy(modelSnapshot = base.modelSnapshot)
-        } else message
         if (terminal) remotePermission.value = null
         turn.settled = terminal
-        publishCommitted(latest.upsertMessage(turn.nodeId, enriched), clearPreview = true)
+        publishCommitted(latest.upsertMessage(turn.nodeId, message), clearPreview = true)
     }
 
     /** Only a terminal interruption may salvage the visible, non-executable tail. */
@@ -379,12 +375,9 @@ class ConversationSession(
                 "Checkpoint target node changed"
             }
             val current = node.currentMessage
-            // prepareWrite may fill an absent model snapshot. Synthetic status is not serialized.
+            // The complete execution record must match; only a transient request flag is not serialized.
             check(node.messages.count { it.id == message.id } == 1 &&
-                current == message.copy(
-                    modelSnapshot = message.modelSnapshot ?: current.modelSnapshot,
-                    isSynthetic = current.isSynthetic,
-                )
+                current == message.copy(isSynthetic = current.isSynthetic)
             ) { "Checkpoint target message or selected branch changed" }
         }
         flush(ConversationWriteReason.CHECKPOINT, ::validateTarget)

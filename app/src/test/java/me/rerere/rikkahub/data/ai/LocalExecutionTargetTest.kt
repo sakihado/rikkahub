@@ -281,6 +281,13 @@ class LocalExecutionTargetTest {
         ).toList().filterIsInstance<AgentEvent.Finished>().single()
 
         assertEquals("done", finished.message.toText())
+        val segment = finished.message.executionSegments.single()
+        assertEquals(0, segment.start)
+        assertEquals(finished.message.parts.size, segment.endExclusive)
+        assertEquals(route.id, segment.source.providerId)
+        assertEquals("Per-model route", segment.source.providerName)
+        assertEquals("openai_chat_completions", segment.source.protocol)
+        assertEquals(modelId, segment.source.modelId)
         assertEquals(1, toolRuns)
         assertEquals(2, urls.size)
         assertEquals("https://model-route.example/v7/custom/chat", urls[0])

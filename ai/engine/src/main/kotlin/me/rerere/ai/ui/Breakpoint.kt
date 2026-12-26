@@ -24,7 +24,13 @@ fun UIMessage.prepareForResume(): UIMessage? {
         ) else part
     }
     val pending = prefix.any { it is UIMessagePart.Tool && it.isPending }
-    return copy(parts = prefix, finishedAt = null, stopReason = if (pending) AssistantStopReason.AWAITING_APPROVAL else AssistantStopReason.RUNNING)
+    // One boundary per interrupted prefix, even when repeated resume attempts fail before output.
+    val points = resumePoints.filter { it.throughParts < prefix.size } + ResumePoint(prefix.size, checkNotNull(stopReason))
+    return copy(
+        parts = prefix, finishedAt = null, resumePoints = points,
+        executionSegments = executionSegments.filter { it.endExclusive <= prefix.size },
+        stopReason = if (pending) AssistantStopReason.AWAITING_APPROVAL else AssistantStopReason.RUNNING,
+    )
 }
 
 /** Editing/sending a new turn must not upload a half-received tool batch as history. Leave
@@ -34,5 +40,5 @@ fun UIMessage.withoutUncommittedPreview(): UIMessage {
     if (count !in 0 until parts.size || stopReason !in setOf(AssistantStopReason.ERROR,
             AssistantStopReason.CANCELLED, AssistantStopReason.TRUNCATED)) return this
     if (count == 0 && getTools().isEmpty()) return this
-    return copy(parts = parts.take(count))
+    return copy(parts = parts.take(count), executionSegments = executionSegments.filter { it.endExclusive <= count })
 }

@@ -46,7 +46,7 @@ class ConversationMessagesTest {
     @Test
     fun `editing a message adds a branch that keeps its model`() {
         val modelId = Uuid.random()
-        val reply = UIMessage.assistant("old").copy(modelId = modelId)
+        val reply = UIMessage.assistant("old").copy(legacyModelId = modelId)
         val conversation = conversationOf(reply.toMessageNode())
 
         val node = conversation.editMessage(reply.id, listOf(UIMessagePart.Text("new"))).messageNodes.single()

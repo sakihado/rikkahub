@@ -302,6 +302,7 @@ class ClaudeServerToolTest {
         assertEquals(ServerToolStatus.COMPLETED, result.message.parts
             .filterIsInstance<UIMessagePart.ServerTool>().single().status)
         assertEquals(TokenUsage(15, 5, 0, 20), result.usage)
+        assertEquals(TokenUsage(5, 3, 0, 8), result.continuation?.lastRequest)
 
         val finalToolMetadata = result.message.parts
             .filterIsInstance<UIMessagePart.ServerTool>()
@@ -377,6 +378,7 @@ class ClaudeServerToolTest {
             chunks.filterIsInstance<StreamChunk.Usage>().last().usage,
         )
 
+        assertEquals(TokenUsage(5, 3, 0, 8), chunks.filterIsInstance<StreamChunk.Finish>().single().continuation?.lastRequest)
         val handler = StreamChunkHandler(model)
         val outputMessages = chunks.fold(listOf(UIMessage.user("search"))) { messages, chunk ->
             handler.handle(messages, chunk)

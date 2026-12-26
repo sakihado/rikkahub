@@ -3,7 +3,10 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import me.rerere.ai.ui.ModelSnapshot
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -157,16 +160,14 @@ class ConversationCheckpointPersistenceTest {
     }
 
     @Test
-    fun `model snapshot preparation is allowed but not replacement of a known snapshot`() = scenario {
-        val expected = reply.copy(stepCount = 2)
-        val filled = expected.copy(modelSnapshot = ModelSnapshot("test", "Test"))
+    fun `prepareWrite cannot substitute execution history before a tool barrier`() = scenario {
+        val source = ProviderSetting.Claude().executionSource(Model(modelId = "model"))
+        val expected = reply.copy(stepCount = 2, executionSegments = listOf(ExecutionSegment(0, 1, source)))
         update { it.upsertMessage(node.id, expected) }
-        store.prepare = { it.upsertMessage(node.id, filled) }
-        checkpoint(node.id, expected)
-        assertEquals(filled, store.persisted!!.currentMessages.single())
-        val conflict = filled.copy(modelSnapshot = ModelSnapshot("other", "Other"))
-        assertTrue(runCatching { checkpoint(node.id, conflict) }.exceptionOrNull() is IllegalStateException)
-        assertEquals(1, store.writes.size)
+        val swapped = expected.copy(executionSegments = listOf(ExecutionSegment(0, 1, source.copy(providerId = Uuid.random()))))
+        store.prepare = { it.upsertMessage(node.id, swapped) }
+        assertTrue(runCatching { checkpoint(node.id, expected) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(store.writes.isEmpty())
     }
 
     @Test

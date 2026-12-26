@@ -15,6 +15,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.isVisualBookPdfPart
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.transformers.VisualBookSpec
 import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
@@ -74,18 +75,24 @@ internal class TurnAttachments(
             val pinned = linkedMapOf<Key, List<UIMessagePart>>()
             var origin: UIMessage? = null
             val history = messages.mapNotNull { message ->
+                if (message.parts.none { it is UIMessagePart.Document || it is UIMessagePart.Image }) return@mapNotNull message
                 val prefix = mutableListOf<UIMessagePart>()
                 val body = mutableListOf<UIMessagePart>()
-                for (part in message.parts) {
+                val origins = mutableListOf<Int?>()
+                for ((index, part) in message.parts.withIndex()) {
                     when {
                         part is UIMessagePart.Image && !capabilities.acceptsImages && !part.isOmitted() &&
-                            !part.isVisualBookImagePart() && part.url.startsWith("file:") -> body += recognize(part, progress).from(ProjectedText.ATTACHMENT)
+                            !part.isVisualBookImagePart() && part.url.startsWith("file:") -> {
+                            origins.add(null)
+                            body += recognize(part, progress).from(ProjectedText.ATTACHMENT)
+                        }
                         part is UIMessagePart.Document && !part.isOmitted() && !part.isVisualBookPdfPart() -> {
                             val file = localFile(part.url)
                             val path = file?.takeIf { it.parentFile?.name == "upload" }?.let { " path=\"/upload/${it.name}\"" }.orEmpty()
                             val tag = "<UploadFile name=\"${part.fileName}\"$path"
                             if (capabilities.pdf.accepts(part)) {
                                 if (path.isNotEmpty()) prefix += UIMessagePart.Text("$tag note=\"Attached natively via Gemini File API\" />").from(ProjectedText.ATTACHMENT)
+                                origins.add(index)
                                 body += part
                                 continue
                             }
@@ -98,16 +105,20 @@ internal class TurnAttachments(
                                 pinned[checkNotNull(key)] = result.pages
                             } else {
                                 prefix += UIMessagePart.Text("$tag>\n```\n${result.text}\n```\n</UploadFile>").from(ProjectedText.ATTACHMENT)
+                                origins.add(index)
                                 body += part
                             }
                         }
-                        else -> body += part
+                        else -> {
+                            origins.add(index)
+                            body += part
+                        }
                     }
                 }
                 when {
                     prefix.isEmpty() && body == message.parts -> message
                     body.isEmpty() && prefix.isEmpty() -> null
-                    else -> message.copy(parts = prefix + body)
+                    else -> message.projectParts(prefix + body) { origins.getOrNull(it - prefix.size) }
                 }
             }
             AttachmentView(origin?.requestNote("book", "")?.copy(parts = pinned.values.flatten()), history)

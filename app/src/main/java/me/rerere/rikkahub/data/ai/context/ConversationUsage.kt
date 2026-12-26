@@ -40,6 +40,7 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
     val tail = history.branch.lastOrNull()?.takeIf { message ->
         message.role == MessageRole.ASSISTANT && message.id !in contextState.excludedMessages &&
             message.stopReason !in TERMINAL_INTERRUPTED_STOPS && config?.acp == null &&
+            (message.executionSegments.isEmpty() || message.lastRequestSource != null) &&
             (message.modelId == null || config == null || message.modelId == config.modelId) &&
             (message.windowKey?.let { it == history.windowKey(this) } ?: (
                 history.checkpoint == null && contextState.work.isEmpty() && contextState.agreements.isEmpty() &&

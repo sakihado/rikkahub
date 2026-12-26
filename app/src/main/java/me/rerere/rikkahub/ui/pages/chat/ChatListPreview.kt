@@ -227,7 +227,7 @@ internal fun ChatListPreview(
                     round = round,
                     query = query,
                     assistant = assistant,
-                    model = reply?.let { it.modelId?.let(modelById::get) ?: it.snapshotModel() },
+                    model = reply?.let { it.snapshotModel() ?: it.modelId?.let(modelById::get) },
                     isCurrent = currentIndex in round.firstIndex..round.lastIndex,
                     onClick = { onJumpToMessage(round.id) },
                     modifier = Modifier.animateItem(),

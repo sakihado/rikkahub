@@ -286,7 +286,10 @@ internal fun sanitizeOutboundHttpRequest(request: Request): JsonObject {
 }
 
 internal fun StepRequest.toSanitizedProjectedJson(turn: String): JsonObject {
-    val messagesJson = sanitizeDebugJsonElement(JsonInstant.encodeToJsonElement(messages))
+    // Continuation fingerprints and channel snapshots are local history, not diagnostic payload.
+    val messagesJson = sanitizeDebugJsonElement(JsonInstant.encodeToJsonElement(messages.map {
+        it.copy(executionSegments = emptyList(), resumePoints = emptyList())
+    }))
     val customHeadersJson = buildJsonArray {
         for (header in params.customHeaders) {
             add(

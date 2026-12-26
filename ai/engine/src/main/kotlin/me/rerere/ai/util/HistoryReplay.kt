@@ -6,6 +6,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.projectParts
 
 /** Step boundaries are recorded by AgentLoop, not inferred from runs of adjacent calls. */
 fun UIMessage.hasReliableSteps(): Boolean = parts.none { it is UIMessagePart.ServerTool } && hasLocalTimeline()
@@ -105,15 +106,18 @@ fun UIMessage.renderHistoryTrim(
 ): UIMessage {
     if (parts.none { it.isHistoryTrimmed() }) return this
     val folds = foldableBatches(tail = false) { parts[it].foldRequested }.associateBy { it.first }
+    val origins = mutableListOf<Int?>()
     val rendered = buildList {
         var index = 0
         while (index < parts.size) {
             val group = folds[index]
             if (group != null) {
+                origins.add(null)
                 add(reference(group.joinToString("\n") { parts[it].historyMarker(fallback) }))
                 index = group.last + 1
                 continue
             }
+            origins.add(index)
             val part = parts[index++]
             when {
                 !part.isHistoryTrimmed() || part.foldRequested -> add(part)
@@ -122,10 +126,13 @@ fun UIMessage.renderHistoryTrim(
                     add(part.copy(output = listOf(reference(part.historyMarker(fallback))),
                         metadata = retained?.takeIf { it.isNotEmpty() }?.let(::JsonObject)))
                 }
-                part is UIMessagePart.ServerTool && canReferenceServer() -> add(reference(part.historyMarker(fallback)))
+                part is UIMessagePart.ServerTool && canReferenceServer() -> {
+                    origins[origins.lastIndex] = null
+                    add(reference(part.historyMarker(fallback)))
+                }
                 else -> add(part)
             }
         }
     }
-    return copy(parts = rendered, committedPartCount = committedPartCount?.let { rendered.size })
+    return projectParts(rendered, origins::get)
 }

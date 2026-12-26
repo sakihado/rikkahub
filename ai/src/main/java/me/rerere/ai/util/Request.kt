@@ -9,6 +9,7 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.effectiveHeaders
 import me.rerere.ai.provider.providers.chatgpt.CODEX_CAPABILITIES
 import me.rerere.ai.provider.providers.claude.messagesReservedFields
 import me.rerere.ai.provider.providers.google.googleReservedFields
@@ -30,13 +31,8 @@ fun List<CustomHeader>.toHeaders(): Headers {
     }.build()
 }
 
-// 提供商级别的请求头优先级最低，会被请求级别(助手/模型)的同名请求头覆盖
-fun ProviderSetting.mergeCustomHeaders(headers: List<CustomHeader> = emptyList()): Headers {
-    val providerHeaders = customHeaders.filter { header ->
-        headers.none { it.name.equals(header.name, ignoreCase = true) }
-    }
-    return (providerHeaders + headers).toHeaders()
-}
+fun ProviderSetting.mergeCustomHeaders(headers: List<CustomHeader> = emptyList()): Headers =
+    effectiveHeaders(headers).toHeaders()
 
 fun Request.Builder.configureReferHeaders(url: String): Request.Builder {
     val httpUrl = url.toHttpUrl()

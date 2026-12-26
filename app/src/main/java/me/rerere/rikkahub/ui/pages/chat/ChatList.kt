@@ -518,7 +518,7 @@ private fun ChatListNormal(
                                             committed[item.nodeId]?.currentMessage?.takeIf { it.id == item.messageId }
                                         } else message,
                                         actionNode = stored,
-                                        model = message.modelId?.let(modelById::get) ?: message.snapshotModel(),
+                                        model = message.snapshotModel() ?: message.modelId?.let(modelById::get),
                                         assistant = assistant,
                                         loading = streaming || loading && !compressing && lastMessage,
                                         onContinue = if (stored != null && !loading && !compressing && lastMessage &&

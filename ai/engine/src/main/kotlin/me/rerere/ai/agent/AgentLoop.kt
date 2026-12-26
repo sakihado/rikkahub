@@ -18,15 +18,19 @@ import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.GenerationBinding
-import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ContinuationUsage
 import me.rerere.ai.ui.DelegationStamp
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isInputRejection
 import me.rerere.ai.util.json
 
@@ -125,25 +129,25 @@ internal class AgentLoop(
         hooks.onProgress(AgentProgress.PREPARING_INPUT)
         val messages = if (current == null) history else history + current
         var step = hooks.prepareStep(messages)
-        // 只带着追加内容创建的消息还没有模型 id
-        val base = current?.let { it.copy(modelId = it.modelId ?: step.params.model.id) } ?: UIMessage(
+        val base = current ?: UIMessage(
             role = MessageRole.ASSISTANT,
             parts = emptyList(),
-            modelId = step.params.model.id,
             committedPartCount = 0,
         )
         var received = false
-        suspend fun send(retry: RetryPolicy): UIMessage {
+        suspend fun send(retry: RetryPolicy): Pair<UIMessage, ExecutionSource> {
             // Both projections use the original executor table, even if a hook supplies other tools.
             val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
-            val input = step.messages.withoutToolMirrors()
-            return if (request.stream) {
-                stream(input, params, base, retry) { received = true }
+            val outbound = step.copy(messages = step.messages.withoutToolMirrors(), params = params)
+            val source = request.providerSetting.executionSource(params.model, params.customHeaders)
+            val output = if (request.stream) {
+                stream(outbound, base, retry) { received = true }
             } else {
-                generate(input, params, base, retry) { received = true }
+                generate(outbound, base, retry) { received = true }
             }
+            return output to source
         }
-        val generated = try {
+        val (generated, source) = try {
             send(request.retry)
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
@@ -156,9 +160,9 @@ internal class AgentLoop(
             step = replacement
             send(RetryPolicy.NONE)
         }
-        val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(
-            windowKey = step.windowKey, estimatedInput = step.estimatedInput, outputStart = base.parts.size,
-        )
+        val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size)
+        check(finished.id == base.id && finished.parts.size >= base.parts.size &&
+            base.parts.indices.all { finished.parts[it] == base.parts[it] }) { "Step changed the committed prefix" }
         val parts = finished.parts.mapIndexed { index, part ->
             if (index < base.parts.size || part !is UIMessagePart.Tool) part else {
                 if (part.isLocallyOwned) {
@@ -182,9 +186,21 @@ internal class AgentLoop(
                     .asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count())
             }
         }
-        checkpoint(finished.copy(parts = parts, committedPartCount = parts.size, finishedAt = now(),
-            stopReason = if (parts.drop(base.parts.size).any { it.needsLocalHandling() })
-                AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED))
+        // Only the validated, transformed suffix becomes history. Neither a retry nor an
+        // in-place approval/result checkpoint is a new source of assistant parts.
+        val fresh = parts.subList(base.parts.size, parts.size)
+        val hasOutput = fresh.any { it.hasModelOutput() }
+        checkpoint(finished.copy(
+            parts = parts, committedPartCount = parts.size, finishedAt = now(),
+            executionSegments = if (hasOutput) base.segmentsThrough(parts.size, source) else base.executionSegments,
+            outputStart = base.parts.size,
+            // An empty finish has no source range to calibrate. Preserve its actual usage,
+            // but never attribute it to the last nonempty segment.
+            lastUsage = generated.lastUsage,
+            windowKey = generated.windowKey.takeIf { hasOutput },
+            estimatedInput = generated.estimatedInput.takeIf { hasOutput },
+            stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
+        ))
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮
@@ -204,27 +220,30 @@ internal class AgentLoop(
     }
 
     private suspend fun stream(
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
+        step: StepRequest,
         base: UIMessage,
         retry: RetryPolicy,
         received: () -> Unit,
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
-        val stepStart = base.copy(usage = null, generationTimeMs = null, parts = emptyList(), stopReason = AssistantStopReason.RUNNING)
+        val stepStart = UIMessage(id = base.id, role = MessageRole.ASSISTANT, parts = emptyList(), annotations = base.annotations)
         return try {
             withRetry(retry, onRetry = ::retryNetwork) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
-                val handler = StreamChunkHandler(params.model)
+                val handler = StreamChunkHandler(step.params.model)
                 var attempt = stepStart
                 var finish: StreamChunk.Finish? = null
-                fun combined() = attempt.copy(parts = base.parts + attempt.parts)
+                fun combined() = base.copy(
+                    parts = base.parts + attempt.parts,
+                    annotations = attempt.annotations,
+                    usage = attempt.usage, finishedAt = attempt.finishedAt, stopReason = AssistantStopReason.RUNNING,
+                )
                 var firstChunk: TimeMark? = null
                 request.checkBinding()
                 hooks.onProgress(AgentProgress.PROVIDER_CALL)
-                request.provider.streamText(request.providerSetting, messages, params).flowOn(binding).collect { chunk ->
+                request.provider.streamText(request.providerSetting, step.messages, step.params).flowOn(binding).collect { chunk ->
                     try {
                         if (firstChunk == null) {
                             received()
@@ -233,7 +252,7 @@ internal class AgentLoop(
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         if (chunk is StreamChunk.Finish) finish = chunk
                         attempt = handler.handle(listOf(attempt), chunk).single()
-                        preview(combined().withStepStats(base, mark.elapsedNow()).copy(stepCount = base.stepCount), newPartsFrom = base.parts.size)
+                        preview(combined().withStepStats(base, mark.elapsedNow()), base, step)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -242,8 +261,8 @@ internal class AgentLoop(
                     }
                 }
                 if (finish?.protocolCompleted != true) throw java.io.EOFException("Incomplete model response")
-                val result = combined().withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
-                checkToolTermination(result, base, finish?.finishReason)
+                val result = combined().withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO, step, finish.continuation)
+                checkToolTermination(result, base, finish.finishReason)
                 result
             }
         } catch (e: StreamChunkHandlingException) {
@@ -252,8 +271,7 @@ internal class AgentLoop(
     }
 
     private suspend fun generate(
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
+        step: StepRequest,
         base: UIMessage,
         retry: RetryPolicy,
         received: () -> Unit,
@@ -264,20 +282,18 @@ internal class AgentLoop(
             requestMark = TimeSource.Monotonic.markNow()
             request.checkBinding()
             hooks.onProgress(AgentProgress.PROVIDER_CALL)
-            withContext(binding) { request.provider.generateText(request.providerSetting, messages, params) }
+            withContext(binding) { request.provider.generateText(request.providerSetting, step.messages, step.params) }
         }
         received()
         val requestTime = requestMark.elapsedNow()
         hooks.onProgress(AgentProgress.PROVIDER_RESULT)
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。
-        // 一次请求只有一份 usage；没有返回时保持为空，累加时沿用之前步骤的统计
         val generated = base.copy(
-            parts = base.parts + result.message.parts,
-            annotations = result.message.annotations.ifEmpty { base.annotations },
-            modelId = params.model.id,
+            parts = base.parts + result.message.finishReasoning().parts,
+            annotations = (base.annotations + result.message.annotations).distinct(),
             usage = result.usage,
-        ).finishReasoning().withStepStats(base, requestTime)
-        preview(generated, newPartsFrom = base.parts.size)
+        ).withStepStats(base, requestTime, step, result.continuation)
+        preview(generated, base, step)
         checkToolTermination(generated, base, result.finishReason)
         return generated
     }
@@ -286,7 +302,10 @@ internal class AgentLoop(
         if (result.parts.drop(base.parts.size).none { it.needsLocalHandling() }) return
         val stop = reason?.lowercase()
         if (stop in setOf("length", "max_tokens", "max_output_tokens", "model_context_window_exceeded") ||
-            stop?.startsWith("incomplete") == true) throw TruncatedToolStep(result.copy(stepCount = base.stepCount))
+            stop?.startsWith("incomplete") == true) throw TruncatedToolStep(base.copy(
+                parts = result.parts, annotations = result.annotations, finishedAt = result.finishedAt,
+                committedPartCount = base.parts.size,
+            ))
     }
 
     private suspend fun executeTools(batch: List<Pair<Int, ApprovalGate.LocalCall>>) {
@@ -334,8 +353,14 @@ internal class AgentLoop(
     }
 
     // 生成中途的内容只发给调用方，这一步结束前循环内部一直基于原始内容合并
-    private suspend fun preview(generating: UIMessage, newPartsFrom: Int) {
-        events.emit(AgentEvent.MessageUpdated(hooks.previewStep(generating, newPartsFrom)))
+    private suspend fun preview(generating: UIMessage, base: UIMessage, step: StepRequest) {
+        // Keep the first streaming avatar before there is a segment. Neither the hint nor
+        // the attempt's statistics may enter the confirmed prefix on cancellation.
+        val visible = hooks.previewStep(generating, base.parts.size).copy(
+            legacyModelId = base.legacyModelId ?: step.params.model.id.takeIf { base.executionSegments.isEmpty() },
+            stepCount = base.stepCount, outputStart = base.parts.size, lastUsage = null,
+        )
+        events.emit(AgentEvent.MessageUpdated(visible))
     }
 
     private suspend fun finish(reason: AgentFinishReason) {
@@ -355,8 +380,8 @@ fun List<UIMessage>.withoutToolMirrors(): List<UIMessage> {
     if (none { message -> message.parts.any { it.isToolMirror() } }) return this
     return mapNotNull { message ->
         if (message.parts.none { it.isToolMirror() }) return@mapNotNull message
-        val visible = message.parts.filterNot { it.isToolMirror() }
-        message.copy(parts = visible).takeIf { visible.isNotEmpty() }
+        val visible = message.parts.indices.filterNot { message.parts[it].isToolMirror() }
+        if (visible.isEmpty()) null else message.projectParts(visible.map(message.parts::get), visible::get)
     }
 }
 
@@ -372,17 +397,41 @@ internal fun errorOutput(error: String): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject { put("error", error) }.toString()))
 
 // 把本步的 usage 和生成耗时累加到之前步骤的统计上；接收者只带本步的 usage
-private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UIMessage = copy(
+private fun UIMessage.withStepStats(
+    stepBase: UIMessage,
+    stepTime: Duration,
+    step: StepRequest? = null,
+    continuation: ContinuationUsage? = null,
+): UIMessage = copy(
     usage = stepBase.usage.sum(usage)?.let { total ->
         if (usage == null || (stepBase.usage == null && (stepBase.stepCount ?: 0) > 0)) {
             total.copy(partial = true, details = null)
         } else total
     },
     generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
-    lastUsage = usage,
-    windowKey = null,
-    estimatedInput = null,
+    lastUsage = if (continuation == null) usage else continuation.lastRequest,
+    // A provider-internal continuation has a different input than the step we measured.
+    windowKey = step?.windowKey.takeIf { continuation == null },
+    estimatedInput = step?.estimatedInput.takeIf { continuation == null },
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
+
+private fun UIMessage.segmentsThrough(end: Int, source: ExecutionSource): List<ExecutionSegment> {
+    val last = executionSegments.lastOrNull()
+    if (last != null && last.source.sameTarget(source) && last.endExclusive in 0..parts.size &&
+        (last.endExclusive until parts.size).all { parts[it] is UIMessagePart.Notice }) {
+        return executionSegments.dropLast(1) + last.copy(endExclusive = end)
+    }
+    return executionSegments + ExecutionSegment(parts.size, end, source)
+}
+
+// Empty signed placeholders are real protocol content; empty stream starts are not.
+private fun UIMessagePart.hasModelOutput() = when (this) {
+    is UIMessagePart.Notice -> false
+    is UIMessagePart.Text -> text.isNotEmpty() || !metadata.isNullOrEmpty()
+    is UIMessagePart.Reasoning -> reasoning.isNotEmpty() || !metadata.isNullOrEmpty()
+    is UIMessagePart.Image -> url.isNotEmpty() || !metadata.isNullOrEmpty()
+    else -> true
+}
 
 private fun now() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())

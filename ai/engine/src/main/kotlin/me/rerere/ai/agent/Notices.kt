@@ -3,6 +3,7 @@ package me.rerere.ai.agent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.projectParts
 import kotlin.uuid.Uuid
 
 /**
@@ -19,20 +20,18 @@ fun List<UIMessage>.expandNotices(): List<UIMessage> = flatMap { message ->
         return@flatMap listOf(message)
     }
     buildList {
-        val buffer = mutableListOf<UIMessagePart>()
-        fun flush() {
-            if (buffer.isNotEmpty()) add(message.copy(parts = buffer.toList()))
-            buffer.clear()
+        var from = 0
+        fun flush(end: Int) {
+            if (end > from) add(message.projectParts(message.parts.subList(from, end)) { from + it })
+            from = end + 1
         }
         message.parts.forEachIndexed { index, part ->
             if (part is UIMessagePart.Notice) {
-                flush()
+                flush(index)
                 add(message.requestNote("notice:$index", part.text))
-            } else {
-                buffer.add(part)
             }
         }
-        flush()
+        flush(message.parts.size)
     }
 }
 

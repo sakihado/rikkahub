@@ -7,6 +7,8 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -139,7 +141,7 @@ class ConversationUsageTest {
         val old = listOf(UIMessage.user("source"), UIMessage.assistant("文".repeat(420_000)), UIMessage.user("continue"))
         val chat = Conversation.ofId(Uuid.random(), messages = old.map { it.toMessageNode() }).copy(contextState = state)
         val answer = UIMessage.assistant("").copy(
-            modelId = model.id, lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
+            legacyModelId = model.id, lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
             parts = listOf(UIMessagePart.Text("前".repeat(17_000)), UIMessagePart.Text("答".repeat(5000))),
             outputStart = 1, stepCount = 21, committedPartCount = 2, windowKey = ContextHistory(chat).windowKey(chat),
         )
@@ -168,6 +170,11 @@ class ConversationUsageTest {
         assertEquals(null, prepare(restored.copy(lastUsage = null)).budget.reportedBase)
         assertTrue("unverified_input" in events)
         val raw = next.request.measure(provider, trackPrefix = true).budget
+        val sourced = restored.copy(executionSegments = listOf(ExecutionSegment(1, 2, provider.executionSource(model))))
+        val historyWithSource = ContextHistory(old + sourced + question, state)
+        val prepared = PreparedModelRequest(next.request.copy(messages = historyWithSource.active), raw)
+        assertTrue(prepared.restoreUsage(historyWithSource, chat, provider.copy(name = "renamed")).restored)
+        assertFalse(prepared.restoreUsage(historyWithSource, chat, provider.copy(baseUrl = "https://other.example")).restored)
         val live = checkNotNull(raw.observation(TokenUsage(264_000, 20)))
         assertEquals(0, live.trend.error)
         assertEquals(264_000, raw.forChat(null, live).inputTokens)

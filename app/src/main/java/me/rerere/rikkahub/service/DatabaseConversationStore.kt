@@ -14,7 +14,6 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.newConversation
-import me.rerere.rikkahub.data.model.fillModelSnapshots
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
@@ -175,7 +174,7 @@ internal class DatabaseConversationStore(
 
     override suspend fun prepareWrite(): (Conversation) -> Conversation {
         val settings = settingsStore.awaitLoaded()
-        return { it.bindConfig(settings).fillModelSnapshots(settings) }
+        return { it.bindConfig(settings) }
     }
 
     override suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean =

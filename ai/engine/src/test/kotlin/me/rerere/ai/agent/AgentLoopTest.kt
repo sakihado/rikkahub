@@ -29,6 +29,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.ContinuationUsage
+import me.rerere.ai.ui.executionSourceAt
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.ai.ui.ToolApprovalState
@@ -597,6 +599,7 @@ class AgentLoopTest {
         provider.stream { finish() }
         val result = runToEnd(request(messages = listOf(approved), tools = listOf(write.copy(executionScope = "other")))).finished()
         assertTrue(result.message.tool("w").approvalState is ToolApprovalState.Denied)
+        assertEquals(waiting.executionSegments, result.message.executionSegments) // empty response from a different target
         assertEquals(0, calls)
     }
 
@@ -1007,6 +1010,9 @@ class AgentLoopTest {
         assertEquals(3, retrying.attempt.maxRetries)
         val finished = events.finished()
         assertEquals(listOf("full"), finished.message.texts())
+        val updates = events.filterIsInstance<AgentEvent.MessageUpdated>()
+        assertTrue(updates.dropLast(1).all { it.message.executionSegments.isEmpty() })
+        assertEquals(1, finished.message.executionSegments.single().endExclusive)
         assertEquals(setOf(finished.message.id), events.messageIds())
         assertEquals(2, provider.requests.size)
     }
@@ -1037,6 +1043,47 @@ class AgentLoopTest {
 
         assertTrue(error is IllegalArgumentException)
         assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun `repeated resumes keep a run together but replacing its endpoint starts a fresh nonstream suffix`() = runTest {
+        val a = ProviderSetting.OpenAI(name = "A")
+        val batch = request(tools = listOf(tool("lookup")), maxSteps = 1).copy(providerSetting = a)
+        provider.stream { toolCall("reused", "lookup"); text("first"); finish() }
+        val once = checkNotNull(runToEnd(batch).finished().message.prepareForResume())
+        provider.stream { toolCall("reused", "lookup"); text("second"); finish() }
+        val twice = checkNotNull(runToEnd(batch.copy(messages = listOf(once), providerSetting = a.copy(name = "renamed")))
+            .finished().message.prepareForResume())
+        assertEquals(listOf(2, 4), twice.resumePoints.map { it.throughParts })
+        assertEquals("A", twice.executionSegments.single().source.providerName)
+        assertEquals(listOf(1, 2), twice.getTools().map { it.stepIndex })
+        assertTrue(twice.getTools().all { it.isExecuted })
+        val b = a.copy(baseUrl = "https://replacement.example")
+        provider.result(UIMessage.assistant("third"))
+        val done = runToEnd(batch.copy(providerSetting = b, messages = listOf(twice), stream = false)).finished().message
+        assertEquals(listOf("first", "second", "third"), done.texts())
+        assertEquals(listOf(0, 4), done.executionSegments.map { it.start })
+        assertEquals(twice.parts, done.parts.take(4))
+        assertFalse(checkNotNull(done.executionSourceAt(3)).sameTarget(checkNotNull(done.lastRequestSource)))
+    }
+
+    @Test
+    fun `a continuation reports the last request separately and never calibrates the original input`() = runTest {
+        val measured = object : AgentHooks by hooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) =
+                hooks.prepareStep(messages).copy(windowKey = "initial", estimatedInput = 10)
+        }
+        provider.stream {
+            text("result")
+            usage(30, 8)
+            emit(StreamChunk.Finish("stop", continuation = ContinuationUsage(TokenUsage(20, 6))))
+        }
+        val done = runToEnd(hooks = measured).finished().message
+        assertEquals(30, done.usage?.promptTokens)
+        assertEquals(20, done.lastRequestUsage()?.promptTokens)
+        assertEquals(model.id, done.lastRequestSource?.modelId)
+        assertNull(done.windowKey)
+        assertNull(done.estimatedInput)
     }
 
     @Test

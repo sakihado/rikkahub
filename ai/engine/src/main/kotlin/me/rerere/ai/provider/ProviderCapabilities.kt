@@ -3,12 +3,12 @@ package me.rerere.ai.provider
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessagePart
 
-enum class ProviderProtocol(val builtIns: Set<BuiltInTools> = emptySet()) {
-    OPENAI_CHAT_COMPLETIONS,
-    OPENAI_RESPONSES(setOf(BuiltInTools.Search, BuiltInTools.ImageGeneration)),
-    GOOGLE_GENERATE_CONTENT(setOf(BuiltInTools.Search, BuiltInTools.UrlContext)),
-    GOOGLE_INTERACTIONS(setOf(BuiltInTools.Search, BuiltInTools.UrlContext)),
-    CLAUDE_MESSAGES(setOf(BuiltInTools.Search)),
+enum class ProviderProtocol(val wireId: String, val builtIns: Set<BuiltInTools> = emptySet()) {
+    OPENAI_CHAT_COMPLETIONS("openai_chat_completions"),
+    OPENAI_RESPONSES("openai_responses", setOf(BuiltInTools.Search, BuiltInTools.ImageGeneration)),
+    GOOGLE_GENERATE_CONTENT("google_generate_content", setOf(BuiltInTools.Search, BuiltInTools.UrlContext)),
+    GOOGLE_INTERACTIONS("google_interactions", setOf(BuiltInTools.Search, BuiltInTools.UrlContext)),
+    CLAUDE_MESSAGES("claude_messages", setOf(BuiltInTools.Search)),
 }
 
 /** Request policy only. Rendering, upload and wire formats stay with their existing owners. */

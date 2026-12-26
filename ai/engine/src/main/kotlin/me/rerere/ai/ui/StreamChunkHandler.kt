@@ -21,7 +21,7 @@ import kotlin.time.Clock
  * [UIMessagePart.Tool.toolCallId] 定位。
  *
  * [handle] 不会修改传入的消息列表，而是返回包含更新后消息的新列表。如果列表末尾不是助手
- * 消息，第一个事件会自动创建一条空的助手消息。收到 [StreamChunk.Finish] 后，会标记消息完成
+ * 消息，或末尾已有已提交的历史，第一个事件会自动创建一条空的助手消息。收到 [StreamChunk.Finish] 后，会标记消息完成
  * 并清除内部状态。
  *
  * ## 工作过程
@@ -69,8 +69,8 @@ class StreamChunkHandler(private val model: Model? = null) {
     fun handle(messages: List<UIMessage>, chunk: StreamChunk): List<UIMessage> {
         require(messages.isNotEmpty()) { "messages must not be empty" }
 
-        val targetMessages = if (messages.last().role != MessageRole.ASSISTANT) {
-            messages + UIMessage(modelId = model?.id, role = MessageRole.ASSISTANT, parts = emptyList())
+        val targetMessages = if (messages.last().role != MessageRole.ASSISTANT || messages.last().hasHistory()) {
+            messages + UIMessage(legacyModelId = model?.id, role = MessageRole.ASSISTANT, parts = emptyList())
         } else {
             messages
         }
@@ -345,21 +345,24 @@ private fun mergeMetadata(old: JsonObject?, new: JsonObject?): JsonObject? = whe
     else -> JsonObject(old + new)
 }
 
+// These reducers combine one response, not an earlier step with the same tool ids.
+private fun UIMessage.hasHistory() = committedPartCount != null || executionSegments.isNotEmpty()
+
 fun List<UIMessage>.handleTextGenerationResult(
     result: TextGenerationResult,
     model: Model? = null,
 ): List<UIMessage> {
     require(isNotEmpty()) { "messages must not be empty" }
     val incoming = result.message.copy(
-        modelId = model?.id,
+        legacyModelId = model?.id,
         usage = result.usage,
         finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
     ).finishReasoning()
-    return if (last().role != incoming.role) {
+    return if (last().role != incoming.role || last().hasHistory()) {
         this + incoming
     } else {
         dropLast(1) + last().appendMessage(incoming).copy(
-            modelId = model?.id ?: last().modelId,
+            legacyModelId = model?.id ?: last().legacyModelId,
             usage = last().usage.merge(result.usage ?: TokenUsage()),
             finishedAt = incoming.finishedAt,
         ).finishReasoning()

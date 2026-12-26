@@ -161,5 +161,10 @@ sealed class StreamChunk {
         val responseId: String? = null,
         val model: String? = null,
         val protocolCompleted: Boolean = true,
+        val continuation: ContinuationUsage? = null,
     ) : StreamChunk()
 }
+
+/** Present only when a provider made follow-up requests within one step. The last report may be absent. */
+@Serializable
+data class ContinuationUsage(val lastRequest: TokenUsage?)

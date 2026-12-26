@@ -8,6 +8,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
 import me.rerere.ai.ui.hasGoogleThoughtSignatures
+import me.rerere.ai.ui.projectParts
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.service.debugExecutionTools
 import kotlin.time.Clock
@@ -41,11 +42,22 @@ internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart
     val originalCalls = original.getTools().toMutableList()
     // The editor can keep existing parts, but cannot mint a local tool call or replace its authority.
     if (parts.filterIsInstance<UIMessagePart.Tool>().any { !originalCalls.remove(it) }) throw ToolPartEditException()
+    // An edit is a new branch, not a new execution. Carry only original, identifiable
+    // parts. Equal replacement text alone is not evidence that the model authored it.
+    val used = mutableSetOf<Int>()
+    val retained = original.projectParts(parts) { index ->
+        val part = parts[index]
+        // Web edits deserialize the retained blocks. An ambiguous duplicate stays unknown.
+        val old = original.parts.indices.singleOrNull { original.parts[it] === part }
+            ?: if (part !is UIMessagePart.Text) original.parts.indices.singleOrNull { original.parts[it] == part } else null
+        old?.takeIf(used::add)
+    }
     val edited = UIMessage(
         role = node.role,
         parts = parts,
-        modelId = original.modelId,
-        modelSnapshot = original.modelSnapshot,
+        legacyModelId = original.legacyModelId,
+        legacyModelSnapshot = original.legacyModelSnapshot,
+        executionSegments = retained.executionSegments.map { it.copy(originalStart = it.start) },
     )
     return upsertMessage(node.id, edited)
 }

@@ -23,6 +23,7 @@ import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
@@ -39,6 +40,8 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.executionSegmentAt
+import me.rerere.ai.ui.executionSourceAt
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.UsageRecorder
@@ -65,6 +68,11 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.model.editMessage
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.snapshotModel
+import me.rerere.rikkahub.data.repository.planNodeWrites
+import me.rerere.rikkahub.data.repository.readConversationNodes
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.service.acp.AcpConnection
 import me.rerere.rikkahub.service.acp.AcpSessionTransport
@@ -705,6 +713,25 @@ class TurnEngineTest {
 
         assertEquals(TurnOutcome.Completed, outcome)
         val saved = checkNotNull(store.persisted).currentMessages.last()
+        val segment = saved.executionSegments.single()
+        assertEquals(0, segment.start)
+        assertEquals(saved.parts.size, segment.endExclusive)
+        assertEquals(providerSetting.id, segment.source.providerId)
+        assertEquals("openai_chat_completions", segment.source.protocol)
+        assertEquals(model.id, saved.lastRequestSource?.modelId)
+        saved.parts.forEachIndexed { index, part ->
+            assertEquals(if (part is UIMessagePart.Notice) null else segment.source, saved.executionSourceAt(index))
+        }
+        val split = listOf(saved).expandNotices()
+        assertNull(split.first().lastRequestSource)
+        assertEquals(5, split.last().executionSegmentAt(0)?.originalIndex(0))
+        assertEquals(segment.source, split.last().lastRequestSource)
+        // Includes the synchronous tool barriers and the intervening notice-only checkpoint.
+        for ((_, committed) in store.writes) {
+            val reply = committed.currentMessages.last()
+            assertEquals(segment.source, reply.executionSegments.single().source)
+            assertEquals(if (reply.stepCount == 1) 4 else saved.parts.size, reply.executionSegments.single().endExclusive)
+        }
         val reasonings = saved.parts.filterIsInstance<UIMessagePart.Reasoning>()
         assertEquals(2, reasonings.size)
         assertEquals("sig-step-1", reasonings[0].metadata?.get("signature")?.toString()?.trim('"'))
@@ -738,6 +765,91 @@ class TurnEngineTest {
         assertEquals(listOf(120, 200), recordedUsages.map { it.promptTokens })
         assertEquals(listOf(45, 60), recordedUsages.map { it.completionTokens })
         assertEquals(listOf(30, 100), recordedUsages.map { it.cachedTokens })
+    }
+
+    @Test
+    fun `committed sources survive an interrupted draft node reload and edit without a model catalogue`() = runTest {
+        val older = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("legacy")))
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(older), MessageNode.of(UIMessage.user("research"))))
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+        session.initialize(load = { initial })
+        val a = ProviderSetting.Google(name = "Channel A", useInteractionsApi = true, gatewayCompatibility = true,
+            baseUrl = "https://hidden.example", apiKey = "not-a-real-key")
+        val first = model.copy(displayName = "First")
+        val provider = ScriptedProvider().apply {
+            enqueueStream {
+                emitToolCall("id", "lookup", "{}")
+                emitText("text", "A")
+                emit(StreamChunk.Usage(TokenUsage(12, 4)))
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            enqueueStream {
+                emitText("text", "draft")
+                emit(StreamChunk.Usage(TokenUsage(999, 9)))
+                throw IOException("offline")
+            }
+        }
+        val read = buildTool("lookup", isReadOnly = true) { listOf(UIMessagePart.Text("result")) }
+        val stopped = engine.runTurn(session, "A") {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, a, history, listOf(read)) to SimpleHooks(first)
+            })
+        }
+        assertTrue(stopped is TurnOutcome.Failed)
+        val interrupted = store.persisted!!.currentMessages.last()
+        assertEquals("draft", (interrupted.parts.last() as UIMessagePart.Text).text)
+        assertNull(interrupted.executionSourceAt(2))
+        assertEquals(2, interrupted.executionSegments.single().endExclusive)
+        assertEquals(12, interrupted.lastUsage?.promptTokens)
+        val prefix = checkNotNull(interrupted.prepareForResume())
+        assertEquals(2, prefix.resumePoints.single().throughParts)
+        assertEquals(AssistantStopReason.ERROR, prefix.resumePoints.single().reason)
+        session.update { it.upsertMessage(it.messageNodes.last().id, prefix) }
+        // Synthetic second target on a completed tool batch. No switch policy or live handoff.
+        val b = ProviderSetting.Claude(name = "Channel B")
+        val second = Model(modelId = "second", displayName = "Second")
+        provider.enqueueStream {
+            emitText("text", "B")
+            emit(StreamChunk.Usage(TokenUsage(21, 3)))
+            emit(StreamChunk.Finish("stop"))
+        }
+        val completed = engine.runTurn(session, "B", resumeMessageId = prefix.id) {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, b, history) to SimpleHooks(second)
+            })
+        }
+        assertEquals(TurnOutcome.Completed, completed)
+        val rows = planNodeWrites(null, store.persisted!!).inserts
+        assertFalse(rows.last().messages.contains("hidden.example"))
+        assertFalse(rows.last().messages.contains("not-a-real-key"))
+        val reopened = initial.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+            rows.drop(offset).take(limit)
+        })
+        val reply = reopened.currentMessages.last()
+        assertEquals(older, reopened.currentMessages.first())
+        assertEquals(prefix.id, reply.id)
+        assertEquals(prefix.resumePoints, reply.resumePoints)
+        assertEquals(listOf("A", "B"), reply.parts.filterIsInstance<UIMessagePart.Text>().map { it.text })
+        assertEquals(listOf(0, 2), reply.executionSegments.map { it.start })
+        assertEquals(listOf(2, 3), reply.executionSegments.map { it.endExclusive })
+        assertEquals(listOf(a.id, b.id), reply.executionSegments.map { it.source.providerId })
+        assertEquals(listOf("First", "Second"), reply.executionSegments.map { it.source.model.displayName })
+        assertEquals("google_generate_content", reply.executionSourceAt(0)?.protocol)
+        assertEquals("Channel A", reply.executionSourceAt(1)?.providerName)
+        assertEquals("claude_messages", reply.executionSourceAt(2)?.protocol)
+        assertEquals("Second", reply.snapshotModel()?.displayName)
+        assertEquals(33, reply.usage?.promptTokens)
+        assertEquals(21, reply.lastUsage?.promptTokens)
+        assertEquals(b.id, reply.lastRequestSource?.providerId)
+        val fork = checkNotNull(reopened.fork(reply.id, emptySet()) { it })
+        assertEquals(reply, fork.currentMessages.last())
+        val branch = fork.editMessage(reply.id, listOf(UIMessagePart.Text("edit"), reply.parts[0], reply.parts[2]))
+        val edited = branch.currentMessages.last()
+        assertNull(edited.executionSourceAt(0))
+        assertEquals(a.id, edited.executionSourceAt(1)?.providerId)
+        assertEquals(b.id, edited.executionSourceAt(2)?.providerId)
+        assertEquals(reply, branch.messageNodes.last().messages.first())
     }
 
     @Test

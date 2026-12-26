@@ -26,8 +26,8 @@ class UIMessageSerializationTest {
     fun `model snapshot survives serialization`() {
         val modelId = Uuid.random()
         val message = UIMessage.assistant("hi").copy(
-            modelId = modelId,
-            modelSnapshot = ModelSnapshot(modelId = "gpt-test", displayName = "GPT Test"),
+            legacyModelId = modelId,
+            legacyModelSnapshot = ModelSnapshot(modelId = "gpt-test", displayName = "GPT Test"),
         )
 
         val decoded = Json.decodeFromString<UIMessage>(Json.encodeToString(message))

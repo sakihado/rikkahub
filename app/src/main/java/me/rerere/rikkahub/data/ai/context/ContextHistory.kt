@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.canReferenceServer
@@ -193,8 +194,9 @@ internal class ContextHistory(
             !it.metadata.isNullOrEmpty() || it is UIMessagePart.Reasoning ||
                 it is UIMessagePart.ServerTool || it is UIMessagePart.Tool && it.followingPartCount > 0
         }
+        val origins = mutableListOf<Int?>()
         val parts = selected.mapNotNull { unit ->
-            when {
+            val projected = when {
                 unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim().from(ProjectedText.SUMMARY)
                 verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
                 unit.representation == Representation.SUMMARY -> null
@@ -211,9 +213,14 @@ internal class ContextHistory(
                 )
                 else -> marked.parts[unit.index]
             }
+            // Summaries and tool evidence are new text, not provider output at the new index.
+            if (projected != null) origins.add(unit.index.takeIf {
+                unit !== replace && (projected !is UIMessagePart.Text || unit.part is UIMessagePart.Text)
+            })
+            projected
         }
         if (parts.isEmpty()) return null
-        return message.copy(parts = parts, committedPartCount = message.committedPartCount?.let { parts.size })
+        return message.projectParts(parts, origins::get)
     }
 
     val active by lazy { modelBranch.mapNotNull { message -> project(message) { true } } }
@@ -294,6 +301,7 @@ internal class ContextHistory(
             val previous = original[index]
             current?.id == previous.id && current.role == previous.role && current.parts == previous.parts &&
                 current.committedPartCount == previous.committedPartCount && current.stopReason == previous.stopReason &&
+                current.executionSegments == previous.executionSegments &&
                 current.ignoreGoogleThoughtSignatures == previous.ignoreGoogleThoughtSignatures
         }
     }

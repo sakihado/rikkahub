@@ -81,7 +81,7 @@ class Migration_11_12_Test {
                     UIMessage(
                         role = MessageRole.ASSISTANT,
                         parts = listOf(UIMessagePart.Text("Hi there!")),
-                        modelId = Uuid.random(),
+                        legacyModelId = Uuid.random(),
                         usage = TokenUsage(promptTokens = 10, completionTokens = 5)
                     )
                 ),
@@ -186,17 +186,17 @@ class Migration_11_12_Test {
                     UIMessage(
                         role = MessageRole.ASSISTANT,
                         parts = listOf(UIMessagePart.Text("Response 1")),
-                        modelId = Uuid.random()
+                        legacyModelId = Uuid.random()
                     ),
                     UIMessage(
                         role = MessageRole.ASSISTANT,
                         parts = listOf(UIMessagePart.Text("Response 2")),
-                        modelId = Uuid.random()
+                        legacyModelId = Uuid.random()
                     ),
                     UIMessage(
                         role = MessageRole.ASSISTANT,
                         parts = listOf(UIMessagePart.Text("Response 3")),
-                        modelId = Uuid.random()
+                        legacyModelId = Uuid.random()
                     )
                 ),
                 selectIndex = 1 // 选择第二个消息
@@ -446,7 +446,7 @@ class Migration_11_12_Test {
                                         )
                                     )
                                 ),
-                                modelId = Uuid.random()
+                                legacyModelId = Uuid.random()
                             )
                         ),
                         selectIndex = 0

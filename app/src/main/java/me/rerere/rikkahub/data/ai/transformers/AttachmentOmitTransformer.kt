@@ -4,6 +4,7 @@ import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.attachmentLabel
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.utils.formatBytes
@@ -19,24 +20,24 @@ internal fun omitAttachments(messages: List<UIMessage>): List<UIMessage> = messa
     if (message.parts.none { it.hasOmittedAttachment() }) {
         message
     } else {
-        message.copy(parts = message.parts.flatMap { omit(it) })
+        message.projectParts(message.parts.map(::omit)) { index ->
+            index.takeUnless { message.parts[it].isOmitted() }
+        }
     }
 }
 
-private fun omit(part: UIMessagePart): List<UIMessagePart> {
+private fun omit(part: UIMessagePart): UIMessagePart {
     if (part is UIMessagePart.Tool) {
-        if (part.output.none { it.hasOmittedAttachment() }) return listOf(part)
-        return listOf(part.copy(output = part.output.flatMap { omit(it) }))
+        if (part.output.none { it.hasOmittedAttachment() }) return part
+        return part.copy(output = part.output.map(::omit))
     }
-    if (!part.isOmitted()) return listOf(part)
+    if (!part.isOmitted()) return part
 
     val size = part.metadataAs<AttachmentBudgetMetadata>()?.omittedBytes
-    return listOf(
-        UIMessagePart.Text(
-            text = attachmentMarker(part.attachmentLabel(), size),
-            // 保留标记，界面据此渲染「可恢复」的占位
-            metadata = part.metadata,
-        )
+    return UIMessagePart.Text(
+        text = attachmentMarker(part.attachmentLabel(), size),
+        // 保留标记，界面据此渲染「可恢复」的占位
+        metadata = part.metadata,
     )
 }
 

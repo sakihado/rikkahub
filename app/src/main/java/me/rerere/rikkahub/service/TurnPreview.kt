@@ -45,7 +45,6 @@ internal fun Conversation.sameReplyBase(other: Conversation, replyId: Uuid?): Bo
         val old = a.currentMessage
         val new = b.currentMessage
         old === new || old.copy(
-            modelSnapshot = old.modelSnapshot ?: new.modelSnapshot,
             translation = if (old.id == replyId) old.translation else new.translation,
         ) == new
     }
@@ -55,17 +54,13 @@ internal fun Conversation.sameReplyBase(other: Conversation, replyId: Uuid?): Bo
 internal fun UIMessage.interruptedReply(base: UIMessage?, reason: AssistantStopReason): UIMessage {
     val prefix = base?.parts.orEmpty()
     val tail = parts.drop(prefix.size).filterNot { it is UIMessagePart.Tool }
-    val safe = copy(
+    // The display overlay may even be the next step's validated MessageUpdated, delivered
+    // just before a cancelled checkpoint. Only the committed base owns stats and sources.
+    val safe = (base ?: UIMessage(id = id, role = role, parts = emptyList(), createdAt = createdAt)).copy(
         parts = prefix + tail,
+        annotations = annotations,
+        finishedAt = finishedAt,
         committedPartCount = if (base == null) 0 else base.committedPartCount,
-        // Discarded attempts are recorded by UsageRecorder, never charged to the resumed branch.
-        usage = base?.usage,
-        lastUsage = null,
-        estimatedInput = null,
-        windowKey = null,
-        generationTimeMs = base?.generationTimeMs,
-        stepCount = base?.stepCount,
-        modelSnapshot = modelSnapshot ?: base?.modelSnapshot,
         stopReason = reason,
     )
     return (if (reason == AssistantStopReason.CANCELLED) safe.withInterruptedTools() else safe).finishReasoning()

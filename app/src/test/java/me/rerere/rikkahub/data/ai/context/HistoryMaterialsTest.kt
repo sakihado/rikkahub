@@ -7,9 +7,13 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.executionSegmentAt
+import me.rerere.ai.ui.executionSourceAt
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.estimateRequestBytes
@@ -128,13 +132,25 @@ class HistoryMaterialsTest {
         val signed = write.copy(metadata = GoogleThoughtMetadata("sealed").toMetadata())
         val failure = write.copy(toolCallId = "failure", stepIndex = 2, output = listOf(UIMessagePart.Text("""{"error":"full"}""")))
         val tiny = write.copy(toolCallId = "tiny", stepIndex = 2, input = "{}", output = listOf(UIMessagePart.Text("ok")))
-        val reply = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("reason"), signed, failure, tiny, read(3)))
+        val a = ProviderSetting.Google().executionSource(Model(modelId = "a"))
+        val b = ProviderSetting.Claude().executionSource(Model(modelId = "b"))
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(UIMessagePart.Reasoning("reason"), signed, failure, tiny, read(3)),
+            executionSegments = listOf(ExecutionSegment(0, 4, a), ExecutionSegment(4, 5, b)),
+        )
         val h = ContextHistory(listOf(reply, UIMessage.user("next")), state)
         val trimmed = h.manualTrim(null, 0)
         assertEquals(setOf(2, 3), trimmed.state.trimmed.map { it.partIndex }.toSet())
         assertTrue(trimmed.state.trimmed.all { it.foldCall })
         val sent = trimmed.active.requestHistory().first()
         assertEquals(listOf(signed, read(3)), sent.getTools())
+        assertEquals(a, sent.executionSourceAt(1))
+        assertEquals(null, sent.executionSourceAt(2)) // synthetic receipt, not assistant output
+        assertEquals(b, sent.executionSourceAt(3))
+        assertEquals(4, sent.executionSegmentAt(3)?.originalIndex(3))
+        val slice = checkNotNull(h.project(reply) { it.index == 4 })
+        assertEquals(b, slice.executionSourceAt(0))
+        assertEquals(4, slice.executionSegmentAt(0)?.originalIndex(0))
         assertEquals(reply.parts.first(), sent.parts.first())
         assertEquals(4, sent.parts.size)
         assertTrue(sent.bodyText.contains("error=full") && sent.bodyText.contains("status=unknown"))

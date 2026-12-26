@@ -10,6 +10,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.ContinuationUsage
 import me.rerere.ai.ui.ImageGenSize
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
@@ -71,12 +72,13 @@ data class TextGenerationResult(
     val message: UIMessage,
     val finishReason: String? = null,
     val usage: TokenUsage? = null,
+    val continuation: ContinuationUsage? = null,
 )
 
 /** Collect a single streamed response without accepting a truncated transport as a complete message. */
 suspend fun Flow<StreamChunk>.collectTextGeneration(model: Model): TextGenerationResult {
     val handler = StreamChunkHandler(model)
-    var result = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), modelId = model.id))
+    var result = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), legacyModelId = model.id))
     var finish: StreamChunk.Finish? = null
     collect { chunk ->
         if (chunk is StreamChunk.Finish) finish = chunk
@@ -90,6 +92,7 @@ suspend fun Flow<StreamChunk>.collectTextGeneration(model: Model): TextGeneratio
         message = message,
         finishReason = terminal.finishReason,
         usage = message.usage,
+        continuation = terminal.continuation,
     )
 }
 
@@ -153,6 +156,10 @@ data class CustomHeader(
     val name: String,
     val value: String
 )
+
+/** Request headers override provider defaults. Shared by dispatch and continuation identity. */
+fun ProviderSetting.effectiveHeaders(headers: List<CustomHeader>): List<CustomHeader> =
+    customHeaders.filter { header -> headers.none { it.name.equals(header.name, ignoreCase = true) } } + headers
 
 @Serializable
 data class CustomBody(

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.ai.ui.canContinueFromBreakpoint
@@ -28,7 +29,10 @@ class ConversationLegacyBaselineTest {
             "d179bbc255d30cb3fcdbbec2bd4f736d",
         ), answer.parts.map { it.version() })
         assertEquals("203e21202f2d902fc6c7d5ab76dd5b82", answer.version())
-        val fork = checkNotNull(source.fork(answer.id, emptySet()) { "$it.copy" })
+        val pinned = source.copy(contextState = source.contextState.copy(
+            pins = setOf(ContextSource(answer.id, 1, "44d6e2c316f267b37c305e1a039aee01")),
+        ))
+        val fork = checkNotNull(pinned.fork(answer.id, emptySet()) { "$it.copy" })
         val reopened = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(fork))
             .recoverInterruptedTurn()
 
@@ -41,6 +45,8 @@ class ConversationLegacyBaselineTest {
         assertEquals("file:///upload/example.png.copy", image.url)
         val reply = node.currentMessage
         assertEquals(answer, reply)
+        assertTrue(reply.executionSegments.isEmpty())
+        assertTrue(ContextHistory(reopened).units(reply.id)[1].pinned)
         assertTrue(reply.ignoreGoogleThoughtSignatures)
         val metadata = checkNotNull(reply.parts.first().metadata)
         assertEquals("fixture-sig", metadata.getValue("thoughtSignature").jsonPrimitive.content)

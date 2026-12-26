@@ -167,7 +167,8 @@ internal class SessionContext(
         }
         if ((message.stepCount ?: 0) <= previousSteps || preparedBudget == null) return
         previousSteps = message.stepCount ?: 0
-        session.inputObservation = preparedBudget?.observation(message.lastUsage)
+        // A provider-internal continuation reports its actual last request, not the compiled prefix.
+        session.inputObservation = preparedBudget?.observation(message.lastUsage.takeIf { message.windowKey != null })
         preparedBudget = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return

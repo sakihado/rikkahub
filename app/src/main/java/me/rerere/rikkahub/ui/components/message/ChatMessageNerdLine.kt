@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.executionSegmentAt
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Repeat
@@ -315,15 +316,17 @@ fun StatsItem(
     }
 }
 
-internal data class InlineUsage(val step: Int, val lastUsage: TokenUsage, val tps: Float?)
+internal data class InlineUsage(val step: Int, val lastUsage: TokenUsage, val tps: Float?, val segmentStart: Int? = null)
 
 /** 只传已提交消息。累计用量一旦缺步就不再能算均速，但后续完整请求仍可更新上下文和缓存。 */
 internal fun UIMessage.inlineUsage(previous: InlineUsage?): InlineUsage? {
     val step = stepCount ?: return null
-    val prior = previous?.takeIf { it.step <= step }
+    val segment = executionSegmentAt(outputStart)?.start
+    if (segment == null && executionSegments.isNotEmpty()) return null
+    val prior = previous?.takeIf { it.step <= step && it.segmentStart == segment }
     val stats = nerdStats(usage ?: return prior)
     val last = stats.lastUsage ?: return prior
-    return InlineUsage(step, last, stats.tps ?: prior?.tps)
+    return InlineUsage(step, last, stats.tps ?: prior?.tps, segment)
 }
 
 private data class NerdStats(
