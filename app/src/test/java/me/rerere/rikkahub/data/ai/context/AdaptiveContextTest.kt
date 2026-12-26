@@ -49,6 +49,12 @@ class AdaptiveContextTest {
         StepRequest(projection.render().requestHistory(), TextGenerationParams(model)).measure(provider, trackPrefix = true)
     }
 
+    private suspend fun observed(history: ContextHistory, model: Model = large): InputObservation {
+        val step = StepRequest(ContextProjection(history).render().requestHistory(), TextGenerationParams(model))
+            .measure(provider, trackPrefix = true)
+        return checkNotNull(step.budget.observation(TokenUsage(step.budget.inputTokens, 1)))
+    }
+
     @Test
     fun `same size book stays intact above preference while redundant pages shrink far below it`() = runTest {
         val book = pages(false)
@@ -75,7 +81,8 @@ class AdaptiveContextTest {
     @Test
     fun `ordinary results accumulate before one local cleanup and a short append is stable`() = runTest {
         val source = pages(false, 9, task = "continue")
-        val result = prepare(source)
+        assertNull(prepare(source).record) // ordinary is not known to be redundant
+        val result = prepare(source, previous = observed(source))
         assertEquals("redundancy", result.record?.reason)
         assertEquals(8, result.state.trimmed.size)
         val appended = source.original.last().let {
@@ -204,7 +211,9 @@ class AdaptiveContextTest {
             val raw = ContextHistory(listOf(UIMessage.user("start"), UIMessage.assistant("答".repeat(size)),
                 UIMessage.user("continue")), state)
             val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(endPhase = ended))
-            return prepare(ContextHistory(raw.original, state.copy(work = listOf(change))), manager = manager)
+            val h = ContextHistory(raw.original, state.copy(work = listOf(change)))
+            assertNull(prepare(h).record) // do not pay for phase closure on an unverified local estimate
+            return prepare(h, manager = manager, previous = observed(h))
         }
         assertNull(plan(600, true).record)
         assertNull(plan(22_000, false).record)
@@ -218,7 +227,7 @@ class AdaptiveContextTest {
     @Test
     fun `tiny closed phase cannot starve a later large turn under pressure`() = runTest {
         val small = listOf(UIMessage.user("hello"), UIMessage.assistant("ready"))
-        val largeTurn = listOf(UIMessage.user("next task"), UIMessage.assistant("证".repeat(12_000)))
+        val largeTurn = listOf(UIMessage.user("next task"), UIMessage.assistant("证".repeat(14_000)))
         val recent = listOf(UIMessage.user("later"), UIMessage.assistant("近".repeat(6000)), UIMessage.user("continue"))
         val raw = ContextHistory(small + largeTurn + recent, state)
         val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(endPhase = true))
@@ -230,13 +239,35 @@ class AdaptiveContextTest {
             "next task complete"
         }
         for (cap in listOf(128_000, 16_000)) {
-            val result = prepare(source, large.copy(providerInputLimit = cap), manager)
+            val model = large.copy(providerInputLimit = cap)
+            val result = prepare(source, model, manager, previous = observed(source, model))
             assertEquals("handoff", result.record?.result)
             assertEquals(small + recent, ContextHistory(source.original, result.state).active)
         }
+        // An unverified estimate still enforces hard limits, including the summary's own capacity.
+        val blocked = runCatching { prepare(source, large.copy(providerInputLimit = 13_000), manager) }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (blocked as? ContextStateException)?.errorCode)
         assertEquals(2, calls)
         val manual = source.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider)
         assertEquals(small, manual.handoff?.projection?.messages)
+    }
+
+    @Test
+    fun `a soft preference must cover summary cost and cannot spend a lost calibration after trimming`() = runTest {
+        val preferred = state.copy(policy = state.policy.copy(triggerTokens = 9000))
+        fun old(size: Int) = listOf(UIMessage.user("start"), UIMessage.assistant("文".repeat(size)))
+        val small = ContextHistory(old(9000) + old(5000) + UIMessage.user("next"), preferred)
+        val paid = small.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider)
+        assertTrue(paid.requiresModel && paid.estimatedNetTokens > 0)
+        assertNull(prepare(small, previous = observed(small)).record)
+        val recent = pages(true, count = 2)
+        val h = ContextHistory(old(30_000) + old(5000) + recent.original, preferred)
+        val result = prepare(h, previous = observed(h))
+        assertEquals("trimmed", result.record?.result)
+        assertNull(result.budget.reportedBase)
+        assertEquals("live_usage", result.record?.inputBasis)
+        assertTrue(result.budget.inputTokens > preferred.policy.triggerTokens)
+        assertTrue(result.state.checkpoints.isEmpty())
     }
 
     @Test

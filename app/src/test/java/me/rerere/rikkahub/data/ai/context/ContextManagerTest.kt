@@ -25,7 +25,7 @@ class ContextManagerTest {
     private val history = ContextHistory(listOf(UIMessage.user(oldBody), UIMessage.assistant("b"), UIMessage.user("c")), state)
     private val params = TextGenerationParams(model = Model(contextLength = 2048), maxTokens = 512)
     private fun ContextProjection.request(input: Int) = PreparedModelRequest(
-        StepRequest(render(), params.copy(model = Model(contextLength = 8192))), RequestBudget(input, 1536, 0, Long.MAX_VALUE),
+        StepRequest(render(), params.copy(model = Model(contextLength = 8192))), RequestBudget(input, 1536, 0, Long.MAX_VALUE, reportedBase = input),
     )
 
     @Test
@@ -76,11 +76,13 @@ class ContextManagerTest {
                 "done"
             }
             return manager.prepare(source, { if (!fail) throw it }) { projection ->
-                projection.request(when {
+                val result = projection.request(when {
                     projection.checkpoint != null -> 250
                     projection.messages.flatMap { it.parts }.any { it.isHistoryTrimmed() } -> afterTrim
                     else -> initial
                 })
+                // Exercise handoff/fallback near a real input limit, not a free preference rewrite.
+                result.copy(budget = result.budget.copy(inputLimit = 905))
             }
         }
         assertNull(prepare(499, 426).record)
@@ -161,7 +163,7 @@ class ContextManagerTest {
             assertEquals(listOf(oldBody, "b"), projection.messages.map { it.toText() })
             "summary one"
         }
-        val result = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 600 else 420) }
+        val result = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 1400 else 420) }
         assertEquals(listOf("c", "in progress"), result.request.messages.drop(1).map { it.toText() })
         val extended = ContextHistory(source.original + UIMessage.user("d"), result.state)
         val second = ContextManager(null) { projection, _ ->
@@ -179,7 +181,7 @@ class ContextManagerTest {
     fun `failed handoff keeps original when possible but never dispatches an oversized request`() = runTest {
         val manager = ContextManager(null) { _, _ -> error("handoff failed") }
         var failure: Exception? = null
-        val result = manager.prepare(history, { failure = it }) { it.request(500) }
+        val result = manager.prepare(history, { failure = it }) { it.request(1400) }
         assertEquals("handoff failed", failure?.message)
         assertSame(state, result.state)
         assertEquals(history.original, result.request.messages)
@@ -215,7 +217,7 @@ class ContextManagerTest {
             assertEquals(reply.parts.take(3), projection.messages.last().parts)
             "step one complete"
         }
-        val next = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 700 else 300) }
+        val next = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 1400 else 300) }
         assertEquals(user, next.request.messages[1])
         assertEquals(reply.parts.drop(3), next.request.messages.last().parts)
         val extended = reply.copy(parts = reply.parts + call("d", 3), committedPartCount = 6)
@@ -231,7 +233,7 @@ class ContextManagerTest {
     @Test
     fun `cancelled summary cannot fall through to a provider call`() = runTest {
         val manager = ContextManager(null) { _, _ -> throw CancellationException() }
-        val error = runCatching { manager.prepare(history, {}) { it.request(510) } }.exceptionOrNull()
+        val error = runCatching { manager.prepare(history, {}) { it.request(1400) } }.exceptionOrNull()
         assertTrue(error is CancellationException)
         assertTrue(history.state.checkpoints.isEmpty())
     }

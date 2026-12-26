@@ -109,6 +109,52 @@ class ConversationUsageTest {
     }
 
     @Test
+    fun `reopen uses final provider input plus replayed suffix not the whole tool turn or cumulative usage`() = runTest {
+        val model = Model(modelId = "chat", contextLength = 900_000)
+        val provider = ProviderSetting.OpenAI(useResponseApi = true)
+        val state = ConversationContext(policy = ConversationContextPolicy(triggerTokens = 400_000))
+        val old = listOf(UIMessage.user("source"), UIMessage.assistant("文".repeat(420_000)), UIMessage.user("continue"))
+        val chat = Conversation.ofId(Uuid.random(), messages = old.map { it.toMessageNode() }).copy(contextState = state)
+        val answer = UIMessage.assistant("").copy(
+            modelId = model.id, lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
+            parts = listOf(UIMessagePart.Text("前".repeat(17_000)), UIMessagePart.Text("答".repeat(5000))),
+            outputStart = 1, stepCount = 21, committedPartCount = 2, windowKey = ContextHistory(chat).windowKey(chat),
+        )
+        val restored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer))
+        val question = UIMessage.user("问".repeat(114))
+        val events = mutableListOf<String>()
+        val manager = ContextManager(provider, trace = { name, _ -> events += name }) { _, _ ->
+            throw AssertionError("unverified pressure must not cause a paid request")
+        }
+        suspend fun prepare(reply: UIMessage, prefix: List<UIMessage> = old, route: Model = model): PreparedContext {
+            val history = ContextHistory(prefix + reply + question, state)
+            return manager.prepare(history, { throw it }, chat = chat) {
+                StepRequest(it.render(), TextGenerationParams(route)).measure(provider, trackPrefix = true)
+            }
+        }
+        val next = prepare(restored)
+        assertTrue(next.budget.localTokens > 440_000)
+        assertEquals(265_120, next.budget.inputTokens)
+        assertEquals("last_usage", next.budget.inputBasis)
+        assertEquals(260_000, next.budget.reportedBase)
+        assertFalse(next.budget.trend.warm)
+        assertEquals(null, next.record)
+        val edited = old.first().copy(parts = listOf(UIMessagePart.Text("edited")))
+        assertEquals(null, prepare(restored, listOf(edited) + old.drop(1)).budget.reportedBase)
+        assertEquals(null, prepare(restored, route = model.copy(id = Uuid.random())).budget.reportedBase)
+        assertEquals(null, prepare(restored.copy(lastUsage = null)).budget.reportedBase)
+        assertTrue("unverified_input" in events)
+        val raw = next.request.measure(provider, trackPrefix = true).budget
+        val live = checkNotNull(raw.observation(TokenUsage(264_000, 20)))
+        assertEquals(0, live.trend.error)
+        assertEquals(264_000, raw.forChat(null, live).inputTokens)
+        // A restored observation can suppress a soft preference, never override a hard channel cap.
+        val over = raw.copy(inputLimit = 400_000)
+        val history = ContextHistory(old + restored + question, state)
+        assertFalse(PreparedModelRequest(next.request, over).restoreUsage(history, chat, provider).fits)
+    }
+
+    @Test
     fun `capacity provenance and strict input are independent of the soft trigger and output reserve`() = runTest {
         val legacy = JsonInstant.decodeFromString<Model>("""{"contextLength":1000000}""")
         assertEquals(WindowSource.UNKNOWN, legacy.inputCapacity().source)

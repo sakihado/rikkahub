@@ -9,6 +9,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.ai.util.inspectHistoryTrim
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.withRecord
@@ -72,7 +73,7 @@ internal class ContextManager(
         var result = if (plan.requiresModel) summarize(plan) else plan.candidate
         currentCoroutineContext().ensureActive()
         validate(history)
-        var after = if (plan.requiresModel) ContextProjection(result).historyTokens() else plan.afterTrim
+        var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider) else plan.afterTrim
         val noGain = plan.requiresModel && plan.intent == MaintenanceIntent.SMART && after >= plan.afterTrim
         if (noGain) {
             result = plan.candidate
@@ -113,6 +114,7 @@ internal class ContextManager(
         agent: AgentCompaction? = null,
         retryReceipt: String? = null,
         alreadyAttempted: Boolean = false,
+        chat: Conversation? = null,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         val start = System.nanoTime()
@@ -120,9 +122,12 @@ internal class ContextManager(
         suspend fun measure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
             val t = System.nanoTime()
             val prepared = project(ContextProjection(value, receipt))
-            val budget = prepared.budget.forChat(policy.strictInputTokens, previous)
+            val local = prepared.copy(budget = prepared.budget.forChat(policy.strictInputTokens, previous))
+            val result = if (value === history && previous == null && chat != null && provider != null) {
+                local.copy(budget = local.restoreUsage(history, chat, provider))
+            } else local
             trace("projection_ms", elapsed(t).toInt())
-            return prepared.copy(budget = budget)
+            return result
         }
         var request = measure(history, if (agent != null && !policy.enabled) "disabled" else retryReceipt)
         val initial = request.budget
@@ -130,6 +135,8 @@ internal class ContextManager(
             val next = measure(value, receipt)
             return next.copy(budget = next.budget.forRewriteOf(initial))
         }
+        trace("local_tokens", initial.localTokens)
+        trace(initial.inputBasis, initial.reportedBase ?: 0)
         trace("initial_tokens", initial.inputTokens)
         trace("version", history.checkpoints.size)
         if (!policy.enabled) {
@@ -147,6 +154,7 @@ internal class ContextManager(
             model = request.step.params.model, budget = initial, range = agent.range,
         )
         validate(history)
+        plan.deferred?.let { trace(it, initial.inputTokens) }
         if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
             trace(plan.reason ?: "append", initial.inputTokens)
             initial.requireFits()
@@ -219,6 +227,7 @@ internal class ContextManager(
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             applied.afterTrim, applied.candidateGroups, applied.relaxed, plan.attempted,
             estimatedNetTokens = applied.estimatedNetTokens,
+            decisionInput = initial.inputTokens, reportedBase = initial.reportedBase, inputBasis = initial.inputBasis,
         ))
     }
 }

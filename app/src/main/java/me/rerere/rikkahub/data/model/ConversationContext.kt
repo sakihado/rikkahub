@@ -118,6 +118,10 @@ data class MaintenanceRecord(
     val estimatedNetTokens: Long? = null,
     val attachments: Int = 0,
     val shortfall: Long? = null,
+    // Before/after remain comparable local projections. These are the actual decision inputs.
+    val decisionInput: Int? = null,
+    val reportedBase: Int? = null,
+    val inputBasis: String? = null,
 )
 
 /** The transcript never contains maintenance events or disposable request previews. */

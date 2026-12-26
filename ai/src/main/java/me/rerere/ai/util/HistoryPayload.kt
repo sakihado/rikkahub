@@ -1,6 +1,8 @@
 package me.rerere.ai.util
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.providers.google.ThoughtReplayContext
@@ -39,15 +41,34 @@ fun UIMessagePart.ServerTool.replayedBy(provider: ProviderSetting?): Boolean {
     }
 }
 
-fun UIMessagePart.ServerTool.replayPayload(): Pair<String, String> {
+/** Only strip opaque fields on known protocol envelopes, never inside user/tool arguments. */
+private fun JsonObject.tokenView(protocol: ServerToolProtocol?): JsonObject {
+    val fields = when (protocol) {
+        ServerToolProtocol.GOOGLE_GENERATE_CONTENT -> this - "thoughtSignature"
+        ServerToolProtocol.GOOGLE_INTERACTIONS -> this - "signature"
+        ServerToolProtocol.OPENAI_RESPONSES, ServerToolProtocol.ANTHROPIC_MESSAGES -> this - "encrypted_content"
+        null -> return this
+    }
+    val content = fields["content"] as? JsonArray
+    if (protocol == ServerToolProtocol.ANTHROPIC_MESSAGES && content != null) {
+        return JsonObject(fields + ("content" to JsonArray(content.map {
+            if (it is JsonObject && "encrypted_content" in it) JsonObject(it - "encrypted_content") else it
+        })))
+    }
+    return JsonObject(fields)
+}
+
+fun UIMessagePart.ServerTool.replayPayload(tokensOnly: Boolean = false): Pair<String, String> {
     val meta = metadataAs<ServerToolMetadata>()
+    fun render(block: JsonObject) = (if (tokensOnly) block.tokenView(meta?.protocol) else block).toString()
     val call = meta?.call
     // Responses emits a single raw item, not another copy of its parsed output.
-    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES && call != null) return call.toString() to ""
+    if (meta?.protocol == ServerToolProtocol.OPENAI_RESPONSES && call != null) return render(call) to ""
     val sent = if (meta?.protocol == ServerToolProtocol.ANTHROPIC_MESSAGES && call != null && input != null) {
         JsonObject(call + ("input" to input))
-    } else call ?: input
-    return sent?.toString().orEmpty() to (meta?.result ?: output)?.toString().orEmpty()
+    } else call
+    val request = sent?.let(::render) ?: input?.toString().orEmpty()
+    return request to (meta?.result?.let(::render) ?: output?.toString().orEmpty())
 }
 
 /** Count transport-only signatures carried outside reasoning and server blocks. Their presence
@@ -73,10 +94,13 @@ internal fun UIMessage.googlePartSignatureBytes(provider: ProviderSetting.Google
 }
 
 /** Measurement only. Never send these copies, persist them, or turn opaque data into chat text. */
-fun UIMessage.historyPayloads(provider: ProviderSetting?): List<UIMessagePart> {
+fun UIMessage.historyPayloads(provider: ProviderSetting?, transportOnly: ((Long) -> Unit)? = null): List<UIMessagePart> {
     if (provider == null || parts.none { it is UIMessagePart.Reasoning || it is UIMessagePart.ServerTool }) return parts
     val replay = (provider as? ProviderSetting.Google)?.let {
         ThoughtReplayContext(it.thoughtSignatureOrigin(), it.crossChannelThoughtPolicy).forMessage(this)
+    }
+    fun opaqueBytes(data: String?) {
+        if (data != null) transportOnly?.invoke(data.toByteArray().size.toLong())
     }
     var chatThought = false
     val encrypted = mutableMapOf<String, Boolean>()
@@ -86,28 +110,39 @@ fun UIMessage.historyPayloads(provider: ProviderSetting?): List<UIMessagePart> {
             val opaque = meta?.encryptedContent
             val previous = meta?.reasoningId?.let { encrypted.putIfAbsent(it, opaque != null) }
             val summary = part.reasoningType == ReasoningType.SUMMARY_TEXT
-            val text = if (summary || !(previous ?: (opaque != null))) part.reasoning else ""
-            if (previous == null && opaque != null) opaque + text else text
+            if (previous == null) opaqueBytes(opaque)
+            if (summary || !(previous ?: (opaque != null))) part.reasoning else ""
         } else if (chatThought || !provider.includeHistoryReasoning) null else {
             chatThought = true
             val details = part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails
             if (!details.isNullOrEmpty() && provider.baseUrl.toHttpUrlOrNull()?.host == "openrouter.ai") {
-                details.toString()
+                val visible = JsonArray(details.map { item ->
+                    if (item !is JsonObject) item else {
+                        val fields = item - "signature"
+                        JsonObject(if (item["type"] == JsonPrimitive("reasoning.encrypted")) fields - "data" else fields)
+                    }
+                }).toString()
+                transportOnly?.invoke(details.toString().toByteArray().size.toLong() - visible.toByteArray().size)
+                visible
             } else part.reasoning
         }
         is ProviderSetting.Claude -> {
             val meta = part.metadataAs<ClaudeReasoningMetadata>()
-            meta?.redactedData ?: (part.reasoning + meta?.signature.orEmpty())
+            opaqueBytes(meta?.redactedData ?: meta?.signature)
+            if (meta?.redactedData != null) "" else part.reasoning
         }
         is ProviderSetting.Google -> if (provider.usesInteractionsApi()) {
             if (ignoreGoogleThoughtSignatures) part.reasoning else {
-                part.metadataAs<GoogleInteractionsMetadata>()?.signature?.let { it + part.reasoning }
+                part.metadataAs<GoogleInteractionsMetadata>()?.signature?.let { opaqueBytes(it); part.reasoning }
             }
         } else {
             val meta = part.metadataAs<GoogleThoughtMetadata>()
             val policy = checkNotNull(replay)
             when {
-                !policy.isForeignOrUnknown(meta?.signatureOrigin) -> part.reasoning + meta?.thoughtSignature.orEmpty()
+                !policy.isForeignOrUnknown(meta?.signatureOrigin) -> {
+                    opaqueBytes(meta?.thoughtSignature)
+                    part.reasoning
+                }
                 policy.effectivePolicy == GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS -> null
                 else -> part.reasoning
             }

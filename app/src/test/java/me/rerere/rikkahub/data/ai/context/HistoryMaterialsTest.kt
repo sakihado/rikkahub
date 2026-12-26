@@ -62,7 +62,8 @@ class HistoryMaterialsTest {
         assertEquals(2, preview.candidate.active.inspectHistoryTrim(null).trimmedCount)
         val params = TextGenerationParams(Model(contextLength = 16000))
         val result = ContextManager(null) { _, _ -> error("unexpected handoff") }.prepare(h, { throw it }) {
-            StepRequest(it.render().requestHistory(), params).measure(null)
+            val step = StepRequest(it.render().requestHistory(), params).measure(null)
+            step.copy(budget = step.budget.copy(reportedBase = 1800))
         }
         val record = requireNotNull(result.record)
         assertEquals(2, record.trimmed)

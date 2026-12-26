@@ -64,6 +64,8 @@ internal fun StepRequest.debugShape(
         put("inputHeadroom", budget.inputLimit.takeUnless { it == Int.MAX_VALUE }?.minus(budget.inputTokens))
     }
     put("reportedBase", budget.reportedBase)
+    put("inputBasis", budget.inputBasis)
+    put("localInputTokens", budget.localTokens)
     budget.costs?.let { costs ->
         put("localInputCosts", buildJsonObject {
             put("body", costs.body)

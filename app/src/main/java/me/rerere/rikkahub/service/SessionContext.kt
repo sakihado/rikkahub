@@ -108,7 +108,7 @@ internal class SessionContext(
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
         suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
             rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            alreadyAttempted = attemptedHandoff, project = project)
+            alreadyAttempted = attemptedHandoff, chat = turn.inputSource, project = project)
         val prepared = try {
             try {
                 prepareCurrent()

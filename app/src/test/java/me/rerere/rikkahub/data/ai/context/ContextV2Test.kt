@@ -73,7 +73,7 @@ class ContextV2Test {
         val auto = ContextManager(null) { _, _ -> throw AssertionError("trim needs no model") }
             .prepare(h, { throw it }) { projection ->
                 val size = if (projection.messages.last() == reply) 3000 else 1100
-                PreparedModelRequest(StepRequest(projection.render(), params), RequestBudget(size, 10000, 0, Long.MAX_VALUE))
+                PreparedModelRequest(StepRequest(projection.render(), params), RequestBudget(size, 10000, 0, Long.MAX_VALUE, reportedBase = size))
             }
         assertEquals(manual.state.trimmed.map { it.copy(manual = false) }.toSet(), auto.state.trimmed)
         assertEquals(visible.map { it.partIndex }, auto.state.trimmed.map { it.partIndex })
@@ -289,7 +289,8 @@ class ContextV2Test {
         assertTrue(window.target in 50_000 until 64_000)
         assertTrue(window.recentBudget > 0)
         val result = manager.prepare(h, { throw it }) { source ->
-            StepRequest(applyHistoryTrim(source.render()), params).measure(null)
+            val step = StepRequest(applyHistoryTrim(source.render()), params).measure(null)
+            step.copy(budget = step.budget.copy(reportedBase = 63_000))
         }
         val record = requireNotNull(result.record)
         assertEquals(window.target, record.target)
@@ -313,7 +314,7 @@ class ContextV2Test {
             "older"
         }
         val result = manager.prepare(h, { throw it }) {
-            PreparedModelRequest(StepRequest(it.render(), params), RequestBudget(if (it.checkpoint == null) 66_000 else 42_000, 120_000, 0, Long.MAX_VALUE))
+            PreparedModelRequest(StepRequest(it.render(), params), RequestBudget(if (it.checkpoint == null) 66_000 else 42_000, 120_000, 0, Long.MAX_VALUE, reportedBase = 65_000))
         }
         assertEquals(1, calls)
         assertEquals(messages.takeLast(3), result.request.messages.takeLast(3))
@@ -512,7 +513,7 @@ class ContextV2Test {
         var requests = 0
         val manager = ContextManager(null) { _, _ -> requests++; "no gain" }
         suspend fun attempt(source: ContextHistory, limit: Int = 120000) = manager.prepare(source, { throw it }) {
-            PreparedModelRequest(StepRequest(it.render(), params), RequestBudget(66000, limit, 0, Long.MAX_VALUE))
+            PreparedModelRequest(StepRequest(it.render(), params), RequestBudget(66000, limit, 0, Long.MAX_VALUE, reportedBase = 65_000))
         }
         val first = attempt(h)
         assertTrue(first.state.checkpoints.isEmpty())

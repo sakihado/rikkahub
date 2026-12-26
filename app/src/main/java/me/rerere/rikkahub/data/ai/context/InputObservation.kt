@@ -1,10 +1,13 @@
 package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.util.historyPayloads
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Session-local only. One boundary per message and per part, including a growing assistant reply.
@@ -49,6 +52,34 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String):
     return InputPrefix(protocol, boundaries, notes)
 }
 
+/** After eviction the last committed step is still a useful size observation, not a cache hit.
+ * Count only its replayed output and subsequent compiled messages. A windowKey cannot certify
+ * the live tool schema/system prompt, so a restored estimate must never waive a local hard limit. */
+internal fun PreparedModelRequest.restoreUsage(
+    history: ContextHistory,
+    chat: Conversation,
+    provider: ProviderSetting,
+): RequestBudget {
+    if (budget.prefix == null || chat.config?.acp != null) return budget
+    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
+    val reply = history.branch.getOrNull(index) ?: return budget
+    val input = reply.lastUsage?.reportedInput ?: return budget
+    if (reply.id in history.state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
+        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.modelId != step.params.model.id ||
+        reply.modelSnapshot?.let { it.modelId != step.params.model.modelId } == true ||
+        reply.windowKey != history.windowKey(chat, index + 1)) return budget
+    val at = step.messages.indexOfLast { it.id == reply.id }
+    val sent = step.messages.getOrNull(at) ?: return budget
+    // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
+    if (sent.parts.size != reply.parts.size || reply.outputStart !in sent.parts.indices) return budget
+    val output = sent.copy(parts = sent.parts.drop(reply.outputStart))
+    val delta = estimateParts(output.historyPayloads(provider)) + step.messages.subList(at + 1, step.messages.size)
+        .sumOf { 6L + estimateParts(it.historyPayloads(provider)) }
+    val next = (input + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    if (budget.inputTokens > budget.inputLimit && next < budget.inputTokens) return budget
+    return budget.copy(inputTokens = next, reportedBase = input, restored = true)
+}
+
 /** A maintenance rewrite breaks exact-prefix calibration. Within this preparation only, carry a
  * proportional margin for an observed underestimate. Never discount a different projection or
  * carry the entire error of a huge transcript into a small summary. The next report starts fresh. */
@@ -77,7 +108,8 @@ internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val input = usage?.reportedInput ?: return null
     val read = (usage.details?.cacheRead ?: usage.cachedTokens).takeIf { it in 1..input && it > input - it } ?: 0
     return InputObservation(prefix ?: return null, costs?.total ?: return null, input, trend.copy(
-        error = kotlin.math.abs(input - inputTokens), cacheRead = read, warm = read > 0 && trend.cacheRead > 0,
+        // Only underestimation needs extra headroom. An overestimate must not become fresh pressure.
+        error = (input - inputTokens).coerceAtLeast(0), cacheRead = read, warm = read > 0 && trend.cacheRead > 0,
     ))
 }
 

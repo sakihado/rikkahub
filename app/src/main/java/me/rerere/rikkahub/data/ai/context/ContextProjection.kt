@@ -13,6 +13,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.estimateTextTokens
+import me.rerere.ai.util.historyPayloads
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
@@ -94,7 +95,13 @@ internal data class RequestBudget(
     val prefix: InputPrefix? = null,
     val reportedBase: Int? = null,
     val trend: InputTrend = InputTrend(),
+    val restored: Boolean = false,
 ) {
+    val inputBasis get() = when {
+        restored -> "last_usage"
+        reportedBase != null -> "live_usage"
+        else -> "local"
+    }
     // Compare two alternative projections in the same units, even when only one has an exact usage anchor.
     val localTokens get() = costs?.total?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: inputTokens
     val fits get() = inputTokens <= inputLimit && bodyBytes <= bodyLimit
@@ -142,8 +149,9 @@ internal suspend fun StepRequest.measure(
             model.tools.forEach { appendLine(it) }
         }
     }
-    val payload = messages.payloads(provider, capabilities.pdf)
-    val body = payload.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size +
+    var opaqueBytes = 0L
+    val payload = messages.payloads(provider, capabilities.pdf) { opaqueBytes += it }
+    val body = opaqueBytes + payload.bodyBytes(provider, model.requestSizeLimitMb > 0) + schema.toByteArray().size +
         params.customBody.sumOf { it.key.toByteArray().size.toLong() + it.value.toString().toByteArray().size + 4 }
     val byteLimit = if (model.requestSizeLimitMb > 0) model.requestSizeLimitMb * 1024L * 1024 * 95 / 100 else Long.MAX_VALUE
     val capacity = model.inputCapacity(outputReserve, strictInputTokens)
@@ -165,8 +173,8 @@ internal suspend fun List<UIMessage>.bodyBytes(provider: ProviderSetting?, exact
 internal fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
 
 /** The history contribution only. Do not repeat the attachment compiler or count UI-only payloads. */
-internal fun ContextProjection.historyTokens(): Int = render().requestHistory().expandNotices().messageTokens()
-    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+internal fun ContextProjection.historyTokens(provider: ProviderSetting? = null): Int = render().requestHistory().expandNotices()
+    .sumOf { 6L + estimateParts(it.historyPayloads(provider)) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.

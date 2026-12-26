@@ -22,12 +22,13 @@ internal data class ConversationUsage(
 )
 
 /** Stable across restart. Omit the growing reply; its input prefix is already in the step budget. */
-internal fun ContextHistory.windowKey(chat: Conversation): String = fingerprint(buildString {
+internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size): String = fingerprint(buildString {
     append(chat.assistantId).append(':').append(chat.customSystemPrompt).append(':').append(chat.workspaceCwd)
     append(JsonInstant.encodeToString(chat.config))
     append(JsonInstant.encodeToString(state.copy(records = emptyList(), lastUnproductiveSource = null)))
-    for (message in branch) {
-        if (message === branch.last() && message.role == MessageRole.ASSISTANT) break
+    for (i in 0 until end) {
+        val message = branch[i]
+        if (i == end - 1 && message.role == MessageRole.ASSISTANT) break
         append(message.id).append(':').append(message.version()).append(message.ignoreGoogleThoughtSignatures)
     }
 })

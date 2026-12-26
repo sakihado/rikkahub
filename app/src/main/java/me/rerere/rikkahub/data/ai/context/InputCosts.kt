@@ -25,7 +25,11 @@ internal val UIMessagePart.projectedSource get() = (metadata?.get(CONTEXT_SOURCE
 
 // A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
 // and visual books add another payload. Use the same view for transport and token estimates.
-internal fun List<UIMessage>.payloads(provider: ProviderSetting?, pdf: ProviderCapabilities.Pdf): List<UIMessage> {
+internal fun List<UIMessage>.payloads(
+    provider: ProviderSetting?,
+    pdf: ProviderCapabilities.Pdf,
+    transportOnly: ((Long) -> Unit)? = null,
+): List<UIMessage> {
     fun payload(part: UIMessagePart): UIMessagePart? = when (part) {
         is UIMessagePart.Document -> part.takeIf {
             it.isVisualBookPdfPart() || pdf != ProviderCapabilities.Pdf.TEXT &&
@@ -37,7 +41,7 @@ internal fun List<UIMessage>.payloads(provider: ProviderSetting?, pdf: ProviderC
         else -> part
     }
     return map { message ->
-        val parts = message.historyPayloads(provider).mapNotNull(::payload)
+        val parts = message.historyPayloads(provider, transportOnly).mapNotNull(::payload)
         if (parts == message.parts) message else message.copy(parts = parts)
     }
 }
@@ -79,7 +83,7 @@ internal data class InputCosts(
                 count(part.output, output = true)
             }
             is UIMessagePart.ServerTool -> {
-                val (call, result) = part.replayPayload()
+                val (call, result) = part.replayPayload(tokensOnly = true)
                 toolInput += estimateText(call)
                 toolOutput += estimateText(result)
             }

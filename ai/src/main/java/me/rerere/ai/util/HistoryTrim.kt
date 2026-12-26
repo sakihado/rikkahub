@@ -146,7 +146,9 @@ fun UIMessagePart.Tool.callTokens() = callCost().tokens
 
 internal fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
     val (call, result) = replayPayload()
-    return call.cost() + result.cost()
+    val (input, output) = replayPayload(tokensOnly = true)
+    return PayloadCost(call.toByteArray().size.toLong() + result.toByteArray().size,
+        estimateTextTokens(input) + estimateTextTokens(output))
 }
 
 /** No file reads: a non-text result is not recoverable in full through conversation_history. */
@@ -220,7 +222,8 @@ fun UIMessage.inspectToolPayloads(
         active += output.bytes
         if (part.foldRequested || !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
         val gain = output - marker(i).cost()
-        if (!trimmed && (gain.bytes <= 0 || gain.tokens <= 0)) continue
+        // A sealed server result can relieve a transport limit without saving any input tokens.
+        if (!trimmed && (gain.bytes <= 0 || gain.tokens <= 0 && part !is UIMessagePart.ServerTool)) continue
         if (trimmed) active -= gain.bytes
         steps += TrimmableStepSize(id, messageIndex, i, callId, (part as? UIMessagePart.Tool)?.stepIndex,
             name, output.bytes, gain.bytes, trimmed, false, gain.tokens)

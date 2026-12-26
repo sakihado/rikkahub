@@ -22,6 +22,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.ui.AttachmentBudgetMetadata
+import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.OpenAIReasoningMetadata
@@ -35,6 +36,7 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.editAgreement
 import me.rerere.rikkahub.data.ai.context.forChat
+import me.rerere.rikkahub.data.ai.context.historyTokens
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.observation
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
@@ -303,12 +305,37 @@ class PromptCompilerTest {
         val step = StepRequest(listOf(message), params)
         val responses = step.measure(setting.copy(useResponseApi = true))
         val disabled = step.measure(setting.copy(includeHistoryReasoning = false))
-        assertEquals(3L, responses.budget.costs!!.body)
+        assertEquals(1L, responses.budget.costs!!.body)
         assertEquals(1L, disabled.budget.costs!!.body)
         assertEquals(8L, responses.budget.bodyBytes - disabled.budget.bodyBytes)
         assertEquals(7501L, step.measure(setting).budget.costs!!.body)
         assertSame(step, responses.step)
         assertSame(thought, responses.step.messages.single().parts.first())
+    }
+
+    @Test
+    fun `opaque replay contributes bytes but not text tokens in previews and compiled requests`() = runTest {
+        val sealed = "e".repeat(1_100_000)
+        val google = ProviderSetting.Google(useInteractionsApi = false,
+            crossChannelThoughtPolicy = me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy.PASSTHROUGH)
+        val cases = listOf(
+            setting.copy(useResponseApi = true) to OpenAIReasoningMetadata("r", sealed).toMetadata(),
+            ProviderSetting.Claude() to ClaudeReasoningMetadata(signature = sealed).toMetadata(),
+            ProviderSetting.Claude() to ClaudeReasoningMetadata(redactedData = sealed).toMetadata(),
+            google to GoogleThoughtMetadata(sealed).toMetadata(),
+            google.copy(useInteractionsApi = true) to GoogleInteractionsMetadata(sealed).toMetadata(),
+        )
+        for ((route, metadata) in cases) {
+            val message = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("", metadata = metadata),
+                UIMessagePart.Text("done")))
+            val step = StepRequest(listOf(message), params.copy(model = model.copy(requestSizeLimitMb = 1)))
+            val measured = step.measure(route)
+            assertEquals(1L, measured.budget.costs!!.body)
+            assertEquals(7, ContextProjection(null, listOf(message)).historyTokens(route))
+            assertTrue(measured.budget.bodyBytes >= sealed.length)
+            assertFalse(measured.budget.fits)
+            assertSame(message, measured.step.messages.single())
+        }
     }
 
     @Test

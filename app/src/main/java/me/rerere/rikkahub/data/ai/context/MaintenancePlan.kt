@@ -76,6 +76,7 @@ internal class MaintenancePlan(
     val skipReason: String?,
     val attachments: List<AttachmentSize>,
     val reason: String?,
+    val deferred: String?,
 ) {
     val requiresModel get() = handoff != null
     val reused by lazy {
@@ -133,12 +134,25 @@ internal suspend fun ContextHistory.planMaintenance(
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     val initial = budget ?: RequestBudget(
-        ContextProjection(this).historyTokens(),
+        ContextProjection(this).historyTokens(provider),
         model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
     )
     val window = ProtectionWindow(this, initial, keep, rejected, options)
     val smart = intent == MaintenanceIntent.SMART
-    var reason = window.pressure(initial)
+    val automatic = smart && origin == MaintenanceOrigin.AUTOMATIC
+    // A soft preference is not evidence of a capacity problem. Even after a local rewrite,
+    // wait for the next report rather than paying to summarize an unverified estimate.
+    val preference = state.policy.triggerTokens
+    fun unverified(now: RequestBudget): Boolean {
+        if (!automatic || window.urgent(now) || window.tight(now)) return false
+        if (now.reportedBase == null) return true
+        return now.restored && ((now.localTokens >= preference) != (now.inputTokens >= preference))
+    }
+    val pressure = window.pressure(initial)
+    val redundancyOnly = unverified(initial)
+    var deferred: String? = if (redundancyOnly && preference > 0 &&
+        maxOf(initial.inputTokens, initial.localTokens) >= preference) "unverified_input" else null
+    var reason = pressure.takeUnless { redundancyOnly }
     require(range == null || intent == MaintenanceIntent.HANDOFF)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val selection = window.manual?.range ?: range
@@ -158,6 +172,8 @@ internal suspend fun ContextHistory.planMaintenance(
         val spare = smart && !goal && reason == null
         val all = !smart && !goal || spare
         val eligible = groups.filter { group ->
+            if (group.sumOf { it.savedTokens } <= 0 && current.bodyBytes <= current.bodyLimit && smart) return@filter false
+            if (redundancyOnly && group.any { window.material(unit(it)) >= MaterialUse.ORDINARY }) return@filter false
             val key = unit(group.first()).batch
             window.soft(key) == soft && (!soft || key != window.latest)
         }
@@ -192,7 +208,7 @@ internal suspend fun ContextHistory.planMaintenance(
             measured = tested
             targets += selected
             candidate = next
-            if (soft && current.fits) break
+            if ((soft && current.fits) || (reason == "preference" && unverified(current))) break
         }
     }
     if (intent != MaintenanceIntent.HANDOFF) trim(false)
@@ -210,19 +226,20 @@ internal suspend fun ContextHistory.planMaintenance(
     // No OCR, model calls or remote reads for idle estimates. Rebuild the actual local view,
     // including references and attachment markers, before deciding whether a handoff is still needed.
     if (budget == null && candidate !== this) {
-        current = current.copy(inputTokens = ContextProjection(candidate).historyTokens())
+        current = current.copy(inputTokens = ContextProjection(candidate).historyTokens(provider))
     }
 
     // An existing stage is a local option, not another compression request. Rebuild and measure
     // it just like a trim. Only give up active material when the request would otherwise be blocked.
     var relaxed = false
-    if (smart && window.pressure(current) != null && (remeasure != null || options != null) && stages.any { !it.applied }) {
+    if (smart && !unverified(current) && window.pressure(current) != null &&
+        (remeasure != null || options != null) && stages.any { !it.applied }) {
         for (borrow in listOf(false, true)) {
             if (borrow && (options != null || !window.urgent(current))) break
             val reused = candidate.reuseStages(window, relax = borrow)
             if (reused === candidate) continue
             val tested = remeasure?.invoke(reused)
-            val next = tested?.budget ?: current.copy(inputTokens = ContextProjection(reused).historyTokens())
+            val next = tested?.budget ?: current.copy(inputTokens = ContextProjection(reused).historyTokens(provider))
             val gain = current.localTokens.toLong() - next.localTokens
             if (!next.improves(current) || window.pressure(current) == "preference" && !window.worthwhile(gain)) break
             candidate = reused
@@ -260,6 +277,8 @@ internal suspend fun ContextHistory.planMaintenance(
             relaxed = true
             trim(true)
         }
+    } else if (unverified(current) && (window.pressure(current) != null || work.phaseEnd != null)) {
+        deferred = "unverified_input"
     } else if (smart && (window.pressure(current) != null || !goal && work.phaseEnd != null)) {
         try {
             fun capacity() = HandoffBudget(model, provider, current,
@@ -281,8 +300,11 @@ internal suspend fun ContextHistory.planMaintenance(
             if (options == null && handoff != null && !current.fits && !capacity().canRelieveLimits(handoff, current)) handoff = null
             if (handoff != null && !window.urgent(current)) {
                 val gain = handoff.estimatedNetTokens
-                val cost = if (closed != null) handoff.inputTokens.toLong() + normal.reserve else 0L
-                if (gain <= 0 || !window.tight(current) && !window.worthwhile(gain, cost)) handoff = null
+                val cost = if (automatic || closed != null) handoff.inputTokens.toLong() + normal.reserve else 0L
+                if (gain <= 0 || !window.tight(current) && !window.worthwhile(gain, cost)) {
+                    if (automatic) deferred = "not_worthwhile"
+                    handoff = null
+                }
             }
             if (handoff != null) {
                 if (closed != null) reason = "closed_phase"
@@ -337,7 +359,7 @@ internal suspend fun ContextHistory.planMaintenance(
     }
     val saved = initial.localTokens.toLong() - current.localTokens
     return MaintenancePlan(origin, intent, window, stats, targets, candidate, measured, handoff,
-        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.localTokens, relaxed, attempted, skipReason, attachments, reason)
+        saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.localTokens, relaxed, attempted, skipReason, attachments, reason, deferred)
 }
 
 internal fun RequestBudget.improves(previous: RequestBudget): Boolean {
