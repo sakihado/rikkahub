@@ -3,6 +3,9 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.util.historyPayloads
 import me.rerere.ai.util.replayTarget
@@ -62,20 +65,36 @@ internal fun PreparedModelRequest.restoreUsage(
     provider: ProviderSetting,
 ): RequestBudget {
     if (budget.prefix == null || chat.config?.acp != null) return budget
-    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
-    val reply = history.branch.getOrNull(index) ?: return budget
+    val reply = history.reportedReply(chat, step.params.model) ?: return budget
+    return budget.addOutput(reply, step.messages, provider)
+}
+
+private fun ContextHistory.reportedReply(chat: Conversation, model: Model): UIMessage? {
+    val index = branch.indexOfLast { it.role == MessageRole.ASSISTANT }
+    val reply = branch.getOrNull(index) ?: return null
+    if (reply.id in state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
+        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.modelId != model.id ||
+        reply.modelSnapshot?.let { it.modelId != model.modelId } == true ||
+        reply.windowKey != windowKey(chat, index + 1)) return null
+    return reply
+}
+
+internal fun RequestBudget.idleUsage(history: ContextHistory, chat: Conversation, model: Model, provider: ProviderSetting): RequestBudget {
+    if (chat.config?.acp != null || history.units.any { it.part.isAttachmentPart() }) return this
+    val reply = history.reportedReply(chat, model) ?: return this
+    return copy(costs = InputCosts(body = inputTokens.toLong())).addOutput(reply, ContextProjection(history).render(), provider)
+}
+
+private fun RequestBudget.addOutput(reply: UIMessage, messages: List<UIMessage>, provider: ProviderSetting): RequestBudget {
+    val budget = this
     val input = reply.lastUsage?.reportedInput ?: return budget
-    if (reply.id in history.state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
-        reply.stopReason in TERMINAL_INTERRUPTED_STOPS || reply.modelId != step.params.model.id ||
-        reply.modelSnapshot?.let { it.modelId != step.params.model.modelId } == true ||
-        reply.windowKey != history.windowKey(chat, index + 1)) return budget
-    val at = step.messages.indexOfLast { it.id == reply.id }
-    val sent = step.messages.getOrNull(at) ?: return budget
+    val at = messages.indexOfLast { it.id == reply.id }
+    val sent = messages.getOrNull(at) ?: return budget
     // Notices, batch folding and partial handoffs can change part coordinates. Don't guess the cut.
     if (sent.parts.size != reply.parts.size || reply.outputStart !in sent.parts.indices) return budget
     val output = sent.copy(parts = sent.parts.drop(reply.outputStart))
     val target = provider.replayTarget()
-    val delta = estimateParts(output.historyPayloads(target)) + step.messages.subList(at + 1, step.messages.size)
+    val delta = estimateParts(output.historyPayloads(target)) + messages.subList(at + 1, messages.size)
         .sumOf { 6L + estimateParts(it.historyPayloads(target)) }
     val next = (input + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     if (budget.inputTokens > budget.inputLimit && next < budget.inputTokens) return budget

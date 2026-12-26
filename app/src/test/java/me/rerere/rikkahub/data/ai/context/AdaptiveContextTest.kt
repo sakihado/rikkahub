@@ -253,6 +253,22 @@ class AdaptiveContextTest {
     }
 
     @Test
+    fun `forecast alone never authorizes a summary or waives cost`() = runTest {
+        val source = ContextHistory(listOf(UIMessage.user("old"), UIMessage.assistant("文".repeat(6800)),
+            UIMessage.user("recent"), UIMessage.assistant("答".repeat(35000)), UIMessage.user("next")), state)
+        val estimate = RequestBudget(70000, 100000, 0, Long.MAX_VALUE, trend = InputTrend(growth = 32000))
+        for (origin in listOf(MaintenanceOrigin.AUTOMATIC, MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG)) {
+            val options = if (origin == MaintenanceOrigin.AUTOMATIC) null else MaintenanceOptions()
+            val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate, options = options)
+            assertEquals("unverified_input", plan.deferred)
+            assertNull(plan.handoff)
+            val anchored = source.planMaintenance(origin, MaintenanceIntent.SMART, provider,
+                budget = estimate.copy(reportedBase = 68000), options = options)
+            assertNull(anchored.handoff)
+        }
+    }
+
+    @Test
     fun `a soft preference must cover summary cost and cannot spend a lost calibration after trimming`() = runTest {
         val preferred = state.copy(policy = state.policy.copy(triggerTokens = 9000))
         fun old(size: Int) = listOf(UIMessage.user("start"), UIMessage.assistant("文".repeat(size)))

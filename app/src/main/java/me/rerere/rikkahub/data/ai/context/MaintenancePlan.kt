@@ -131,32 +131,34 @@ internal suspend fun ContextHistory.planMaintenance(
     rejected: Boolean = false,
     localRecovery: Boolean = false,
     options: MaintenanceOptions? = null,
+    idleChat: me.rerere.rikkahub.data.model.Conversation? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
-    val initial = budget ?: RequestBudget(
+    val local = budget ?: RequestBudget(
         ContextProjection(this).historyTokens(provider),
         model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
     )
+    val initial = if (budget == null && idleChat != null && provider != null && intent == MaintenanceIntent.SMART &&
+        options?.goal == MaintenanceGoal.AUTO) local.idleUsage(this, idleChat, model, provider) else local
     val window = ProtectionWindow(this, initial, keep, rejected, options)
     val smart = intent == MaintenanceIntent.SMART
-    val automatic = smart && origin == MaintenanceOrigin.AUTOMATIC
-    // A soft preference is not evidence of a capacity problem. Even after a local rewrite,
-    // wait for the next report rather than paying to summarize an unverified estimate.
-    val preference = state.policy.triggerTokens
+    val goal = window.requested != null
+    // An explicit size/release target is a request, not a prediction. Idle history alone
+    // cannot prove that a compiled request would overflow, even at the local limit.
+    fun urgent(now: RequestBudget) = budget != null && window.urgent(now)
     fun unverified(now: RequestBudget): Boolean {
-        if (!automatic || window.urgent(now) || window.tight(now)) return false
+        if (!smart || goal || urgent(now)) return false
         if (now.reportedBase == null) return true
-        return now.restored && ((now.localTokens >= preference) != (now.inputTokens >= preference))
+        return now.restored && window.pressure(now.copy(inputTokens = now.localTokens)) != window.pressure(now)
     }
     val pressure = window.pressure(initial)
     val redundancyOnly = unverified(initial)
-    var deferred: String? = if (redundancyOnly && preference > 0 &&
-        maxOf(initial.inputTokens, initial.localTokens) >= preference) "unverified_input" else null
+    var deferred: String? = if (redundancyOnly && (pressure != null ||
+        window.pressure(initial.copy(inputTokens = initial.localTokens)) != null)) "unverified_input" else null
     var reason = pressure.takeUnless { redundancyOnly }
     require(range == null || intent == MaintenanceIntent.HANDOFF)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val selection = window.manual?.range ?: range
-    val goal = window.requested != null
     var attachments = emptyList<AttachmentSize>()
     val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF ||
         smart && units.none { it.canTrim && (reason != null || !window.soft(it.batch)) }) {
@@ -191,13 +193,14 @@ internal suspend fun ContextHistory.planMaintenance(
                 }
             } while (remaining.hasNext() && (all || tokens > 0 || bytes > 0))
             if (selected.isEmpty()) break
-            if (smart && reason == "preference" && !window.worthwhile(selected.sumOf { it.savedTokens })) break
+            if (smart && !goal && !urgent(current) && !window.worthwhile(selected.sumOf { it.savedTokens })) break
             // Ownership follows intent, not whether the trigger came from a debug or UI surface.
             val next = candidate.trimmed(selected, manual = options != null || intent == MaintenanceIntent.TRIM_ONLY)
             val tested = if (smart) remeasure?.invoke(next) else null
             if (tested != null && !tested.budget.improves(current)) break
+            val gain = tested?.let { current.localTokens.toLong() - it.budget.localTokens }
+            if (gain != null && !goal && !urgent(current) && !window.worthwhile(gain)) break
             if (spare) {
-                val gain = tested?.let { current.localTokens.toLong() - it.budget.localTokens }
                 if (gain != null && !window.usefulBatch(gain)) break
                 reason = "redundancy"
             }
@@ -208,12 +211,12 @@ internal suspend fun ContextHistory.planMaintenance(
             measured = tested
             targets += selected
             candidate = next
-            if ((soft && current.fits) || (reason == "preference" && unverified(current))) break
+            if ((soft && current.fits) || unverified(current)) break
         }
     }
     if (intent != MaintenanceIntent.HANDOFF) trim(false)
     if (attachmentsOnly || options?.includeAttachments == true &&
-        (intent == MaintenanceIntent.HANDOFF || !smart && !goal || window.pressure(current) != null)) {
+        (intent == MaintenanceIntent.HANDOFF || !smart && !goal || !unverified(current) && window.pressure(current) != null)) {
         val available = window.attachmentTargets(provider, model)
         var need = current.inputTokens.toLong() - window.target
         attachments = available.takeWhile { item ->
@@ -226,7 +229,7 @@ internal suspend fun ContextHistory.planMaintenance(
     // No OCR, model calls or remote reads for idle estimates. Rebuild the actual local view,
     // including references and attachment markers, before deciding whether a handoff is still needed.
     if (budget == null && candidate !== this) {
-        current = current.copy(inputTokens = ContextProjection(candidate).historyTokens(provider))
+        current = local.copy(inputTokens = ContextProjection(candidate).historyTokens(provider))
     }
 
     // An existing stage is a local option, not another compression request. Rebuild and measure
@@ -235,13 +238,13 @@ internal suspend fun ContextHistory.planMaintenance(
     if (smart && !unverified(current) && window.pressure(current) != null &&
         (remeasure != null || options != null) && stages.any { !it.applied }) {
         for (borrow in listOf(false, true)) {
-            if (borrow && (options != null || !window.urgent(current))) break
+            if (borrow && (options != null || !urgent(current))) break
             val reused = candidate.reuseStages(window, relax = borrow)
             if (reused === candidate) continue
             val tested = remeasure?.invoke(reused)
-            val next = tested?.budget ?: current.copy(inputTokens = ContextProjection(reused).historyTokens(provider))
+            val next = tested?.budget ?: local.copy(inputTokens = ContextProjection(reused).historyTokens(provider))
             val gain = current.localTokens.toLong() - next.localTokens
-            if (!next.improves(current) || window.pressure(current) == "preference" && !window.worthwhile(gain)) break
+            if (!next.improves(current) || !goal && !urgent(current) && !window.worthwhile(gain)) break
             candidate = reused
             current = next
             measured = tested
@@ -273,7 +276,7 @@ internal suspend fun ContextHistory.planMaintenance(
         }
     } else if (smart && localRecovery) {
         // An already processed handoff must not mask local recovery by proposing a second one.
-        if (window.urgent(current)) {
+        if (urgent(current)) {
             relaxed = true
             trim(true)
         }
@@ -282,27 +285,27 @@ internal suspend fun ContextHistory.planMaintenance(
     } else if (smart && (window.pressure(current) != null || !goal && work.phaseEnd != null)) {
         try {
             fun capacity() = HandoffBudget(model, provider, current,
-                if (relaxed && window.urgent(current)) window.emergencyTarget else window.target, state.policy.strictInputTokens)
+                if (relaxed && urgent(current)) window.emergencyTarget else window.target, state.policy.strictInputTokens)
             val normal = capacity()
             val closed = if (window.pressure(current) == null) {
                 work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) }
             } else null
             if (closed != null && reason == null) reason = "closed_phase"
             handoff = candidate.handoffPlan(window, budget = normal, instructions = instructions, range = selection ?: closed)
-            if (options == null && window.urgent(current) && (handoff == null || !normal.canRelieveLimits(handoff, current))) {
+            if (options == null && urgent(current) && (handoff == null || !normal.canRelieveLimits(handoff, current))) {
                 relaxed = true
                 trim(true)
                 // A hard limit may borrow soft protection, but restore it as soon as the trim suffices.
-                handoff = if (window.pressure(current) != null) {
-                    candidate.handoffPlan(window, relax = window.urgent(current), budget = capacity(), instructions = instructions)
+                handoff = if (!unverified(current) && window.pressure(current) != null) {
+                    candidate.handoffPlan(window, relax = urgent(current), budget = capacity(), instructions = instructions)
                 } else null
             }
             if (options == null && handoff != null && !current.fits && !capacity().canRelieveLimits(handoff, current)) handoff = null
-            if (handoff != null && !window.urgent(current)) {
+            if (handoff != null && !urgent(current)) {
                 val gain = handoff.estimatedNetTokens
-                val cost = if (automatic || closed != null) handoff.inputTokens.toLong() + normal.reserve else 0L
-                if (gain <= 0 || !window.tight(current) && !window.worthwhile(gain, cost)) {
-                    if (automatic) deferred = "not_worthwhile"
+                val cost = handoff.inputTokens.toLong() + normal.reserve
+                if (gain <= 0 || !window.worthwhile(gain, cost)) {
+                    deferred = "not_worthwhile"
                     handoff = null
                 }
             }
@@ -310,7 +313,7 @@ internal suspend fun ContextHistory.planMaintenance(
                 if (closed != null) reason = "closed_phase"
                 attempted = fingerprint(handoff.projection.messages.joinToString { "${it.id}:${it.version()}" } +
                     model.id + ":" + window.high + instructions)
-                if (!window.urgent(current) && state.lastUnproductiveSource == attempted) {
+                if (!urgent(current) && state.lastUnproductiveSource == attempted) {
                     skipReason = "same_source"
                     handoff = null
                 }
@@ -353,7 +356,7 @@ internal suspend fun ContextHistory.planMaintenance(
     }
     if (options != null) {
         if (handoff == null && candidate === this && skipReason == null) {
-            skipReason = if ((smart || goal) && reason == null) "sufficient" else "no_safe_range"
+            skipReason = deferred ?: if ((smart || goal) && reason == null) "sufficient" else "no_safe_range"
         }
         if (!smart) reason = if (goal) "goal" else "manual"
     }

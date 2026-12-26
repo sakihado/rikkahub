@@ -213,7 +213,7 @@ internal suspend fun Conversation.manualPlan(
     val model = settings.getChatModelOf(this)
     val provider = model?.findProvider(settings.providers)
     val plan = ContextHistory(this).planMaintenance(origin, options.intent, provider, instructions = options.focus,
-        model = model ?: Model(), options = options)
+        model = model ?: Model(), options = options, idleChat = this)
     val preview = plan.preview(model, provider, offset, limit)
     return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
 }
