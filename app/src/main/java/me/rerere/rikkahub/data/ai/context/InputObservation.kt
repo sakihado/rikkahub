@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import java.io.File
+import java.net.URI
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mediaRevision
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
@@ -16,14 +20,40 @@ import me.rerere.rikkahub.utils.JsonInstant
 
 /** Session-local only. One boundary per message and per part, including a growing assistant reply.
  * Do not retain the request, credentials, tool closures, message bodies or file contents. */
-internal data class InputPrefix(val protocol: String, val boundaries: List<String>, val notes: List<String>) {
+internal data class InputPrefix(val protocol: String, val boundaries: List<String>, val notes: List<String>, val media: List<String> = emptyList()) {
     fun extends(previous: InputPrefix): Boolean = protocol == previous.protocol && notes == previous.notes &&
-        boundaries.size >= previous.boundaries.size && previous.boundaries.indices.all {
+        media.take(previous.media.size) == previous.media && boundaries.size >= previous.boundaries.size && previous.boundaries.indices.all {
             boundaries[it] == previous.boundaries[it]
         }
 }
 
-internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String): InputPrefix {
+private fun List<UIMessagePart>.mediaVersions(out: MutableList<String>): Boolean {
+    for (part in this) {
+        val url = when (part) {
+            is UIMessagePart.Image -> part.url
+            is UIMessagePart.Audio -> part.url
+            is UIMessagePart.Video -> part.url
+            is UIMessagePart.Document -> part.url
+            is UIMessagePart.Tool -> {
+                if (!part.output.mediaVersions(out)) return false
+                continue
+            }
+            else -> continue
+        }
+        // Part version includes inline bytes, page, MIME and conversion metadata.
+        val revision = when {
+            url.startsWith("data:") -> "inline"
+            url.startsWith("file:") -> runCatching { File(URI(url)).mediaRevision() }.getOrNull() ?: return false
+            else -> return false
+        }
+        out += fingerprint("${part.version()}:$revision")
+    }
+    return true
+}
+
+internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String, visible: List<UIMessage>): InputPrefix? {
+    val media = mutableListOf<String>()
+    if (!visible.all { it.parts.mediaVersions(media) }) return null
     val model = params.model
     val protocol = fingerprint(buildString {
         appendLine(LocalExecutionTarget(model, provider, false).routeKey())
@@ -53,7 +83,7 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, schema: String):
             message.parts.forEach { add(it.version()) }
         }
     }
-    return InputPrefix(protocol, boundaries, notes)
+    return InputPrefix(protocol, boundaries, notes, media)
 }
 
 /** After eviction the last committed step is still a useful size observation, not a cache hit.
@@ -64,7 +94,7 @@ internal fun PreparedModelRequest.restoreUsage(
     chat: Conversation,
     provider: ProviderSetting,
 ): RequestBudget {
-    if (budget.prefix == null || chat.config?.acp != null) return budget
+    if (budget.prefix == null || budget.prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
     val reply = history.reportedReply(chat, step.params.model) ?: return budget
     return budget.addOutput(reply, step.messages, provider)
 }

@@ -148,7 +148,7 @@ internal suspend fun StepRequest.measure(
         bodyLimit = byteLimit,
         capacity = capacity,
         costs = costs,
-        prefix = if (trackPrefix && provider != null && costs.mediaMargin == 0L) inputPrefix(provider, payload.schema) else null,
+        prefix = if (trackPrefix && provider != null) inputPrefix(provider, payload.schema, payload.messages) else null,
     ))
 }
 

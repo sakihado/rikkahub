@@ -76,6 +76,29 @@ class ConversationUsageTest {
     }
 
     @Test
+    fun `only comparable native media reuse measured input without charging the old margin twice`() = runTest {
+        val file = java.io.File.createTempFile("media", ".png")
+        try {
+            file.writeText("old")
+            val provider = ProviderSetting.OpenAI(useResponseApi = false)
+            val params = TextGenerationParams(Model(modelId = "chat"))
+            val user = UIMessage.user("look").copy(parts = listOf(UIMessagePart.Image(file.toURI().toString())))
+            val next = UIMessage.user("next")
+            suspend fun measure(vararg messages: UIMessage, route: ProviderSetting = provider) =
+                StepRequest(messages.toList(), params).measure(route, trackPrefix = true).budget
+            val base = checkNotNull(measure(user).observation(TokenUsage(60000, 10)))
+            val continued = measure(user, next).forChat(null, base)
+            assertTrue(continued.inputTokens in 60001..60100)
+            assertFalse(continued.copy(bodyLimit = 0).fits)
+            assertEquals(null, measure(user, route = provider.copy(useResponseApi = true)).forChat(null, base).reportedBase)
+            file.writeText("new content")
+            assertEquals(null, measure(user, next).forChat(null, base).reportedBase)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun `use a single durable input plus only replayed additions and forget a missing step`() = runTest {
         val provider = ProviderSetting.OpenAI(includeHistoryReasoning = false)
         val params = TextGenerationParams(Model(modelId = "chat"))

@@ -21,6 +21,14 @@ import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
 import me.rerere.rikkahub.data.ai.transformers.readDocumentContent
 import me.rerere.rikkahub.data.ai.transformers.renderSpec
 
+// Read metadata, not pages. A replacement at the same URI must invalidate both caches.
+internal fun File.mediaRevision(): String? = runCatching {
+    val attrs = java.nio.file.Files.readAttributes(toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
+    if (!attrs.isRegularFile) return null
+    val identity = attrs.fileKey() ?: return null
+    "$identity:${attrs.size()}:${attrs.lastModifiedTime()}:${attrs.creationTime()}"
+}.getOrNull()
+
 internal data class AttachmentView(val book: UIMessage?, val history: List<UIMessage>)
 
 /** Single-writer, turn-local memo. Only completed text and visual file references, never bitmap/encoded bytes. */
@@ -31,7 +39,7 @@ internal class TurnAttachments(
     private val read: (UIMessagePart.Document, File) -> String = ::readDocumentContent,
 ) {
     private data class Key(
-        val uri: String, val size: Long, val modified: Long, val name: String, val mime: String,
+        val uri: String, val revision: String?, val name: String, val mime: String,
         val pdf: ProviderCapabilities.Pdf, val book: ProviderCapabilities.Book?,
     )
 
@@ -49,7 +57,7 @@ internal class TurnAttachments(
         val result = load()
         currentCoroutineContext().ensureActive()
         if (!result.reusable || result.weight > MAX_CHARS || !file.isFile ||
-            file.length() != key.size || file.lastModified() != key.modified) return result
+            key.revision == null || file.mediaRevision() != key.revision) return result
         while (cache.size >= MAX_ENTRIES || weight + result.weight > MAX_CHARS) {
             weight -= cache.remove(cache.keys.first())!!.weight
         }
@@ -135,7 +143,7 @@ internal class TurnAttachments(
     }
 
     private fun File.key(uri: String, name: String, mime: String) =
-        Key(uri, length(), lastModified(), name, mime, capabilities.pdf, capabilities.book)
+        Key(uri, mediaRevision(), name, mime, capabilities.pdf, capabilities.book)
 
     private fun localFile(uri: String) = runCatching { File(URI(uri)) }.getOrNull()
 
