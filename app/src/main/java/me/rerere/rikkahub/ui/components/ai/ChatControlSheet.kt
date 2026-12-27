@@ -401,6 +401,13 @@ internal fun PresetPickerPage(
                 val defaultName = stringResource(R.string.assistant_page_default_assistant)
                 preview?.let { plan ->
                     Text(stringResource(R.string.chat_page_switch_preset_preview, plan.name.ifBlank { defaultName }))
+                    val retained = stringResource(R.string.chat_preset_access_retained)
+                    val off = stringResource(R.string.chat_preset_access_off)
+                    Text(stringResource(
+                        R.string.chat_preset_data_access,
+                        if (plan.impact.memoryAuthorized) retained else off,
+                        if (plan.impact.historyAuthorized) retained else off,
+                    ))
                     Text(stringResource(when (plan.prompt) {
                         PresetPreview.Prompt.KEEP_OVERRIDE -> R.string.chat_preset_keep_prompt
                         PresetPreview.Prompt.USE_TEMPLATE -> R.string.chat_preset_use_prompt

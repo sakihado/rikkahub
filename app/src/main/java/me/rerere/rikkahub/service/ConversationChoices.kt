@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.key
 import me.rerere.rikkahub.data.model.modelSearch
 import me.rerere.rikkahub.data.model.rebind
+import me.rerere.rikkahub.data.model.selectedModel
 import me.rerere.rikkahub.data.model.withSearchDefault
 import me.rerere.rikkahub.data.model.withoutPrivileges
 import kotlin.uuid.Uuid
@@ -47,8 +48,9 @@ internal fun Settings.selectableModel(id: Uuid) = requireNotNull(providers.first
 internal fun Conversation.choose(settings: Settings, change: Choice): Conversation {
     val base = bindConfig(settings)
     var config = checkNotNull(base.config)
+    val selected = (change as? ConversationAction.Configure)?.modelId?.let(settings::selectableModel)
     val model = when (change) {
-        is ConversationAction.Configure -> change.modelId ?: config.modelId
+        is ConversationAction.Configure -> selected?.id ?: config.modelId
         Choice.Restore(Choice.Field.MODEL) -> config.chatModelId
         else -> config.modelId
     }
@@ -56,6 +58,10 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         config = config.withSearchDefault(settings.modelSearch(model)).copy(
             overrides = config.overrides.copy(web = null, builtIn = null),
         )
+    } else if (selected != null && settings.selectedModel(config) == null) {
+        // The entry is selectable, but its actual channel no longer matches the saved pin.
+        // Replace the fallback baseline, not the user's explicit search override.
+        config = config.withSearchDefault(selected.searchDefault)
     }
     val o = config.overrides
     var explicitSearch = false
@@ -79,7 +85,7 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
             }
             search(change.web, change.builtIn).copy(
                 searchService = change.searchService ?: o.searchService, quickMessages = quick ?: o.quickMessages,
-                providerId = if (change.modelId == null) o.providerId else settings.selectableModel(change.modelId).providerOverwrite?.id,
+                providerId = if (selected == null) o.providerId else selected.providerOverwrite?.id,
                 model = change.modelId ?: o.model, reasoning = change.reasoning ?: o.reasoning, servers = servers,
             )
         }
@@ -134,7 +140,7 @@ class PresetPreview internal constructor(
     val name: String,
     val tools: List<LocalToolOption>,
     val search: SearchMode,
-    val searchUnavailable: String?,
+    val impact: Impact,
     val prompt: Prompt,
     val servers: Set<Uuid>,
     val skills: Set<String>,
@@ -142,31 +148,40 @@ class PresetPreview internal constructor(
 ) {
     enum class Prompt { KEEP_OVERRIDE, USE_TEMPLATE, KEEP_INACTIVE }
 
+    data class Impact(val searchUnavailable: String?, val memoryAuthorized: Boolean, val historyAuthorized: Boolean)
+    val searchUnavailable get() = impact.searchUnavailable
+
     internal fun commit(settings: Settings, current: Conversation): Conversation =
         checkNotNull(confirm(settings, current)) { "预览已过期，请重新确认" }
 }
 
-private fun Conversation.searchProblem(settings: Settings): String? =
-    checkNotNull(config).searchUnavailable(settings.localResources(this, includeLegacyMemory = false))
+private fun Conversation.presetImpact(settings: Settings): PresetPreview.Impact {
+    val resources = settings.localResources(this, includeLegacyMemory = false)
+    return PresetPreview.Impact(
+        searchUnavailable = checkNotNull(config).searchUnavailable(resources),
+        memoryAuthorized = resources.access.memoryId != null,
+        historyAuthorized = resources.access.historyScope != null,
+    )
+}
 
 internal fun Conversation.preview(settings: Settings, id: Uuid): PresetPreview {
     val original = settings.getAssistantById(assistantId)
     val target = checkNotNull(settings.getAssistantById(id)) { "预设已删除，请重新选择" }
     val merged = rebind(settings, target)
     val config = checkNotNull(merged.config)
-    val problem = merged.searchProblem(settings)
+    val impact = merged.presetImpact(settings)
     val prompt = when {
         merged.activeCustomSystemPrompt != null -> PresetPreview.Prompt.KEEP_OVERRIDE
         !merged.customSystemPrompt.isNullOrBlank() -> PresetPreview.Prompt.KEEP_INACTIVE
         else -> PresetPreview.Prompt.USE_TEMPLATE
     }
-    return PresetPreview(id, target.name, config.localTools, config.searchMode, problem, prompt, config.servers, config.skills) { latest, current ->
+    return PresetPreview(id, target.name, config.localTools, config.searchMode, impact, prompt, config.servers, config.skills) { latest, current ->
         if (current !== this || latest.getAssistantById(id) != target || latest.getAssistantById(assistantId) != original) {
             null
         } else {
             // Model defaults and search availability may change without either preset changing.
             // Recompute on committed once, and only commit that exact checked result.
-            current.rebind(latest, target).takeIf { it.config == config && it.searchProblem(latest) == problem }
+            current.rebind(latest, target).takeIf { it.config == config && it.presetImpact(latest) == impact }
         }
     }
 }

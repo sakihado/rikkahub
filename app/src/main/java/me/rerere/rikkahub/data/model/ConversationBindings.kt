@@ -106,7 +106,7 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
     return selectedModel(config)
 }
 
-private fun Settings.selectedModel(config: ConversationConfig): Model? {
+internal fun Settings.selectedModel(config: ConversationConfig): Model? {
     val selected = findModelById(config.modelId) ?: return null
     val actual = selected.findProvider(providers)?.id ?: return null
     if (config.modelChoice?.accepts(selected, actual) != true) return null

@@ -306,6 +306,14 @@ internal data class ConversationSnapshotEvent(
     val type: String = "snapshot",
 )
 
+/** Only invalidates the options read. Never send the private inputs that caused the change. */
+@Serializable
+internal data class OptionsChangedEvent(
+    val incarnation: Int,
+    val commitSeq: Long,
+    val type: String = "options_changed",
+)
+
 /** Non-persistent hint for the same acknowledged revision. No transcript or settings. */
 @Serializable
 internal data class ReplyActionEvent(

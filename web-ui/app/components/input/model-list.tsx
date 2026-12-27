@@ -1,6 +1,5 @@
 import * as React from "react";
 
-import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Heart, LoaderCircle, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -129,7 +128,6 @@ export function ModelList({
   const { t } = useTranslation("input");
   const { settings } = useCurrentAssistant();
   const { currentModelId } = useCurrentModel(conversation);
-  const queryClient = useQueryClient();
 
   const [open, setOpen] = React.useState(false);
   const options = useConversationOptions(conversation, open);
@@ -263,10 +261,6 @@ export function ModelList({
 
       try {
         await api.post(`conversations/${conversation.id}/config`, { chatModelId: model.id });
-        // Explicitly accepting a replacement channel can leave the public model ID unchanged.
-        if (model.id === conversation.config.chatModelId) {
-          void queryClient.invalidateQueries({ queryKey: ["conversation-options", conversation.id] });
-        }
         onChanged?.(model);
         setOpen(false);
       } catch (changeError) {
@@ -279,7 +273,7 @@ export function ModelList({
         setUpdatingModelId(null);
       }
     },
-    [conversation, disabled, onChanged, queryClient, t],
+    [conversation, disabled, onChanged, t],
   );
 
   const handleToggleFavorite = React.useCallback(

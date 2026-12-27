@@ -264,7 +264,12 @@ export interface ReplyActionEventDto extends ConversationRevision {
   replyAction: NonNullable<ConversationDto["replyAction"]>;
 }
 
+export interface OptionsChangedEventDto extends ConversationRevision {
+  type: "options_changed";
+}
+
 export type ConversationStreamEvent =
+  | OptionsChangedEventDto
   | ReplyActionEventDto
   | ConversationSnapshotEventDto
   | MessagePreviewEventDto

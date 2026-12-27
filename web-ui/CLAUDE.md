@@ -16,7 +16,7 @@
 | 设置、目录失效、文件夹更新 | `GET /api/events`；`EventsRoutes.kt` ↔ `app/services/events.ts` | 按事件名复用连接。`app/root.tsx` 调一次 `useSettingsSubscription`，列表见 `app/hooks/use-conversation-list.ts`。不要为每个控件单开连接。 |
 | 当前会话 | `GET /api/conversations/{id}/stream`；`ConversationStreamRoute.kt` ↔ `app/services/conversation-stream.ts` | 以 `snapshot` 建基线，不再并发用详情 GET 覆盖同一状态。进入另一会话时释放旧订阅和重连定时器。 |
 
-`node_commit` 只接在匹配的实例和提交序列上；`message_preview` 是可丢弃的显示层。按帧同步归约，不能假设一次 React 渲染只有一帧。断线、缺帧、实例更换或目标无效时丢弃过期预览并重建基线，不重发消息或审批。`displayNodes` 仅用于时间线，导出和业务操作不能把预览当提交。注意配置变化可以没有正文增量：`reply_action` 只刷新同一实例和版本上的操作提示，不改历史。审批和继续指向 `replyMessageId`，不能假设最后一行就是目标，见[换模与接手](../docs/mechanisms/provider.md#中断后由谁继续)。
+`node_commit` 只接在匹配的实例和提交序列上；`message_preview` 是可丢弃的显示层。按帧同步归约，不能假设一次 React 渲染只有一帧。断线、缺帧、实例更换或目标无效时丢弃过期预览并重建基线，不重发消息或审批。`displayNodes` 仅用于时间线，导出和业务操作不能把预览当提交。注意配置变化可以没有正文增量：`reply_action` 只刷新同一实例和版本上的操作提示；原渠道失效、账号退出或其他入口重选同一条目时，公开字段可能不变，`options_changed` 只让同一实例和版本的观察者重新查询 `/options`。两种提示都不改历史，不能用逐帧刷新代替。审批和继续指向 `replyMessageId`，不能假设最后一行就是目标，见[换模与接手](../docs/mechanisms/provider.md#中断后由谁继续)。
 
 ## 草稿、发送与历史操作
 

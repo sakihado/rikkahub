@@ -1980,7 +1980,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_switch_preset">切换预设</string>
   <string name="chat_page_no_other_presets">暂无其他预设，可在「助手预设」中添加。</string>
   <string name="chat_page_switch_preset_busy">会话忙碌，请先结束生成、审批、队列及子任务再切换。</string>
-  <string name="chat_page_switch_preset_preview">切换至「%1$s」？将保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP，同时停用跨会话记忆和检索。</string>
+  <string name="chat_page_switch_preset_preview">应用预设「%1$s」？将保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP 绑定。</string>
+  <string name="chat_preset_data_access">记忆访问：%1$s · 跨会话原文检索：%2$s</string>
+  <string name="chat_preset_access_retained">保留授权</string>
+  <string name="chat_preset_access_off">未授权</string>
   <string name="chat_page_preset_tools">本地工具 %1$d · %2$s · MCP %3$d · 技能 %4$d</string>
   <string name="chat_model_unavailable">模型或渠道不可用，请重新选择</string>
   <string name="chat_prompt_active">会话提示词 · 已启用</string>
@@ -1993,7 +1996,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_preset_search_external">外部搜索</string>
   <string name="chat_preset_search_builtin">模型内置搜索</string>
   <string name="chat_page_search_off">搜索关闭</string>
-  <string name="chat_page_confirm_preset">确认切换</string>
+  <string name="chat_page_confirm_preset">确认应用</string>
   <string name="chat_page_project_prompt">空间补充提示词</string>
   <string name="chat_page_project_defaults_hint">默认配置仅用于此空间中新建的对话。</string>
   <string name="chat_page_project_follow_preset">跟随预设工作区</string>

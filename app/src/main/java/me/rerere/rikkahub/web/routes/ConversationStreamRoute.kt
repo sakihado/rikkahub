@@ -5,21 +5,57 @@ import io.ktor.server.sse.heartbeat
 import io.ktor.server.sse.sse
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import me.rerere.rikkahub.data.ai.availableOn
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.service.continuation
 import me.rerere.rikkahub.service.ConversationRevision
 import me.rerere.rikkahub.service.ConversationStreamState
 import me.rerere.rikkahub.service.TurnPreview
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
-import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.OptionsChangedEvent
 import me.rerere.rikkahub.web.dto.ReplyActionEvent
+import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.webConfig
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
+/** Compare capabilities locally, not connection identities or credentials on the wire. */
+internal data class ModelOptionsHint(
+    val availableModels: Set<Uuid>,
+    val selectedAvailable: Boolean,
+    val manual: Boolean,
+    val supportsBuiltIn: Boolean,
+    val supportsFunctions: Boolean,
+    val allowsBuiltIns: Boolean,
+)
+
+internal class StreamHints(val replyAction: String? = null, val options: ModelOptionsHint? = null)
+
+internal fun Settings.streamHints(chat: Conversation): StreamHints {
+    val target = localTarget(chat)
+    val capabilities = target?.capabilities
+    return StreamHints(
+        chat.continuation(target?.source).name,
+        ModelOptionsHint(
+            availableModels = buildSet {
+                for (owner in providers) for (model in owner.models) if (model.availableOn(owner)) add(model.id)
+            },
+            selectedAvailable = target != null,
+            manual = chat.config?.overrides?.model != null,
+            supportsBuiltIn = capabilities?.supportsBuiltInSearch == true,
+            supportsFunctions = capabilities?.supportsFunctions == true,
+            allowsBuiltIns = capabilities?.let { it.allowsBuiltInTools(it.supportsFunctions) } == true,
+        ),
+    )
+}
+
 internal fun Route.conversationStreamRoute(
     initialize: suspend (Uuid, Uuid?, Uuid?) -> Unit = { _, _, _ -> },
-    replyAction: (Conversation) -> String? = { null },
+    hints: (Conversation) -> StreamHints = { StreamHints() },
     observe: (Uuid) -> Flow<ConversationStreamState>,
 ) {
     sse("/{id}/stream") {
@@ -27,25 +63,26 @@ internal fun Route.conversationStreamRoute(
         val query = call.request.queryParameters
         if (query["draft"] == "true") initialize(id, query["preset"]?.toUuid("preset"), query["project"]?.toUuid("project"))
         heartbeat { period = 1.seconds }
-        observe(id).conversationEvents(replyAction).collect { send(data = it.json, event = it.event) }
+        observe(id).conversationEvents(hints).collect { send(data = it.json, event = it.event) }
     }
 }
 
 /** One writer per connection. Missed revisions are never diffed against a stale baseline. */
 internal fun Flow<ConversationStreamState>.conversationEvents(
-    replyAction: (Conversation) -> String? = { null },
+    hints: (Conversation) -> StreamHints = { StreamHints() },
     snapshot: (Conversation, Boolean) -> ConversationDto = { conversation, generating -> conversation.toDto(generating) },
 ): Flow<EventPayload> = flow {
     var previous: ConversationRevision? = null
     var generating = false
-    var action: String? = null
+    var prior = StreamHints()
     var shown: TurnPreview? = null
     collect { state ->
         val base = previous
         val current = state.revision
         // Settings wake the existing writer. Never resolve the endpoint on a token tick or
         // invent a new commit to update a hint for an unchanged revision.
-        val nextAction = if (current === base && state.previewTick) action else replyAction(current.conversation)
+        val next = if (current === base && state.previewTick) prior else hints(current.conversation)
+        val nextAction = next.replyAction
         val preview = state.preview
         val last = shown
         val keep = last != null && preview != null && last.baseVersion == preview.baseVersion &&
@@ -67,12 +104,21 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
                 emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
                 shown = preview
             }
-            nextAction != null && nextAction != action -> {
+            nextAction != null && nextAction != prior.replyAction -> {
                 val event = ReplyActionEvent(current.incarnation, current.commitSeq, nextAction)
                 emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
             }
         }
-        action = nextAction
+        // The browser already re-queries when the public selection changes. A private rebind
+        // can also ride on a commit: send the hint *after* that revision, never instead of it.
+        if (base != null && next.options != prior.options &&
+            current.conversation.assistantId == base.conversation.assistantId &&
+            current.conversation.config?.let(::webConfig) == base.conversation.config?.let(::webConfig)
+        ) {
+            val event = OptionsChangedEvent(current.incarnation, current.commitSeq)
+            emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
+        }
+        prior = next
         previous = current
         generating = state.isGenerating
         if (state.previewTick && preview != null && preview !== shown) {

@@ -1978,7 +1978,10 @@
   <string name="chat_page_switch_preset">Switch preset</string>
   <string name="chat_page_no_other_presets">No other presets. Add one in Assistant Presets.</string>
   <string name="chat_page_switch_preset_busy">This chat is busy. Finish generation, approvals, queued messages and subtasks before switching.</string>
-  <string name="chat_page_switch_preset_preview">Switch to %1$s? This keeps the model, workspace and manual selections. It stops background commands, clears host permissions and ACP, and disables cross-chat memory and retrieval.</string>
+  <string name="chat_page_switch_preset_preview">Apply %1$s? This keeps the model, workspace and manual selections. It stops background commands and clears host permissions and the ACP binding.</string>
+  <string name="chat_preset_data_access">Memory access: %1$s · Cross-chat retrieval: %2$s</string>
+  <string name="chat_preset_access_retained">Permission retained</string>
+  <string name="chat_preset_access_off">Not authorized</string>
   <string name="chat_page_preset_tools">Local tools: %1$d · %2$s · MCP: %3$d · Skills: %4$d</string>
   <string name="chat_model_unavailable">Model or channel unavailable. Choose again.</string>
   <string name="chat_prompt_active">Conversation prompt · In use</string>
@@ -1991,7 +1994,7 @@
   <string name="chat_preset_search_external">External search</string>
   <string name="chat_preset_search_builtin">Built-in model search</string>
   <string name="chat_page_search_off">Search off</string>
-  <string name="chat_page_confirm_preset">Confirm switch</string>
+  <string name="chat_page_confirm_preset">Apply preset</string>
   <string name="chat_page_project_prompt">Additional project instructions</string>
   <string name="chat_page_project_defaults_hint">Defaults apply only to new chats in this project.</string>
   <string name="chat_page_project_follow_preset">Use preset workspace</string>

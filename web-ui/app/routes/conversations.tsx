@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 
 import {
@@ -24,7 +25,7 @@ import { useIsMobile } from "~/hooks/use-mobile";
 import { toConversationSummaryUpdate, useConversationList } from "~/hooks/use-conversation-list";
 import { ChatPresetContext, useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useFolders } from "~/hooks/use-folders";
-import { useCurrentModel } from "~/hooks/use-current-model";
+import { refreshConversationOptions, useCurrentModel } from "~/hooks/use-current-model";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
@@ -279,6 +280,7 @@ function buildEditedParts(session: EditingSession, draftParts: UIMessagePart[]):
 
 function useConversationDetail(activeId: string | null, updateSummary: ConversationSummaryUpdater, draftQuery = "") {
   const { t } = useTranslation("page");
+  const queryClient = useQueryClient();
   const [state, setState] = React.useState<ConversationState | null>(null);
   const [detailError, setDetailError] = React.useState<string | null>(null);
   const current = state?.conversation.id === activeId ? state : null;
@@ -311,8 +313,9 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
       },
       undefined,
       draftQuery,
+      (chat) => void refreshConversationOptions(queryClient, chat),
     );
-  }, [activeId, resetDetail, t, updateSummary, draftQuery]);
+  }, [activeId, resetDetail, t, updateSummary, draftQuery, queryClient]);
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
     if (!current) return [];

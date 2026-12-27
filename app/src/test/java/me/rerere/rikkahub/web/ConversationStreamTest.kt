@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.web
 
+import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.ai.provider.OAuthCredential
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import io.ktor.server.application.install
@@ -48,7 +50,10 @@ import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationSessionManager
 import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.observeStream
-import me.rerere.rikkahub.service.continuation
+import me.rerere.rikkahub.service.ConversationAction
+import me.rerere.rikkahub.service.choose
+import me.rerere.rikkahub.service.ToolEnvironment
+import me.rerere.rikkahub.service.options
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.MessagePreviewEvent
@@ -56,9 +61,13 @@ import me.rerere.rikkahub.web.dto.NodeCommitEvent
 import me.rerere.rikkahub.web.dto.PreviewTarget
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.ReplyActionEvent
+import me.rerere.rikkahub.web.dto.OptionsChangedEvent
+import me.rerere.rikkahub.web.dto.toWebSettings
+import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.web.routes.EventPayload
 import me.rerere.rikkahub.web.routes.conversationEvents
 import me.rerere.rikkahub.web.routes.conversationStreamRoute
+import me.rerere.rikkahub.web.routes.streamHints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -104,7 +113,7 @@ class ConversationStreamTest {
         var conversions = 0
         val reader = launch {
             manager.observeStream(source.id, errors, settings) { it.initialize(load = { store.persisted }) }
-                .conversationEvents(replyAction = { it.continuation(settings.value.selectedSource(it)).name }) { current, generating ->
+                .conversationEvents(hints = { settings.value.streamHints(it) }) { current, generating ->
                     conversions++
                     current.toDto(generating)
                 }.toList(frames)
@@ -126,6 +135,60 @@ class ConversationStreamTest {
         assertEquals("APPROVAL", frames.last().decode<ReplyActionEvent>().replyAction)
         assertEquals(3, frames.size)
         assertEquals(1, conversions)
+        reader.cancelAndJoin()
+    }
+
+    @Test
+    fun `private route changes refresh options on an open stream without publishing a channel or a credential`() = runTest {
+        val account = ProviderSetting.ChatGPT(name = "same", credential = OAuthCredential("private-token"))
+        val model = Model("entry", providerOverwrite = account)
+        val owner = ProviderSetting.OpenAI(name = "same", models = listOf(model))
+        val role = Assistant()
+        val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
+        val settings = MutableStateFlow(original)
+        val select = ConversationAction.Configure(modelId = model.id)
+        val draft = original.newConversation(source.id, role.id, null).choose(original, select)
+        store.persisted = draft
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch {
+            manager.observeStream(source.id, errors, settings) { it.initialize(load = { store.persisted }) }
+                .conversationEvents(hints = { settings.value.streamHints(it) }).toList(frames)
+        }
+        runCurrent()
+        val initial = frames.single().decode<ConversationSnapshotEvent>()
+        val session = checkNotNull(manager.get(source.id))
+        fun checkHint(seq: Long, available: Boolean) {
+            val frame = frames.last()
+            assertEquals("options_changed", frame.event)
+            assertEquals(OptionsChangedEvent(initial.incarnation, seq), frame.decode<OptionsChangedEvent>())
+            assertEquals(original.toWebSettings(), settings.value.toWebSettings())
+            val current = session.committed.value
+            val options = current.options(settings.value.localOptions(current), true, ToolEnvironment()).webOptions()
+            assertEquals(initial.conversation.config, options.selected)
+            assertEquals(available, options.canGenerate)
+            assertEquals(!available, options.modelUnavailable)
+        }
+        fun change(connection: ProviderSetting?) {
+            settings.value = original.copy(providers = listOf(owner.copy(models = listOf(model.copy(providerOverwrite = connection)))))
+            runCurrent()
+        }
+        change(account.copy(credential = OAuthCredential("rotated-private-token")))
+        assertEquals(1, frames.size) // Credentials changed, capabilities did not.
+        change(account.copy(credential = null))
+        checkHint(initial.commitSeq, false)
+        change(account)
+        checkHint(initial.commitSeq, true)
+        change(null)
+        checkHint(initial.commitSeq, false)
+        assertEquals(4, frames.size)
+
+        // Android accepts the owner. Only the private pin changes, not the visible model UUID.
+        session.updateConfiguration({ it.choose(settings.value, select) }, { store.persisted = it })
+        runCurrent()
+        assertEquals(listOf("node_commit", "options_changed"), frames.drop(4).map { it.event })
+        checkHint(initial.commitSeq + 1, true)
+        assertTrue(frames.none { "private-token" in it.json || account.id.toString() in it.json })
         reader.cancelAndJoin()
     }
 

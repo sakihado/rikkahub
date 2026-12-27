@@ -243,6 +243,35 @@ class ConversationConfigTest {
     }
 
     @Test
+    fun `migration preview reports the same separate data grants as the next local turn`() {
+        val legacy = assistant.copy(customHeaders = listOf(CustomHeader("X-Legacy", "private")))
+        val other = Assistant(enableMemory = true, enableRecentChatsReference = true)
+        val entry = modelB.copy(abilities = listOf(ModelAbility.TOOL))
+        val before = settings(legacy).copy(providers = listOf(ProviderSetting.Claude(models = listOf(entry))))
+        val pending = before.newConversation(Uuid.random(), legacy.id, null)
+        assertNull(before.localTarget(pending))
+        for (memory in listOf(false, true)) for (history in listOf(false, true)) {
+            val fixed = legacy.copy(customHeaders = emptyList(), enableMemory = memory, enableRecentChatsReference = history)
+            val s = before.copy(assistants = listOf(fixed, other))
+            fun apply(chat: Conversation, preset: Assistant, expectMemory: Boolean, expectHistory: Boolean) {
+                val plan = chat.preview(s, preset.id)
+                assertEquals(expectMemory, plan.impact.memoryAuthorized)
+                assertEquals(expectHistory, plan.impact.historyAuthorized)
+                val updated = plan.commit(s, chat)
+                val scope = LocalTurnScope(s.localResources(updated), updated)
+                val exposed = updated.options(s.localOptions(updated), true, ToolEnvironment()).exposed
+                assertEquals(expectMemory, scope.memoryId != null)
+                assertEquals(expectHistory, scope.historyScope != null)
+                assertEquals(expectMemory, exposed.memory)
+                assertEquals(expectHistory, exposed.history)
+            }
+            apply(pending, fixed, memory, history)
+            apply(pending.copy(dataScopeId = null), fixed, false, false)
+            apply(pending, other, false, false)
+        }
+    }
+
+    @Test
     fun `only changing the selected model search default invalidates confirmation and changes real declarations`() {
         val model = modelB.copy(abilities = listOf(ModelAbility.TOOL))
         val owner = ProviderSetting.Claude(models = listOf(model))
@@ -267,15 +296,60 @@ class ConversationConfigTest {
             assertEquals(expected, plan.search)
             assertEquals(s === missing, plan.searchUnavailable != null)
             val applied = plan.commit(s, chat)
-            val resources = s.localResources(applied)
-            val options = applied.options(s.localOptions(applied), true, ToolEnvironment())
-            assertEquals(plan.searchUnavailable, options.exposed.searchUnavailable)
-            val tools = options.searchTools(resources).toList()
-            val turn = ChatTurnContext(s.retryPolicy(), applied, null, LocalTurnScope(resources, applied), { true }, tools, options)
-            val params = turn.chatParams(turn.tools)
-            assertEquals(s === native, BuiltInTools.Search in params.builtInTools)
-            assertEquals(s === external, params.tools.any { it.name == "search_web" })
+            assertSearchRequest(s, applied, if (s === missing) SearchMode.OFF else expected, plan.searchUnavailable)
         }
+    }
+
+    private fun assertSearchRequest(s: Settings, chat: Conversation, expected: SearchMode, unavailable: String? = null) {
+        val resources = s.localResources(chat)
+        val options = chat.options(s.localOptions(chat), true, ToolEnvironment())
+        assertEquals(unavailable, options.exposed.searchUnavailable)
+        val tools = options.searchTools(resources).toList()
+        val turn = ChatTurnContext(s.retryPolicy(), chat, null, LocalTurnScope(resources, chat), { true }, tools, options)
+        val params = turn.chatParams(turn.tools)
+        assertEquals(expected == SearchMode.BUILT_IN, BuiltInTools.Search in params.builtInTools)
+        assertEquals(expected == SearchMode.EXTERNAL, params.tools.any { it.name == "search_web" })
+    }
+
+    @Test
+    fun `accepting a replacement channel for the same entry refreshes the fallback but keeps explicit search`() {
+        val select = ConversationAction.Configure(modelId = modelB.id)
+        for ((default, expected) in listOf(
+            SearchDefault.OFF to SearchMode.OFF, SearchDefault.BUILT_IN to SearchMode.BUILT_IN,
+            SearchDefault.EXTERNAL to SearchMode.EXTERNAL,
+        )) {
+            val preset = assistant.copy(enableWebSearch = default == SearchDefault.OFF)
+            val entry = modelB.copy(searchDefault = default, abilities = listOf(ModelAbility.TOOL))
+            val owner = ProviderSetting.Claude(models = listOf(entry))
+            val s = settings(preset).copy(providers = listOf(owner), firstChatModels = mapOf(
+                preset.id to FirstChatModel(entry.id, Uuid.random()), // deleted independent connection
+            ))
+            val draft = s.newConversation(Uuid.random(), preset.id, null)
+            assertNull(s.localTarget(draft))
+            assertEquals(preset.enableWebSearch, draft.config!!.web)
+            val repaired = draft.choose(s, select)
+            assertEquals(owner.id, s.localTarget(repaired)?.setting?.id)
+            assertSearchRequest(s, repaired, expected)
+
+            val manual = draft.choose(s, ConversationAction.Search(false, true)).choose(s, select)
+            assertSearchRequest(s, manual, SearchMode.BUILT_IN)
+            assertSearchRequest(s, manual.choose(s, Choice.Restore(Choice.Field.SEARCH)), expected)
+            assertSearchRequest(s, draft.choose(s, select.copy(web = false, builtIn = false)), SearchMode.OFF)
+        }
+    }
+
+    @Test
+    fun `reselecting a valid route does not silently refresh its baseline or clear manual search`() {
+        val entry = modelB.copy(searchDefault = SearchDefault.OFF, abilities = listOf(ModelAbility.TOOL))
+        val owner = ProviderSetting.Claude(models = listOf(entry))
+        val s = settings().copy(providers = listOf(owner), firstChatModels = mapOf(assistant.id to FirstChatModel(entry.id, owner.id)))
+        val draft = s.newConversation(Uuid.random(), assistant.id, null)
+        val changed = s.copy(providers = listOf(owner.copy(models = listOf(entry.copy(searchDefault = SearchDefault.EXTERNAL)))))
+        val select = ConversationAction.Configure(modelId = entry.id)
+        assertSearchRequest(changed, draft.choose(changed, select), SearchMode.OFF)
+        val manual = draft.choose(s, ConversationAction.Search(false, true)).choose(changed, select)
+        assertSearchRequest(changed, manual, SearchMode.BUILT_IN)
+        assertSearchRequest(changed, manual.choose(changed, Choice.Restore(Choice.Field.SEARCH)), SearchMode.OFF)
     }
 
     @Test

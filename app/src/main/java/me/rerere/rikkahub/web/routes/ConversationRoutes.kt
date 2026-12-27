@@ -395,7 +395,7 @@ fun Route.conversationRoutes(
 
         conversationStreamRoute(initialize = { id, preset, project ->
             chatService.initialize(id, preset, project)
-        }, observe = chatService::observeStream, replyAction = { it.continuation(settingsStore.settingsFlow.value.selectedSource(it)).name })
+        }, observe = chatService::observeStream, hints = { settingsStore.settingsFlow.value.streamHints(it) })
     }
 }
 

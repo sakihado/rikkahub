@@ -95,6 +95,7 @@ export function reduceConversation(
     return !event.preview || validPreview(next, event.preview) ? next : null;
   }
   if (!base || incarnation !== base.incarnation) return null;
+  if (event.type === "options_changed") return commitSeq === base.commitSeq ? base : null;
   if (event.type === "reply_action") {
     if (commitSeq !== base.commitSeq) return null;
     return { ...base, conversation: { ...base.conversation, replyAction: event.replyAction } };
@@ -151,10 +152,11 @@ type OpenStream = (
 
 export function subscribeConversation(
   id: string,
-  receive: (state: ConversationState, event: ConversationStreamEvent) => void,
+  receive: (state: ConversationState, event: Exclude<ConversationStreamEvent, { type: "options_changed" }>) => void,
   reset: (error?: Error) => void,
   open: OpenStream = sse,
   draftQuery = "",
+  optionsChanged?: (conversation: ConversationDto) => void,
 ) {
   let controller: AbortController;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -183,6 +185,10 @@ export function subscribeConversation(
             return;
           }
           state = next;
+          if (data.type === "options_changed") {
+            optionsChanged?.(next.conversation);
+            return;
+          }
           receive(next, data);
         },
         onError: (error) => reconnect(1000, error),

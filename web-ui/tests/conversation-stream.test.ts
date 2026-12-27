@@ -1,3 +1,5 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { conversationOptionsKey, refreshConversationOptions } from "../app/hooks/use-current-model";
 import { createStore } from "zustand/vanilla";
 import { createChatInputSlice } from "../app/stores/slices/chat-input-slice";
 import type { AppStoreState } from "../app/stores/slices/types";
@@ -181,7 +183,7 @@ test("a snapshot restores one active branch overlay without overwriting selected
   assert.deepEqual(apply(restored, { ...snapshot, incarnation: 1, conversation }).preview, null);
 });
 
-function subscribe() {
+function subscribe(optionsChanged?: (chat: ConversationDto) => void) {
   const attempts: Array<{ signal: AbortSignal; callbacks: SSECallbacks<ConversationStreamEvent> }> =
     [];
   const seen: (ConversationState | null)[] = [];
@@ -193,6 +195,8 @@ function subscribe() {
       assert.equal(url, `conversations/chat/stream${attempts.length ? "?reconnect=true" : ""}`);
       attempts.push({ signal, callbacks });
     },
+    "",
+    optionsChanged,
   );
   function send(index: number, data: ConversationStreamEvent) {
     attempts[index].callbacks.onMessage({ event: data.type, data });
@@ -316,6 +320,57 @@ test("same-preset drafts, history edits, and delayed first-send acknowledgement 
   assert.equal(store.getState().drafts.draft1.text, "typed after click");
   clearDraft("draft1", store.getState().drafts.draft1);
   assert.deepEqual(Object.keys(store.getState().drafts), ["draft2"]);
+});
+
+test("a private change refreshes the shared options read, not the timeline or each streaming chunk", async () => {
+  const client = new QueryClient();
+  const draft = { ...initial, config: { chatModelId: "unchanged" } };
+  const key = conversationOptionsKey(draft);
+  let calls = 0;
+  let available = true;
+  let firstSignal: AbortSignal | undefined;
+  const observer = new QueryObserver(client, {
+    queryKey: key,
+    queryFn: ({ signal }) => {
+      if (++calls === 1) {
+        firstSignal = signal;
+        return new Promise<boolean>(() => {});
+      }
+      return Promise.resolve(available);
+    },
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  let refresh: Promise<void> | undefined;
+  const stream = subscribe((chat) => { refresh = refreshConversationOptions(client, chat); });
+  try {
+    stream.send(0, { ...snapshot, conversation: draft });
+    for (let i = 0; i < 20; i++) stream.send(0, preview);
+    assert.equal(calls, 1);
+    const event = { type: "options_changed", incarnation: 0, commitSeq: 1 } as const;
+    const streaming = stream.seen.at(-1)!;
+    assert.equal(reduceConversation(streaming, event), streaming);
+    assert.equal(reduceConversation(streaming, { ...event, incarnation: 1 }), null);
+    assert.equal(reduceConversation(streaming, { ...event, commitSeq: 2 }), null);
+    available = false;
+    stream.send(0, event);
+    await refresh;
+    assert.equal(firstSignal?.aborted, true);
+    assert.equal(calls, 2);
+    assert.equal(observer.getCurrentResult().data, false);
+    assert.equal(stream.seen.at(-1)?.preview, preview);
+    available = true;
+    stream.send(0, { ...rename, delta: { ...rename.delta, config: draft.config } });
+    assert.equal(calls, 2);
+    stream.send(0, { ...event, commitSeq: 2 });
+    await refresh;
+    assert.equal(observer.getCurrentResult().data, true);
+    assert.equal(calls, 3);
+    assert.equal(stream.seen.at(-1)?.commitSeq, 2);
+  } finally {
+    stream.stop();
+    unsubscribe();
+    client.clear();
+  }
 });
 
 test("changing an endpoint refreshes only the approval hint for the acknowledged revision", () => {
