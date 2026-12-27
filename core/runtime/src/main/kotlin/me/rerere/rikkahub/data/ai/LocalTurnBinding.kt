@@ -35,8 +35,26 @@ val ConversationConfig.localProblem: String?
         else -> null
     }
 
+fun memoryStoreKey(id: String): String = fingerprint("memory:$id")
+
 /** Separate grants. A memory store does not identify a set of readable conversations. */
-data class DataAccess(val memoryId: String? = null, val historyScope: Uuid? = null)
+data class DataAccess(
+    val memoryId: String? = null,
+    val historyScope: Uuid? = null,
+    // Candidate call-v2 digests for this store, only for records predating materialSource.
+    val legacyMemoryScopes: Set<String> = emptySet(),
+) {
+    val memorySource = memoryId?.let(::memoryStoreKey)
+}
+
+/** Keep the persisted binding identical when verifying older material against its original route. */
+fun localToolScope(
+    conversationId: Uuid, presetId: Uuid, modelId: Uuid?, route: String, name: String, resource: String?,
+): String = fingerprint(JsonInstant.encodeToString(listOf(
+    "call-v2", conversationId.toString(), presetId.toString(), modelId?.toString(), route,
+    // Legacy slot: no preset headers. An approval made with extra headers must NOT match.
+    "[]", name, resource,
+)))
 
 /** External implementations stay with the host. Never put service options or credentials in a chat. */
 fun ConversationConfig.searchUnavailable(externalAvailable: Boolean, capabilities: ProviderCapabilities?): String? = when {
@@ -82,11 +100,8 @@ class LocalTurnBinding(
         return choices.searchMode != SearchMode.OFF && choices.searchUnavailable(sameExternalService, target.capabilities) == null
     }
 
-    fun toolBinding(name: String, resource: String?): String = fingerprint(JsonInstant.encodeToString(listOf(
-        "call-v2", conversationId.toString(), presetId.toString(), choices.modelId?.toString(), route,
-        // Legacy slot: no preset headers. An approval made with extra headers must NOT match.
-        "[]", name, resource,
-    )))
+    fun toolBinding(name: String, resource: String?): String =
+        localToolScope(conversationId, presetId, choices.modelId, route, name, resource)
 
     fun params(tools: List<Tool> = emptyList(), search: SearchMode = SearchMode.OFF): TextGenerationParams {
         val model = target.model

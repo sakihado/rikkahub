@@ -10,7 +10,11 @@ import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 internal fun DataAccess.withholds(part: UIMessagePart): Boolean {
     if (part !is UIMessagePart.Tool || !part.isLocallyOwned) return false
     return when (part.toolName) {
-        MemoryToolNames.READ, MemoryToolNames.LIST, in MemoryToolNames.WRITES -> memoryId == null
+        in MemoryToolNames.ALL -> when {
+            memorySource == null -> true
+            part.materialSource != null -> part.materialSource != memorySource
+            else -> part.executionScope !in legacyMemoryScopes
+        }
         "recent_chats", "conversation_search", "conversation_read" -> historyScope == null
         else -> false
     }

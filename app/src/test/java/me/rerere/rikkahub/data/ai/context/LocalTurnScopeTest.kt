@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.SystemPromptVariables
@@ -155,25 +156,40 @@ class LocalTurnScopeTest {
     }
 
     @Test fun `a revoked archive and its legacy rolling handoff are hidden from model reads but still recoverable`() = runTest {
+        for (global in listOf(false, true)) checkArchive(global)
+    }
+
+    private suspend fun checkArchive(global: Boolean) {
         val store = ToolOutputStore.inDirectory(temp.root)
         val saved = store.write(chat.id, "private original")
-        val call = UIMessagePart.Tool("read", "memory_read", "{}", listOf(UIMessagePart.Text("preview", saved.metadata)))
-        val receipt = answer.copy(parts = listOf(call))
+        val role = preset.copy(enableMemory = true, useGlobalMemory = global, enableRecentChatsReference = true)
+        val initial = settings.copy(assistants = listOf(role))
+        val old = LocalTurnScope(initial.localResources(chat), chat)
+        val call = UIMessagePart.Tool("read", "memory_read", """{"path":"private path"}""",
+            listOf(UIMessagePart.Text("preview", saved.metadata)), executionScope = old.toolBinding("memory_read", old.memoryId))
+        val receipt = answer.copy(parts = listOf(call), executionSegments = listOf(ExecutionSegment(0, 1, old.binding.target.source)))
         val parent = ContextCheckpoint(parentId = null, covered = listOf(CoveredMessage(goal.id, 1), CoveredMessage(receipt.id, 1)),
             handoff = "private stage")
         val child = ContextCheckpoint(parentId = parent.id, covered = listOf(CoveredMessage(future.id, 1)), handoff = "private continuation")
         val source = chat.updateCurrentMessages(listOf(goal, receipt, future)).copy(
             contextState = chat.contextState.copy(checkpoints = listOf(parent, child)))
-        for (enabled in listOf(false, true)) {
-            val live = settings.copy(assistants = listOf(preset.copy(enableMemory = enabled, enableRecentChatsReference = true)))
-            val scope = LocalTurnScope(live.localResources(source), source)
-            fun latest() = live.liveTurn(source, scope.choices)
+        for (grant in listOf(role.copy(enableMemory = false), role.copy(useGlobalMemory = !global), role)) {
+            val sameStore = grant.enableMemory && grant.useGlobalMemory == global
+            val live = settings.copy(assistants = listOf(grant))
+            assertEquals(sameStore, old.requestCurrent(live.localResources(source), source))
+            // The old route is still configured but no longer selected. Verify the recorded call-v2 binding.
+            val selected = source.choose(live, ConversationAction.Configure(next.id))
+            val scope = LocalTurnScope(live.localResources(selected), selected)
+            fun latest() = live.liveTurn(selected, scope.choices)
             val reader = ConversationHistoryReader(store, source.id) { scope.history(::latest, null, null) }
-            val raw = runCatching { reader.read(archiveRef(saved.archiveId)).content }.getOrNull()
-            assertEquals(if (enabled) "private original" else null, raw)
-            assertEquals(enabled, reader.search("private original").hits.isNotEmpty())
+            for (ref in listOf(archiveRef(saved.archiveId), "history://archive/${saved.archiveId}", historyRef(receipt.id, call))) {
+                val raw = runCatching { reader.read(ref).content }.getOrNull()
+                if (sameStore) assertTrue(ref, raw?.contains("private original") == true) else assertNull(ref, raw)
+            }
+            assertEquals(sameStore, reader.search("private original").hits.isNotEmpty())
+            assertEquals(sameStore, reader.search("private path").hits.isNotEmpty())
             val handoff = scope.handoff(::latest, null, { null }) { _, _ -> null }.toString()
-            assertEquals(enabled, "private continuation" in handoff)
+            assertEquals(sameStore, "private continuation" in handoff)
             assertFalse("private stage" in handoff)
         }
         assertEquals(child, ContextHistory(source).baseline)

@@ -74,6 +74,7 @@ import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
+import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
 import me.rerere.rikkahub.data.ai.tools.local.androidShellApproval
 import me.rerere.rikkahub.data.ai.tools.workspaceFileApproval
@@ -102,6 +103,8 @@ import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.data.model.hasOmittedAttachments
 import me.rerere.rikkahub.data.model.replyNode
+import me.rerere.rikkahub.data.repository.FakeMemoryDAO
+import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.planNodeWrites
 import me.rerere.rikkahub.data.repository.readConversationNodes
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -1655,23 +1658,75 @@ class TurnEngineTest {
     }
 
     @Test
+    fun `completed memory read survives losing its model and channel but not switching stores`() = runTest {
+        val role = Assistant(enableMemory = true)
+        val settings = Settings(chatModelId = model.id, assistants = listOf(role),
+            providers = listOf(providerSetting.copy(models = listOf(model))))
+        val chat = settings.newConversation(Uuid.random(), role.id, null).updateCurrentMessages(listOf(UIMessage.user("go")))
+        val scope = LocalTurnScope(settings.localResources(chat), chat)
+        val memory = checkNotNull(scope.memoryId)
+        val repository = MemoryRepository(FakeMemoryDAO())
+        repository.writeFile(memory, "/original.md", "original value")
+        val read = buildMemoryTools(repository, memory).single { it.name == "memory_read" }
+            .boundTo(scope.toolBinding("memory_read", memory)) { true }
+        val first = ScriptedProvider().apply {
+            enqueueStream { emitToolCall("m", read.name, """{"path":"/original.md"}"""); emit(StreamChunk.Finish("tool_calls")) }
+            enqueueStream { throw IOException("interrupted after reading") }
+        }
+        val store = FakeConversationStore(chat)
+        val initial = ConversationSession(chat.id, chat, backgroundScope, store, {}).also { it.initialize(load = { chat }) }
+        assertTrue(engine.runTurn(initial, "read") { localTurn(initial, it, settings, first, listOf(read)) } is TurnOutcome.Failed)
+        val row = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(checkNotNull(store.persisted)))
+        val stopped = row.currentMessages.last()
+        val original = stopped.getTools().single()
+        assertTrue(original.isExecuted)
+        assertNotNull(original.materialSource)
+        assertFalse(JsonInstant.encodeToString(stopped.toDto()).contains("materialSource"))
+
+        val other = Model("new-model", abilities = listOf(ModelAbility.TOOL))
+        val channel = ProviderSetting.Claude(models = listOf(other))
+        for (switched in listOf(true, false)) {
+            val live = settings.copy(providers = listOf(channel), assistants = listOf(role.copy(useGlobalMemory = switched)))
+            val selected = row.choose(live, ConversationAction.Configure(other.id))
+            val reopened = ConversationSession(row.id, selected, backgroundScope, FakeConversationStore(selected), {})
+                .also { it.initialize(load = { selected }) }
+            val next = ScriptedProvider().apply { enqueueStream { emitText("text", "done"); emit(StreamChunk.Finish("stop")) } }
+            assertEquals(TurnOutcome.Completed, engine.runTurn(reopened, "continue", breakpoint = stopped) {
+                localTurn(reopened, it, live, next, emptyList())
+            })
+            val sent = next.inputs.single().flatMap { it.getTools() }.single()
+            assertEquals(!switched, "/original.md" in sent.input)
+            assertEquals(!switched, "original value" in (sent.output.single() as UIMessagePart.Text).text)
+            assertEquals(original, reopened.committed.value.currentMessages.last().getTools().single())
+        }
+    }
+
+    @Test
     fun `reopened reply sends only still authorized results and stages without replaying tools`() = runTest {
-        val role = Assistant(enableMemory = true, enableRecentChatsReference = true, streamOutput = false)
+        for (global in listOf(false, true)) reopenHistory(global)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.reopenHistory(global: Boolean) {
+        val role = Assistant(enableMemory = true, useGlobalMemory = global, enableRecentChatsReference = true, streamOutput = false)
         val route = providerSetting.copy(baseUrl = "https://unit.invalid/v1", apiKey = "test", models = listOf(model))
         val settings = Settings(chatModelId = model.id, providers = listOf(route), assistants = listOf(role))
         val draft = settings.newConversation(Uuid.random(), role.id, null)
         val old = LocalTurnScope(settings.localResources(draft), draft)
         val memory = UIMessagePart.Tool("mem", "memory_read", """{"path":"mem-arg"}""",
-            listOf(UIMessagePart.Text("mem-result")), stepIndex = 1, executionScope = old.toolBinding("memory_read", old.memoryId))
+            listOf(UIMessagePart.Text("mem-result")), stepIndex = 1, executionScope = old.toolBinding("memory_read", old.memoryId),
+            materialSource = old.binding.access.memorySource)
         val search = UIMessagePart.Tool("past", "conversation_search", """{"query":"past-arg"}""",
             listOf(UIMessagePart.Text("past-result")), stepIndex = 1,
             executionScope = old.toolBinding("conversation_search", old.historyScope.toString()))
-        val prior = listOf(UIMessage.user("first"), UIMessage.assistant("").copy(parts = listOf(memory.copy(toolCallId = "m0"))),
+        // The covered call predates the independent source stamp; the interrupted tail has both fields.
+        val legacy = memory.copy(toolCallId = "m0", materialSource = null)
+        val prior = listOf(UIMessage.user("first"), UIMessage.assistant("").copy(parts = listOf(legacy)),
             UIMessage.user("second"), UIMessage.assistant("").copy(parts = listOf(search.copy(toolCallId = "s0"))))
         val stages = ContextHistory(prior, draft.contextState).compacted(2, "mem-stage").compacted(2, "past-stage")
         val reply = UIMessage.assistant("")
-        val lookup = UIMessagePart.Tool("lookup", "conversation_history", "{}", listOf(UIMessagePart.Text(
-            """{"action":"read","ref":"${historyRef(reply.id, search)}","content":"past-copy"}""")), stepIndex = 2)
+        fun lookup(call: UIMessagePart.Tool, content: String) = UIMessagePart.Tool("lookup-${call.toolCallId}",
+            "conversation_history", "{}", listOf(UIMessagePart.Text(
+                """{"action":"read","ref":"${historyRef(reply.id, call)}","content":"$content"}""")), stepIndex = 2)
         val ask = UIMessagePart.Tool("ask", "ask_user", "{}", approvalState = ToolApprovalState.Pending,
             stepIndex = 3, executionScope = old.toolBinding("ask_user"))
         val bodies = mutableListOf<String>()
@@ -1686,20 +1741,24 @@ class TurnEngineTest {
         val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
         var runs = 0
         for (waiting in listOf(false, true)) for (grant in listOf(role, role.copy(enableRecentChatsReference = false),
-            role.copy(enableMemory = false), null)) {
+            role.copy(enableMemory = false), role.copy(useGlobalMemory = !global), null)) {
             val live = settings.copy(assistants = listOfNotNull(grant))
-            val calls = listOfNotNull(memory, search, lookup, ask.takeIf { waiting })
+            val sameStore = grant?.enableMemory == true && grant.useGlobalMemory == global
+            val calls = listOfNotNull(memory, search, lookup(memory, "mem-copy"), lookup(search, "past-copy"), ask.takeIf { waiting })
             val tail = reply.copy(parts = calls, committedPartCount = calls.size, stepCount = calls.last().stepIndex,
                 stopReason = if (waiting) AssistantStopReason.AWAITING_APPROVAL else AssistantStopReason.CANCELLED)
             val saved = draft.copy(contextState = stages.state).updateCurrentMessages(prior + UIMessage.user("continue task") + tail)
             val row = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(saved))
             val store = FakeConversationStore(row)
             val session = ConversationSession(row.id, row, backgroundScope, store, {}).also { it.initialize(load = { row }) }
+            val current = LocalTurnScope(live.localResources(row), row)
             val tools = buildList {
-                add(buildAskUserTool().copy(executionScope = ask.executionScope))
-                for (call in listOfNotNull(memory.takeIf { grant?.enableMemory == true }, search.takeIf { grant?.enableRecentChatsReference == true })) {
-                    add(buildTool(call.toolName, true) { runs++; error("replayed") }.copy(executionScope = call.executionScope))
+                add(buildAskUserTool().copy(executionScope = current.toolBinding("ask_user")))
+                fun guard(name: String, resource: String) {
+                    add(buildTool(name, true) { runs++; error("replayed") }.boundTo(current.toolBinding(name, resource)) { true })
                 }
+                current.memoryId?.let { guard(memory.toolName, it) }
+                current.historyScope?.let { guard(search.toolName, it.toString()) }
             }
             bodies.clear()
             suspend fun resume(claim: ReplyClaim? = null) {
@@ -1711,7 +1770,10 @@ class TurnEngineTest {
             if (waiting) assertTrue(engine.resolveToolApproval(session, "ask", ToolApprovalState.Answered("my answer")) { resume(it) })
             else resume()
             val body = bodies.single()
-            for (marker in listOf("mem-arg", "mem-result", "mem-stage")) assertEquals(marker, grant?.enableMemory == true, marker in body)
+            assertFalse(checkNotNull(memory.materialSource) in body)
+            for (marker in listOf("mem-arg", "mem-result", "mem-stage", "mem-copy")) {
+                assertEquals(marker, sameStore, marker in body)
+            }
             for (marker in listOf("past-arg", "past-result", "past-stage", "past-copy")) {
                 assertEquals(marker, grant?.enableRecentChatsReference == true, marker in body)
             }
@@ -1719,13 +1781,14 @@ class TurnEngineTest {
             val messages = JsonInstant.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
             val ids = messages.flatMap { it["tool_calls"]?.jsonArray.orEmpty() }.map { it.jsonObject.getValue("id") }
             // An invalidated stage uncovers its old call, but only with a paired withholding notice.
-            val uncovered = listOfNotNull("m0".takeUnless { grant?.enableMemory == true },
+            val uncovered = listOfNotNull("m0".takeUnless { sameStore },
                 "s0".takeUnless { grant?.enableRecentChatsReference == true })
             assertEquals(uncovered + calls.map { it.toolCallId }, ids.map { it.jsonPrimitive.content })
             assertEquals(ids, messages.mapNotNull { it["tool_call_id"] })
             val committed = checkNotNull(store.persisted)
             assertEquals(reply.id, committed.currentMessages.last().id)
-            assertEquals(calls.take(3), committed.currentMessages.last().getTools().take(3))
+            val completed = calls.filter { it.isExecuted }
+            assertEquals(completed, committed.currentMessages.last().getTools().take(completed.size))
             assertEquals(stages.state.checkpoints, committed.contextState.checkpoints)
             assertEquals(0, runs)
         }

@@ -183,7 +183,8 @@ internal class AgentLoop(
                 )
                 // Neither a provider nor an imported tool result can issue a local approval.
                 call.copy(
-                    executionScope = definition?.executionScope, stepIndex = generated.stepCount,
+                    executionScope = definition?.executionScope, materialSource = definition?.materialSource,
+                    stepIndex = generated.stepCount,
                     approvalState = if (part.isLocallyOwned) ToolApprovalState.Auto else part.approvalState,
                     retired = false,
                     interactionId = null,

@@ -24,6 +24,8 @@ data class Tool(
     @kotlinx.serialization.Transient val delegation: DelegationPolicy? = null,
     /** Opaque local binding. Not part of the provider schema. */
     @kotlinx.serialization.Transient val executionScope: String? = null,
+    /** Opaque origin for history projection only. Never authorizes execution. */
+    @kotlinx.serialization.Transient val materialSource: String? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

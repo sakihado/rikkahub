@@ -216,6 +216,9 @@ sealed class UIMessagePart {
         // Stable for one local decision. Only legacy cards fall back to the protocol id.
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val interactionId: String? = null,
+        // Origin of historical material, independent of the route-bound executionScope.
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val materialSource: String? = null,
     ) : UIMessagePart() {
         val isLocallyOwned: Boolean get() = owner == ToolExecutionOwner.RIKKAHUB_LOCAL
         /** Whether the tool has been executed (has output) */

@@ -5,7 +5,10 @@ import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.executionSourceAt
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -45,10 +48,37 @@ internal fun Settings.requireChatTarget(chat: Conversation): LocalExecutionTarge
 
 internal fun Settings.selectedSource(chat: Conversation) = localTarget(chat)?.source
 
-internal fun Settings.dataAccess(chat: Conversation): DataAccess {
+internal fun Settings.dataAccess(chat: Conversation, includeLegacyMemory: Boolean = true): DataAccess {
     val scope = chat.dataScopeId?.takeIf { it == chat.assistantId } ?: return DataAccess()
     val grant = assistants.singleOrNull { it.id == scope } ?: return DataAccess()
-    return DataAccess(grant.memoryId.takeIf { grant.enableMemory }, scope.takeIf { grant.enableRecentChatsReference })
+    val memory = grant.memoryId.takeIf { grant.enableMemory }
+    return DataAccess(
+        memory, scope.takeIf { grant.enableRecentChatsReference },
+        if (includeLegacyMemory && memory != null) legacyMemoryScopes(chat, memory) else emptySet(),
+    )
+}
+
+/** A model id only locates a candidate route. Only an exact call-v2 match proves the store.
+ * Keep the digests, not the old providers, and never rebind an approval to the new target. */
+private fun Settings.legacyMemoryScopes(chat: Conversation, memory: String): Set<String> = buildSet {
+    val checked = mutableSetOf<Pair<Uuid, String>>()
+    fun candidate(id: Uuid?, name: String) {
+        if (id == null || !checked.add(id to name)) return
+        val model = findModelById(id) ?: return
+        val provider = model.findProvider(providers) ?: return
+        val route = LocalExecutionTarget(model, provider, false).routeKey()
+        add(localToolScope(chat.id, chat.assistantId, id, route, name, memory))
+    }
+    for (node in chat.messageNodes) {
+        val message = node.currentMessage
+        for ((index, part) in message.parts.withIndex()) {
+            if (part !is UIMessagePart.Tool || part.materialSource != null || part.executionScope == null ||
+                !part.isLocallyOwned || part.toolName !in MemoryToolNames.ALL) continue
+            val recorded = message.executionSourceAt(index)?.modelId ?: message.legacyModelId
+            candidate(recorded ?: chat.config?.modelId, part.toolName)
+            if (recorded == null) candidate(chat.config?.chatModelId, part.toolName)
+        }
+    }
 }
 
 internal fun Settings.retryPolicy() = if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
@@ -75,6 +105,7 @@ internal fun Settings.localResources(
     chat: Conversation,
     choices: ConversationConfig? = chat.config,
     compression: Boolean = false,
+    includeLegacyMemory: Boolean = true,
 ): LocalResources {
     val target = resolveLocal(choices, choices?.role?.streamOutput == true)
     val child = if (!compression && target != null && choices != null && choices.localTools.any { it is LocalToolOption.Subagents }) {
@@ -84,7 +115,7 @@ internal fun Settings.localResources(
     } else null
     return LocalResources(
         // No tools or memory lookup for compression, but existing evidence still needs its grants.
-        target, child, dataAccess(chat),
+        target, child, dataAccess(chat, includeLegacyMemory),
         if (compression || choices == null) emptyList() else mcpServers.filter { it.id in choices.servers },
         if (compression || choices == null || !choices.web) null else searchServices.singleOrNull { it.id == choices.searchService },
         searchCommonOptions, if (compression) null else resolve(ModelChoice(ocrModelId)),
@@ -92,7 +123,8 @@ internal fun Settings.localResources(
 }
 
 internal fun Settings.liveTurn(chat: Conversation, choices: ConversationConfig, compression: Boolean = false) =
-    localResources(chat, choices, compression) to chat
+    // Live checks compare the store grant. Don't rescan old messages on every tool or network dispatch.
+    localResources(chat, choices, compression, includeLegacyMemory = false) to chat
 
 /** Picker-only catalogue facts. Running tools and retries never need the other models. */
 internal class ModelLabel(val id: Uuid, val displayName: String, val channel: String)

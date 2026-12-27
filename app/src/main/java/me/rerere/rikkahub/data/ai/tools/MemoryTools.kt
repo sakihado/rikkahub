@@ -15,6 +15,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.memoryStoreKey
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.MemoryWriteResult
@@ -30,6 +31,7 @@ object MemoryToolNames {
 
     /** 会改动记忆库的工具 */
     val WRITES = setOf(WRITE, STR_REPLACE, APPEND, DELETE)
+    internal val ALL = WRITES + READ + LIST
 }
 
 private const val MAX_READ_PATHS = 20
@@ -203,7 +205,10 @@ fun buildMemoryTools(
             }
         }
     ),
-)
+).let { tools ->
+    val source = memoryStoreKey(assistantId)
+    tools.map { it.copy(materialSource = source) }
+}
 
 /** 这次工具调用成功改动的记忆文件路径；不是写工具、还没执行或写入被拒绝时返回 null */
 fun UIMessagePart.Tool.memoryWritePath(): String? {

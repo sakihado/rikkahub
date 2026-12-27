@@ -135,16 +135,22 @@ class ChatRequestFactoryBindingTest {
     }
 
     @Test fun `idle handoff sends authorized evidence only and rechecks it at dispatch`() = runTest {
+        for (global in listOf(false, true)) checkHandoff(global)
+    }
+
+    private suspend fun checkHandoff(global: Boolean) {
         val model = Model("summary")
         val route = ProviderSetting.OpenAI(apiKey = "test", models = listOf(model), useResponseApi = false)
-        val preset = Assistant(enableMemory = true, enableRecentChatsReference = true, streamOutput = false)
+        val preset = Assistant(enableMemory = true, useGlobalMemory = global, enableRecentChatsReference = true, streamOutput = false)
         val initial = Settings(chatModelId = model.id, providers = listOf(route), assistants = listOf(preset))
+        val draft = initial.newConversation(Uuid.random(), preset.id, null)
         val prior = UIMessage.assistant("").copy(parts = listOf(
-            UIMessagePart.Tool("memory", "memory_read", "{}", listOf(UIMessagePart.Text("retained material"))),
+            UIMessagePart.Tool("memory", "memory_read", """{"path":"memory argument"}""",
+                listOf(UIMessagePart.Text("retained material")), materialSource = initial.dataAccess(draft).memorySource),
+            UIMessagePart.Tool("unknown", "memory_list", "{}", listOf(UIMessagePart.Text("unproven material"))),
             UIMessagePart.Tool("search", "conversation_search", "{}", listOf(UIMessagePart.Text("restricted material"))),
         ))
-        val chat = initial.newConversation(Uuid.random(), preset.id, null)
-            .updateCurrentMessages(listOf(UIMessage.user("first"), prior, UIMessage.user("next")))
+        val chat = draft.updateCurrentMessages(listOf(UIMessage.user("first"), prior, UIMessage.user("next")))
         var live = initial
         fun turn() = live.compressionInputs(chat).compressionContext(chat) {
             live.liveTurn(chat, checkNotNull(chat.config), compression = true)
@@ -166,10 +172,15 @@ class ChatRequestFactoryBindingTest {
         live = initial.copy(assistants = listOf(preset.copy(enableRecentChatsReference = false)))
         assertTrue(runCatching { send(old) }.isFailure)
         send(turn())
-        assertEquals(2, bodies.size)
-        assertTrue(bodies.all { "retained material" in it })
-        assertTrue("restricted material" in bodies.first())
-        assertFalse("restricted material" in bodies.last())
+        live = initial.copy(assistants = listOf(preset.copy(useGlobalMemory = !global)))
+        assertTrue(runCatching { send(old) }.isFailure)
+        send(turn())
+        assertEquals(3, bodies.size)
+        for (marker in listOf("memory argument", "retained material")) {
+            assertEquals(listOf(true, true, false), bodies.map { marker in it })
+        }
+        assertEquals(listOf(true, false, true), bodies.map { "restricted material" in it })
+        assertTrue(bodies.none { "unproven material" in it })
         assertEquals(prior, chat.currentMessages[1])
     }
 
