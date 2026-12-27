@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -32,12 +33,18 @@ fun ConversationSystemPromptButton(
     customSystemPrompt: String?,
     active: Boolean,
     onSystemPromptChange: (String?) -> Unit,
+    supplementalPrompt: String? = null,
+    onSupplementalPromptChange: ((String?) -> Unit)? = null,
 ) {
     val inactive = !active && !customSystemPrompt.isNullOrBlank()
+    val hasSupplemental = !supplementalPrompt.isNullOrBlank()
     var expanded by rememberSaveable { mutableStateOf(false) }
     // 提示词可能很大，不放进 saved state 以免触发 TransactionTooLargeException
     var editText by remember(customSystemPrompt) {
         mutableStateOf(customSystemPrompt ?: "")
+    }
+    var supplementalText by remember(supplementalPrompt) {
+        mutableStateOf(supplementalPrompt ?: "")
     }
 
     Column(
@@ -53,12 +60,15 @@ fun ConversationSystemPromptButton(
                 modifier = Modifier.size(14.dp),
             )
             Spacer(Modifier.size(4.dp))
+            val baseLabel = stringResource(when {
+                inactive -> R.string.chat_prompt_inactive
+                active -> R.string.chat_prompt_active
+                else -> R.string.chat_page_conversation_system_prompt
+            })
             Text(
-                text = stringResource(when {
-                    inactive -> R.string.chat_prompt_inactive
-                    active -> R.string.chat_prompt_active
-                    else -> R.string.chat_page_conversation_system_prompt
-                }),
+                text = if (hasSupplemental) {
+                    stringResource(R.string.chat_prompt_with_instructions, baseLabel)
+                } else baseLabel,
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -106,6 +116,43 @@ fun ConversationSystemPromptButton(
                         },
                     ) {
                         Text(stringResource(if (inactive) R.string.chat_prompt_enable else R.string.chat_page_conversation_system_prompt_save))
+                    }
+                }
+                if (hasSupplemental && onSupplementalPromptChange != null) {
+                    HorizontalDivider()
+                    Text(
+                        text = stringResource(R.string.chat_supplemental_instructions_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = supplementalText,
+                        onValueChange = { supplementalText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.chat_supplemental_instructions_label)) },
+                        minLines = 2,
+                        maxLines = 6,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                supplementalText = ""
+                                onSupplementalPromptChange(null)
+                            },
+                        ) {
+                            Text(stringResource(R.string.clear))
+                        }
+                        TextButton(
+                            enabled = supplementalText.isNotBlank() && supplementalText != supplementalPrompt,
+                            onClick = {
+                                onSupplementalPromptChange(supplementalText)
+                                expanded = false
+                            },
+                        ) {
+                            Text(stringResource(R.string.chat_page_conversation_system_prompt_save))
+                        }
                     }
                 }
             }

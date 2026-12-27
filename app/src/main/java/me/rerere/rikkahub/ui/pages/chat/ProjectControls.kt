@@ -2,7 +2,6 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +17,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
@@ -135,12 +132,12 @@ internal fun DirectoryFilters(
         SortButton(settings.displaySetting.conversationSortOrder, vm::sortBy)
     }
     if (creating || editing != null) {
-        val workspaces by vm.workspaces.collectAsStateWithLifecycle()
-        ProjectEditor(
-            project = editing,
-            presets = presets,
-            workspaces = workspaces,
-            onSave = { vm.saveProject(it, create = creating) },
+        val target = editing
+        FolderNameDialog(
+            folder = target,
+            onSave = { name ->
+                if (target == null) vm.createProject(name) else vm.renameProject(target.id, name)
+            },
             onDismiss = {
                 creating = false
                 editing = null
@@ -196,60 +193,35 @@ private fun Options(
 }
 
 @Composable
-private fun ProjectEditor(
-    project: Project?,
-    presets: Map<Uuid, String>,
-    workspaces: Map<Uuid, String>,
-    onSave: (Project) -> Unit,
+private fun FolderNameDialog(
+    folder: Project?,
+    onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var draft by remember(project?.id) { mutableStateOf(project ?: Project(name = "")) }
-    var showError by remember(project?.id) { mutableStateOf(false) }
+    var name by remember(folder?.id) { mutableStateOf(folder?.name.orEmpty()) }
+    var showError by remember(folder?.id) { mutableStateOf(false) }
     RikkaConfirmDialog(
         show = true,
-        title = stringResource(if (project == null) R.string.chat_page_create_folder else R.string.chat_page_rename_folder),
+        title = stringResource(if (folder == null) R.string.chat_page_create_folder else R.string.chat_page_rename_folder),
         confirmText = stringResource(R.string.chat_page_save),
         dismissText = stringResource(R.string.cancel),
         onDismiss = onDismiss,
         onConfirm = {
-            if (draft.name.isBlank()) showError = true
+            if (name.isBlank()) showError = true
             else {
-                onSave(draft)
+                onSave(name.trim())
                 onDismiss()
             }
         },
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.chat_page_project_defaults_hint), style = MaterialTheme.typography.bodyMedium)
-            OutlinedTextField(
-                value = draft.name,
-                onValueChange = { draft = draft.copy(name = it) },
-                label = { Text(stringResource(R.string.chat_page_folder_name)) },
-                singleLine = true,
-                isError = showError && draft.name.isBlank(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            CardGroup {
-                formItem(headlineContent = { Text(stringResource(R.string.assistant_page_workspace)) }) {
-                    Options(stringResource(R.string.chat_page_project_follow_preset), workspaces, draft.workspaceId) {
-                        draft = draft.copy(workspaceId = it)
-                    }
-                }
-                formItem(headlineContent = { Text(stringResource(R.string.assistant_page_default_assistant)) }) {
-                    Options(stringResource(R.string.chat_page_project_last_used), presets, draft.defaultAssistantId) {
-                        draft = draft.copy(defaultAssistantId = it)
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = draft.systemPrompt.orEmpty(),
-                onValueChange = { draft = draft.copy(systemPrompt = it) },
-                label = { Text(stringResource(R.string.chat_page_project_prompt)) },
-                minLines = 2,
-                maxLines = 5,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(stringResource(R.string.chat_page_folder_name)) },
+            singleLine = true,
+            isError = showError && name.isBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

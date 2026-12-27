@@ -134,7 +134,6 @@ data class ConversationListDto(
 @Serializable
 data class FolderDto(
     val id: String,
-    val defaultAssistantId: String?,
     val name: String,
     val sortIndex: Int,
     val createAt: Long,
@@ -380,10 +379,9 @@ fun ConversationSummary.toListDto(isGenerating: Boolean = false) = ConversationL
     isGenerating = isGenerating
 )
 
-// Directory metadata is public to the Web client; private project instructions are not.
+// Directory metadata is public to the Web client; legacy project columns never cross the wire.
 fun Project.toDto() = FolderDto(
     id = id.toString(),
-    defaultAssistantId = defaultAssistantId?.toString(),
     name = name,
     sortIndex = sortIndex,
     createAt = createAt.toEpochMilli(),

@@ -345,12 +345,16 @@ class SubagentRuntimeTest {
             localTools = listOf(LocalToolOption.Subagents()),
         )
         val settings = Settings(assistants = listOf(assistant), providers = listOf(setting.copy(models = listOf(model))))
-        val project = Project(
-            name = "private folder", workspaceId = Uuid.random(), defaultAssistantId = assistant.id,
-            systemPrompt = "private project instructions",
-        )
-        val original = settings.newConversation(parent.id, null, project, model.id)
-            .choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
+        val retainedWorkspace = Uuid.random()
+        val folder = Project(name = "private folder")
+        val original = settings.newConversation(parent.id, assistant.id, folder, model.id).let {
+            it.copy(
+                config = checkNotNull(it.config).copy(
+                    workspaceId = retainedWorkspace,
+                    projectPrompt = "private project instructions",
+                ),
+            )
+        }.choose(settings, Choice.Shield(HostAccess.PROBE, retainedWorkspace))
         var live = original
         var childRequests = 0
         suspend fun rebuild() = checkNotNull(bindDelegation(
@@ -363,7 +367,7 @@ class SubagentRuntimeTest {
                 assertTrue(params.tools.isEmpty())
                 assertEquals(model.id, params.model.id)
                 assertFalse(messages.toString().contains("private"))
-                assertFalse(messages.toString().contains(project.workspaceId.toString()))
+                assertFalse(messages.toString().contains(retainedWorkspace.toString()))
                 reply(text("reviewed"))
             }
         })
@@ -392,6 +396,7 @@ class SubagentRuntimeTest {
         val pendingFork = checkNotNull(pending.fork(waiting.message.id, emptySet()) { error("no attachments") })
         for (changed in listOf(
             approved.copy(config = config.copy(projectPrompt = "changed")),
+            approved.copy(config = config.copy(projectPrompt = null)),
             approved.copy(config = config.copy(workspaceId = Uuid.random())),
             approved.choose(settings, Choice.Shield(HostAccess.OFF, null)),
             checkNotNull(approved.fork(waiting.message.id, emptySet()) { error("no attachments") }),

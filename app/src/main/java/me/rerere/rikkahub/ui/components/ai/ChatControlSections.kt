@@ -215,7 +215,7 @@ internal fun WorkEnvironmentSection(
     onChoice: (Choice) -> Unit,
     onOpenAcpDialog: () -> Unit,
 ) {
-    // The project may have changed since creation; equality with its current defaults is not provenance.
+    // Show the conversation's own bound workspace directly.
     val workspaceSubtitle = boundWorkspace?.name ?: stringResource(R.string.assistant_page_workspace_unbound)
     CardGroup(title = { Text(stringResource(R.string.chat_control_section_environment)) }) {
         item(

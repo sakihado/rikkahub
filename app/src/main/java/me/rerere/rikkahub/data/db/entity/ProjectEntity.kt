@@ -4,7 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-/** Global projects retain the historical table and ConversationEntity.folder_id wire format. */
+/** Folder rows keep legacy project columns intact for compatibility; never clear them on rename. */
 @Entity(tableName = "conversation_folder")
 data class ProjectEntity(
     @PrimaryKey val id: String,

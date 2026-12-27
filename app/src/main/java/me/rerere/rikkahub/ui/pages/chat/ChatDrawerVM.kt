@@ -35,7 +35,6 @@ import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.service.ConversationFacade
@@ -93,14 +92,11 @@ class ChatDrawerVM(
     private val chatService: ConversationFacade,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val savedStateHandle: SavedStateHandle,
-    workspaceRepo: WorkspaceRepository,
 ) : ViewModel() {
     internal val browser = ConversationBrowser()
     private val subscribed = SharingStarted.WhileSubscribed(5000)
     val projects = projectRepo.projects.onEach(browser::reconcileProjects)
         .stateIn(viewModelScope, subscribed, emptyList())
-    val workspaces = workspaceRepo.listFlow().map { rows -> rows.associate { Uuid.parse(it.id) to it.name } }
-        .stateIn(viewModelScope, subscribed, emptyMap())
     val generatingIds = chatService.getConversationJobs().map { it.keys }
         .stateIn(viewModelScope, subscribed, emptySet())
 
@@ -108,7 +104,7 @@ class ChatDrawerVM(
         settingsStore.settingsFlow, conversationRepo::directoryPaging, context::conversationDateLabel,
     ).cachedIn(viewModelScope)
 
-    // Separate pager: never inherit the drawer's active project, preset or sort order.
+    // Separate pager: never inherit the drawer's active folder, preset or sort order.
     val archivedConversations = conversationRepo.archivedPaging()
 
     init {
@@ -135,11 +131,16 @@ class ChatDrawerVM(
         }
     }
 
-    fun saveProject(project: Project, create: Boolean) {
-        if (project.name.isBlank()) return
-        viewModelScope.launch {
-            if (create) projectRepo.create(project) else projectRepo.update(project)
-        }
+    fun createProject(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { projectRepo.create(Project(name = trimmed)) }
+    }
+
+    fun renameProject(id: Uuid, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { projectRepo.rename(id, trimmed) }
     }
 
     fun deleteProject(id: Uuid): Boolean {

@@ -13,6 +13,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.FirstChatModel
 import me.rerere.rikkahub.service.withCustomPrompt
+import me.rerere.rikkahub.service.withSupplementalPrompt
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.chatParams
@@ -187,11 +188,15 @@ class ConversationConfigTest {
             assistants = listOf(original, next), providers = listOf(owner),
             firstChatModels = mapOf(next.id to FirstChatModel(modelA.id, owner.id)),
         )
-        val project = Project(name = "existing", systemPrompt = "project")
-        fun draft() = s.newConversation(Uuid.random(), original.id, project).let {
-            it.copy(workspaceCwd = "/workspace/here", contextState = it.contextState.copy(
-                policy = ConversationContextPolicy(enabled = false, keepRecentAgentSteps = 3),
-            ))
+        val folder = Project(name = "existing")
+        fun draft() = s.newConversation(Uuid.random(), original.id, folder).let {
+            it.copy(
+                config = checkNotNull(it.config).copy(projectPrompt = "project"),
+                workspaceCwd = "/workspace/here",
+                contextState = it.contextState.copy(
+                    policy = ConversationContextPolicy(enabled = false, keepRecentAgentSteps = 3),
+                ),
+            )
         }
         suspend fun input(chat: Conversation): String {
             val scope = LocalTurnScope(s.localResources(chat), chat)
@@ -238,6 +243,7 @@ class ConversationConfigTest {
                 val expected = if (chat === manual) "mine Model B" else "template Second"
                 assertEquals("$expected\n\nproject", input(switched))
                 assertEquals("template Second\n\nproject", input(switched.withCustomPrompt(s, null)))
+                assertEquals(expected, input(switched.withSupplementalPrompt(s, null)))
             }
         }
     }

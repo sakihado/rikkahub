@@ -13,8 +13,8 @@ import me.rerere.workspace.WorkspaceLayout
 import kotlin.uuid.Uuid
 
 /**
- * Environment of a local turn, separate from its model. A Project contributes defaults at creation;
- * folder membership, the last-used preset and subsequent Project edits are NOT execution inputs.
+ * Environment of a local turn, separate from its model. Folder membership, the last-used preset
+ * and folder edits are NOT execution inputs; retained supplemental instructions belong to the chat.
  * Do not serialize this object: the supplementary prompt belongs in the parent's system channel.
  */
 internal class LocalTurnScope(resources: LocalResources, source: Conversation) {

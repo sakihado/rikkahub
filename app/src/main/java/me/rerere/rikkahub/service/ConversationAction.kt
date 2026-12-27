@@ -37,6 +37,7 @@ sealed interface ConversationAction {
     data class SetArchived(val archived: Boolean) : ConversationAction
     data object DeleteArchived : ConversationAction
     data class SetPrompt(val text: String?) : ConversationAction
+    data class SetSupplementalPrompt(val text: String?) : ConversationAction
     data class Configure(
         val modelId: Uuid? = null,
         val reasoning: ReasoningLevel? = null,

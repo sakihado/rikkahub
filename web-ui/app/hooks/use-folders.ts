@@ -16,7 +16,7 @@ export interface UseFoldersResult {
   moveConversationToFolder: (conversationId: string, folderId: string | null) => Promise<void>;
 }
 
-/** A preset change never changes the project being browsed. */
+/** A preset change never changes the folder being browsed. */
 export function useFolders(): UseFoldersResult {
   const [folders, setFolders] = React.useState<FolderDto[]>([]);
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | null>(null);

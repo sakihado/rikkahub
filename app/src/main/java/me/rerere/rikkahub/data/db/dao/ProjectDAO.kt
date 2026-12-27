@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
-import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ProjectEntity
 
@@ -18,9 +17,6 @@ interface ProjectDAO {
 
     @Insert
     suspend fun insert(project: ProjectEntity)
-
-    @Update
-    suspend fun update(project: ProjectEntity)
 
     @Query("UPDATE conversation_folder SET name = :name WHERE id = :id")
     suspend fun rename(id: String, name: String): Int

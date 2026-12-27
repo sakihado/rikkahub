@@ -79,6 +79,16 @@ internal class ConversationMetadataController(
         }
     }
 
+    suspend fun updateSupplementalPrompt(conversationId: Uuid, prompt: String?) {
+        withLoadedSession(conversationId, true) { session ->
+            check(session.updateConfiguration(
+                transform = { it.withSupplementalPrompt(settingsStore.settingsFlow.value, prompt) },
+                persist = conversationRepo::updateConversationConfig,
+            )) { "会话已变更" }
+            session.retainDraft()
+        }
+    }
+
     suspend fun updateTitle(conversationId: Uuid, title: String) {
         updateColumn(
             conversationId = conversationId,
@@ -162,4 +172,11 @@ internal fun Conversation.withCustomPrompt(settings: Settings, text: String?): C
         customSystemPrompt = prompt,
         config = config.copy(overrides = config.overrides.copy(systemPrompt = prompt?.let { true })),
     )
+}
+
+internal fun Conversation.withSupplementalPrompt(settings: Settings, text: String?): Conversation {
+    val current = bindConfig(settings)
+    val config = checkNotNull(current.config)
+    val prompt = text?.takeIf { it.isNotBlank() }
+    return current.copy(config = config.copy(projectPrompt = prompt))
 }

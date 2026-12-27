@@ -15,8 +15,6 @@ class ProjectRepository(private val dao: ProjectDAO) {
 
     suspend fun create(project: Project) = dao.insert(project.toEntity())
 
-    suspend fun update(project: Project) = dao.update(project.toEntity())
-
     suspend fun rename(id: Uuid, name: String): Boolean = dao.rename(id.toString(), name.trim()) != 0
 
     // Only the metadata controller may delete: active sessions must be unfiled first.
@@ -28,9 +26,6 @@ private fun ProjectEntity.toProject() = Project(
     name = name,
     sortIndex = sortIndex,
     createAt = Instant.ofEpochMilli(createAt),
-    workspaceId = workspaceId?.let(Uuid::parse),
-    defaultAssistantId = defaultAssistantId?.let(Uuid::parse),
-    systemPrompt = systemPrompt,
 )
 
 private fun Project.toEntity() = ProjectEntity(
@@ -38,7 +33,4 @@ private fun Project.toEntity() = ProjectEntity(
     name = name.trim(),
     sortIndex = sortIndex,
     createAt = createAt.toEpochMilli(),
-    workspaceId = workspaceId?.toString(),
-    defaultAssistantId = defaultAssistantId?.toString(),
-    systemPrompt = systemPrompt?.takeIf { it.isNotBlank() },
 )

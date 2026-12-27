@@ -162,6 +162,20 @@ class Migration_38_39_Test {
                 assertEquals(listOf(ids[1], ids[0]), db.directory(filter))
                 assertEquals(listOf(ids[1]), db.directory(filter.copy(assistantId = assistants[1])))
                 assertEquals(listOf(ids[0]), db.directory(filter, "chat0"))
+                // Renaming a legacy folder only updates name; deleting it unfiles chats without changing their config.
+                db.createStatement().use { sql ->
+                    sql.execute("UPDATE conversation_folder SET name = 'Renamed' WHERE id = '$project'")
+                }
+                assertEquals(
+                    listOf(listOf("Renamed", workspaces.first().toString(), assistants.first().toString(), "project")),
+                    db.rows("SELECT name, workspace_id, default_assistant_id, system_prompt FROM conversation_folder WHERE id = '$project'"),
+                )
+                db.createStatement().use { sql ->
+                    sql.execute("UPDATE ConversationEntity SET folder_id = '' WHERE folder_id = '$project'")
+                    sql.execute("DELETE FROM conversation_folder WHERE id = '$project'")
+                }
+                assertEquals(before, db.rows(history))
+                assertTrue(db.rows("SELECT id FROM ConversationEntity WHERE folder_id != ''").isEmpty())
             } finally {
                 snapshot.delete()
             }

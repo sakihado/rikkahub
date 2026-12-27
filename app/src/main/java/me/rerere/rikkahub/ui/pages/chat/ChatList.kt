@@ -137,6 +137,7 @@ internal fun ChatList(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    onSupplementalPromptChange: ((String?) -> Unit)? = null,
     subagentControls: SubagentControls? = null,
 ) {
     val conversation = display.committed
@@ -227,6 +228,7 @@ internal fun ChatList(
                     onDebugSendCardShown = onDebugSendCardShown.takeIf { showNormal && !previewMode },
                     onToggleFavorite = onToggleFavorite,
                     onConversationSystemPromptChange = onConversationSystemPromptChange,
+                    onSupplementalPromptChange = onSupplementalPromptChange,
                     selectionState = selectionState,
                 )
             }
@@ -315,6 +317,7 @@ private fun ChatListNormal(
     onDebugSendCardShown: ((toolCallId: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    onSupplementalPromptChange: ((String?) -> Unit)? = null,
     selectionState: ChatSelectionState,
 ) {
     val scope = rememberCoroutineScope()
@@ -583,6 +586,8 @@ private fun ChatListNormal(
                                     customSystemPrompt = conversation.customSystemPrompt,
                                     active = conversation.activeCustomSystemPrompt != null,
                                     onSystemPromptChange = onConversationSystemPromptChange,
+                                    supplementalPrompt = conversation.config?.projectPrompt,
+                                    onSupplementalPromptChange = onSupplementalPromptChange,
                                 )
                             }
                         }

@@ -539,6 +539,7 @@ class ChatService(
                 if (conversationRepo.isArchived(id)) deleteConversation(id)
             }
             is ConversationAction.SetPrompt -> metadataController.updateConversationSystemPrompt(id, action.text)
+            is ConversationAction.SetSupplementalPrompt -> metadataController.updateSupplementalPrompt(id, action.text)
             is Choice -> metadataController.configure(id, action)
             ConversationAction.RetainDraft -> withLoadedSession(id, createIfMissing = false) { it.retainDraft() }
             ConversationAction.Options -> return withLoadedSession(id, createIfMissing = false) { session ->

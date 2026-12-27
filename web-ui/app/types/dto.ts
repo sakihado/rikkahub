@@ -16,12 +16,11 @@ export interface ConversationListDto {
 }
 
 /**
- * Global project directory (legacy /folders path)
+ * Global folder directory
  * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - FolderDto
  */
 export interface FolderDto {
   id: string;
-  defaultAssistantId?: string | null;
   name: string;
   sortIndex: number;
   createAt: number;

@@ -436,6 +436,7 @@ private fun ChatPageContent(
                     onDebugSendCardShown = vm::handleDebugSendCardShown,
                     onToggleFavorite = vm::toggleMessageFavorite,
                     onConversationSystemPromptChange = vm::updateConversationSystemPrompt,
+                    onSupplementalPromptChange = vm::updateSupplementalPrompt,
                 )
             }
 

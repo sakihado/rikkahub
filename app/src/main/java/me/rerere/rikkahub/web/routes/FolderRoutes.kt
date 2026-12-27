@@ -19,7 +19,7 @@ import me.rerere.rikkahub.web.dto.RenameFolderRequest
 import me.rerere.rikkahub.web.dto.toDto
 import kotlin.uuid.Uuid
 
-/** Keep the existing /folders endpoints. They now operate on the global project directory. */
+/** Global folder directory endpoints. Renaming updates only the name and preserves legacy columns. */
 internal fun Route.folderRoutes(
     projectRepo: ProjectRepository,
     hasGenerating: (Uuid) -> Boolean,

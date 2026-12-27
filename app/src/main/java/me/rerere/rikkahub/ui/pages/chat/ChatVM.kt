@@ -515,6 +515,8 @@ class ChatVM(
 
     fun updateConversationSystemPrompt(systemPrompt: String?) = preset(ConversationAction.SetPrompt(systemPrompt)) {}
 
+    fun updateSupplementalPrompt(prompt: String?) = preset(ConversationAction.SetSupplementalPrompt(prompt)) {}
+
     fun updateWorkspaceCwd(workspaceCwd: String?) {
         viewModelScope.launch {
             chatService.updateWorkspaceCwd(_conversationId, workspaceCwd)

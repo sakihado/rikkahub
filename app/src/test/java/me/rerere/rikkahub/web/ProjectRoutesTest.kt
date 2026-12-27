@@ -16,7 +16,6 @@ import me.rerere.rikkahub.data.db.dao.ProjectDAO
 import me.rerere.rikkahub.data.db.entity.ProjectEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.ConversationSummary
-import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.utils.JsonInstant
@@ -53,9 +52,21 @@ class ProjectRoutesTest {
         val first = Assistant(name = "one")
         val other = Assistant(name = "two")
         val settings = MutableStateFlow(Settings(assistantId = first.id, assistants = listOf(first, other)))
-        val repo = ProjectRepository(MemoryProjects())
-        val initial = Project(name = "work", defaultAssistantId = first.id, systemPrompt = "PRIVATE_PROJECT_PROMPT")
-        repo.create(initial)
+        val dao = MemoryProjects()
+        val repo = ProjectRepository(dao)
+        val legacyId = Uuid.random()
+        val legacyWorkspace = Uuid.random().toString()
+        dao.insert(
+            ProjectEntity(
+                id = legacyId.toString(),
+                name = "work",
+                sortIndex = 0,
+                createAt = 10L,
+                workspaceId = legacyWorkspace,
+                defaultAssistantId = first.id.toString(),
+                systemPrompt = "PRIVATE_PROJECT_PROMPT",
+            )
+        )
         val row = ConversationSummary(Uuid.random(), first.id, "old", false, Instant.EPOCH, Instant.EPOCH, null, "")
         val chats = MutableStateFlow(listOf(row))
         val busy = MutableStateFlow(false)
@@ -87,13 +98,15 @@ class ProjectRoutesTest {
                     val stream = if (expected >= 400) connection.errorStream else connection.inputStream
                     return stream?.bufferedReader()?.use { it.readText() }.orEmpty().also {
                         assertFalse(it.contains("PRIVATE_PROJECT_PROMPT"))
+                        assertFalse(it.contains(legacyWorkspace))
                     }
                 } finally {
                     connection.disconnect()
                 }
             }
             val before = request("folders", "GET", 200)
-            assertFalse(JsonInstant.parseToJsonElement(before).jsonArray.single().jsonObject.containsKey("assistantId"))
+            val folderObj = JsonInstant.parseToJsonElement(before).jsonArray.single().jsonObject
+            assertEquals(setOf("id", "name", "sortIndex", "createAt"), folderObj.keys)
             val events = connect("events")
             try {
                 events.inputStream.bufferedReader().use { input ->
@@ -103,10 +116,18 @@ class ProjectRoutesTest {
                     settings.value = settings.value.copy(assistantId = other.id)
                     assertEquals("settings", input.frame().first)
                     assertEquals(before, request("folders", "GET", 200))
-                    chats.value = listOf(row.copy(folderId = initial.id))
+                    chats.value = listOf(row.copy(folderId = legacyId))
                     val (event, data) = input.frame()
                     assertEquals("conversation_list_invalidate", event)
                     assertFalse(data.contains("assistantId"))
+                    request("folders/$legacyId/rename", "POST", 200, """{"name":"work-renamed"}""")
+                    assertTrue(input.frame().second.contains("work-renamed"))
+                    val preserved = checkNotNull(dao.getById(legacyId.toString()))
+                    assertEquals("work-renamed", preserved.name)
+                    assertEquals(legacyWorkspace, preserved.workspaceId)
+                    assertEquals(first.id.toString(), preserved.defaultAssistantId)
+                    assertEquals("PRIVATE_PROJECT_PROMPT", preserved.systemPrompt)
+                    val afterLegacyRename = request("folders", "GET", 200)
                     request("folders", "POST", 400, """{"name":" "}""")
                     val created = request("folders", "POST", 201, """{"name":" shared "}""")
                     val id = JsonInstant.parseToJsonElement(created).jsonObject.getValue("id").jsonPrimitive.content
@@ -117,7 +138,7 @@ class ProjectRoutesTest {
                     request("folders/$id", "DELETE", 409)
                     busy.value = false
                     request("folders/$id", "DELETE", 204)
-                    assertEquals(frames.getValue("folders"), input.frame().second)
+                    assertEquals("{\"folders\":$afterLegacyRename}", input.frame().second)
                     request("folders/$id", "DELETE", 404)
                 }
             } finally {
@@ -147,12 +168,15 @@ class ProjectRoutesTest {
         override fun observeAll() = rows
         override suspend fun getById(id: String) = rows.value.find { it.id == id }
         override suspend fun insert(project: ProjectEntity) { rows.value += project }
-        override suspend fun update(project: ProjectEntity) {
-            rows.value = rows.value.map { if (it.id == project.id) project else it }
-        }
         override suspend fun rename(id: String, name: String): Int {
-            update(getById(id)?.copy(name = name) ?: return 0)
-            return 1
+            var count = 0
+            rows.value = rows.value.map {
+                if (it.id == id) {
+                    count++
+                    it.copy(name = name)
+                } else it
+            }
+            return count
         }
         override suspend fun unfileConversations(id: String) = Unit
         override suspend fun deleteById(id: String) { rows.value = rows.value.filterNot { it.id == id } }

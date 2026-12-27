@@ -147,6 +147,29 @@ class ConversationSessionTest {
         assertEquals(config, session.committed.value.config)
         assertEquals(config, store.persisted!!.config)
         assertEquals(1, store.writes.size)
+
+        // Unfiling on folder deletion leaves retained workspace and supplemental instructions intact.
+        assertTrue(session.updateMetadata(transform = { it.copy(folderId = null) }, persist = {}))
+        assertNull(session.committed.value.folderId)
+        assertEquals(config, session.committed.value.config)
+
+        // Editing and clearing supplemental instructions persist through the configuration column path.
+        val settings = Settings()
+        val withRole = session.committed.value.bindConfig(settings)
+        assertTrue(session.updateConfiguration(
+            transform = { withRole.withSupplementalPrompt(settings, "edited") },
+            persist = { store.persisted = store.persisted?.withSavedConfiguration(it) },
+        ))
+        assertEquals("edited", session.committed.value.config?.projectPrompt)
+        assertEquals("edited", store.persisted?.config?.projectPrompt)
+        assertEquals(config.workspaceId, store.persisted?.config?.workspaceId)
+        assertTrue(session.updateConfiguration(
+            transform = { it.withSupplementalPrompt(settings, null) },
+            persist = { store.persisted = store.persisted?.withSavedConfiguration(it) },
+        ))
+        assertNull(session.committed.value.config?.projectPrompt)
+        assertNull(store.persisted?.config?.projectPrompt)
+        assertEquals(config.workspaceId, store.persisted?.config?.workspaceId)
     }
 
     @Test

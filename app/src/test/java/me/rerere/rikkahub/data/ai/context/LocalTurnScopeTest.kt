@@ -59,17 +59,18 @@ class LocalTurnScopeTest {
         assistants = listOf(other, preset), assistantId = other.id, chatModelId = original.id,
         providers = listOf(ProviderSetting.OpenAI(models = listOf(original, next))),
     )
-    private val project = Project(
-        name = "private project", defaultAssistantId = preset.id, workspaceId = Uuid.random(),
-        systemPrompt = "private rule {{char}}",
-    )
+    private val retainedWorkspace = Uuid.random()
+    private val project = Project(name = "private project")
     private val goal = UIMessage.user("initial goal")
     private val answer = UIMessage.assistant("first answer")
     private val future = UIMessage.user("future question")
-    private val chat = settings.newConversation(Uuid.random(), null, project).copy(
-        customSystemPrompt = "custom", workspaceCwd = "/workspace/src",
-        messageNodes = listOf(goal, answer, future).map { it.toMessageNode() },
-    )
+    private val chat = settings.newConversation(Uuid.random(), preset.id, project).let {
+        it.copy(
+            config = checkNotNull(it.config).copy(workspaceId = retainedWorkspace, projectPrompt = "private rule {{char}}"),
+            customSystemPrompt = "custom", workspaceCwd = "/workspace/src",
+            messageNodes = listOf(goal, answer, future).map { msg -> msg.toMessageNode() },
+        )
+    }
     private val layout = WorkspaceLayout("/workspace", listOf("/workspace"), unavailableRoots = listOf("/sdcard"))
 
     @Test fun `loss of a data grant stops an in-flight request but not the next independent turn`() {
@@ -93,10 +94,11 @@ class LocalTurnScopeTest {
     fun `membership changes and preset edits do not rebind a project conversation or its fork`() = runTest {
         val scope = LocalTurnScope(settings.localResources(chat), chat)
         val changed = settings.copy(chatModelId = next.id, assistants = listOf(other, preset.copy(workspaceId = Uuid.random(), chatModelId = next.id)))
-        val destination = project.copy(id = Uuid.random(), workspaceId = Uuid.random(), systemPrompt = "other project")
+        val destination = project.copy(id = Uuid.random(), name = "other project")
         val moved = chat.copy(folderId = destination.id).bindConfig(changed)
         assertTrue(scope.isCurrent(changed.localResources(moved, scope.choices), moved))
         assertTrue(scope.isCurrent(changed.localResources(moved, scope.choices), moved.copy(folderId = null)))
+        assertFalse(scope.requestCurrent(changed.localResources(moved, scope.choices), moved.copy(config = moved.config!!.copy(projectPrompt = null))))
         val fork = checkNotNull(moved.fork(answer.id, emptySet()) { error("no attachments") })
         assertFalse(scope.isCurrent(changed.localResources(fork, scope.choices), fork))
         assertEquals(moved.config?.copy(pendingFirstSend = false), fork.config)
@@ -104,13 +106,13 @@ class LocalTurnScopeTest {
         assertEquals(other.id, changed.assistantId)
         val forkScope = LocalTurnScope(changed.localResources(fork), fork)
         assertEquals(preset.id, fork.assistantId)
-        assertEquals(project.workspaceId, forkScope.choices.workspaceId)
+        assertEquals(retainedWorkspace, forkScope.choices.workspaceId)
         assertEquals(original.id, changed.localTarget(fork, true)?.model?.id)
         assertEquals(original.id, changed.localResources(fork).child?.model?.id)
         val variables = SystemPromptVariables("role", "m", "date", "en", "UTC", "phone", "os", "user")
         assertEquals("custom\n\nprivate rule role", variables.resolve(forkScope.binding.role, fork.customSystemPrompt, forkScope.projectPrompt))
         val snapshot = forkScope.handoff({ changed.localResources(fork) to fork }, null, { null }) { id, host ->
-            assertEquals(project.workspaceId, id)
+            assertEquals(retainedWorkspace, id)
             assertFalse(host)
             layout
         }.toString()
@@ -121,7 +123,10 @@ class LocalTurnScopeTest {
         assertFalse(Json.encodeToString(fork.toDto()).contains("private rule"))
         assertEquals(3, chat.messageNodes.size)
         val fresh = changed.newConversation(Uuid.random(), null, destination)
-        assertEquals(destination.workspaceId, fresh.config?.workspaceId)
+        assertEquals(destination.id, fresh.folderId)
+        assertEquals(other.id, fresh.assistantId)
+        assertEquals(other.workspaceId, fresh.config?.workspaceId)
+        assertNull(fresh.config?.projectPrompt)
         assertEquals(next.id, changed.localTarget(fresh, true)?.model?.id)
         assertNotEquals(fork.config?.projectPrompt, fresh.config?.projectPrompt)
     }
@@ -230,12 +235,12 @@ class LocalTurnScopeTest {
 
     @Test
     fun `changed environment or host revocation during suspended lookup rejects stale access`() = runTest {
-        val granted = chat.choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
+        val granted = chat.choose(settings, Choice.Shield(HostAccess.PROBE, retainedWorkspace))
         val scope = LocalTurnScope(settings.localResources(granted), granted)
         val rebound = granted.choose(settings, Choice.Workspace(Uuid.random()))
         assertNull(rebound.workspaceCwd)
         assertFalse(rebound.workspaceHostAccess)
-        assertEquals(project.systemPrompt, rebound.config?.projectPrompt)
+        assertEquals(chat.config?.projectPrompt, rebound.config?.projectPrompt)
         for (replacement in listOf(
             chat, rebound, granted.copy(id = Uuid.random()), granted.copy(assistantId = other.id),
             granted.copy(workspaceCwd = "/workspace/new"), granted.copy(config = granted.config?.copy(projectPrompt = "updated")),

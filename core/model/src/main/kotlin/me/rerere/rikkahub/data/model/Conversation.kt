@@ -32,7 +32,7 @@ data class Conversation(
     val contextState: ConversationContext = ConversationContext(),
     // Absolute path inside the workspace rootfs
     val workspaceCwd: String? = null,
-    // 全局 Project 归属；沿用 folderId 线格式，null 表示未归档
+    // 全局文件夹归属；沿用 folderId 线格式，null 表示未加入文件夹
     val folderId: Uuid? = null,
     @Transient
     val newConversation: Boolean = false,
