@@ -21,13 +21,14 @@ internal fun Settings.newConversation(
     id: Uuid,
     assistantId: Uuid?,
     project: Project?,
+    modelId: Uuid? = null,
 ): Conversation {
     val assistant = assistantId?.let(::getAssistantById)
         ?: project?.defaultAssistantId?.let(::getAssistantById)
         ?: getCurrentAssistant()
     val draft = Conversation.ofId(id, assistant.id, newConversation = true)
         .updateCurrentMessages(assistant.presetMessages)
-    val bound = draft.bindConfig(this)
+    val bound = draft.bindNew(this, assistant, modelId)
     if (project == null) return bound
     val config = checkNotNull(bound.config)
     return bound.copy(

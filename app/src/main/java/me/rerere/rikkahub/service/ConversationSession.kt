@@ -506,6 +506,13 @@ class ConversationSession(
         }
     }
 
+    /** updateConfig persists this whole column group, including edits left dirty by a failed write. */
+    internal suspend fun updateConfiguration(
+        transform: (Conversation) -> Conversation,
+        persist: suspend (Conversation) -> Unit,
+        expectedIncarnation: Int = incarnation,
+    ) = updateMetadata(transform, persist, expectedIncarnation, configuration = true)
+
     /**
      * 只更新部分列的元数据：改内存，再按列落库，不重写消息节点。
      * 修改和落库都在 [flush] 的锁内进行，落库的先后与内存修改的先后一致。
@@ -517,6 +524,7 @@ class ConversationSession(
         transform: (Conversation) -> Conversation,
         persist: suspend (Conversation) -> Unit,
         expectedIncarnation: Int = incarnation,
+        configuration: Boolean = false,
     ): Boolean {
         return writeMutex.withLock {
             if (incarnation != expectedIncarnation) return@withLock false
@@ -524,14 +532,22 @@ class ConversationSession(
                 val before = _committed.value
                 before to update(transform)
             }
-            persist(updated)
+            // A new draft has no row to update. retainDraft() writes the entire first snapshot.
+            if (!configuration || existsInDatabase) persist(updated)
             if (existsInDatabase) lastFlushedAt = System.currentTimeMillis()
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
             // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
-            if (existsInDatabase && before !== updated) {
+            if (existsInDatabase) {
                 // A column write must not acknowledge dirty nodes, context or other pending edits.
-                val saved = if (lastWritten === before) updated else lastWritten.withSavedColumns(before, updated)
-                acknowledge(saved)
+                when {
+                    lastWritten === updated -> Unit
+                    lastWritten === before -> acknowledge(updated)
+                    configuration -> {
+                        val saved = lastWritten.withSavedConfiguration(updated)
+                        if (saved != lastWritten) acknowledge(saved)
+                    }
+                    before !== updated -> acknowledge(lastWritten.withSavedColumns(before, updated))
+                }
             }
             true
         }

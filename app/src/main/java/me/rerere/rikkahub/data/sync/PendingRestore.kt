@@ -44,6 +44,7 @@ internal class PendingRestore(
     suspend fun apply(
         onIsolation: (String) -> Unit = {},
         references: ConversationReferences = ConversationReferences.Unavailable,
+        prepareConversations: suspend (replacingDatabase: Boolean) -> Unit = {},
         restoreSettings: suspend (String) -> Unit,
     ): Boolean {
         // Completed restores must never be replayed, even if cleanup was interrupted.
@@ -94,6 +95,9 @@ internal class PendingRestore(
                     if (entry.install) move(source, target)
                 }
             }
+            // Also handles database-only imports and journals written before this upgrade.
+            val replacingDatabase = entries.any { it.install && it.path == "database/${databaseFile.name}" }
+            if (replacingDatabase || settings.isFile) prepareConversations(replacingDatabase)
             if (settings.isFile) {
                 val raw = settings.readText()
                 // The live DB can change between staging and restart. Check the final installed DB

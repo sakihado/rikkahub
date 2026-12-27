@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.BindingProblem
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.Selection
@@ -121,7 +122,14 @@ internal fun Conversation.options(
     val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)
     val modes = if (canHost && role != null) HostAccess.entries.toSet() else setOf(HostAccess.OFF)
     val reasons = mutableListOf<String>()
-    if (role == null) reasons += "预设已删除，请重新选择"
+    when (config.bindingProblem) {
+        BindingProblem.DAMAGED_CONFIG -> reasons += "会话配置损坏，已保留原件，请重新选择预设和模型"
+        BindingProblem.MISSING_PRESET -> reasons += "缺少原预设，无法补齐会话配置，请重新选择预设"
+        null -> if (role == null) reasons += "预设已删除，请重新选择"
+    }
+    if (role == null && config.role?.requiresConnectionParameters == true) {
+        reasons += "原预设含自定义请求参数，请核对模型连接"
+    }
     if (config.workspaceId != null && !environment.workspaceReady) reasons += "工作区不可用"
     if (acp != null) {
         reasons += "ACP 不使用本地模型与工具"

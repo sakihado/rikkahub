@@ -68,7 +68,7 @@ internal fun Settings.localTarget(
     stream: Boolean,
     explicitModelId: Uuid? = null,
 ): LocalExecutionTarget? {
-    if (conversation.config?.acp != null) return null
+    if (conversation.config?.acp != null || conversation.config?.bindingProblem != null) return null
     val model = if (explicitModelId == null) getChatModelOf(conversation) else findModelById(explicitModelId)
     return model?.let { targetFor(it, stream) }
 }

@@ -62,7 +62,7 @@ internal class SettingsRecovery(
         Files.move(candidate.toPath(), live.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 
-    private fun snapshot(): File {
+    internal fun snapshot(): File {
         val attributes = Files.readAttributes(live.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         check(attributes.isRegularFile && attributes.size() <= MAX_BYTES)
         val hash = live.settingsDigest()

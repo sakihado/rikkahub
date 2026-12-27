@@ -45,7 +45,7 @@ class ChatRequestFactoryBindingTest {
         val b = Model("next", searchDefault = SearchDefault.OFF)
         val role = Assistant(chatModelId = a.id)
         val route = ProviderSetting.Claude(models = listOf(a, b), apiKey = "test")
-        val settings = Settings(assistants = listOf(role), providers = listOf(route))
+        val settings = Settings(assistants = listOf(role), chatModelId = a.id, providers = listOf(route))
         val source = settings.newConversation(Uuid.random(), role.id, null)
         val target = settings.requireChatTarget(source)
         val scope = LocalTurnScope(settings, source)
@@ -112,7 +112,7 @@ class ChatRequestFactoryBindingTest {
         val model = Model(modelId = "search-model", tools = setOf(BuiltInTools.Search))
         val assistant = Assistant(chatModelId = model.id, enableWebSearch = true)
         val settings = Settings(
-            assistantId = assistant.id,
+            assistantId = assistant.id, chatModelId = model.id,
             assistants = listOf(assistant),
             providers = listOf(ProviderSetting.OpenAI(models = listOf(model))),
         )
@@ -135,7 +135,7 @@ class ChatRequestFactoryBindingTest {
         val modelB = Model(modelId = "model-b")
         val assistant = Assistant(chatModelId = modelA.id)
         val settings = Settings(
-            assistantId = assistant.id,
+            assistantId = assistant.id, chatModelId = modelA.id,
             assistants = listOf(assistant),
             providers = listOf(ProviderSetting.OpenAI(models = listOf(modelA, modelB))),
         )

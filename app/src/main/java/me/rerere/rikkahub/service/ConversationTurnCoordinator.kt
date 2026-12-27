@@ -461,7 +461,7 @@ internal class ConversationTurnCoordinator(
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
                         val source = turn.assistant.systemPromptSource(
-                            conversation.customSystemPrompt, conversation.config?.projectPrompt,
+                            conversation.activeCustomSystemPrompt, conversation.config?.projectPrompt,
                         )
                         val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
                         diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded, channel = turn.providerSetting.name))

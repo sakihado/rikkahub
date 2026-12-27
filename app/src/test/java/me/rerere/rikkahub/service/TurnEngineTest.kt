@@ -1313,7 +1313,7 @@ class TurnEngineTest {
         val first = providerSetting.copy(name = "East", baseUrl = "https://a.invalid/v1", apiKey = "key-a", models = listOf(a))
         val second = ProviderSetting.Claude(name = "West", baseUrl = "https://b.invalid/v1", apiKey = "key-b", models = listOf(b))
         val assistant = Assistant(chatModelId = b.id, streamOutput = false)
-        val settings = Settings(assistants = listOf(assistant), providers = listOf(first, second),
+        val settings = Settings(assistants = listOf(assistant), chatModelId = b.id, providers = listOf(first, second),
             networkSetting = NetworkSetting(enableAutoRetry = false))
         val initial = settings.newConversation(Uuid.random(), assistant.id, null)
         val store = FakeConversationStore(initial)
@@ -1360,7 +1360,7 @@ class TurnEngineTest {
         suspend fun select(model: Model) {
             val before = urls.size
             val command = ConversationAction.Configure(modelId = model.id)
-            assertTrue(session.updateMetadata(transform = { it.choose(settings, command) }, persist = { store.persisted = it }))
+            assertTrue(session.updateConfiguration(transform = { it.choose(settings, command) }, persist = { store.persisted = it }))
             assertEquals(before, urls.size)
         }
         suspend fun turn(token: String, stopped: UIMessage? = null) = engine.runTurn(session, token, breakpoint = stopped) { chat ->
@@ -1446,7 +1446,7 @@ class TurnEngineTest {
     @Test
     fun `approving regenerated history after reload runs its tool and resumes only that prefix`() = runTest {
         val role = Assistant(chatModelId = model.id)
-        val settings = Settings(assistants = listOf(role), providers = listOf(providerSetting.copy(models = listOf(model))))
+        val settings = Settings(assistants = listOf(role), chatModelId = model.id, providers = listOf(providerSetting.copy(models = listOf(model))))
         val first = UIMessage.user("original question")
         val node = MessageNode.of(UIMessage.assistant("earlier answer"))
         val later = listOf(
@@ -1579,7 +1579,7 @@ class TurnEngineTest {
         val a = model.copy(modelId = "east")
         val b = model.copy(id = Uuid.random(), modelId = "west")
         val role = Assistant(chatModelId = a.id, streamOutput = false)
-        val settings = Settings(assistants = listOf(role), providers = listOf(
+        val settings = Settings(assistants = listOf(role), chatModelId = a.id, providers = listOf(
             providerSetting.copy(models = listOf(a)),
             ProviderSetting.Claude(baseUrl = "https://west.invalid/v1", models = listOf(b), apiKey = "offline"),
         ), networkSetting = NetworkSetting(enableAutoRetry = false))

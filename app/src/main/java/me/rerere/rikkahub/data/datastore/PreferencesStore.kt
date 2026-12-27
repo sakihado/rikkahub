@@ -37,8 +37,11 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
+import me.rerere.rikkahub.data.db.baselineReceipt
 import me.rerere.rikkahub.data.db.conversationReferences
+import me.rerere.rikkahub.data.db.freezeConversationBaselines
 import java.io.File
+import java.nio.file.Files
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
 
@@ -98,9 +101,10 @@ class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
     references: ConversationReferences = ConversationReferences.Unavailable,
+    beforePublish: suspend (Settings) -> Unit = {},
 ) {
     internal constructor(context: Context, scope: CoroutineScope) : this(
-        context.settingsStore, scope, context.conversationReferences(),
+        context.settingsStore, scope, context.conversationReferences(), context::freezeConversationBaselines,
     )
 
     companion object {
@@ -117,6 +121,7 @@ class SettingsStore internal constructor(
 
         // 模型选择
         val FAVORITE_MODELS = stringPreferencesKey("favorite_models")
+        val FIRST_CHAT_MODELS = stringPreferencesKey("first_chat_models")
         val SELECT_MODEL = stringPreferencesKey("chat_model")
         val FAST_MODEL = stringPreferencesKey("fast_model")
         val FAST_MODEL_REASONING_LEVEL = stringPreferencesKey("fast_model_reasoning_level")
@@ -191,6 +196,16 @@ class SettingsStore internal constructor(
         // 赞助提醒
         val SPONSOR_ALERT_DISMISSED_AT = intPreferencesKey("sponsor_alert_dismissed_at")
 
+        // A settings-only restore must not replace the last available templates for the live DB.
+        internal suspend fun prepareConversationRestore(context: Context, replacingDatabase: Boolean) {
+            if (replacingDatabase) {
+                Files.deleteIfExists(context.baselineReceipt.toPath())
+            } else if (!context.baselineReceipt.isFile) {
+                val saved = context.settingsStore.data.first().validatedSettings(context.conversationReferences())
+                context.freezeConversationBaselines(saved)
+            }
+        }
+
         // Uses the same DataStore singleton without starting settings flows or requiring Koin.
         internal suspend fun restoreBeforeInitialization(context: Context, settings: Settings, launchCount: Int) {
             require(!settings.init) { "Cannot restore uninitialized settings" }
@@ -240,7 +255,10 @@ class SettingsStore internal constructor(
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
             try {
-                state.value = preferencesFlow.first().validatedSettings(references) { isolationNotice = it }
+                val settings = preferencesFlow.first().validatedSettings(references) { isolationNotice = it }
+                // update() cannot edit or remove a template until old conversations have captured it.
+                beforePublish(settings)
+                state.value = settings
                 loaded.complete(Unit)
             } catch (e: Exception) {
                 loaded.completeExceptionally(e)

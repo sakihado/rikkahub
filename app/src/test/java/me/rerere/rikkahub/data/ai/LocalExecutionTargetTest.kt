@@ -82,7 +82,7 @@ class LocalExecutionTargetTest {
         ))
         val owner = ProviderSetting.OpenAI()
         val assistant = Assistant(chatModelId = model.id, temperature = 0.6f, maxTokens = 300)
-        fun settings(route: ProviderSetting.OpenAI) = Settings(assistants = listOf(assistant),
+        fun settings(route: ProviderSetting.OpenAI) = Settings(assistants = listOf(assistant), chatModelId = model.id,
             providers = listOf(owner.copy(models = listOf(model.copy(providerOverwrite = route)))))
         val chat = settings(saved).newConversation(Uuid.random(), assistant.id, null)
         val restricted = JsonInstant.decodeFromString<ProviderSetting.OpenAI>(
@@ -146,7 +146,7 @@ class LocalExecutionTargetTest {
         val owner = ProviderSetting.OpenAI(apiKey = "test", models = listOf(a, b), useResponseApi = true)
         val role = Assistant(chatModelId = a.id, enableWebSearch = true)
         val service = SearchServiceOptions.BingLocalOptions()
-        val s = Settings(assistants = listOf(role), providers = listOf(owner),
+        val s = Settings(assistants = listOf(role), chatModelId = a.id, providers = listOf(owner),
             searchServices = listOf(SearchServiceOptions.TavilyOptions(), service))
         var body = ""
         val provider = OpenAIProvider(OkHttpClient.Builder().addInterceptor { chain ->
@@ -220,7 +220,7 @@ class LocalExecutionTargetTest {
             chatModelId = modelId,
             streamOutput = false,
         )
-        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(parent))
+        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), chatModelId = modelId, providers = listOf(parent))
         val conversation = settings.newConversation(Uuid.random(), assistant.id, null)
         val target = checkNotNull(settings.localTarget(conversation, stream = false))
         val route = target.setting as ProviderSetting.OpenAI
@@ -342,7 +342,7 @@ class LocalExecutionTargetTest {
             models = listOf(model),
             useResponseApi = false,
         )
-        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), providers = listOf(owner))
+        val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), chatModelId = modelId, providers = listOf(owner))
         val conversation = settings.newConversation(Uuid.parse("00000000-0000-4000-8000-000000000125"), assistant.id, null)
         val scope = LocalTurnScope(settings, conversation)
         val target = checkNotNull(settings.localTarget(conversation, stream = false))

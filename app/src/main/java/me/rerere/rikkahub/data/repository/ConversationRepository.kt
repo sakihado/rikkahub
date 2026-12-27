@@ -13,6 +13,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.descriptors.elementNames
+import kotlinx.serialization.json.jsonObject
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
@@ -24,6 +26,8 @@ import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.BindingProblem
+import me.rerere.rikkahub.data.model.PresetDefaults
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.files
 import me.rerere.rikkahub.data.model.ConversationConfig
@@ -97,9 +101,7 @@ class ConversationRepository(
             Conversation(
                 id = Uuid.parse(row.id), assistantId = Uuid.parse(row.assistantId), title = row.title,
                 updateAt = Instant.ofEpochMilli(row.updateAt), messageNodes = emptyList(),
-                config = row.config.takeIf { it.isNotBlank() }?.let {
-                    runCatching { JsonInstant.decodeFromString<ConversationConfig>(it) }.getOrNull()
-                },
+                config = storedConfig(row.config),
             )
         }
     }
@@ -346,7 +348,7 @@ class ConversationRepository(
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
             // [FORK-MERGE-POLICY: HOST-SHELL] Persist the sole host selection inside config + upstream surrogate sanitization.
-            config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
+            config = conversation.storedConfig(),
             contextState = JsonInstant.encodeToString(conversation.contextState).replaceLoneSurrogates(),
             preview = conversation.computePreview().replaceLoneSurrogates(),
         )
@@ -359,28 +361,24 @@ class ConversationRepository(
         )
     }
 
-    /**
-     * 只更新会话持有的配置（含注入绑定和工作目录），不重写消息节点。
-     */
+    /** Text and activation are one edit, even when the text did not change. Do not write nodes. */
     suspend fun updateConversationConfig(conversation: Conversation) {
-        conversationDAO.updateConfig(
+        val count = conversationDAO.updateConfig(
             assistantId = conversation.assistantId.toString(),
             dataScopeId = conversation.dataScopeId?.toString(),
             originalConfig = conversation.originalConfigForStorage(),
             id = conversation.id.toString(),
-            config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
+            customSystemPrompt = conversation.customSystemPrompt.orEmpty(),
+            config = conversation.storedConfig(),
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             workspaceCwd = conversation.workspaceCwd ?: "",
         )
+        check(count == 1) { "Conversation disappeared before configuration update" }
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
         conversationDAO.updateTitle(conversationId.toString(), title)
-    }
-
-    suspend fun updateCustomSystemPrompt(conversationId: Uuid, customSystemPrompt: String?) {
-        conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
     }
 
     suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) {
@@ -449,15 +447,38 @@ data class ConversationPageResult(
     val nextOffset: Int?,
 )
 
+internal fun Conversation.storedConfig() = config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() }.orEmpty()
+
+// Older apps could already have rewritten a corrupt config into this empty, restricted snapshot.
+private val damagedPlaceholder = ConversationConfig(defaults = PresetDefaults(emptyList()))
+private val emptyConfig = ConversationConfig()
+private val configFields = ConversationConfig.serializer().descriptor.elementNames.toSet()
+
+internal fun storedConfig(raw: String, original: String? = null): ConversationConfig? {
+    if (raw.isEmpty()) return null
+    val decoded = try {
+        JsonInstant.decodeFromString<ConversationConfig>(raw).takeUnless { config ->
+            // An unrelated object also decodes successfully because all the fields have defaults.
+            config == emptyConfig && JsonInstant.parseToJsonElement(raw).jsonObject.keys.none { it in configFields }
+        }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+    val oldDamage = decoded == damagedPlaceholder && !original.isNullOrEmpty() &&
+        storedConfig(original)?.bindingProblem == BindingProblem.DAMAGED_CONFIG
+    if (decoded == null || decoded.bindingProblem == BindingProblem.DAMAGED_CONFIG || oldDamage) {
+        return damagedPlaceholder.copy(bindingProblem = BindingProblem.DAMAGED_CONFIG)
+    }
+    return decoded
+}
+
 internal fun conversationEntityToConversation(
     conversationEntity: ConversationEntity,
     messageNodes: List<MessageNode>
 ): Conversation {
     val raw = conversationEntity.config
-    val parsedConfig = raw.takeIf { it.isNotBlank() }?.let {
-        runCatching { JsonInstant.decodeFromString<ConversationConfig>(it) }.getOrNull()
-    }
-    val damaged = raw.isNotBlank() && parsedConfig == null
+    val parsedConfig = storedConfig(raw, conversationEntity.originalConfig)
+    val damaged = parsedConfig?.bindingProblem == BindingProblem.DAMAGED_CONFIG
     return Conversation(
         id = Uuid.parse(conversationEntity.id),
         title = conversationEntity.title,
@@ -466,7 +487,7 @@ internal fun conversationEntityToConversation(
         updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
         assistantId = Uuid.parse(conversationEntity.assistantId),
         dataScopeId = conversationEntity.dataScopeId?.let(Uuid::parseOrNull)?.takeUnless { damaged },
-        originalConfig = conversationEntity.originalConfig ?: raw.takeIf { damaged },
+        originalConfig = conversationEntity.originalConfig ?: raw.takeIf { parsedConfig?.role == null },
         chatSuggestions = JsonInstant.decodeFromString(conversationEntity.chatSuggestions),
         isPinned = conversationEntity.isPinned,
         customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
@@ -475,7 +496,7 @@ internal fun conversationEntityToConversation(
         workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
         folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
         // Keep the transcript readable but never redirect a malformed selection to a default model.
-        config = if (damaged) ConversationConfig(defaults = me.rerere.rikkahub.data.model.PresetDefaults(emptyList())) else parsedConfig,
+        config = parsedConfig,
         contextState = readContext(conversationEntity.contextState, messageNodes),
         preview = conversationEntity.preview,
     )

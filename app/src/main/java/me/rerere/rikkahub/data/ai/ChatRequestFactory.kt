@@ -176,7 +176,7 @@ class ChatRequestFactory(
             inputSource = conversation,
             compiler = if (forCompression) null else PromptCompiler(
                 prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
-                    .resolve(assistant, conversation.customSystemPrompt, scope.projectPrompt),
+                    .resolve(assistant, conversation.activeCustomSystemPrompt, scope.projectPrompt),
                 memory = scope.memoryId?.let { buildMemoryPrompt(memoryRepository.getFiles(it)) },
                 reminderMinutes = assistant.timeReminderIntervalMinutes.takeIf { assistant.enableTimeReminder },
                 attachments = TurnAttachments(

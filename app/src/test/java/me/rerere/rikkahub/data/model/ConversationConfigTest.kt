@@ -1,5 +1,16 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.datastore.FirstChatModel
+import me.rerere.rikkahub.service.withCustomPrompt
+import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.chatParams
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
@@ -77,6 +88,124 @@ class ConversationConfigTest {
     )
 
     @Test
+    fun `only new drafts read the first-send channel and explicit selection wins even when equal`() {
+        val preset = assistant.copy(presetMessages = listOf(UIMessage.assistant("welcome")))
+        val independent = ProviderSetting.Claude()
+        val twin = modelA.copy(id = Uuid.random(), providerOverwrite = independent)
+        val other = Assistant()
+        val s = settings(preset).copy(
+            assistants = listOf(preset, other),
+            providers = listOf(ProviderSetting.OpenAI(models = listOf(modelA, modelB, twin))),
+            firstChatModels = mapOf(preset.id to FirstChatModel(twin.id, independent.id)),
+        )
+        val chat = s.newConversation(Uuid.random(), preset.id, null)
+        assertEquals(independent.id, s.localTarget(chat, false)?.setting?.id)
+        assertNull(chat.config!!.overrides.model)
+        assertEquals(modelB.id, s.newConversation(Uuid.random(), other.id, null).config?.modelId)
+        assertEquals(modelB.id, s.copy(firstChatModels = emptyMap()).newConversation(Uuid.random(), preset.id, null).config?.modelId)
+        assertEquals(modelA.id, conversation(preset).bindConfig(s).config?.modelId)
+        assertEquals(modelA.id, s.newConversation(Uuid.random(), preset.id, null, modelA.id).config?.modelId)
+        assertEquals(twin.id, s.newConversation(Uuid.random(), preset.id, null, twin.id).config?.overrides?.model)
+        val switched = s.copy(firstChatModels = emptyMap())
+        val reloaded = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(chat)).bindConfig(switched)
+        val fork = checkNotNull(reloaded.fork(reloaded.currentMessages.single().id, emptySet()) { it })
+        assertEquals(chat.config, fork.bindConfig(switched).config)
+        val different = s.copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(modelA, twin.copy(providerOverwrite = null)))))
+        for (source in listOf(fork, different.newConversation(Uuid.random(), preset.id, null))) {
+            assertNull(different.localTarget(source, true))
+            assertEquals(twin.id, source.config?.modelId)
+            assertFalse(source.options(different, true, ToolEnvironment()).canGenerate)
+        }
+    }
+
+    @Test
+    fun `custom request data stays out of history apart from bounded numeric sampling preferences`() {
+        val role = assistant.copy(
+            systemPrompt = "private-role {{cur_date}}",
+            customHeaders = listOf(CustomHeader("X-Preference", "private-header")),
+            customBodies = listOf(
+                CustomBody("top_p", JsonPrimitive(0.75)), CustomBody("top_p", JsonPrimitive("private-token")),
+                CustomBody("model", JsonPrimitive("private-target")), CustomBody("temperature", JsonPrimitive(99)),
+                CustomBody("temperature", JsonPrimitive(0.3)), CustomBody("nested", JsonObject(mapOf("key" to JsonPrimitive("private-key")))),
+            ),
+        )
+        val chat = settings(role).newConversation(Uuid.random(), null, null)
+        val captured = checkNotNull(chat.config?.role)
+        assertTrue(captured.requiresConnectionParameters)
+        assertEquals(listOf(SamplingParameter("top_p", JsonPrimitive(0.75)), SamplingParameter("temperature", JsonPrimitive(0.3))), captured.sampling)
+        val record = JsonInstant.encodeToString(chat)
+        for (marker in listOf("private-header", "private-token", "private-target", "private-key", "X-Preference")) {
+            assertFalse(marker in record)
+        }
+        assertEquals(role.systemPrompt, JsonInstant.decodeFromString<Conversation>(record).config?.role?.systemPrompt)
+        assertFalse("private-role" in JsonInstant.encodeToString(chat.toDto()))
+    }
+
+    @Test
+    fun `tool defaults do not change stored role or active prompt and applying a role does not enable hidden text`() {
+        val first = assistant.copy(name = "old", systemPrompt = "{{char}}", temperature = 0.5f, allowConversationSystemPrompt = true)
+        val s = settings(first)
+        val manual = s.newConversation(Uuid.random(), first.id, null).withCustomPrompt(s, first.systemPrompt)
+        val second = first.copy(name = "new", systemPrompt = "updated", temperature = 0.1f, streamOutput = false,
+            topP = 0.7f, maxTokens = 256, localTools = listOf(LocalToolOption.Clipboard), enableTimeReminder = true)
+        val edited = settings(second)
+        val tools = manual.choose(edited, Choice.ReapplyTools)
+        assertEquals(second.localTools, tools.config?.localTools)
+        assertEquals(first.conversationRole(), tools.config?.role)
+        assertEquals(first.systemPrompt, tools.activeCustomSystemPrompt)
+        val applied = tools.preview(edited, first.id).commit(edited, tools)
+        assertEquals(second.conversationRole(), applied.config?.role)
+        assertEquals(first.systemPrompt, applied.activeCustomSystemPrompt)
+        assertNull(applied.withCustomPrompt(edited, null).config?.overrides?.systemPrompt)
+        val hidden = conversation().copy(customSystemPrompt = "hidden").bindConfig(settings())
+        val switched = hidden.preview(edited, second.id).commit(edited, hidden)
+        assertEquals("hidden", switched.customSystemPrompt)
+        assertEquals(false, switched.config?.overrides?.systemPrompt)
+        assertNull(switched.activeCustomSystemPrompt)
+        assertEquals("hidden", switched.withCustomPrompt(edited, "hidden").activeCustomSystemPrompt)
+    }
+
+    @Test
+    fun `old saved damage placeholder never gets a role or permissions on rebind or fork`() {
+        val raw = "{unreadable"
+        val placeholder = ConversationConfig(defaults = PresetDefaults(emptyList()))
+        val row = ConversationEntity(Uuid.random().toString(), assistant.id.toString(), "old", "[]", 0, 0, "[]", false,
+            config = JsonInstant.encodeToString(placeholder), originalConfig = raw)
+        val message = UIMessage.user("still readable")
+        val loaded = conversationEntityToConversation(row, listOf(message.toMessageNode())).bindConfig(settings())
+        assertEquals(raw, loaded.originalConfigForStorage())
+        val fork = checkNotNull(loaded.fork(message.id, emptySet()) { it })
+        for (chat in listOf(loaded, fork, JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(loaded)))) {
+            val bound = chat.bindConfig(settings())
+            assertEquals(BindingProblem.DAMAGED_CONFIG, bound.config?.bindingProblem)
+            assertNull(bound.config?.role)
+            assertNull(bound.config?.modelId)
+            assertFalse(bound.options(settings(), true, ToolEnvironment()).canGenerate)
+            assertNull(settings().localTarget(bound, false, modelA.id))
+            assertEquals("still readable", bound.currentMessages.single().toText())
+        }
+    }
+
+    @Test
+    fun `capturing role fields does not attribute old output or last usage to the selected model`() {
+        val source = ProviderSetting.OpenAI(name = "old route").executionSource(modelA)
+        val reply = UIMessage.assistant("kept").copy(
+            executionSegments = listOf(ExecutionSegment(0, 1, source)), stepCount = 2,
+            usage = TokenUsage(500, 18), lastUsage = TokenUsage(170, 7),
+        )
+        val partial = ConversationConfig(chatModelId = modelB.id, defaults = PresetDefaults(emptyList()))
+        val row = ConversationEntity(Uuid.random().toString(), assistant.id.toString(), "old", "[]", 0, 0, "[]", false,
+            config = JsonInstant.encodeToString(partial))
+        val bound = conversationEntityToConversation(row, listOf(reply.toMessageNode())).bindConfig(settings())
+        assertEquals(modelB.id, bound.config?.modelId)
+        assertEquals(source, bound.currentMessages.single().lastRequestSource)
+        val usage = bound.usageSummary(null)
+        assertEquals(170, usage.lastRequest?.promptTokens)
+        assertEquals(500, usage.turn?.promptTokens)
+        assertTrue(usage.lastSource!!.contains("old route"))
+    }
+
+    @Test
     fun `a damaged binding never redirects history or discards the original`() {
         val raw = "{broken"
         val row = ConversationEntity(Uuid.random().toString(), assistant.id.toString(), "old", "[]", 0, 0, "[]", false,
@@ -145,6 +274,7 @@ class ConversationConfigTest {
                 workspaceId = workspace,
                 enabledSkills = setOf("skill"),
                 defaults = PresetDefaults(assistant.localTools, web = true),
+                role = assistant.conversationRole(),
                 defaultSearchService = settings().searchServices.first().id,
             ),
             bound.config,

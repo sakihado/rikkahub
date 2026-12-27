@@ -87,14 +87,14 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET title = :title WHERE id = :id")
     suspend fun updateTitle(id: String, title: String)
 
-    @Query("UPDATE conversationentity SET custom_system_prompt = :customSystemPrompt WHERE id = :id")
-    suspend fun updateCustomSystemPrompt(id: String, customSystemPrompt: String)
-
     @Query("UPDATE conversationentity SET suggestions = :chatSuggestions WHERE id = :id")
     suspend fun updateChatSuggestions(id: String, chatSuggestions: String)
 
     @Query(
-        "UPDATE conversationentity SET assistant_id = :assistantId, data_scope_id = :dataScopeId, original_config = :originalConfig, config = :config, mode_injection_ids = :modeInjectionIds, lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"
+        """UPDATE conversationentity SET assistant_id = :assistantId, data_scope_id = :dataScopeId,
+           original_config = COALESCE(original_config, :originalConfig), config = :config,
+           custom_system_prompt = :customSystemPrompt, mode_injection_ids = :modeInjectionIds,
+           lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"""
     )
     suspend fun updateConfig(
         assistantId: String,
@@ -102,10 +102,11 @@ interface ConversationDAO {
         originalConfig: String?,
         id: String,
         config: String,
+        customSystemPrompt: String,
         modeInjectionIds: String,
         lorebookIds: String,
         workspaceCwd: String,
-    )
+    ): Int
 
     @Query("SELECT COUNT(*) FROM conversationentity")
     suspend fun countAll(): Int

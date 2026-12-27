@@ -52,7 +52,7 @@ class LocalTurnScopeTest {
     )
     private val other = Assistant(chatModelId = next.id)
     private val settings = Settings(
-        assistants = listOf(other, preset), assistantId = other.id,
+        assistants = listOf(other, preset), assistantId = other.id, chatModelId = original.id,
         providers = listOf(ProviderSetting.OpenAI(models = listOf(original, next))),
     )
     private val project = Project(
@@ -71,7 +71,7 @@ class LocalTurnScopeTest {
     @Test
     fun `membership changes and preset edits do not rebind a project conversation or its fork`() = runTest {
         val scope = LocalTurnScope(settings, chat)
-        val changed = settings.copy(assistants = listOf(other, preset.copy(workspaceId = Uuid.random(), chatModelId = next.id)))
+        val changed = settings.copy(chatModelId = next.id, assistants = listOf(other, preset.copy(workspaceId = Uuid.random(), chatModelId = next.id)))
         val destination = project.copy(id = Uuid.random(), workspaceId = Uuid.random(), systemPrompt = "other project")
         val moved = chat.copy(folderId = destination.id).bindConfig(changed)
         assertTrue(scope.isCurrent(changed, moved))

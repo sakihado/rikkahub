@@ -24,6 +24,10 @@ private const val TAG = "ChatDraftManager"
 private const val DEFAULT_MAX_DRAFTS = 100
 private const val DEFAULT_SAVE_DEBOUNCE_MS = 300L
 
+internal data class LegacyDraft(val preset: Uuid, val updatedAt: Long) {
+    val id: Uuid = Uuid.parse(java.util.UUID.nameUUIDFromBytes("rikkahub/draft/$preset/$updatedAt".toByteArray()).toString())
+}
+
 sealed interface DraftKey {
     val storageKey: String
 
@@ -228,17 +232,17 @@ class ChatDraftManager(
         notifyOrphanAttachments(orphaned)
     }
 
+    internal fun legacyDrafts(): List<LegacyDraft> = synchronized(lock) {
+        ensureLoadedLocked()
+        drafts.keys.filterIsInstance<DraftKey.NewChat>().map { LegacyDraft(it.assistantId, drafts.getValue(it).updatedAt) }
+    }
+
     /** Create the directory entry before moving text. A failed insert leaves the old owner intact.
      * Derive a stable destination so a restart between the two writes can reuse the empty header. */
     internal suspend fun migrateLegacy(retain: suspend (id: Uuid, presetId: Uuid) -> Boolean) {
-        val pending = synchronized(lock) {
-            ensureLoadedLocked()
-            drafts.keys.filterIsInstance<DraftKey.NewChat>().map { it to drafts.getValue(it).updatedAt }
-        }
-        for ((key, updated) in pending) {
-            val bytes = "rikkahub/draft/${key.assistantId}/$updated".toByteArray()
-            val id = Uuid.parse(java.util.UUID.nameUUIDFromBytes(bytes).toString())
-            if (retain(id, key.assistantId)) claimLegacy(key.assistantId, DraftKey.Conversation(id))
+        val pending = legacyDrafts()
+        for (draft in pending) {
+            if (retain(draft.id, draft.preset)) claimLegacy(draft.preset, DraftKey.Conversation(draft.id))
         }
         if (pending.isNotEmpty()) flushToDisk()
     }

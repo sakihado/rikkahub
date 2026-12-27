@@ -24,6 +24,10 @@ import me.rerere.search.SearchServiceOptions
 import me.rerere.tts.provider.TTSProviderSetting
 import kotlin.uuid.Uuid
 
+/** Stable model entry and actual channel (including an independent model connection). */
+@Serializable
+data class FirstChatModel(val modelId: Uuid, val providerId: Uuid)
+
 @Serializable
 data class Settings(
     @Transient
@@ -36,6 +40,7 @@ data class Settings(
     val networkSetting: NetworkSetting = NetworkSetting(),
     val favoriteModels: List<Uuid> = emptyList(),
     val chatModelId: Uuid = Uuid.random(),
+    val firstChatModels: Map<Uuid, FirstChatModel> = emptyMap(),
     val fastModelId: Uuid = Uuid.random(),
     val fastModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     // 记忆整理用的模型，没设置时用快速模型

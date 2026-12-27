@@ -536,7 +536,7 @@ class ChatService(
                 }
             }
             is ConversationAction.ApplyPreset -> withLoadedSession(id) { session ->
-                check(session.updateMetadata(transform = { current ->
+                check(session.updateConfiguration(transform = { current ->
                     session.requireSwitchable()
                     action.preview.commit(settingsStore.settingsFlow.value, current).also { revokeCapabilities(id) }
                 }, persist = conversationRepo::updateConversationConfig)) { "会话已变更" }

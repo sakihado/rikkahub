@@ -277,7 +277,10 @@ class BackupManager(
             json: Json,
             onIsolation: (String) -> Unit = {},
         ): Boolean = withContext(Dispatchers.IO) {
-            pendingRestore(context).apply(onIsolation, context.conversationReferences()) { settingsJson ->
+            pendingRestore(context).apply(
+                onIsolation, context.conversationReferences(),
+                prepareConversations = { SettingsStore.prepareConversationRestore(context, it) },
+            ) { settingsJson ->
                 SettingsStore.restoreBeforeInitialization(
                     context = context,
                     settings = json.decodeFromString<Settings>(settingsJson),

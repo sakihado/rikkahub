@@ -344,7 +344,7 @@ class SubagentRuntimeTest {
             name = "private folder", workspaceId = Uuid.random(), defaultAssistantId = assistant.id,
             systemPrompt = "private project instructions",
         )
-        val original = settings.newConversation(parent.id, null, project)
+        val original = settings.newConversation(parent.id, null, project, model.id)
             .choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
         var live = original
         var childRequests = 0

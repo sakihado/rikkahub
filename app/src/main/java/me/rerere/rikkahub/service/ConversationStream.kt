@@ -62,17 +62,21 @@ internal fun ConversationSessionManager.observeStream(
     }
 }
 
+/** Only the fields written by ConversationDAO.updateConfig. The original bytes never change here. */
+internal fun Conversation.withSavedConfiguration(after: Conversation): Conversation = copy(
+    assistantId = after.assistantId,
+    dataScopeId = after.dataScopeId,
+    customSystemPrompt = after.customSystemPrompt,
+    config = after.config,
+    workspaceCwd = after.workspaceCwd,
+    modeInjectionIds = after.modeInjectionIds,
+    lorebookIds = after.lorebookIds,
+)
+
 /** Only used when another edit is already dirty at the start of a successful column write. */
 internal fun Conversation.withSavedColumns(before: Conversation, after: Conversation): Conversation = copy(
     title = if (before.title != after.title) after.title else title,
     chatSuggestions = if (before.chatSuggestions != after.chatSuggestions) after.chatSuggestions else chatSuggestions,
     isPinned = if (before.isPinned != after.isPinned) after.isPinned else isPinned,
-    dataScopeId = if (before.dataScopeId != after.dataScopeId) after.dataScopeId else dataScopeId,
-    assistantId = if (before.assistantId != after.assistantId) after.assistantId else assistantId,
     folderId = if (before.folderId != after.folderId) after.folderId else folderId,
-    customSystemPrompt = if (before.customSystemPrompt != after.customSystemPrompt) after.customSystemPrompt else customSystemPrompt,
-    config = if (before.config != after.config) after.config else config,
-    workspaceCwd = if (before.workspaceCwd != after.workspaceCwd) after.workspaceCwd else workspaceCwd,
-    modeInjectionIds = if (before.modeInjectionIds != after.modeInjectionIds) after.modeInjectionIds else modeInjectionIds,
-    lorebookIds = if (before.lorebookIds != after.lorebookIds) after.lorebookIds else lorebookIds,
 )

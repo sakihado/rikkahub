@@ -75,6 +75,8 @@ class RikkaHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Upgrading conversation headers can be the first Room read, before Koin starts.
+        DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
         // No eager singleton, worker, or conversation binding may see placeholder settings.
         var restored = false
         var rolledBack = false
@@ -120,9 +122,6 @@ class RikkaHubApp : Application() {
             modules(appModule, viewModelModule, dataSourceModule(store), repositoryModule)
         }
         this.createNotificationChannel()
-
-        // set cursor window size to 32MB
-        DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
 
         // install crash handler
         CrashHandler.install(this)

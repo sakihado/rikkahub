@@ -92,7 +92,7 @@ class ConversationStreamTest {
         val model = Model(modelId = "same")
         val role = Assistant(chatModelId = model.id)
         val provider = ProviderSetting.OpenAI(models = listOf(model))
-        val settings = MutableStateFlow(Settings(assistants = listOf(role), providers = listOf(provider)))
+        val settings = MutableStateFlow(Settings(assistants = listOf(role), chatModelId = model.id, providers = listOf(provider)))
         val chat = settings.value.newConversation(source.id, role.id, null)
         val waiting = reply.copy(parts = listOf(UIMessagePart.Tool("id", "write", "{}", approvalState = ToolApprovalState.Pending)),
             executionSegments = listOf(ExecutionSegment(0, 1, checkNotNull(settings.value.selectedSource(chat)))),

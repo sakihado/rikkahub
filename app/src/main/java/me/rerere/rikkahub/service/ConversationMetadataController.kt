@@ -5,6 +5,9 @@ import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceShellStatus
@@ -43,7 +46,7 @@ internal class ConversationMetadataController(
                 check(hostPrivilegeManager?.ensurePrivilegedAccess(interactive = true) == true) { "设备未授予宿主访问" }
                 check(workspaceRepository?.getById(workspace.id) == workspace) { "工作区已变更，请重新确认" }
             }
-            check(session.updateMetadata(transform = { current ->
+            check(session.updateConfiguration(transform = { current ->
                 if (choice is Choice.Shield && choice.mode != HostAccess.OFF) {
                     check((choice.mode <= source.hostAccess || settingsStore.settingsFlow.value.assistants.any { it.id == source.assistantId }) &&
                         source.assistantId == current.assistantId && source.hostAccess == current.hostAccess) { "请重新确认授权" }
@@ -58,7 +61,7 @@ internal class ConversationMetadataController(
 
     suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {
         withLoadedSession(conversationId, true) { session ->
-            session.updateMetadata(
+            session.updateConfiguration(
                 transform = { it.copy(workspaceCwd = workspaceCwd) },
                 persist = conversationRepo::updateConversationConfig,
             )
@@ -67,11 +70,13 @@ internal class ConversationMetadataController(
     }
 
     suspend fun updateConversationSystemPrompt(conversationId: Uuid, systemPrompt: String?) {
-        updateColumn(
-            conversationId = conversationId,
-            transform = { it.copy(customSystemPrompt = systemPrompt) },
-            persist = { conversationRepo.updateCustomSystemPrompt(conversationId, systemPrompt) },
-        )
+        withLoadedSession(conversationId, true) { session ->
+            session.updateConfiguration(
+                transform = { it.withCustomPrompt(settingsStore.settingsFlow.value, systemPrompt) },
+                persist = conversationRepo::updateConversationConfig,
+            )
+            session.retainDraft()
+        }
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
@@ -146,4 +151,15 @@ internal class ConversationMetadataController(
             session.updateMetadata(transform, persist)
         }
     }
+}
+
+internal fun Conversation.withCustomPrompt(settings: Settings, text: String?): Conversation {
+    val current = bindConfig(settings)
+    val config = checkNotNull(current.config)
+    val enabled = if (text.isNullOrBlank()) null else config.bindingProblem == null &&
+        settings.getAssistantById(assistantId)?.allowConversationSystemPrompt == true
+    return current.copy(
+        customSystemPrompt = text?.ifEmpty { null },
+        config = config.copy(overrides = config.overrides.copy(systemPrompt = enabled)),
+    )
 }

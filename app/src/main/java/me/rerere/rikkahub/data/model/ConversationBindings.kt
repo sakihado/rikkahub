@@ -1,23 +1,42 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import kotlin.uuid.Uuid
 
 private fun Assistant.defaults() = PresetDefaults(localTools.filterNot { it == LocalToolOption.AndroidShell }, quickMessageIds, enableWebSearch)
 
+// Never infer safety from a header name or an arbitrary JSON key. Keep ordered numeric sampling
+// overrides distinct from the role's typed defaults (the protocol merges model parameters last).
+internal fun Assistant.conversationRole(): ConversationRole {
+    val sampling = customBodies.mapNotNull { body ->
+        val value = body.value as? JsonPrimitive ?: return@mapNotNull null
+        if (SamplingParameter.accepts(body.key, value)) SamplingParameter(body.key, value) else null
+    }
+    return ConversationRole(
+        name = name, systemPrompt = systemPrompt, temperature = temperature, topP = topP,
+        maxTokens = maxTokens, streamOutput = streamOutput, enableTimeReminder = enableTimeReminder,
+        timeReminderIntervalMinutes = timeReminderIntervalMinutes, sampling = sampling,
+        requiresConnectionParameters = customHeaders.isNotEmpty() || sampling.size != customBodies.size,
+    )
+}
+
 internal fun ConversationConfig.withoutPrivileges() = copy(workspaceHostAccess = false, androidShell = false, acp = null)
 
 internal fun ConversationConfig.applyDefaults(preset: Assistant, switch: Boolean, search: SearchDefault) = copy(
     defaults = preset.defaults().let { if (switch) it else it.copy(quickMessages = defaults?.quickMessages.orEmpty()) },
+    role = if (switch) preset.conversationRole() else role,
+    bindingProblem = if (switch) null else bindingProblem,
     mcpServers = preset.mcpServers,
     enabledSkills = preset.enabledSkills,
     overrides = if (switch) overrides else Overrides(
-        model = overrides.model, reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
+        systemPrompt = overrides.systemPrompt, model = overrides.model, reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
     ),
 ).withSearchDefault(search)
 
@@ -75,27 +94,68 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
     val config = conversation.config ?: return getAssistantById(conversation.assistantId)?.let {
         findModelById(it.chatModelId ?: chatModelId)
     }
-    return findModelById(config.modelId)
+    return selectedModel(config)
+}
+
+private fun Settings.selectedModel(config: ConversationConfig): Model? {
+    if (config.bindingProblem != null) return null
+    val selected = findModelById(config.modelId) ?: return null
+    val pinned = config.initialProviderId
+    if (pinned != null && config.overrides.model == null && selected.findProvider(providers)?.id != pinned) return null
+    return selected
 }
 
 internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.searchDefault ?: SearchDefault.PRESET
 
+/** The only path that consumes the user's per-preset first-send preference. */
+internal fun Conversation.bindNew(settings: Settings, preset: Assistant, explicitModelId: Uuid?): Conversation {
+    val recent = settings.firstChatModels[preset.id]
+    val model = recent?.modelId ?: settings.chatModelId
+    val config = settings.initialConfig(preset, model, explicitModelId, recent?.providerId)
+    return copy(config = config, modeInjectionIds = preset.modeInjectionIds, lorebookIds = preset.lorebookIds)
+}
+
+private fun Settings.initialConfig(
+    preset: Assistant,
+    model: Uuid,
+    explicitModel: Uuid? = null,
+    provider: Uuid? = null,
+): ConversationConfig {
+    val config = ConversationConfig(
+        defaultSearchService = searchServices.getOrNull(searchServiceSelected)?.id,
+        chatModelId = model, reasoningLevel = preset.reasoningLevel, workspaceId = preset.workspaceId,
+        overrides = Overrides(model = explicitModel), initialProviderId = provider,
+    )
+    val search = selectedModel(config)?.searchDefault ?: SearchDefault.PRESET
+    return config.applyDefaults(preset, switch = true, search = search)
+}
+
+/** Compatibility only. Old roles could specify a fixed model; never infer a first send from history. */
 fun Conversation.bindConfig(settings: Settings): Conversation {
     val old = config
-    if (old?.defaults != null) return this
-    val preset = settings.getStoredAssistantOf(this)
-    val model = settings.getAssistantById(assistantId)?.let { it.chatModelId ?: settings.chatModelId }
-    if (old != null) return copy(config = old.copy(
-        defaultSearchService = old.defaultSearchService ?: settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
-        defaults = preset.defaults().copy(web = old.enableWebSearch), chatModelId = old.chatModelId ?: model,
-        workspaceHostAccess = false, androidShell = false,
-    ))
+    if (old?.bindingProblem != null || (old?.defaults != null && old.role != null)) return this
+    val preset = settings.assistants.singleOrNull { it.id == assistantId }
+        ?: return copy(
+            dataScopeId = null,
+            config = (old ?: ConversationConfig()).copy(bindingProblem = BindingProblem.MISSING_PRESET),
+        )
+    val legacyModel = preset.chatModelId ?: settings.chatModelId
+    val base = when {
+        old == null -> settings.initialConfig(preset, legacyModel)
+        old.defaults != null -> old
+        else -> old.copy(
+            defaultSearchService = old.defaultSearchService ?: settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
+            defaults = preset.defaults().copy(web = old.enableWebSearch), chatModelId = old.chatModelId ?: legacyModel,
+            workspaceHostAccess = false, androidShell = false,
+        )
+    }
+    val prompt = base.overrides.systemPrompt ?: preset.allowConversationSystemPrompt.takeIf { !customSystemPrompt.isNullOrBlank() }
     return copy(
-        config = ConversationConfig(
-            defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
-            chatModelId = model, reasoningLevel = preset.reasoningLevel, workspaceId = preset.workspaceId,
-        ).applyDefaults(preset, switch = true, search = settings.modelSearch(model)),
-        modeInjectionIds = modeInjectionIds.ifEmpty { preset.modeInjectionIds },
-        lorebookIds = lorebookIds.ifEmpty { preset.lorebookIds },
+        config = base.copy(
+            role = base.role ?: preset.conversationRole(),
+            overrides = base.overrides.copy(systemPrompt = prompt),
+        ),
+        modeInjectionIds = if (old == null) modeInjectionIds.ifEmpty { preset.modeInjectionIds } else modeInjectionIds,
+        lorebookIds = if (old == null) lorebookIds.ifEmpty { preset.lorebookIds } else lorebookIds,
     )
 }

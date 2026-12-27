@@ -43,6 +43,9 @@ data class Conversation(
     /** Pass a damaged row through unchanged. Never use this as an effective selection. */
     fun originalConfigForStorage(): String? = originalConfig
 
+    val activeCustomSystemPrompt: String?
+        get() = customSystemPrompt?.takeIf { config?.overrides?.systemPrompt == true && it.isNotBlank() }
+
     val workspaceHostAccess get() = config?.workspaceHostAccess == true
 
     /**

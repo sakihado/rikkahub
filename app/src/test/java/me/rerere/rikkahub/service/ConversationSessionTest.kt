@@ -26,6 +26,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.repository.storedConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -439,6 +441,49 @@ class ConversationSessionTest {
         second.join()
         assertEquals(listOf("first", "second"), store.writes.map { it.second.title })
         assertEquals("second", store.persisted?.title)
+    }
+
+    @Test
+    fun `prompt and activation commit together without acknowledging a pending reply`() = runBlocking {
+        val preset = Assistant()
+        val old = Settings(assistants = listOf(preset))
+        val current = old.copy(assistants = listOf(preset.copy(allowConversationSystemPrompt = true)))
+        val chat = Conversation.ofId(Uuid.random(), preset.id).copy(customSystemPrompt = "hidden").bindConfig(old)
+        val store = FakeConversationStore(chat)
+        val session = ConversationSession(chat.id, chat, this, store, {})
+        session.initialize(load = { store.persisted })
+        session.update { it.updateCurrentMessages(listOf(UIMessage.assistant("new reply"))) }
+        suspend fun edit(text: String?) = session.updateConfiguration(
+            transform = { it.withCustomPrompt(current, text) },
+            persist = { updated -> store.persisted = store.persisted!!.copy(
+                config = storedConfig(updated.storedConfig()), customSystemPrompt = updated.customSystemPrompt,
+            ) },
+        )
+        assertNull(session.revisions.value.conversation.activeCustomSystemPrompt)
+        edit("hidden")
+        assertEquals("hidden", session.revisions.value.conversation.activeCustomSystemPrompt)
+        assertTrue(session.revisions.value.conversation.messageNodes.isEmpty())
+        assertTrue(store.persisted!!.messageNodes.isEmpty())
+        assertEquals("hidden", store.persisted!!.activeCustomSystemPrompt)
+        assertTrue(runCatching {
+            session.updateConfiguration({ it.withCustomPrompt(current, "new prompt") }, { error("write failed") })
+        }.isFailure)
+        assertEquals("hidden", session.revisions.value.conversation.activeCustomSystemPrompt)
+        session.updateConfiguration(
+            transform = { it.choose(current, ConversationAction.Search(false, false)) },
+            persist = { store.persisted = store.persisted!!.withSavedConfiguration(it) },
+        )
+        assertEquals("new prompt", session.revisions.value.conversation.activeCustomSystemPrompt)
+        assertTrue(session.revisions.value.conversation.messageNodes.isEmpty())
+        assertEquals("new prompt", store.persisted!!.activeCustomSystemPrompt)
+        session.flush()
+        assertEquals("new reply", store.persisted!!.currentMessages.single().toText())
+        assertEquals("new prompt", store.persisted!!.activeCustomSystemPrompt)
+        edit(null)
+        assertNull(store.persisted!!.customSystemPrompt)
+        assertNull(store.persisted!!.config?.overrides?.systemPrompt)
+        session.flush()
+        assertEquals(1, store.writes.size)
     }
 
     @Test

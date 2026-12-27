@@ -1,7 +1,11 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.data.ai.tools.local.LenientLocalToolOptionListSerializer
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -13,6 +17,7 @@ enum class SearchMode { OFF, EXTERNAL, BUILT_IN }
 class SearchCommand(val mode: SearchMode)
 
 /** Existing wire fields are the baseline, never a second writable copy of the effective choices. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ConversationConfig(
     val chatModelId: Uuid? = null,
@@ -30,6 +35,11 @@ data class ConversationConfig(
     val overrides: Overrides = Overrides(),
     val androidShell: Boolean = false,
     val defaultSearchService: Uuid? = null,
+    // Tool defaults predate role capture. Neither an empty prompt nor a null temperature is a hole.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val role: ConversationRole? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val bindingProblem: BindingProblem? = null,
+    // Only a remembered first-send selection pins the channel in addition to the model entry.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val initialProviderId: Uuid? = null,
     // Only a live turn needs to distinguish explicit permission changes from model defaults.
     @Transient val searchCommand: SearchCommand? = null,
 ) {
@@ -58,6 +68,44 @@ data class ConversationConfig(
 }
 
 @Serializable
+enum class BindingProblem { MISSING_PRESET, DAMAGED_CONFIG }
+
+/** Raw templates, not rendered prompts, access grants, a model catalogue or a copy of the preset. */
+@Serializable
+data class ConversationRole(
+    val name: String,
+    val systemPrompt: String,
+    val temperature: Float?,
+    val topP: Float?,
+    val maxTokens: Int?,
+    val streamOutput: Boolean,
+    val enableTimeReminder: Boolean,
+    val timeReminderIntervalMinutes: Int,
+    val sampling: List<SamplingParameter> = emptyList(),
+    val requiresConnectionParameters: Boolean = false,
+)
+
+@Serializable
+data class SamplingParameter(val key: String, val value: JsonPrimitive) {
+    init {
+        require(accepts(key, value))
+    }
+
+    companion object {
+        // The same allowlist applies when reading a backup, not only when capturing a template.
+        fun accepts(key: String, value: JsonPrimitive): Boolean {
+            val number = value.takeUnless { it.isString }?.doubleOrNull ?: return false
+            return when (key) {
+                "temperature" -> number in 0.0..2.0
+                "top_p" -> number in 0.0..1.0
+                "frequency_penalty", "presence_penalty" -> number in -2.0..2.0
+                else -> false
+            }
+        }
+    }
+}
+
+@Serializable
 data class PresetDefaults(
     @Serializable(with = LenientLocalToolOptionListSerializer::class)
     val local: List<LocalToolOption>,
@@ -79,6 +127,7 @@ data class Selection<T>(val enabled: Set<T> = emptySet(), val disabled: Set<T> =
 @Serializable
 data class ModelReference(val id: Uuid?)
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Overrides(
     val model: Uuid? = null,
@@ -91,6 +140,8 @@ data class Overrides(
     val servers: Selection<Uuid> = Selection(),
     val skills: Selection<String> = Selection(),
     val quickMessages: Selection<Uuid> = Selection(),
+    // Text stays in custom_system_prompt. False preserves a saved but disabled legacy override.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val systemPrompt: Boolean? = null,
 )
 
 val LocalToolOption.key get() = if (this is LocalToolOption.Subagents) LocalToolOption.Subagents() else this

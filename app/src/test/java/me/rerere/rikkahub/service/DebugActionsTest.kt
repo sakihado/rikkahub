@@ -33,6 +33,7 @@ import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
@@ -62,6 +63,18 @@ class DebugActionsTest {
     private fun action(fields: String) = parseDebugCommand(args(fields), chat, settings).action
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
         debugReadView(args(fields), value, InboxState(), settings, null) { error("unexpected archive access") }
+
+    @Test
+    fun `diagnostic config and Web use selections only even after the role is frozen`() = runTest {
+        val privateRole = assistant.copy(name = "private-name", systemPrompt = "private-instructions", maxTokens = 52371)
+        val bound = chat.bindConfig(settings.copy(assistants = listOf(privateRole)))
+        assertEquals(privateRole.systemPrompt, bound.config?.role?.systemPrompt)
+        val output = read("\"view\":\"config\"", bound).toString() + JsonInstant.encodeToString(bound.toDto())
+        assertTrue(model.id.toString() in output)
+        for (marker in listOf("private-name", "private-instructions", "52371", "requiresConnectionParameters")) {
+            assertFalse(marker in output)
+        }
+    }
 
     @Test
     fun `same UUID changed channel exposes explicit handover but never the approval binding or excluded originals`() = runTest {
