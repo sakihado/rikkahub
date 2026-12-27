@@ -17,6 +17,10 @@
 
 `eff97f87` 的 `ChatDrawer.kt` 对当前和其他会话分开处理，最终都走 `DatabaseConversationStore.deleteConversation`，会丢弃草稿、删除记录并触发引用清理。归档只改变可见性，不能复用删除流程。核对 `ConversationRepository.directoryPaging` 的筛选和 `ConversationList.kt` 的 `ConversationDirectory`；首页也复用该目录，是否同步调整首页及其他删除入口另定。
 
+### [需求] 从输入框「＋」引用其他会话的内容
+
+在当前对话中点「＋」，选另一个会话和要引用的内容，带回当前草稿，不用切换会话手动复制。先做简单可用的选择入口，建议首版将选中的可见正文作为一次性文本加入，保留原草稿，发送前可检查、修改或移除。取消不改草稿，选择不自动发送，也不向模型开放来源会话的其他历史或操作权限。无需等待会话委派或前端重写。
+
 ### [改进] 在「发起询问」卡片里自由选取和复制文字
 
 用户反馈 `ask_user` 中的信息不能自由复制。`7cf189cf` 的 `ChatMessageTools.kt` → `AskUserToolStep` 用 `Text` 展示题干和已提交答案，选项是可点击的 `FilterChip`。待答时能长按选取题干、选项中的任意片段，提交后展开也能复制题干和答案。选字、拖动和复制不应触发选项切换、折叠或提交，也不丢失已填草稿。
