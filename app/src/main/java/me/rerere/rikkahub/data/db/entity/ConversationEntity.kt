@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.db.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
 
 @Entity
@@ -43,4 +44,19 @@ data class ConversationEntity(
     val dataScopeId: String? = null,
     @ColumnInfo("original_config")
     val originalConfig: String? = null,
+)
+
+// Directory membership is independent of full header updates from a live conversation.
+@Entity(
+    tableName = "conversation_archive",
+    foreignKeys = [ForeignKey(
+        entity = ConversationEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["conversation_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+)
+data class ConversationArchiveEntity(
+    @PrimaryKey @ColumnInfo("conversation_id") val conversationId: String,
+    @ColumnInfo("archived_at") val archivedAt: Long,
 )

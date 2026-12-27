@@ -271,6 +271,14 @@
   <string name="chat_page_diagnostic_target_revoke">Revoke</string>
   <string name="chat_page_new_message">New message</string>
   <string name="chat_page_nickname_placeholder">Please enter nickname</string>
+  <string name="conversation_archive">Archive</string>
+  <string name="conversation_archived">Archived. Restore from Settings → Archived conversations.</string>
+  <string name="archived_conversations">Archived conversations</string>
+  <string name="archived_conversations_empty">No archived conversations</string>
+  <string name="conversation_restore">Restore</string>
+  <string name="conversation_delete_permanently">Delete permanently</string>
+  <string name="conversation_delete_permanently_confirm">Permanently delete “%1$s” and its draft? This cannot be undone.</string>
+  <string name="conversation_archive_failed">Could not update archived conversations</string>
   <string name="chat_page_no_conversations">No conversations</string>
   <string name="chat_page_regenerate_title">Regenerate title</string>
   <string name="chat_page_save">Save</string>

@@ -120,18 +120,31 @@ class ConversationRepository(
     fun directoryPaging(
         filter: ConversationFilter,
         sortOrder: ConversationSortOrder,
+    ): Flow<PagingData<ConversationSummary>> = directoryPages {
+        conversationDAO.directoryPaging(
+            filter.folderKey, filter.assistantId?.toString(), "", sortOrder == ConversationSortOrder.CREATE_TIME,
+        )
+    }
+
+    fun archivedPaging() = directoryPages(conversationDAO::archivedPaging)
+
+    private fun directoryPages(
+        source: () -> PagingSource<Int, LightConversationEntity>,
     ): Flow<PagingData<ConversationSummary>> = Pager(
         config = PagingConfig(
             pageSize = PAGE_SIZE,
             initialLoadSize = INITIAL_LOAD_SIZE,
             enablePlaceholders = false,
         ),
-        pagingSourceFactory = {
-            conversationDAO.directoryPaging(
-                filter.folderKey, filter.assistantId?.toString(), "", sortOrder == ConversationSortOrder.CREATE_TIME,
-            )
-        },
+        pagingSourceFactory = source,
     ).flow.map { page -> page.map { it.toSummary() } }
+
+    internal suspend fun setArchived(id: Uuid, archived: Boolean) {
+        if (archived) conversationDAO.archive(id.toString(), System.currentTimeMillis())
+        else conversationDAO.restore(id.toString())
+    }
+
+    internal suspend fun isArchived(id: Uuid) = conversationDAO.isArchived(id.toString())
 
     suspend fun directoryPage(
         filter: ConversationFilter,

@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,7 +28,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.ImageToVideo
@@ -49,19 +47,21 @@ import me.rerere.rikkahub.ui.components.ui.BackupReminderCard
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.Greeting
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.utils.navigateToChatPage
 
 @Composable
 fun ChatDrawerContent(
     navController: Navigator,
-    vm: ChatVM,
     settings: Settings,
     current: Conversation,
     onCloseDrawer: () -> Unit = {},
 ) {
     val directory = directoryViewModel()
-    val scope = rememberCoroutineScope()
+    val toaster = LocalToaster.current
+    val archived = stringResource(R.string.conversation_archived)
+    val failed = stringResource(R.string.conversation_archive_failed)
     val state = rememberLazyListState(directory.scrollIndex, directory.scrollOffset)
     LaunchedEffect(state) {
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
@@ -129,15 +129,14 @@ fun ChatDrawerContent(
                 onClick = { id ->
                     if (id == current.id) onCloseDrawer() else navigateToChatPage(navController, id)
                 },
-                onDelete = { id ->
-                    if (id == current.id) {
-                        scope.launch {
-                            vm.deleteConversation(current).join()
-                            if (navController.currentChat?.id == id.toString()) {
-                                navController.newDirectoryChat(directory.browser.filter.value)
-                            }
+                removal = DirectoryRemoval.Archive,
+                onRemove = { id ->
+                    directory.setArchived(id, archived = true) { success ->
+                        toaster.show(if (success) archived else failed)
+                        if (success && id == current.id && navController.currentChat?.id == id.toString()) {
+                            navController.newDirectoryChat(directory.browser.filter.value)
                         }
-                    } else directory.deleteConversation(id)
+                    }
                 },
             )
             if (assistant.enableMemory) {

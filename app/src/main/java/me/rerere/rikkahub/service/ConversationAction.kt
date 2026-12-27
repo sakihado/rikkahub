@@ -34,6 +34,8 @@ sealed interface ConversationAction {
     data class Fork(val messageId: Uuid) : ConversationAction
     data class Select(val nodeId: Uuid, val index: Int) : ConversationAction
     data class SetTitle(val title: String) : ConversationAction
+    data class SetArchived(val archived: Boolean) : ConversationAction
+    data object DeleteArchived : ConversationAction
     data class SetPrompt(val text: String?) : ConversationAction
     data class Configure(
         val modelId: Uuid? = null,

@@ -259,6 +259,14 @@
   <string name="chat_page_new_chat">新聊天</string>
   <string name="chat_page_new_message">新消息</string>
   <string name="chat_page_nickname_placeholder">请输入昵称</string>
+  <string name="conversation_archive">归档</string>
+  <string name="conversation_archived">已归档，可在设置 → 已归档会话中恢复</string>
+  <string name="archived_conversations">已归档会话</string>
+  <string name="archived_conversations_empty">暂无已归档会话</string>
+  <string name="conversation_restore">恢复</string>
+  <string name="conversation_delete_permanently">永久删除</string>
+  <string name="conversation_delete_permanently_confirm">永久删除“%1$s”及其草稿？删除后无法恢复。</string>
+  <string name="conversation_archive_failed">归档操作失败，请重试</string>
   <string name="chat_page_no_conversations">没有对话记录</string>
   <string name="chat_page_regenerate_title">重新生成标题</string>
   <string name="chat_page_save">保存</string>
@@ -1189,7 +1197,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_rename_folder">编辑空间</string>
   <string name="chat_page_delete_folder">删除空间</string>
   <string name="chat_page_rename">重命名</string>
-  <string name="chat_page_folder_default">未归档</string>
+  <string name="chat_page_folder_default">未加入空间</string>
   <string name="chat_page_folder_add">新建空间</string>
   <string name="chat_page_delete_folder_confirm">删除空间“%1$s”？其中的对话及工作区会保留。</string>
   <string name="chat_page_delete_folder_generating">空间中有对话正在生成，请先停止生成。</string>

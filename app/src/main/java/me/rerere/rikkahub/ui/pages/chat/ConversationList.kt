@@ -48,6 +48,7 @@ import androidx.paging.compose.itemKey
 import androidx.paging.insertSeparators
 import androidx.paging.map
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArchiveArrowDown
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.LookTop
@@ -132,6 +133,8 @@ fun PagingData<ConversationSummary>.withConversationHeaders(
         }
     }
 
+internal enum class DirectoryRemoval { Archive, Delete }
+
 @Composable
 internal fun ConversationDirectory(
     vm: ChatDrawerVM,
@@ -139,7 +142,8 @@ internal fun ConversationDirectory(
     selectedId: Uuid?,
     listState: LazyListState,
     onClick: (Uuid) -> Unit,
-    onDelete: (Uuid) -> Unit,
+    removal: DirectoryRemoval,
+    onRemove: (Uuid) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     header: (@Composable () -> Unit)? = null,
@@ -225,7 +229,13 @@ internal fun ConversationDirectory(
                             onRegenerateTitle = { vm.regenerateTitle(item.conversation.id) },
                             onMove = { moving = item.conversation.id to item.conversation.folderId },
                             onSwitchPreset = { switchingPreset = item.conversation },
-                            onDelete = { pendingDelete = item.conversation.id },
+                            removal = removal,
+                            onRemove = {
+                                when (removal) {
+                                    DirectoryRemoval.Archive -> onRemove(item.conversation.id)
+                                    DirectoryRemoval.Delete -> pendingDelete = item.conversation.id
+                                }
+                            },
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -262,7 +272,7 @@ internal fun ConversationDirectory(
             dismissText = stringResource(R.string.cancel),
             onConfirm = {
                 pendingDelete = null
-                onDelete(id)
+                onRemove(id)
             },
             onDismiss = { pendingDelete = null },
         ) { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) }
@@ -309,7 +319,8 @@ private fun ConversationRow(
     onRegenerateTitle: () -> Unit,
     onMove: () -> Unit,
     onSwitchPreset: () -> Unit,
-    onDelete: () -> Unit,
+    removal: DirectoryRemoval,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val focus = LocalFocusManager.current
@@ -402,7 +413,8 @@ private fun ConversationRow(
             onRegenerateTitle = onRegenerateTitle,
             onMove = onMove,
             onSwitchPreset = onSwitchPreset,
-            onDelete = onDelete,
+            removal = removal,
+            onRemove = onRemove,
         )
     }
 }
@@ -416,7 +428,8 @@ private fun ConversationMenu(
     onRegenerateTitle: () -> Unit,
     onMove: () -> Unit,
     onSwitchPreset: () -> Unit,
-    onDelete: () -> Unit,
+    removal: DirectoryRemoval,
+    onRemove: () -> Unit,
 ) {
     DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
@@ -459,15 +472,18 @@ private fun ConversationMenu(
         }
         Spacer(Modifier.height(MenuDefaults.GroupSpacing))
         DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 2)) {
+            val archive = removal == DirectoryRemoval.Archive
             val errorColor = MaterialTheme.colorScheme.error
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_page_delete)) },
-                leadingIcon = { Icon(HugeIcons.Delete01, null) },
+                text = { Text(stringResource(if (archive) R.string.conversation_archive else R.string.chat_page_delete)) },
+                leadingIcon = { Icon(if (archive) HugeIcons.ArchiveArrowDown else HugeIcons.Delete01, null) },
                 shape = MenuDefaults.itemShape(index = 0, count = 1).shape,
-                colors = MenuDefaults.itemColors(textColor = errorColor, leadingIconColor = errorColor),
+                colors = if (archive) MenuDefaults.itemColors() else MenuDefaults.itemColors(
+                    textColor = errorColor, leadingIconColor = errorColor,
+                ),
                 onClick = {
                     onDismiss()
-                    onDelete()
+                    onRemove()
                 },
             )
         }

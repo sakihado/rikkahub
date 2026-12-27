@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.db
 
-import me.rerere.rikkahub.data.db.migrations.Migration_39_40
 import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -15,6 +14,8 @@ import me.rerere.rikkahub.data.db.migrations.Migration_30_31
 import me.rerere.rikkahub.data.db.migrations.Migration_32_33
 import me.rerere.rikkahub.data.db.migrations.Migration_34_35
 import me.rerere.rikkahub.data.db.migrations.Migration_38_39
+import me.rerere.rikkahub.data.db.migrations.Migration_39_40
+import me.rerere.rikkahub.data.db.migrations.Migration_40_41
 import me.rerere.rikkahub.data.db.migrations.Migration_6_7
 import java.io.File
 
@@ -35,6 +36,7 @@ internal object AppDatabaseFactory {
                 Migration_34_35,
                 Migration_38_39,
                 Migration_39_40,
+                Migration_40_41,
             )
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {

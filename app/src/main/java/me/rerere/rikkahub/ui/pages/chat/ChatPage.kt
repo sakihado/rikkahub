@@ -170,7 +170,6 @@ fun ChatPage(
                 ChatDrawerContent(
                     navController = navController,
                     current = conversation,
-                    vm = vm,
                     settings = setting,
                 )
             },
@@ -182,7 +181,6 @@ fun ChatPage(
                 ChatDrawerContent(
                     navController = navController,
                     current = conversation,
-                    vm = vm,
                     settings = setting,
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                 )

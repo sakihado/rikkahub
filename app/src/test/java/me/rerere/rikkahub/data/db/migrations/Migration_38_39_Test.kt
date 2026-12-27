@@ -5,7 +5,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.db.dao.ARCHIVED_DIRECTORY
+import me.rerere.rikkahub.data.db.dao.ARCHIVE_CONVERSATION
 import me.rerere.rikkahub.data.db.dao.DIRECTORY_QUERY
+import me.rerere.rikkahub.data.db.dao.RESTORE_CONVERSATION
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ProjectScope
@@ -45,8 +49,7 @@ class Migration_38_39_Test {
             createStatement().use { it.execute(args.single() as String) }
             null
         } as SupportSQLiteDatabase
-        assertEquals(38, Migration_38_39.startVersion)
-        assertEquals(39, Migration_38_39.endVersion)
+        assertEquals(migration.startVersion.toString(), rows("PRAGMA user_version").single().single())
         autoCommit = false
         migration.migrate(db)
         createStatement().use { it.execute("PRAGMA user_version = ${migration.endVersion}") }
@@ -62,12 +65,12 @@ class Migration_38_39_Test {
         }
     }
 
-    private fun Connection.directory(filter: ConversationFilter, query: String = "") =
+    private fun Connection.directory(filter: ConversationFilter, query: String = "", byCreation: Boolean = false) =
         prepareStatement(DIRECTORY_QUERY).use { statement ->
             statement.setString(1, filter.folderKey)
             statement.setString(2, filter.assistantId?.toString())
             statement.setString(3, query)
-            statement.setBoolean(4, false)
+            statement.setBoolean(4, byCreation)
             statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString("id")) } }
         }
 
@@ -121,19 +124,13 @@ class Migration_38_39_Test {
                 }
             }
             val unfiled = ConversationFilter(ProjectScope.Unfiled)
-            assertEquals(ids.reversed(), db.directory(unfiled))
+            assertTrue(db.rows("SELECT id FROM ConversationEntity WHERE folder_id != ''").isEmpty())
             val project = Uuid.random()
             db.createStatement().use { sql ->
                 sql.execute("INSERT INTO conversation_folder(id,name,create_at,workspace_id,default_assistant_id,system_prompt) " +
                     "VALUES('$project','Mixed',1,'${workspaces.first()}','${assistants.first()}','project')")
                 sql.execute("UPDATE ConversationEntity SET folder_id = '$project' WHERE update_at < 2")
             }
-            val filter = ConversationFilter(ProjectScope.InProject(project))
-            assertEquals(ids.reversed(), db.directory(ConversationFilter()))
-            assertEquals(listOf(ids[2]), db.directory(unfiled))
-            assertEquals(listOf(ids[1], ids[0]), db.directory(filter))
-            assertEquals(listOf(ids[1]), db.directory(filter.copy(assistantId = assistants[1])))
-            assertEquals(listOf(ids[0]), db.directory(filter, "chat0"))
             assertEquals(before, db.rows(history))
             val snapshot = File.createTempFile("pre40", ".db")
             try {
@@ -156,9 +153,99 @@ class Migration_38_39_Test {
                         }
                     }
                 }
+                // Exercise today's actual directory query after upgrading the mixed-project fixture.
+                db.migrate(Migration_39_40)
+                db.migrate(Migration_40_41)
+                val filter = ConversationFilter(ProjectScope.InProject(project))
+                assertEquals(ids.reversed(), db.directory(ConversationFilter()))
+                assertEquals(listOf(ids[2]), db.directory(unfiled))
+                assertEquals(listOf(ids[1], ids[0]), db.directory(filter))
+                assertEquals(listOf(ids[1]), db.directory(filter.copy(assistantId = assistants[1])))
+                assertEquals(listOf(ids[0]), db.directory(filter, "chat0"))
             } finally {
                 snapshot.delete()
             }
+        }
+    }
+
+    @Test
+    fun `archive survives reopen and header writes without moving or rewriting a pinned conversation`() {
+        val file = File.createTempFile("archive", ".db")
+        val url = "jdbc:sqlite:${file.absolutePath}"
+        val project = Uuid.random()
+        val assistant = Uuid.random()
+        val all = ConversationFilter()
+        val filters = listOf(all, ConversationFilter(ProjectScope.InProject(project)), all.copy(assistantId = assistant))
+        val history = "SELECT * FROM ConversationEntity ORDER BY id"
+        val nodes = "SELECT * FROM message_node"
+        val candidates = listOf(
+            UIMessage.user("first branch"),
+            UIMessage.user("").copy(parts = listOf(UIMessagePart.Image("file:///chat/photo.jpg"))),
+        )
+        try {
+            DriverManager.getConnection(url).use { db ->
+                db.installSchema(40)
+                db.createStatement().use { sql ->
+                    sql.execute("INSERT INTO ConversationEntity " +
+                        "(id, assistant_id, title, nodes, create_at, update_at, is_pinned, folder_id) VALUES " +
+                        "('a','$assistant','pinned','[]',1,2,1,'$project'),('b','$assistant','other','[]',3,4,0,'$project')")
+                    val payload = JsonInstant.encodeToString(candidates)
+                    sql.execute("INSERT INTO message_node VALUES('node','a',0,'$payload',1)")
+                }
+                val headers = db.rows(history)
+                val branches = db.rows(nodes)
+                db.migrate(Migration_40_41)
+                DriverManager.getConnection("jdbc:sqlite::memory:").use { fresh ->
+                    fresh.installSchema(41)
+                    for (pragma in listOf("table_info", "index_list", "foreign_key_list")) {
+                        val query = "PRAGMA $pragma(conversation_archive)"
+                        assertEquals(fresh.rows(query), db.rows(query))
+                    }
+                }
+                assertEquals(listOf("a", "b"), db.directory(all))
+                assertTrue(db.rows(ARCHIVED_DIRECTORY).isEmpty())
+                db.prepareStatement(ARCHIVE_CONVERSATION).use { insert ->
+                    insert.setString(1, "a")
+                    insert.setLong(2, 100)
+                    insert.executeUpdate()
+                    insert.executeUpdate()
+                }
+                assertEquals(headers, db.rows(history))
+                assertEquals(branches, db.rows(nodes))
+                db.createStatement().use { it.execute("UPDATE ConversationEntity SET title='edited', update_at=5 WHERE id='a'") }
+            }
+            DriverManager.getConnection(url).use { db ->
+                db.createStatement().use { it.execute("PRAGMA foreign_keys = ON") }
+                for (filter in filters) {
+                    assertEquals(listOf("b"), db.directory(filter))
+                    assertEquals(listOf("b"), db.directory(filter, byCreation = true))
+                    assertTrue(db.directory(filter, "edited").isEmpty())
+                }
+                assertEquals(listOf("a"), db.rows(ARCHIVED_DIRECTORY).map { it.first() })
+                val headers = db.rows(history)
+                val branches = db.rows(nodes)
+                db.prepareStatement(RESTORE_CONVERSATION).use {
+                    it.setString(1, "a")
+                    it.executeUpdate()
+                }
+                assertEquals(headers, db.rows(history))
+                assertEquals(branches, db.rows(nodes))
+                val restored = db.rows("SELECT messages, select_index FROM message_node").single()
+                assertEquals(candidates, JsonInstant.decodeFromString<List<UIMessage>>(restored.first()))
+                assertEquals("1", restored.last())
+                filters.forEach { assertEquals(listOf("a", "b"), db.directory(it)) }
+                assertTrue(db.rows(ARCHIVED_DIRECTORY).isEmpty())
+                db.createStatement().use { sql ->
+                    sql.execute("INSERT INTO conversation_archive VALUES('a', 100), ('b', 200)")
+                    assertEquals(listOf("b", "a"), db.rows(ARCHIVED_DIRECTORY).map { it.first() })
+                    sql.execute("DELETE FROM ConversationEntity WHERE id = 'a'")
+                }
+                assertEquals(listOf(listOf("b")), db.rows("SELECT conversation_id FROM conversation_archive"))
+                assertTrue(db.rows(nodes).isEmpty())
+                assertTrue(db.rows("PRAGMA foreign_key_check").isEmpty())
+            }
+        } finally {
+            file.delete()
         }
     }
 }

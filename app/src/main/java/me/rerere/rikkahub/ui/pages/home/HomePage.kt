@@ -61,6 +61,7 @@ import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.pages.chat.ConversationDirectory
+import me.rerere.rikkahub.ui.pages.chat.DirectoryRemoval
 import me.rerere.rikkahub.ui.pages.chat.directoryViewModel
 import me.rerere.rikkahub.ui.pages.chat.newDirectoryChat
 import me.rerere.rikkahub.utils.navigateToChatPage
@@ -131,7 +132,8 @@ fun HomePage() {
                         modifier = Modifier.fillMaxSize().padding(innerPadding),
                         contentPadding = PaddingValues(bottom = ToolbarClearance),
                         onClick = { if (it != selectedId) navigateToChatPage(navController, chatId = it) },
-                        onDelete = { id ->
+                        removal = DirectoryRemoval.Delete,
+                        onRemove = { id ->
                             scope.launch {
                                 vm.deleteConversation(id).join()
                                 if (navController.currentChat?.id == id.toString()) navController.popBackStack()

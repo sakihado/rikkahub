@@ -108,6 +108,9 @@ class ChatDrawerVM(
         settingsStore.settingsFlow, conversationRepo::directoryPaging, context::conversationDateLabel,
     ).cachedIn(viewModelScope)
 
+    // Separate pager: never inherit the drawer's active project, preset or sort order.
+    val archivedConversations = conversationRepo.archivedPaging()
+
     init {
         viewModelScope.launch {
             settingsStore.settingsFlow.map { settings -> settings.assistants.map { it.id }.toSet() }
@@ -185,6 +188,26 @@ class ChatDrawerVM(
 
     fun regenerateTitle(id: Uuid) {
         viewModelScope.launch { chatService.generateTitle(id, force = true) }
+    }
+
+    fun setArchived(id: Uuid, archived: Boolean, onResult: (Boolean) -> Unit) =
+        archiveAction(id, ConversationAction.SetArchived(archived), onResult)
+
+    fun deleteArchived(id: Uuid, onResult: (Boolean) -> Unit) =
+        archiveAction(id, ConversationAction.DeleteArchived, onResult)
+
+    private fun archiveAction(id: Uuid, action: ConversationAction, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                chatService.perform(id, action)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(false)
+                return@launch
+            }
+            onResult(true)
+        }
     }
 
     fun deleteConversation(id: Uuid) = viewModelScope.launch { chatService.deleteConversation(id) }
