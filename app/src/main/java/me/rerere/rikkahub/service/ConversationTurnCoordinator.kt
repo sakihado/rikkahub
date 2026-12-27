@@ -472,6 +472,7 @@ internal class ConversationTurnCoordinator(
             )
             if (firstSend && turn.bindingIsCurrent()) {
                 settingsStore.update { it.rememberFirstSend(conversation.assistantId, turn.target) }
+                session.confirmFirstSend(conversation.assistantId)
             }
             val maintenance = SessionContext(
                 session, turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
@@ -571,18 +572,25 @@ internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessa
     // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
-    var firstSend = false
-    update {
-        firstSend = queued.answer && it.config?.pendingFirstSend == true
+    val submitted = update {
         it.copy(
-            config = if (firstSend) it.config?.copy(pendingFirstSend = false) else it.config,
             messageNodes = it.messageNodes +
                 listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
                 queued.asUserMessage().toMessageNode(),
         )
     }
     flush()
-    return firstSend
+    return queued.answer && submitted.config?.pendingFirstSend == true
+}
+
+/** Submitting a message is not a binding. Preserve any newer model choice made during setup. */
+internal suspend fun ConversationSession.confirmFirstSend(preset: Uuid) {
+    tryUpdate { current ->
+        val config = current.config ?: return@tryUpdate null
+        if (!config.pendingFirstSend || current.assistantId != preset) return@tryUpdate null
+        current.copy(config = config.copy(pendingFirstSend = false))
+    } ?: return
+    flush()
 }
 
 internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarget): Settings {

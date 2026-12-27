@@ -337,7 +337,8 @@ internal suspend fun debugReadView(
         }
         DebugView.MAINTENANCE -> {
             val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
-            val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit)
+            val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit,
+                access = inputs.resources.access)
             JsonInstant.encodeToJsonElement(preview).jsonObject
         }
         DebugView.CONTEXT -> {

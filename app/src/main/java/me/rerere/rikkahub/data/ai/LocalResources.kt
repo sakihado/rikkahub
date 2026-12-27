@@ -83,7 +83,8 @@ internal fun Settings.localResources(
             ?.takeIf { Modality.TEXT in it.model.outputModalities }
     } else null
     return LocalResources(
-        target, child, if (compression) DataAccess() else dataAccess(chat),
+        // No tools or memory lookup for compression, but existing evidence still needs its grants.
+        target, child, dataAccess(chat),
         if (compression || choices == null) emptyList() else mcpServers.filter { it.id in choices.servers },
         if (compression || choices == null || !choices.web) null else searchServices.singleOrNull { it.id == choices.searchService },
         searchCommonOptions, if (compression) null else resolve(ModelChoice(ocrModelId)),

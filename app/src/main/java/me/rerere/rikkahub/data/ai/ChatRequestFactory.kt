@@ -37,6 +37,7 @@ import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.projectTools
 import me.rerere.rikkahub.data.ai.context.requireAvailableInput
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
@@ -334,8 +335,10 @@ internal suspend fun ChatTurnContext.dispatchCompression(
     trace: (String, Int) -> Unit = { _, _ -> },
     provider: () -> Provider<ProviderSetting>,
 ): TextGenerationResult {
+    // A caller may supply committed parts directly, without a ContextHistory projection.
+    val allowed = messages.map(scope.binding.access::projectTools)
     val prepared = prepareCompressionStep(
-        compressionMessages(messages, prompt), scope.binding.params(), providerSetting, strictInputLimit(),
+        compressionMessages(allowed, prompt), scope.binding.params(), providerSetting, strictInputLimit(),
     )
     trace("handoff_input", prepared.budget.inputTokens)
     prepared.budget.requireFits()

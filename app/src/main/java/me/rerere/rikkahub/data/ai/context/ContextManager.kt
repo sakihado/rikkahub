@@ -106,7 +106,7 @@ internal class ContextManager(
             attachments = plan.attachments.size,
             shortfall = window.requested?.takeUnless { options?.goal == MaintenanceGoal.MAX }?.let { (after.toLong() - it).coerceAtLeast(0) },
         )
-        return ContextHistory(result.original, result.state.withRecord(record))
+        return result.copy(state = result.state.withRecord(record))
     }
 
     suspend fun prepare(

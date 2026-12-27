@@ -95,11 +95,11 @@ internal class RequestCompactionTool {
         val entry = pending ?: return null
         val result = entry.confirmed ?: return null
         pending = null
-        val reply = history.modelBranch.last()
+        val reply = history.committedReply
         val through = entry.call.index + 1
-        check(history.ids == entry.call.history.ids && reply == history.original.last() &&
+        check(history.ids == entry.call.history.ids &&
             reply.id == result.id && reply.stepCount == result.stepCount &&
-            reply.parts.take(through) == result.parts.take(through) && reply.committedPartCount == reply.parts.size &&
+            reply.parts.take(through) == result.parts.take(through) &&
             reply.getTools().none { it.isLocallyOwned && it.stepIndex == reply.stepCount && it.incomplete })
         return entry.request
     }

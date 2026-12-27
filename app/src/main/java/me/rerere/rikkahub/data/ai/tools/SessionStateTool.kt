@@ -63,12 +63,11 @@ internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
 
 /** The exclusive executor's start barrier identifies the exact call, even with duplicate provider IDs. */
 internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: String, binding: String, input: JsonElement) {
-    private val reply = history.modelBranch.last()
+    private val reply = history.committedReply
     val index: Int
 
     init {
-        check(reply.id == replyId && reply.role == MessageRole.ASSISTANT &&
-            reply == history.original.last() && reply.committedPartCount == reply.parts.size)
+        check(reply.id == replyId && reply.role == MessageRole.ASSISTANT)
         index = reply.parts.indices.single { i ->
             val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
             call.needsLocalHandling && call.toolName == name && call.executionScope == binding &&

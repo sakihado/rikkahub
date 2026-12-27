@@ -3,6 +3,7 @@ package me.rerere.ai.provider.providers.google
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.effectiveHeaders
@@ -37,6 +39,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import okio.source
 import java.io.File
@@ -48,6 +51,13 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "GoogleFileManager"
+
+internal suspend fun checkGoogleBinding() {
+    currentCoroutineContext()[GenerationBinding]?.check?.invoke()
+}
+
+// Only upload failures may fall back to inline. Preserve the caller's actual binding error.
+private class UploadBindingFailure(val failure: Exception) : RuntimeException(failure)
 
 // Gemini 要求单次请求体 ≤ 20MB，Base64 会膨胀约 33%，这里留出余量
 private const val MAX_INLINE_BYTES = 15L * 1024 * 1024
@@ -221,12 +231,19 @@ internal class GoogleFileManager(
                     fileUri = uploaded.uri,
                     mimeType = uploaded.mimeType,
                 ).toMetadata()
+            } catch (e: UploadBindingFailure) {
+                throw e.failure
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // 原生开关也需要 inline 兜底（第三方反代往往没有 /upload 接口）
                 if (!providerSetting.useInlineFileUpload) throw e
-                Log.w(TAG, "Native upload failed, falling back to inlineData")
+                checkGoogleBinding()
+                try {
+                    Log.w(TAG, "Native upload failed, falling back to inlineData")
+                } catch (_: RuntimeException) {
+                    // Android logging is best-effort; a missing logger must not disable inline fallback.
+                }
             }
         }
 
@@ -299,6 +316,17 @@ internal class GoogleFileManager(
         }
     }
 
+    private suspend fun dispatchUpload(request: Request): Response {
+        try {
+            checkGoogleBinding()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw UploadBindingFailure(e)
+        }
+        return uploadClient.newCall(request).await()
+    }
+
     private suspend fun uploadFileInternal(
         providerSetting: ProviderSetting.Google,
         customHeaders: List<CustomHeader>,
@@ -340,7 +368,7 @@ internal class GoogleFileManager(
             .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
-        val uploadUrl = uploadClient.newCall(initRequest).await().use { response ->
+        val uploadUrl = dispatchUpload(initRequest).use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string().orEmpty()
                 throw IOException("Failed to initiate Gemini file upload (${response.code}): $errBody")
@@ -379,7 +407,7 @@ internal class GoogleFileManager(
             expiry = Instant.parse(raw).toEpochMilli()
         }
 
-        uploadClient.newCall(uploadRequest).await().use { response ->
+        dispatchUpload(uploadRequest).use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Failed to upload file to Gemini (${response.code}): $bodyStr")
@@ -409,7 +437,7 @@ internal class GoogleFileManager(
                 .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
                 .build()
 
-            uploadClient.newCall(checkRequest).await().use { response ->
+            dispatchUpload(checkRequest).use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException("Failed to poll Gemini file status (${response.code}): $bodyStr")

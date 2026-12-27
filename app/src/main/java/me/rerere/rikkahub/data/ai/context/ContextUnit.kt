@@ -105,12 +105,14 @@ internal data class ContextUnit(
     val temporary: Boolean,
     val firstCoverage: Uuid?,
     val representation: Representation,
+    val withheld: Boolean = false,
 ) {
     val batch: BatchKey? get() = part.callId?.let {
         val step = (part as? UIMessagePart.Tool)?.stepIndex
         BatchKey(messageId, step, if (step == null) index else -1)
     }
-    val hard get() = pinned || temporary || part.decision || part.lacksFinalResult ||
+    // A request placeholder is not new evidence to trim or summarize into a persistent record.
+    val hard get() = withheld || pinned || temporary || part.decision || part.lacksFinalResult ||
         (part.callId != null && !part.recoverable)
     val covered get() = representation == Representation.COVERED
     val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable &&

@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.executionFacts
 import me.rerere.ai.util.executionState
+import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.ai.history.MAX_TOOL_OUTPUT_CHARS
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.committedForRecall
@@ -34,6 +35,7 @@ internal fun Conversation.conversationHandoff(
     workspaceLayout: WorkspaceLayout? = null,
     maxChars: Int = 12_000,
     excludedAtStart: Set<Uuid> = emptySet(),
+    access: DataAccess = DataAccess(),
 ): JsonObject {
     require(config?.acp == null) { "Local conversation required" }
     val source = ContextHistory.recallBranch(this, regenerateNodeId, replyId)
@@ -42,7 +44,7 @@ internal fun Conversation.conversationHandoff(
     val scope = if (excludedAtStart.isEmpty()) contextState else contextState.copy(
         excludedMessages = contextState.excludedMessages + excludedAtStart,
     )
-    val history = ContextHistory(source, scope)
+    val history = ContextHistory(source, scope, access = access)
     val cwd = workspaceCwd?.takeIf { it.length <= 512 && it.none(Char::isISOControl) }
         ?.let { workspaceLayout?.normalizeToolPath(it) }
     return ConversationHandoff(history, maxChars.coerceIn(512, 16_000)).render(cwd, !config?.projectPrompt.isNullOrBlank())

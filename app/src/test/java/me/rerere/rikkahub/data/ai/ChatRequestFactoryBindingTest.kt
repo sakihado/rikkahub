@@ -36,6 +36,7 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -131,6 +132,45 @@ class ChatRequestFactoryBindingTest {
             assertTrue("evidence" in body)
             assertFalse("tools" in json || "private prompt" in body)
         }
+    }
+
+    @Test fun `idle handoff sends authorized evidence only and rechecks it at dispatch`() = runTest {
+        val model = Model("summary")
+        val route = ProviderSetting.OpenAI(apiKey = "test", models = listOf(model), useResponseApi = false)
+        val preset = Assistant(enableMemory = true, enableRecentChatsReference = true, streamOutput = false)
+        val initial = Settings(chatModelId = model.id, providers = listOf(route), assistants = listOf(preset))
+        val prior = UIMessage.assistant("").copy(parts = listOf(
+            UIMessagePart.Tool("memory", "memory_read", "{}", listOf(UIMessagePart.Text("retained material"))),
+            UIMessagePart.Tool("search", "conversation_search", "{}", listOf(UIMessagePart.Text("restricted material"))),
+        ))
+        val chat = initial.newConversation(Uuid.random(), preset.id, null)
+            .updateCurrentMessages(listOf(UIMessage.user("first"), prior, UIMessage.user("next")))
+        var live = initial
+        fun turn() = live.compressionInputs(chat).compressionContext(chat) {
+            live.liveTurn(chat, checkNotNull(chat.config), compression = true)
+        }
+        val bodies = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            bodies += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val reply = """{"choices":[{"message":{"role":"assistant","content":"summary"},"finish_reason":"stop"}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(reply.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(client, null) { _, _ -> error("not an account") }
+        suspend fun send(bound: ChatTurnContext) = bound.dispatchCompression(chat.currentMessages, "summarize") {
+            manager.getProviderByType(bound.providerSetting)
+        }
+        val old = turn()
+        send(old)
+        live = initial.copy(assistants = listOf(preset.copy(enableRecentChatsReference = false)))
+        assertTrue(runCatching { send(old) }.isFailure)
+        send(turn())
+        assertEquals(2, bodies.size)
+        assertTrue(bodies.all { "retained material" in it })
+        assertTrue("restricted material" in bodies.first())
+        assertFalse("restricted material" in bodies.last())
+        assertEquals(prior, chat.currentMessages[1])
     }
 
     @Test

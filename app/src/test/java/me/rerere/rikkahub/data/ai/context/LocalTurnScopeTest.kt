@@ -25,7 +25,9 @@ import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.CoveredMessage
 import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.fork
@@ -150,6 +152,31 @@ class LocalTurnScopeTest {
         assertTrue(scope.history(::latest, node, reply).isEmpty())
         assertFalse(scope.handoff(::latest, node, { reply }) { _, _ -> layout }.toString().contains("first answer"))
         assertTrue(temp.root.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun `a revoked archive and its legacy rolling handoff are hidden from model reads but still recoverable`() = runTest {
+        val store = ToolOutputStore.inDirectory(temp.root)
+        val saved = store.write(chat.id, "private original")
+        val call = UIMessagePart.Tool("read", "memory_read", "{}", listOf(UIMessagePart.Text("preview", saved.metadata)))
+        val receipt = answer.copy(parts = listOf(call))
+        val parent = ContextCheckpoint(parentId = null, covered = listOf(CoveredMessage(goal.id, 1), CoveredMessage(receipt.id, 1)),
+            handoff = "private stage")
+        val child = ContextCheckpoint(parentId = parent.id, covered = listOf(CoveredMessage(future.id, 1)), handoff = "private continuation")
+        val source = chat.updateCurrentMessages(listOf(goal, receipt, future)).copy(
+            contextState = chat.contextState.copy(checkpoints = listOf(parent, child)))
+        for (enabled in listOf(false, true)) {
+            val live = settings.copy(assistants = listOf(preset.copy(enableMemory = enabled, enableRecentChatsReference = true)))
+            val scope = LocalTurnScope(live.localResources(source), source)
+            fun latest() = live.liveTurn(source, scope.choices)
+            val reader = ConversationHistoryReader(store, source.id) { scope.history(::latest, null, null) }
+            val raw = runCatching { reader.read(archiveRef(saved.archiveId)).content }.getOrNull()
+            assertEquals(if (enabled) "private original" else null, raw)
+            assertEquals(enabled, reader.search("private original").hits.isNotEmpty())
+            val handoff = scope.handoff(::latest, null, { null }) { _, _ -> null }.toString()
+            assertEquals(enabled, "private continuation" in handoff)
+            assertFalse("private stage" in handoff)
+        }
+        assertEquals(child, ContextHistory(source).baseline)
     }
 
     @Test

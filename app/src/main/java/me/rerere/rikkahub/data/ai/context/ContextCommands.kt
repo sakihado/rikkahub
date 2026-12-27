@@ -157,7 +157,7 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
         }
         ContextAction.PREVIEW, ContextAction.READ -> error("只读命令不能提交")
     }
-    return ContextHistory(original, next)
+    return copy(state = next)
 }
 
 /** First successful step binds a request to this exact answer, including approval and breakpoint resumes. */

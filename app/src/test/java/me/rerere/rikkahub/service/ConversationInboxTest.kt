@@ -31,7 +31,7 @@ class ConversationInboxTest {
 
     private fun notice(name: String) = UIMessagePart.Notice(title = name, text = "<notice>$name</notice>")
 
-    @Test fun `only the first answering queue item consumes the retained draft and records its bound route`() = runTest {
+    @Test fun `only the first successfully bound send consumes the draft preference even after a failed setup and reload`() = runTest {
         val route = ProviderSetting.Claude()
         val a = Model("same")
         val b = Model("same", providerOverwrite = route)
@@ -55,6 +55,14 @@ class ConversationInboxTest {
         val approved = session.committed.value.let { it.debugScopeKey(settings.chatInputs(it).resources) }
         assertTrue(settings.firstChatModels.isEmpty())
         assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
+        // Initial flush succeeded but the channel disappeared before createContext could bind it.
+        val failed = session.committed.value
+        val missing = settings.copy(providers = emptyList())
+        assertTrue(runCatching { missing.chatInputs(failed).resources.bind(failed) }.isFailure)
+        session = open()
+        assertEquals("question", session.committed.value.currentMessages.last().toText())
+        session.inbox.enqueue(text("send after repair"), answer = true)
+        assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
         val first = session.committed.value
         val resources = settings.chatInputs(first).resources
         assertEquals(approved, first.debugScopeKey(resources))
@@ -63,6 +71,7 @@ class ConversationInboxTest {
         val switched = session.committed.value
         assertFalse(approved == switched.debugScopeKey(settings.chatInputs(switched).resources))
         val remembered = settings.rememberFirstSend(first.assistantId, bound.target)
+        session.confirmFirstSend(first.assistantId)
         assertEquals(mapOf(role.id to FirstChatModel(b.id, route.id)), remembered.firstChatModels)
         assertEquals(settings.copy(firstChatModels = remembered.firstChatModels), remembered)
         assertEquals(b.id, remembered.newConversation(Uuid.random(), role.id, null).config?.modelId)

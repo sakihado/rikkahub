@@ -69,6 +69,7 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
@@ -1650,6 +1651,83 @@ class TurnEngineTest {
             assertEquals(0, reads)
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun `reopened reply sends only still authorized results and stages without replaying tools`() = runTest {
+        val role = Assistant(enableMemory = true, enableRecentChatsReference = true, streamOutput = false)
+        val route = providerSetting.copy(baseUrl = "https://unit.invalid/v1", apiKey = "test", models = listOf(model))
+        val settings = Settings(chatModelId = model.id, providers = listOf(route), assistants = listOf(role))
+        val draft = settings.newConversation(Uuid.random(), role.id, null)
+        val old = LocalTurnScope(settings.localResources(draft), draft)
+        val memory = UIMessagePart.Tool("mem", "memory_read", """{"path":"mem-arg"}""",
+            listOf(UIMessagePart.Text("mem-result")), stepIndex = 1, executionScope = old.toolBinding("memory_read", old.memoryId))
+        val search = UIMessagePart.Tool("past", "conversation_search", """{"query":"past-arg"}""",
+            listOf(UIMessagePart.Text("past-result")), stepIndex = 1,
+            executionScope = old.toolBinding("conversation_search", old.historyScope.toString()))
+        val prior = listOf(UIMessage.user("first"), UIMessage.assistant("").copy(parts = listOf(memory.copy(toolCallId = "m0"))),
+            UIMessage.user("second"), UIMessage.assistant("").copy(parts = listOf(search.copy(toolCallId = "s0"))))
+        val stages = ContextHistory(prior, draft.contextState).compacted(2, "mem-stage").compacted(2, "past-stage")
+        val reply = UIMessage.assistant("")
+        val lookup = UIMessagePart.Tool("lookup", "conversation_history", "{}", listOf(UIMessagePart.Text(
+            """{"action":"read","ref":"${historyRef(reply.id, search)}","content":"past-copy"}""")), stepIndex = 2)
+        val ask = UIMessagePart.Tool("ask", "ask_user", "{}", approvalState = ToolApprovalState.Pending,
+            stepIndex = 3, executionScope = old.toolBinding("ask_user"))
+        val bodies = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            bodies += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val response = """{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(client, null) { _, _ -> error("no account") }
+        val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
+        var runs = 0
+        for (waiting in listOf(false, true)) for (grant in listOf(role, role.copy(enableRecentChatsReference = false),
+            role.copy(enableMemory = false), null)) {
+            val live = settings.copy(assistants = listOfNotNull(grant))
+            val calls = listOfNotNull(memory, search, lookup, ask.takeIf { waiting })
+            val tail = reply.copy(parts = calls, committedPartCount = calls.size, stepCount = calls.last().stepIndex,
+                stopReason = if (waiting) AssistantStopReason.AWAITING_APPROVAL else AssistantStopReason.CANCELLED)
+            val saved = draft.copy(contextState = stages.state).updateCurrentMessages(prior + UIMessage.user("continue task") + tail)
+            val row = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(saved))
+            val store = FakeConversationStore(row)
+            val session = ConversationSession(row.id, row, backgroundScope, store, {}).also { it.initialize(load = { row }) }
+            val tools = buildList {
+                add(buildAskUserTool().copy(executionScope = ask.executionScope))
+                for (call in listOfNotNull(memory.takeIf { grant?.enableMemory == true }, search.takeIf { grant?.enableRecentChatsReference == true })) {
+                    add(buildTool(call.toolName, true) { runs++; error("replayed") }.copy(executionScope = call.executionScope))
+                }
+            }
+            bodies.clear()
+            suspend fun resume(claim: ReplyClaim? = null) {
+                val outcome = engine.runTurn(session, "resume", breakpoint = row.currentMessages.last().takeUnless { waiting }, claim = claim) {
+                    httpTurn(session, it, live, manager, recorder, tools)
+                }
+                assertEquals(TurnOutcome.Completed, outcome)
+            }
+            if (waiting) assertTrue(engine.resolveToolApproval(session, "ask", ToolApprovalState.Answered("my answer")) { resume(it) })
+            else resume()
+            val body = bodies.single()
+            for (marker in listOf("mem-arg", "mem-result", "mem-stage")) assertEquals(marker, grant?.enableMemory == true, marker in body)
+            for (marker in listOf("past-arg", "past-result", "past-stage", "past-copy")) {
+                assertEquals(marker, grant?.enableRecentChatsReference == true, marker in body)
+            }
+            assertEquals(waiting, "my answer" in body)
+            val messages = JsonInstant.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+            val ids = messages.flatMap { it["tool_calls"]?.jsonArray.orEmpty() }.map { it.jsonObject.getValue("id") }
+            // An invalidated stage uncovers its old call, but only with a paired withholding notice.
+            val uncovered = listOfNotNull("m0".takeUnless { grant?.enableMemory == true },
+                "s0".takeUnless { grant?.enableRecentChatsReference == true })
+            assertEquals(uncovered + calls.map { it.toolCallId }, ids.map { it.jsonPrimitive.content })
+            assertEquals(ids, messages.mapNotNull { it["tool_call_id"] })
+            val committed = checkNotNull(store.persisted)
+            assertEquals(reply.id, committed.currentMessages.last().id)
+            assertEquals(calls.take(3), committed.currentMessages.last().getTools().take(3))
+            assertEquals(stages.state.checkpoints, committed.contextState.checkpoints)
+            assertEquals(0, runs)
         }
     }
 

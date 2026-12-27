@@ -12,7 +12,7 @@ private fun ContextHistory.view(
 ): ContextHistory {
     if (stages.isEmpty() && restore.isEmpty()) return this
     val ids = stages.mapTo(mutableSetOf()) { it.id }
-    return ContextHistory(original, state.copy(
+    return copy(state = state.copy(
         checkpoints = state.checkpoints.map { if (it.id in ids) it.copy(expanded = expanded) else it },
         trimmed = state.trimmed - restore,
     ))

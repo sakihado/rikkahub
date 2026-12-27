@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.ai.modelChoice
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -29,10 +30,25 @@ internal class ContextHistory(
     val original: List<UIMessage>,
     val state: ConversationContext,
     private val idleTarget: String? = null,
+    private val access: DataAccess? = null,
 ) {
-    constructor(conversation: Conversation) : this(conversation.currentMessages, conversation.contextState, conversation.maintenanceTarget)
+    constructor(conversation: Conversation, access: DataAccess? = null) : this(
+        conversation.currentMessages, conversation.contextState, conversation.maintenanceTarget, access,
+    )
 
-    val branch = original.map { it.withoutUncommittedPreview() }
+    // Keep the same visibility through trims, restores and remeasurement. Null is the user's
+    // transcript; a model with neither grant receives an explicit empty DataAccess instead.
+    fun copy(state: ConversationContext = this.state, original: List<UIMessage> = this.original) =
+        ContextHistory(original, state, idleTarget, access)
+
+    private val committed = original.map { it.withoutUncommittedPreview() }
+    val branch = if (access == null) committed else committed.map { access.projectTools(it) }
+
+    // Session tools confirm against the durable call, not a projected copy of its earlier siblings.
+    val committedReply get() = committed.last().also {
+        check(it.id !in state.excludedMessages && it == original.last() && it.committedPartCount == it.parts.size)
+    }
+
     val ids = branch.map { it.id }
     val modelBranch = state.modelHistory(branch)
     val modelPositions by lazy { modelBranch.withIndex().associate { it.value.id to it.index } }
@@ -46,6 +62,8 @@ internal class ContextHistory(
         for (entry in state.checkpoints) {
             if (entry.handoff.isBlank()) continue
             if (entry.evidence != null) {
+                // Version only the selected parts. A withheld result invalidates its own stage,
+                // not independent stages that merely crossed the same message.
                 if (matchesStage(entry)) add(entry)
                 continue
             }
@@ -74,6 +92,12 @@ internal class ContextHistory(
                 } == true) continue
             // Excluded evidence cannot support a handoff. Legacy checkpoints conservatively cover all source parts.
             if (state.excludedMessages.isNotEmpty() && entry.sources().any { it in state.excludedMessages }) continue
+            // Some pre-version rolling summaries have only coordinates. They also carry their
+            // parent's material, so skip the entry without advancing the validated chain.
+            if (access != null && entry.slices().any { slice ->
+                    val message = byId.getValue(slice.messageId)
+                    slice.parts.any { access.withholds(message.parts[it]) }
+                }) continue
             add(entry)
             parent = entry.id
             cursor += entry.covered.size
@@ -92,7 +116,7 @@ internal class ContextHistory(
         val visited = checkpoints.filter { it.applied }.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
     }
-    val workSources by lazy { WorkSources(branch, state.excludedMessages) }
+    val workSources by lazy { WorkSources(committed, state.excludedMessages) }
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
         if (once.replyId != null) ids == once.branch && branch.lastOrNull()?.id == once.replyId
@@ -141,8 +165,9 @@ internal class ContextHistory(
             val useSummary = text && summary != null && !pin
             val override = useSummary && (order[summary.after] ?: -1) >= (order[last[key]] ?: 0)
             val ref = marked[index]
+            val withheld = access?.withholds(part) == true
             val representation = when {
-                pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
+                withheld || pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
                 !once && ref != null && part.callId == ref.toolCallId && part.recoverable &&
@@ -150,7 +175,7 @@ internal class ContextHistory(
                     (ref.version == null || ref.version == part.version()) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
             }
-            ContextUnit(message.id, index, part, pin, once, first[key], representation)
+            ContextUnit(message.id, index, part, pin, once, first[key], representation, withheld)
         }
         if (marked.values.none { it.foldCall }) return items
         // Re-check membership on every new snapshot. A pin, edit, restore or changed prefix may break a batch.
@@ -327,7 +352,7 @@ internal class ContextHistory(
         if (refs.isEmpty()) return this
         val updated = refs.mapTo(mutableSetOf()) { it.messageId to it.partIndex }
         val retained = state.trimmed.filterNotTo(mutableSetOf()) { (it.messageId to it.partIndex) in updated }
-        return ContextHistory(original, state.copy(trimmed = retained + refs))
+        return copy(state = state.copy(trimmed = retained + refs))
     }
 
     fun compacted(
@@ -364,7 +389,7 @@ internal class ContextHistory(
         }
         val entry = next.copy(replaced = replaced, evidence = evidence)
         require(matchesStage(entry)) { "交接证据已失效" }
-        return ContextHistory(original, state.copy(checkpoints = state.checkpoints + entry))
+        return copy(state = state.copy(checkpoints = state.checkpoints + entry))
     }
 
     companion object {

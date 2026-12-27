@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import me.rerere.rikkahub.data.ai.LocalTurnBinding
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.dataAccess
 import me.rerere.rikkahub.data.ai.compressionContext
 import me.rerere.rikkahub.data.ai.TurnInputs
 import me.rerere.rikkahub.data.ai.compressionInputs
@@ -109,7 +110,7 @@ internal class SessionContext(
         rejected: StepRequest?,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
-        var history = ContextHistory(messages, session.committed.value.contextState)
+        var history = ContextHistory(messages, session.committed.value.contextState, access = turn.scope.binding.access)
         if (rejected != null && !history.state.policy.enabled) return rejected
         // This is the first point after the *whole* batch, including any later siblings and notices.
         // An input-rejection retry repeats the receipt, never the agent request.
@@ -127,7 +128,7 @@ internal class SessionContext(
                 if (stale.errorCode != "STALE_MAINTENANCE" || !history.matches(latest) ||
                     history.state.policy == latest.contextState.policy) throw stale
                 currentCoroutineContext().ensureActive()
-                history = ContextHistory(messages, latest.contextState)
+                history = history.copy(state = latest.contextState)
                 prepareCurrent()
             }
         } catch (e: Exception) {
@@ -149,7 +150,7 @@ internal class SessionContext(
             session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT)
             trace("commit_ms", elapsed(start).toInt())
         }
-        val live = ContextHistory(messages, result)
+        val live = history.copy(state = result)
         pending = live.liveRetain.filterTo(mutableSetOf()) { once ->
             live.units(once.source.messageId).any { it.temporary &&
                 (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
@@ -202,7 +203,7 @@ internal class SessionContext(
         stageObserver = onStage
         try {
             onStage("planning")
-            val history = ContextHistory(session.committed.value)
+            val history = ContextHistory(session.committed.value, turn.scope.binding.access)
             val result = manager.compact(history, keep, instructions)
             onStage("persisting")
             session.commitContext(history, result.state, clearSuggestions = true)
@@ -226,9 +227,10 @@ internal suspend fun Conversation.manualPlan(
     origin: MaintenanceOrigin,
     offset: Int = 0,
     limit: Int = Int.MAX_VALUE,
+    access: DataAccess = DataAccess(),
 ): Pair<MaintenancePlan, MaintenancePreview> {
     val model = target?.model ?: Model()
-    val plan = ContextHistory(this).planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
+    val plan = ContextHistory(this, access).planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
         model = model, options = options, params = target.replayParams(this) ?: TextGenerationParams(model))
     val preview = plan.preview(target?.model, target?.requestKey, offset, limit)
     return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
@@ -247,6 +249,7 @@ internal suspend fun runTrackedCompaction(
     validateTarget: () -> Unit = {},
     params: TextGenerationParams = TextGenerationParams(target.model, customHeaders = target.model.customHeaders),
     approved: MaintenancePlan? = null,
+    access: DataAccess = DataAccess(),
     start: Long = System.nanoTime(),
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
@@ -262,7 +265,7 @@ internal suspend fun runTrackedCompaction(
     }
     try {
         reportStage("planning")
-        val history = approved?.window?.history ?: ContextHistory(session.committed.value)
+        val history = approved?.window?.history ?: ContextHistory(session.committed.value, access)
         val manager = ContextManager(target.setting, trace, target.model, manualParams = params, validate = { source ->
             source.requireConfirmed(version, target.model, target.requestKey)
             source.requireCurrent(session.committed.value, fullBranch = true)
@@ -367,7 +370,8 @@ internal class ConversationContextController(
     suspend fun preview(session: ConversationSession, options: MaintenanceOptions): MaintenancePreview =
         withContext(Dispatchers.Default) {
             val chat = session.committed.value
-            chat.manualPlan(settingsStore.awaitLoaded().localTarget(chat), options, MaintenanceOrigin.USER).second
+            val settings = settingsStore.awaitLoaded()
+            chat.manualPlan(settings.localTarget(chat), options, MaintenanceOrigin.USER, access = settings.dataAccess(chat)).second
         }
 
     suspend fun maintain(
@@ -380,7 +384,8 @@ internal class ConversationContextController(
         val settings = settingsStore.awaitLoaded()
         val chat = session.committed.value
         val inputs = settings.compressionInputs(chat)
-        val (plan, preview) = chat.manualPlan(inputs.resources.target, action.options, maintenanceOrigin(debugRequestId))
+        val (plan, preview) = chat.manualPlan(inputs.resources.target, action.options, maintenanceOrigin(debugRequestId),
+            access = inputs.resources.access)
         preview.requireApproval(action.options, action.version, action.confirmModel)
         currentCoroutineContext().ensureActive()
         val history = plan.window.history
@@ -532,6 +537,7 @@ internal class ConversationContextController(
                     version = version,
                     range = range,
                     approved = plan,
+                    access = turn.scope.binding.access,
                     start = start,
                     validateTarget = { check(turn.bindingIsCurrent()) { "会话或维护模型已变化，请重新确认" } },
                 ) { source, instructions, trace ->

@@ -27,7 +27,8 @@ internal data class ConversationUsage(
 /** Stable across restart. Omit the growing reply; its input prefix is already in the step budget. */
 internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size): String = fingerprint(buildString {
     append(chat.assistantId).append(':').append(chat.customSystemPrompt).append(':').append(chat.workspaceCwd)
-    append(JsonInstant.encodeToString(chat.config))
+    // Recording the bound first-send preference does not change the compiled prefix.
+    append(JsonInstant.encodeToString(chat.config?.copy(pendingFirstSend = false)))
     append(JsonInstant.encodeToString(state.copy(records = emptyList(), lastUnproductiveSource = null)))
     for (i in 0 until end) {
         val message = branch[i]

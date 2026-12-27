@@ -111,6 +111,7 @@ internal class InteractionsAPI(
             buildRequestBody(it, params, stream)
         }
         return authorize(binding, binding.generationRequest(providerSetting.interactionsUrl(), params, body))
+            .also { checkGoogleBinding() }
     }
 
     internal fun buildRequestBody(

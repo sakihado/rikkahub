@@ -98,9 +98,9 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
 internal fun ContextHistory.omitting(targets: List<AttachmentSize>): ContextHistory {
     if (targets.isEmpty()) return this
     val byMessage = targets.groupBy { it.messageId }
-    return ContextHistory(original.map { message ->
+    return copy(original = original.map { message ->
         byMessage[message.id]?.let { message.omitAttachments(it) } ?: message
-    }, state)
+    })
 }
 
 /** Explicit public projection: no messages, part versions, paths, tool names/arguments, notes or model settings. */

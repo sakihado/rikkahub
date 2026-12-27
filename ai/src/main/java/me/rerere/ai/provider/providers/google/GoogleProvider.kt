@@ -310,6 +310,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             if (stream) addQueryParameter("alt", "sse")
         }.build()
         return transformRequest(binding, binding.generationRequest(url.toString(), params, body), bound = true)
+            .also { checkGoogleBinding() }
     }
 
     // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Gemini SSE errors may be wrapped in a JSON array.

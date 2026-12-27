@@ -35,7 +35,8 @@ internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
         check(requestCurrent(resources, chat)) { "Conversation changed" }
         val state = chat.contextState
         return ContextHistory(ContextHistory.recallBranch(chat, regenerateNodeId, replyId),
-            if (excluded.isEmpty()) state else state.copy(excludedMessages = state.excludedMessages + excluded))
+            if (excluded.isEmpty()) state else state.copy(excludedMessages = state.excludedMessages + excluded),
+            access = binding.access)
     }
 
     fun requestCurrent(resources: LocalResources, current: Conversation, checkSearch: Boolean = false): Boolean =
@@ -91,7 +92,7 @@ internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
         } else null
         // A lookup can suspend. Use the latest committed branch and exclusions *after* it returns.
         return checked(live).conversationHandoff(
-            regenerateNodeId, replyId(), workspaceLayout = visible, excludedAtStart = excluded,
+            regenerateNodeId, replyId(), workspaceLayout = visible, excludedAtStart = excluded, access = binding.access,
         )
     }
 }
