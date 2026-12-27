@@ -36,6 +36,8 @@ import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
 import me.rerere.rikkahub.service.acp.AcpTurnHost
@@ -248,10 +250,11 @@ internal class ConversationTurnCoordinator(
     fun continueFromBreakpoint(conversationId: Uuid, messageId: Uuid, debugRequestId: String? = null) {
         val session = sessionManager.get(conversationId) ?: return
         val started = session.startBreakpointJob(messageId, settingsStore.settingsFlow.value) { target ->
+            val claim = session.claimReply()
             launchGenerationJob(conversationId, true) {
                 try {
                     clearResumeErrors(conversationId, messageId)
-                    runTurn(session, breakpoint = target, debugRequestId = debugRequestId)
+                    runTurn(session, breakpoint = target, claim = claim, debugRequestId = debugRequestId)
                     emitGenerationDone(conversationId)
                 } catch (e: Exception) {
                     reportFailure(session, e, R.string.error_title_generation)
@@ -291,22 +294,21 @@ internal class ConversationTurnCoordinator(
                 return receipt
             }
             val previousJob = session.getJob()
-            val hasOtherPendingTools = session.committed.value.currentMessages.any { message ->
-                message.getTools().any { it.isPending && it.approvalId != toolCallId }
-            }
+            val hasOtherPendingTools = current.pendingToolCalls.any { it.approvalId != toolCallId }
+            val version = session.baseVersion
 
             val job = launchGenerationJob(conversationId, !hasOtherPendingTools) {
                 try {
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
                         val handled = turnEngine.resolveToolApproval(session, toolCallId, decision,
-                            canDecide = { !it.continuation(settingsStore.settingsFlow.value).blocksDecision },
-                        ) { updated ->
+                            canDecide = { session.baseVersion == version && !it.continuation(settingsStore.settingsFlow.value).blocksDecision },
+                        ) { claim ->
                             receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
-                            val replyId = updated.messageNodes.lastOrNull()?.currentMessage?.id
+                            val replyId = claim.message.id
                             val requestId = diagnostics.continuation(conversationId, replyId)
                             diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
-                            runTurn(session, debugRequestId = requestId)
+                            runTurn(session, claim = claim, debugRequestId = requestId)
                         }
                         receipt.complete(handled)
                         if (handled) emitGenerationDone(conversationId)
@@ -328,6 +330,7 @@ internal class ConversationTurnCoordinator(
         session: ConversationSession,
         regenerateNodeId: Uuid? = null,
         breakpoint: UIMessage? = null,
+        claim: ReplyClaim? = null,
         debugRequestId: String? = null,
         external: PreparedTurn? = null,
     ): TurnOutcome {
@@ -339,6 +342,7 @@ internal class ConversationTurnCoordinator(
             turnId = turnToken,
             regenerateNodeId = regenerateNodeId,
             breakpoint = breakpoint,
+            claim = claim,
             beforeBegin = { settings = settingsStore.awaitLoaded() },
             approvalHandler = turnApprovalHandler(conversationId, debugRequestId != null),
             callbacks = object : TurnCallbacks {
@@ -377,7 +381,8 @@ internal class ConversationTurnCoordinator(
                         AppEvent.ChatGenerationEnded(
                             conversationId = conversationId,
                             senderName = senderName,
-                            contentPreview = finished.currentMessages.lastOrNull()?.toText()?.take(50)?.trim() ?: "",
+                            contentPreview = finished.messageNodes.lastOrNull { it.currentMessage.id == session.replyMessageId.value }
+                                ?.currentMessage?.toText()?.take(50)?.trim().orEmpty(),
                         )
                     )
                 }
@@ -446,7 +451,8 @@ internal class ConversationTurnCoordinator(
             val turn = requestFactory.createContext(
                 loadedSettings, conversation,
                 live = { settingsStore.settingsFlow.value to session.committed.value },
-                regenerateNodeId = regenerateNodeId,
+                // Tool recall and handoff must use exactly the same cutoff as the backend.
+                regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
                 allowDelegation = debugRequestId == null,
             )

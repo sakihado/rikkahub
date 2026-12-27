@@ -1,7 +1,10 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.canContinueFromBreakpoint
 import kotlin.uuid.Uuid
 
 /** 按 messageId 替换当前选中的那条消息的内容；找不到时原样返回。 */
@@ -28,13 +31,42 @@ internal fun Conversation.updateMessageById(
     return if (changed) copy(messageNodes = nodes) else this
 }
 
-/** 有工具调用在等待用户审批：这一轮还没结束，排队的消息要等审批完成后再发 */
-internal val Conversation.isAwaitingToolApproval: Boolean
-    get() = currentMessages.any { message -> message.getTools().any { it.isPending } }
+/** The last selected answer is the normal execution site. Earlier selected candidates
+ * are transcript only, unless a regeneration actually committed there and is still open. */
+internal val Conversation.replyNode: MessageNode?
+    get() {
+        val cursor = contextState.regeneratingReplyId
+        val node = cursor?.let { id -> messageNodes.singleOrNull { it.currentMessage.id == id } }
+            ?: messageNodes.lastOrNull()
+        return node?.takeIf { it.role == MessageRole.ASSISTANT }
+    }
 
-/** 等待用户审批的工具调用，和 [isAwaitingToolApproval] 的判断一致 */
+internal fun Conversation.withRegeneration(id: Uuid?): Conversation =
+    if (id == contextState.regeneratingReplyId) this else copy(contextState = contextState.copy(regeneratingReplyId = id))
+
+/** Called only for real execution commits, never on preview, edit or branch selection. */
+internal fun Conversation.commitExecution(nodeId: Uuid, message: UIMessage, terminal: Boolean = true): Conversation {
+    val next = upsertMessage(nodeId, message)
+    val middle = next.messageNodes.last().id != nodeId && config?.acp == null
+    // In-flight tool checkpoints can still carry AWAITING_APPROVAL after the last decision.
+    // Keep the cursor across them, including the barrier immediately before a write.
+    val open = middle && (!terminal || message.stopReason == AssistantStopReason.RUNNING ||
+        message.stopReason == AssistantStopReason.AWAITING_APPROVAL || message.canContinueFromBreakpoint())
+    return next.withRegeneration(message.id.takeIf { open })
+}
+
 internal val Conversation.pendingToolCalls: List<UIMessagePart.Tool>
-    get() = currentMessages.flatMap { message -> message.getTools().filter { it.isPending } }
+    get() {
+        val reply = replyNode?.currentMessage ?: return emptyList()
+        if (reply.id in contextState.excludedMessages || config?.acp != null) return emptyList()
+        // A new-format edited candidate has no committed boundary. A real legacy card can
+        // lack both fields; it still has to pass the existing per-capability binding.
+        if (reply.committedPartCount == null && reply.executionSegments.isNotEmpty()) return emptyList()
+        if (reply.committedPartCount != null && reply.committedPartCount != reply.parts.size) return emptyList()
+        return reply.getTools().filter { it.isPending }
+    }
+
+internal val Conversation.isAwaitingToolApproval: Boolean get() = pendingToolCalls.isNotEmpty()
 
 /** Abandoned, non-resumable calls must not become live on a later turn. Protocol replay
  * projects them as evidence; deleting the entire reply used to lose prior results, change

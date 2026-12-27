@@ -95,6 +95,10 @@ export function reduceConversation(
     return !event.preview || validPreview(next, event.preview) ? next : null;
   }
   if (!base || incarnation !== base.incarnation) return null;
+  if (event.type === "reply_action") {
+    if (commitSeq !== base.commitSeq) return null;
+    return { ...base, conversation: { ...base.conversation, replyAction: event.replyAction } };
+  }
   if (event.type === "message_preview") {
     const old = base.preview;
     if (

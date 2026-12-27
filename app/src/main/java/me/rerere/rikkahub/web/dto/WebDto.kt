@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.model.ReplyMark
 import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.data.model.publicPart
 import me.rerere.rikkahub.data.model.visibleMarks
+import me.rerere.rikkahub.data.model.replyNode
 
 // ========== Request DTOs ==========
 
@@ -176,6 +177,7 @@ data class ConversationDto(
     val updateAt: Long,
     val isGenerating: Boolean = false,
     val replyAction: String? = null,
+    val replyMessageId: String? = null,
     val contextPolicy: ConversationContextPolicy = ConversationContextPolicy(),
     val handoffs: List<CheckpointDto> = emptyList(),
     val maintenance: List<MaintenanceRecordDto> = emptyList(),
@@ -304,6 +306,15 @@ internal data class ConversationSnapshotEvent(
     val type: String = "snapshot",
 )
 
+/** Non-persistent hint for the same acknowledged revision. No transcript or settings. */
+@Serializable
+internal data class ReplyActionEvent(
+    val incarnation: Int,
+    val commitSeq: Long,
+    val replyAction: String,
+    val type: String = "reply_action",
+)
+
 @Serializable
 internal data class MessagePreviewEvent(
     val incarnation: Int,
@@ -388,6 +399,7 @@ internal fun Conversation.webView(
         title = title,
         messages = nodes,
         contextPolicy = contextState.policy,
+        replyMessageId = replyNode?.currentMessage?.id?.toString(),
         maintenance = contextState.records.map { it.toWebRecord() },
         maintenanceFollowUp = history.maintenanceFollowUp(),
         handoffs = history.checkpoints.map { entry ->
@@ -425,7 +437,7 @@ fun UIMessage.toDto(preview: Boolean = false): MessageDto {
     return MessageDto(
         id = id.toString(),
         role = role.name,
-        parts = parts.map { it.publicPart() },
+        parts = parts.mapIndexed { index, part -> part.publicPart(index) },
         annotations = annotations.displayAnnotations(),
         createdAt = createdAt.toString(),
         finishedAt = finishedAt?.toString(),

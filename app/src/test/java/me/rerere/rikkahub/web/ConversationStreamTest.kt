@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.web
 
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -28,23 +30,31 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
+import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.service.manualPlan
 import me.rerere.rikkahub.web.dto.MaintainRequest
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationSessionManager
 import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.observeStream
+import me.rerere.rikkahub.service.continuation
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.MessagePreviewEvent
 import me.rerere.rikkahub.web.dto.NodeCommitEvent
 import me.rerere.rikkahub.web.dto.PreviewTarget
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.ReplyActionEvent
 import me.rerere.rikkahub.web.routes.EventPayload
 import me.rerere.rikkahub.web.routes.conversationEvents
 import me.rerere.rikkahub.web.routes.conversationStreamRoute
@@ -76,6 +86,47 @@ class ConversationStreamTest {
     }
 
     private inline fun <reified T> EventPayload.decode(): T = JsonInstant.decodeFromString(json)
+
+    @Test
+    fun `connected Web sees only a revision bound action when a pending endpoint is edited`() = runTest {
+        val model = Model(modelId = "same")
+        val role = Assistant(chatModelId = model.id)
+        val provider = ProviderSetting.OpenAI(models = listOf(model))
+        val settings = MutableStateFlow(Settings(assistants = listOf(role), providers = listOf(provider)))
+        val chat = settings.value.newConversation(source.id, role.id, null)
+        val waiting = reply.copy(parts = listOf(UIMessagePart.Tool("id", "write", "{}", approvalState = ToolApprovalState.Pending)),
+            executionSegments = listOf(ExecutionSegment(0, 1, checkNotNull(settings.value.selectedSource(chat)))),
+            committedPartCount = 1, stopReason = AssistantStopReason.AWAITING_APPROVAL)
+        store.persisted = chat.copy(messageNodes = listOf(user, MessageNode.of(waiting)))
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        var conversions = 0
+        val reader = launch {
+            manager.observeStream(source.id, errors, settings) { it.initialize(load = { store.persisted }) }
+                .conversationEvents(replyAction = { it.continuation(settings.value).name }) { current, generating ->
+                    conversions++
+                    current.toDto(generating)
+                }.toList(frames)
+        }
+        runCurrent()
+        val snapshot = frames.single().decode<ConversationSnapshotEvent>()
+        assertEquals("APPROVAL", snapshot.conversation.replyAction)
+        assertEquals(waiting.id.toString(), snapshot.conversation.replyMessageId)
+        settings.value = settings.value.copy(providers = listOf(provider.copy(name = "renamed")))
+        runCurrent()
+        assertEquals(1, frames.size)
+        settings.value = settings.value.copy(providers = listOf(provider.copy(baseUrl = "https://other.invalid")))
+        runCurrent()
+        assertEquals("reply_action", frames.last().event)
+        assertEquals(ReplyActionEvent(snapshot.incarnation, snapshot.commitSeq, "HANDOVER"), frames.last().decode<ReplyActionEvent>())
+        assertFalse(frames.last().json.contains("old history") || frames.last().json.contains("other.invalid"))
+        settings.value = settings.value.copy(providers = listOf(provider))
+        runCurrent()
+        assertEquals("APPROVAL", frames.last().decode<ReplyActionEvent>().replyAction)
+        assertEquals(3, frames.size)
+        assertEquals(1, conversions)
+        reader.cancelAndJoin()
+    }
 
     @Test
     fun `maintenance wire shape contains only the plan and reported counters`() = runTest {

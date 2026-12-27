@@ -15,9 +15,9 @@ import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.prepareForResume
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
-import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.closeAbandonedCalls
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
 
@@ -122,6 +122,13 @@ internal class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
 
 internal fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?): ReplyTarget {
     val nodes = conversation.messageNodes
+    if (regenerateNodeId == null) {
+        val owner = conversation.replyNode
+        if (owner != null) {
+            val end = nodes.indexOfLast { it.id == owner.id }
+            return ReplyTarget(nodes.take(end + 1).map { it.currentMessage }, owner.id)
+        }
+    }
     val history = if (regenerateNodeId != null) {
         val index = nodes.indexOfFirst { it.id == regenerateNodeId }
         check(index != -1) { "Message node $regenerateNodeId not found" }
@@ -149,6 +156,7 @@ internal class TurnEngine {
         turnId: String,
         regenerateNodeId: Uuid? = null,
         breakpoint: UIMessage? = null,
+        claim: ReplyClaim? = null,
         beforeBegin: suspend () -> Unit = {},
         approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
         callbacks: TurnCallbacks = NoOpTurnCallbacks,
@@ -160,41 +168,51 @@ internal class TurnEngine {
         var senderName = ""
         var savedInFinally = false
         callbacks.onTurnAccepted(turnId, stage)
-        session.resetReplyId(breakpoint?.id)
+        session.resetReplyId(breakpoint?.id ?: claim?.message?.id)
         var resuming: UIMessage? = null
         try {
             beforeBegin()
+            check(claim == null || (regenerateNodeId == null && claim.current(session))) { "Reply changed before continuation" }
             val conversation: Conversation
             val continuation: PreparedTurn?
             if (breakpoint == null) {
                 continuation = null
                 conversation = session.update { latest ->
+                    if (claim != null) {
+                        check(claim.current(session) && !latest.isAwaitingToolApproval) { "Approval target changed" }
+                        return@update latest.copy(chatSuggestions = emptyList())
+                    }
                     val untilNode = regenerateNodeId
                         ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
                         ?.takeIf { it != -1 }
                         ?: latest.messageNodes.size
                     val base = latest.copy(chatSuggestions = emptyList())
-                    if (base.config?.acp != null) base else base.closeAbandonedCalls(untilNode)
+                    if (base.config?.acp != null || regenerateNodeId == null && base.replyNode != null) base
+                    else base.closeAbandonedCalls(untilNode)
                 }
             } else {
                 // Bind once, before changing the stopped reply. Setup may suspend or fail;
                 // recheck the selected branch and preserve concurrent edits to other fields.
-                val start = session.committed.value
+                val binding = claim ?: session.claimReply()
+                val start = binding.snapshot
                 check(regenerateNodeId == null && start.config?.acp == null &&
-                    start.messageNodes.lastOrNull()?.currentMessage == breakpoint) { "Resume target changed" }
+                    binding.message == breakpoint) { "Resume target changed" }
                 start.requireIncludedReply(breakpoint.id)
                 continuation = prepare(start)
                 val owner = checkNotNull(continuation.resumeTarget)
                 conversation = session.update { latest ->
-                    check(latest.config?.acp == null && start.sameReplyBase(latest, breakpoint.id)) { "Resume target changed" }
-                    latest.requireIncludedReply(breakpoint.id)
-                    val node = latest.messageNodes.last()
+                    check(binding.current(session)) { "Resume target changed" }
+                    val node = binding.node
                     val prefix = checkNotNull(node.currentMessage.prepareForResume(owner))
                     latest.upsertMessage(node.id, prefix).copy(chatSuggestions = emptyList())
                 }
-                resuming = conversation.currentMessages.last()
+                resuming = checkNotNull(conversation.replyNode).currentMessage
                 session.flush()
-                val pending = conversation.pendingToolCalls
+                check(session.baseVersion == binding.version && conversation.sameReplyBase(session.committed.value, breakpoint.id)) {
+                    "Resume target changed during write"
+                }
+                session.committed.value.requireIncludedReply(breakpoint.id)
+                val pending = resuming.getTools().filter { it.isPending }
                 if (pending.isNotEmpty()) {
                     val outcome = TurnOutcome.AwaitingApproval(pending.mapTo(linkedSetOf()) { it.approvalId })
                     callbacks.onOutcome(turnId, outcome, breakpoint.id)
@@ -203,7 +221,10 @@ internal class TurnEngine {
             }
 
             var target = replyTargetOf(conversation, regenerateNodeId)
-            active = session.beginReply(turnId, conversation, target.nodeId, target.continuedMessageId)
+            active = synchronized(session) {
+                if (claim != null) check(session.baseVersion == claim.version) { "Reply selection changed" }
+                session.beginReply(turnId, conversation, target.nodeId, target.continuedMessageId)
+            }
             val prepared = continuation ?: prepare(conversation)
             senderName = prepared.senderName
 
@@ -258,6 +279,7 @@ internal class TurnEngine {
                             }
                         }
                     }
+                    session.requireActiveReply(reply)
                     // Only an explicit breakpoint can retire foreign calls. Approval callbacks
                     // (including an automatic decision) must never redirect an old execution.
                     if (target.continuedMessageId != null) prepared.resumeTarget?.requireOwnership(target.history.last())
@@ -265,7 +287,9 @@ internal class TurnEngine {
                     if (answeredAutomatically && !session.committed.value.isAwaitingToolApproval) {
                         val latest = session.committed.value
                         val index = latest.messageNodes.indexOfFirst { it.id == replyNodeId }
-                        check(index >= 0 && latest.messageNodes[index].currentMessage.id == generatedReplyId)
+                        check(index >= 0 && latest.replyNode?.id == replyNodeId &&
+                            latest.messageNodes[index].currentMessage.id == generatedReplyId)
+                        latest.requireIncludedReply(checkNotNull(generatedReplyId))
                         target = ReplyTarget(latest.currentMessages.take(index + 1), replyNodeId)
                         active = session.beginReply(turnId, latest, replyNodeId, target.continuedMessageId)
                         finishReason = null
@@ -316,7 +340,7 @@ internal class TurnEngine {
             } catch (_: Exception) {
             }
             val latest = session.committed.value
-            val tail = latest.messageNodes.lastOrNull()?.currentMessage
+            val tail = latest.replyNode?.currentMessage
             val resumeId = if (e is Exception && latest.config?.acp == null) {
                 tail?.takeIf {
                     it.id == session.replyMessageId.value && it.id !in latest.contextState.excludedMessages &&
@@ -333,20 +357,22 @@ internal class TurnEngine {
 
     /**
      * Persists a user approval/denial decision on the active branch's pending tool call and
-     * triggers [continueTurn] at most once after all pending calls on the branch are decided.
+     * triggers [continueTurn] only for this exact reply after all its pending calls are decided.
      */
     suspend fun resolveToolApproval(
         session: ConversationSession,
         toolCallId: String,
         decision: ToolApprovalState,
         canDecide: (Conversation) -> Boolean = { true },
-        continueTurn: suspend (Conversation) -> Unit,
+        continueTurn: suspend (ReplyClaim) -> Unit,
     ): Boolean {
-        val updated = session.tryUpdate { it.takeIf(canDecide)?.withToolApproval(toolCallId, decision) } ?: return false
-        session.flush()
-        if (!updated.isAwaitingToolApproval) {
-            continueTurn(updated)
+        val claim = synchronized(session) {
+            session.tryUpdate { it.takeIf(canDecide)?.withToolApproval(toolCallId, decision) } ?: return false
+            session.claimReply()
         }
+        session.flush()
+        if (!claim.current(session)) return false
+        if (!claim.snapshot.isAwaitingToolApproval) continueTurn(claim)
         return true
     }
 }
@@ -366,7 +392,7 @@ internal suspend fun ConversationSession.persistInterruption(
         if (interruptReply(turn, reason)) finishGeneration(turn)
     } else if (resuming != null) {
         tryUpdate { latest ->
-            val tail = latest.messageNodes.lastOrNull() ?: return@tryUpdate null
+            val tail = latest.replyNode ?: return@tryUpdate null
             val message = tail.currentMessage
             if (message != resuming || message.stopReason != AssistantStopReason.RUNNING) return@tryUpdate null
             latest.upsertMessage(tail.id, message.interruptedReply(message, reason))

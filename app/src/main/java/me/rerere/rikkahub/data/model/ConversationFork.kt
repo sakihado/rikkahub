@@ -75,6 +75,7 @@ internal fun Conversation.fork(
         dataScopeId = dataScopeId,
         contextState = contextState.copy(
             checkpoints = retained,
+            regeneratingReplyId = null,
             pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
             summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
             excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),

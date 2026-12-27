@@ -203,6 +203,7 @@ export interface MaintenanceRecord {
 }
 
 export interface ConversationDto {
+  replyMessageId?: string | null;
   replyAction?: "NONE" | "APPROVAL" | "HANDOVER" | "CONTINUE" | "EXCLUDED" | "SELECT_MODEL" | null;
   contextPolicy?: ContextPolicy;
   handoffs?: Handoff[];
@@ -258,7 +259,13 @@ export interface NodeCommitEventDto extends ConversationRevision {
   serverTime: number;
 }
 
+export interface ReplyActionEventDto extends ConversationRevision {
+  type: "reply_action";
+  replyAction: NonNullable<ConversationDto["replyAction"]>;
+}
+
 export type ConversationStreamEvent =
+  | ReplyActionEventDto
   | ConversationSnapshotEventDto
   | MessagePreviewEventDto
   | NodeCommitEventDto;

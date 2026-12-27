@@ -281,7 +281,7 @@ class ChatService(
     }
 
     override fun observeStream(conversationId: Uuid) =
-        sessionManager.observeStream(conversationId, errors, ::ensureInitialized)
+        sessionManager.observeStream(conversationId, errors, settingsStore.settingsFlow, ::ensureInitialized)
 
     override suspend fun getConversation(conversationId: Uuid): Conversation? =
         sessionManager.readCommitted(conversationId) {
@@ -330,8 +330,8 @@ class ChatService(
             override fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job =
                 launchGenerationJob(observerId, block = block)
 
-            override suspend fun continueObserverTurn(session: ConversationSession) {
-                turnCoordinator.runTurn(session)
+            override suspend fun continueObserverTurn(session: ConversationSession, claim: ReplyClaim) {
+                turnCoordinator.runTurn(session, claim = claim)
             }
 
             override suspend fun emitObserverTurnDone(observerId: Uuid) {
@@ -510,7 +510,7 @@ class ChatService(
         when (action) {
             is ConversationAction.Immediate -> submit(id, action, requestId)
             ConversationAction.Stop -> stopGeneration(id)
-            is ConversationAction.Edit -> editMessage(id, action.messageId, action.parts)
+            is ConversationAction.Edit -> editMessage(id, action)
             is ConversationAction.Delete -> deleteMessage(id, action.messageId, action.failIfMissing)
             is ConversationAction.Select -> selectMessageNode(id, action.nodeId, action.index)
             is ConversationAction.Fork -> return ActionResult(
@@ -767,15 +767,14 @@ class ChatService(
         }
     }
 
-    private suspend fun editMessage(
-        conversationId: Uuid,
-        messageId: Uuid,
-        parts: List<UIMessagePart>,
-    ) {
-        if (parts.isEmptyInputMessage()) return
+    private suspend fun editMessage(conversationId: Uuid, edit: ConversationAction.Edit) {
+        if (edit.parts.isEmptyInputMessage()) return
         mutate(conversationId) { conversation ->
+            if (edit.expected != null && conversation.getMessageNodeByMessageId(edit.messageId)?.currentMessage != edit.expected) {
+                throw BadRequestException("Message changed during edit")
+            }
             try {
-                conversation.editMessage(messageId, parts)
+                conversation.editMessage(edit.messageId, edit.parts)
             } catch (e: ToolPartEditException) {
                 throw BadRequestException(checkNotNull(e.message))
             }

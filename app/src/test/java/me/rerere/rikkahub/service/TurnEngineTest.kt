@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.AttachmentSize
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -92,6 +94,10 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.snapshotModel
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.visibleMarks
+import me.rerere.rikkahub.data.model.omitAttachments
+import me.rerere.rikkahub.data.model.restoreAttachment
+import me.rerere.rikkahub.data.model.hasOmittedAttachments
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.data.repository.planNodeWrites
 import me.rerere.rikkahub.data.repository.readConversationNodes
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -100,7 +106,10 @@ import me.rerere.rikkahub.service.acp.AcpSessionTransport
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ToolApprovalRequest
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.EditMessageRequest
+import me.rerere.rikkahub.web.dto.MessageDto
 import me.rerere.rikkahub.web.routes.webToolApprovalStatus
+import me.rerere.rikkahub.web.routes.restoreWebParts
 import me.rerere.workspace.WorkspaceLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -497,8 +506,8 @@ class TurnEngineTest {
             val persistedTools = checkNotNull(reopenedStore.persisted).currentMessages.last().getTools()
             assertEquals(ToolApprovalState.Approved, persistedTools.first { it.toolCallId == "call-a" }.approvalState)
             assertEquals(ToolApprovalState.Denied("rejected"), persistedTools.first { it.toolCallId == "call-b" }.approvalState)
-            assertFalse(persistedBeforeRun.isAwaitingToolApproval)
-            secondOutcome = engine.runTurn(reopened, turnId = "t-continue") {
+            assertFalse(persistedBeforeRun.snapshot.isAwaitingToolApproval)
+            secondOutcome = engine.runTurn(reopened, turnId = "t-continue", claim = persistedBeforeRun) {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
@@ -1355,21 +1364,7 @@ class TurnEngineTest {
             assertEquals(before, urls.size)
         }
         suspend fun turn(token: String, stopped: UIMessage? = null) = engine.runTurn(session, token, breakpoint = stopped) { chat ->
-            val target = settings.requireChatTarget(chat)
-            val scope = LocalTurnScope(settings, chat)
-            val compiler = PromptCompiler("finish the task", null, null, TurnAttachments(target.capabilities,
-                render = { _, _, _, _ -> error("no files") }, ocr = { error("no images") }))
-            val turn = ChatTurnContext(settings, target, chat, compiler, scope,
-                { scope.requestCurrent(settings, session.committed.value) }, tools)
-            val executors = turn.executorTools(emptySet())
-            val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
-            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-                turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
-                    override suspend fun prepareStep(messages: List<UIMessage>) = context.prepare(messages, null) { projection ->
-                        compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true)
-                    }
-                }
-            }, resumeTarget = turn.resumeTarget(executors), onDurableStep = context::onDurableStep)
+            httpTurn(session, chat, settings, manager, recorder, tools)
         }
         suspend fun resume(token: String): String {
             val chat = session.committed.value
@@ -1446,6 +1441,238 @@ class TurnEngineTest {
         assertEquals(first.id, reply.lastRequestSource?.providerId)
         assertEquals(listOf(10, 20, 30, 40, 50, 60, 70), ledger.map { it.promptTokens })
         assertEquals(listOf(first, first, first, second, second, first, first).map { it.id.toString() }, ledger.map { it.providerId })
+    }
+
+    @Test
+    fun `approving regenerated history after reload runs its tool and resumes only that prefix`() = runTest {
+        val role = Assistant(chatModelId = model.id)
+        val settings = Settings(assistants = listOf(role), providers = listOf(providerSetting.copy(models = listOf(model))))
+        val first = UIMessage.user("original question")
+        val node = MessageNode.of(UIMessage.assistant("earlier answer"))
+        val later = listOf(
+            MessageNode.of(UIMessage.user("unrelated later question")),
+            MessageNode.of(UIMessage.assistant("unrelated reply").copy(parts = listOf(
+                UIMessagePart.Reasoning("untouched", finishedAt = null), UIMessagePart.Text("unrelated reply"),
+            ))),
+        )
+        val initial = settings.newConversation(Uuid.random(), role.id, null).copy(messageNodes = listOf(MessageNode.of(first), node) + later)
+        val store = FakeConversationStore(initial)
+        suspend fun open() = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {}).also {
+            it.initialize(load = { JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(store.persisted!!)).recoverInterruptedTurn() })
+        }
+        var session = open()
+        val writes = mutableListOf<String>()
+        val tools = listOf(buildTool("publish", false, true) { input ->
+            val durable = checkNotNull(store.persisted).replyNode!!
+            assertEquals(node.id, durable.id)
+            assertEquals(session.replyMessageId.value, durable.currentMessage.id)
+            assertTrue(durable.currentMessage.getTools().single().outcomeUnknown)
+            writes += input.jsonObject.getValue("item").jsonPrimitive.content
+            listOf(UIMessagePart.Text("published"))
+        })
+        val provider = ScriptedProvider()
+        provider.enqueueStream { emitToolCall("a", "publish", """{"item":"first"}"""); emit(StreamChunk.Finish("tool_calls")) }
+        provider.enqueueStream { emitText("b", "after approval"); emit(StreamChunk.Finish("stop")) }
+        val outcome = engine.runTurn(session, "regenerate", regenerateNodeId = node.id) {
+            localTurn(session, it, settings, provider, tools)
+        }
+        val card = (outcome as TurnOutcome.AwaitingApproval).approvalIds.single()
+        session = open()
+        val waiting = session.committed.value
+        val original = waiting.messageNodes[1].currentMessage
+        assertEquals(ReplyContinuation.APPROVAL, waiting.continuation(settings))
+        assertFalse(session.canStartNextTurn)
+        assertTrue(engine.resolveToolApproval(session, card, ToolApprovalState.Approved) { claim ->
+            assertEquals(node.id, claim.node.id)
+            assertEquals(TurnOutcome.Completed, engine.runTurn(session, "approved", claim = claim) {
+                localTurn(session, it, settings, provider, tools)
+            })
+        })
+        assertEquals(listOf("first"), writes)
+        assertEquals(listOf(first.id, original.id), provider.inputs.last().map { it.id })
+        assertTrue(provider.inputs.last().last().getTools().single().isExecuted)
+        val result = store.persisted!!
+        assertEquals(later, result.messageNodes.drop(2))
+        assertEquals(node.id, result.messageNodes[1].id)
+        assertEquals(original.id, result.messageNodes[1].currentMessage.id)
+        assertEquals("after approval", result.messageNodes[1].currentMessage.toText())
+        assertEquals(node.currentMessage, result.messageNodes[1].messages.first())
+        assertNull(result.contextState.regeneratingReplyId)
+    }
+
+    @Test
+    fun `switch during approval SQL and edited copies cannot redirect or consume another candidate`() = runTest {
+        val source = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("task"))))
+        val store = FakeConversationStore(source)
+        val session = ConversationSession(source.id, source, backgroundScope, store, {}).also { it.initialize(load = { source }) }
+        val provider = ScriptedProvider()
+        val write = buildTool("publish", false, true) { error("stale approval dispatched") }
+        suspend fun propose(regenerate: Uuid? = null): UIMessage {
+            provider.enqueueStream {
+                emitText("text", "intro")
+                emitToolCall("same", "publish", "{}")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            val outcome = engine.runTurn(session, "turn", regenerateNodeId = regenerate) {
+                PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(provider, providerSetting, history, listOf(write)) to SimpleHooks(model)
+                })
+            }
+            assertTrue(outcome is TurnOutcome.AwaitingApproval)
+            return session.committed.value.currentMessages.last()
+        }
+        val first = propose()
+        val node = session.committed.value.messageNodes.last().id
+        val second = propose(node)
+        val card = second.getTools().single().approvalId
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        store.beforeWrite = { writing.complete(Unit); release.await() }
+        val result = async {
+            engine.resolveToolApproval(session, card, ToolApprovalState.Approved) { error("wrong candidate") }
+        }
+        writing.await()
+        session.update { it.selectBranch(node, 0) }
+        release.complete(Unit)
+        assertFalse(result.await())
+        session.flush()
+        assertEquals(first, store.persisted!!.currentMessages.last())
+        val oldCard = first.getTools().single().approvalId
+        session.update { it.editMessage(first.id, first.parts.map { p -> if (p is UIMessagePart.Text) p.copy(text = "edited") else p }) }
+        val edited = session.committed.value.currentMessages.last().getTools().single()
+        assertTrue(edited.retired && !edited.isPending && edited.interactionId == null)
+        assertFalse(engine.resolveToolApproval(session, oldCard, ToolApprovalState.Approved) { error("edited card") })
+        assertTrue(session.canStartNextTurn)
+        assertEquals(2, provider.calls)
+        assertEquals(first, session.committed.value.messageNodes.last().messages.first())
+    }
+
+    @Test
+    fun `an old selected proposal does not block or become the destination of tail continue`() = runTest {
+        val session = newLoadedSession()
+        val proposal = UIMessagePart.Tool("old", "publish", "{}", approvalState = ToolApprovalState.Pending)
+        val earlier = UIMessage.assistant("").copy(parts = listOf(proposal), committedPartCount = 1,
+            stopReason = AssistantStopReason.AWAITING_APPROVAL)
+        val oldNode = MessageNode(messages = listOf(earlier, UIMessage.assistant("alternate")), selectIndex = 1)
+        val done = UIMessagePart.Tool("read", "lookup", "{}", output = listOf(UIMessagePart.Text("receipt")))
+        val tail = UIMessage.assistant("").copy(parts = listOf(done), committedPartCount = 1, stopReason = AssistantStopReason.ERROR)
+        session.update { it.copy(messageNodes = it.messageNodes + oldNode + MessageNode.of(UIMessage.user("next")) + MessageNode.of(tail)) }
+        session.update { it.selectBranch(oldNode.id, 0) }
+        assertTrue(session.canStartNextTurn)
+        assertFalse(engine.resolveToolApproval(session, proposal.approvalId, ToolApprovalState.Approved) { error("historical card") })
+        val provider = ScriptedProvider().apply { enqueueStream { emitText("text", "continued"); emit(StreamChunk.Finish("stop")) } }
+        val outcome = engine.runTurn(session, "resume", breakpoint = tail) {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider, providerSetting, history, emptyList()) to SimpleHooks(model)
+            }, resumeTarget = ResumeTarget(providerSetting.executionSource(model), emptyList()))
+        }
+        assertEquals(TurnOutcome.Completed, outcome)
+        val messages = session.committed.value.currentMessages
+        assertEquals(earlier, messages[1])
+        assertEquals(tail.id, messages.last().id)
+        assertEquals(AssistantStopReason.COMPLETED, messages.last().stopReason)
+        assertEquals(1, provider.calls)
+    }
+
+    @Test
+    fun `Web text edit round trip cannot reattach omitted content to another channel`() = runTest {
+        val a = model.copy(modelId = "east")
+        val b = model.copy(id = Uuid.random(), modelId = "west")
+        val role = Assistant(chatModelId = a.id, streamOutput = false)
+        val settings = Settings(assistants = listOf(role), providers = listOf(
+            providerSetting.copy(models = listOf(a)),
+            ProviderSetting.Claude(baseUrl = "https://west.invalid/v1", models = listOf(b), apiKey = "offline"),
+        ), networkSetting = NetworkSetting(enableAutoRetry = false))
+        val file = java.io.File.createTempFile("sample", ".txt").apply { writeText("sentinel-only-on-disk") }
+        try {
+            val doc = UIMessagePart.Document(file.toURI().toString(), file.name, "text/plain")
+            val question = UIMessage.user("original").copy(parts = listOf(doc, UIMessagePart.Text("original"), doc))
+            val omitted = question.omitAttachments(listOf(AttachmentSize(question.id, 0, 2, "document", file.length(), false)))
+            val initial = settings.newConversation(Uuid.random(), role.id, null).copy(messageNodes = listOf(
+                MessageNode.of(omitted), MessageNode.of(UIMessage.assistant("already read")),
+            ))
+            val store = FakeConversationStore(initial)
+            suspend fun open() = ConversationSession(initial.id, initial, backgroundScope, store, {}).also { session ->
+                val saved = checkNotNull(store.persisted)
+                val rows = planNodeWrites(null, saved).inserts
+                session.initialize(load = { saved.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+                    rows.drop(offset).take(limit)
+                }) })
+            }
+            var session = open()
+            val original = session.committed.value.currentMessages.first()
+            val dto = JsonInstant.decodeFromString<MessageDto>(JsonInstant.encodeToString(original.toDto()))
+            val keep = dto.parts.last() as UIMessagePart.Document
+            assertTrue(keep.isOmitted())
+            assertNull(keep.metadata?.get("omitted_bytes"))
+            // Delete the first, identical-looking document. The retained one moved; even a
+            // client removing the omitted bit cannot restore the file or inject a signature.
+            val stripped = keep.copy(metadata = buildJsonObject { put("sourcePart", 2); put("signature", "forged") })
+            val added = UIMessagePart.Image("https://static.invalid/new.jpg")
+            val edited = EditMessageRequest(listOf(UIMessagePart.Text("new text"), stripped, added))
+            val input = JsonInstant.decodeFromString<EditMessageRequest>(JsonInstant.encodeToString(edited))
+            val parts = original.restoreWebParts(input.parts)
+            assertEquals(original.parts.last(), parts[1])
+            assertEquals(added, parts.last())
+            assertTrue(runCatching { original.restoreWebParts(listOf(keep.copy(url = "file:///another"))) }.isFailure)
+            assertTrue(runCatching { original.restoreWebParts(listOf(doc)) }.isFailure)
+            assertEquals(doc, parts[1].restoreAttachment())
+            session.update { it.editMessage(original.id, parts.dropLast(1)) }
+            session.flush()
+            session = open()
+            assertTrue(session.committed.value.currentMessages.first().hasOmittedAttachments())
+            session.update { it.choose(settings, ConversationAction.Configure(modelId = b.id)) }
+            session.inbox.enqueue(listOf(UIMessagePart.Text("unrelated follow-up")), true)
+            session.commitQueuedMessage((session.inbox.takeNext() as InboxTurn.Message).message)
+            val bodies = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                check(request.url.host == "west.invalid")
+                bodies += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                val response = """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}"""
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(response.toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val manager = ProviderManager(client, null) { _, _ -> error("no account") }
+            val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
+            var reads = 0
+            val result = engine.runTurn(session, "send") { chat ->
+                httpTurn(session, chat, settings, manager, recorder, emptyList()) { _, local -> reads++; local.readText() }
+            }
+            assertEquals(TurnOutcome.Completed, result)
+            val body = bodies.single()
+            assertTrue("new text" in body && "附件已省略" in body && "unrelated follow-up" in body)
+            assertFalse(file.readText() in body)
+            assertEquals(0, reads)
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun httpTurn(
+        session: ConversationSession,
+        chat: Conversation,
+        settings: Settings,
+        manager: ProviderManager,
+        recorder: UsageRecorder,
+        tools: List<Tool>,
+        read: (UIMessagePart.Document, java.io.File) -> String = { _, _ -> error("no files") },
+    ): PreparedTurn {
+        val target = settings.requireChatTarget(chat)
+        val scope = LocalTurnScope(settings, chat)
+        val compiler = PromptCompiler("finish the task", null, null, TurnAttachments(target.capabilities,
+            render = { _, _, _, _ -> error("no files") }, ocr = { error("no images") }, read = read))
+        val turn = ChatTurnContext(settings, target, chat, compiler, scope,
+            { scope.requestCurrent(settings, session.committed.value) }, tools)
+        val executors = turn.executorTools(emptySet())
+        val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
+        return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+            turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
+                override suspend fun prepareStep(messages: List<UIMessage>) = context.prepare(messages, null) { projection ->
+                    compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true)
+                }
+            }
+        }, resumeTarget = turn.resumeTarget(executors), onDurableStep = context::onDurableStep)
     }
 
     private fun recordingDao(recordedUsages: MutableList<UsageRecordEntity>) =

@@ -295,7 +295,7 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
       activeId,
       (next, event) => {
         setState(next);
-        if (event.type === "message_preview") return;
+        if (event.type === "message_preview" || event.type === "reply_action") return;
         useAppStore.getState().setClockOffset(event.serverTime);
         if (!draftQuery) updateSummary(toConversationSummaryUpdate(next.conversation));
         setDetailError(null);
@@ -444,6 +444,7 @@ const ConversationTimeline = React.memo(
     settings,
     conversationAssistantId,
     replyAction,
+    replyMessageId,
     contentClassName,
     onEdit,
     onDelete,
@@ -461,6 +462,7 @@ const ConversationTimeline = React.memo(
     settings: Settings | null;
     conversationAssistantId: string | null;
     replyAction: ConversationDto["replyAction"];
+    replyMessageId: ConversationDto["replyMessageId"];
     contentClassName?: string;
     onEdit: (message: MessageDto) => void | Promise<void>;
     onDelete: (messageId: string) => Promise<void>;
@@ -528,7 +530,7 @@ const ConversationTimeline = React.memo(
                     loading={isGenerating && index === selectedNodeMessages.length - 1}
                     isLastMessage={index === selectedNodeMessages.length - 1}
                     assistant={assistant}
-                    replyAction={index === selectedNodeMessages.length - 1 ? replyAction : null}
+                    replyAction={message.id === replyMessageId ? replyAction : null}
                     onEdit={onEdit}
                     onDelete={onDelete}
                     onFork={onFork}
@@ -931,6 +933,7 @@ function ConversationsPageInner() {
             settings={settings}
             conversationAssistantId={detail?.assistantId ?? null}
             replyAction={detail?.replyAction}
+            replyMessageId={detail?.replyMessageId}
             onEdit={handleStartEdit}
             onDelete={handleDeleteMessage}
             onFork={handleForkMessage}

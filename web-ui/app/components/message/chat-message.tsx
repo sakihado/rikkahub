@@ -602,7 +602,7 @@ export const ChatMessage = React.memo(({
                 parts={message.parts}
                 marks={message.marks}
                 loading={loading}
-                onToolApproval={review || loading ? undefined : onToolApproval}
+                onToolApproval={replyAction === "APPROVAL" && !loading ? onToolApproval : undefined}
                 onClickCitation={handleClickCitation}
               />
             </MessageContext.Provider>

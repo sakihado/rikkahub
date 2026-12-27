@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.ConversationAction
@@ -17,6 +18,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.UIMessage
@@ -34,6 +37,7 @@ import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.model.publicPart
+import me.rerere.rikkahub.data.model.withWebMetadata
 import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.MaintainRequest
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -311,7 +315,7 @@ fun Route.conversationRoutes(
             chatService.initializeConversation(uuid)
             val original = chatService.getConversation(uuid)?.getMessageNodeByMessageId(messageId)
                 ?.messages?.singleOrNull { it.id == messageId } ?: throw NotFoundException("Message not found")
-            chatService.perform(uuid, ConversationAction.Edit(messageId, original.restoreWebParts(request.parts)))
+            chatService.perform(uuid, ConversationAction.Edit(messageId, original.restoreWebParts(request.parts), expected = original))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -430,8 +434,31 @@ internal fun UIMessage.restoreWebParts(edited: List<UIMessagePart>): List<UIMess
     fun protected(part: UIMessagePart) = part is UIMessagePart.Tool || part is UIMessagePart.ServerTool ||
         part is UIMessagePart.Reasoning || part is UIMessagePart.Notice
     val kept = parts.filter(::protected).iterator()
+    val used = mutableSetOf<Int>()
     return edited.map { part ->
-        if (!protected(part)) return@map part
+        if (part.isAttachmentPart()) {
+            // Coordinates survive insertions/deletions and equal-looking duplicates. They are
+            // hints, not grants. Omission (including bytes) comes only from the original.
+            val source = part.metadata?.get("sourcePart")
+            val visible = part.withWebMetadata(null)
+            if (source != null) {
+                val index = (source as? JsonPrimitive)?.intOrNull ?: throw BadRequestException("Invalid source part")
+                val original = parts.getOrNull(index)
+                if (!used.add(index) || original == null || !original.isAttachmentPart() ||
+                    original.withWebMetadata(null) != visible) throw BadRequestException("Attachment changed")
+                return@map original
+            }
+            // Older Web drafts did not carry coordinates. Never reinterpret an omitted
+            // original as a new upload. A genuine new part can carry only public file data.
+            val matches = parts.indices.filter { parts[it].isAttachmentPart() && parts[it].withWebMetadata(null) == visible }
+            if (matches.isNotEmpty()) {
+                val index = matches.singleOrNull()?.takeIf(used::add) ?: throw BadRequestException("Ambiguous attachment")
+                return@map parts[index]
+            }
+            val fileId = part.metadata?.get("fileId") as? JsonPrimitive
+            return@map part.withWebMetadata(fileId?.let { JsonObject(mapOf("fileId" to it)) })
+        }
+        if (!protected(part)) return@map part.publicPart()
         if (!kept.hasNext()) throw BadRequestException("Invalid retained part")
         val original = kept.next()
         if (original.publicPart() != part) throw BadRequestException("Retained part changed")

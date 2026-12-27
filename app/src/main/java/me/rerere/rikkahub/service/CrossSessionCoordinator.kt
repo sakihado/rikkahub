@@ -39,6 +39,7 @@ import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withToolApproval
+import me.rerere.rikkahub.data.model.replyNode
 import kotlin.uuid.Uuid
 
 private val prettyDumpJson = Json {
@@ -66,7 +67,7 @@ internal interface CrossSessionHost {
     suspend fun writeWorkspaceDebugFile(workspaceId: String, fileName: String, content: String): String?
 
     fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job
-    suspend fun continueObserverTurn(session: ConversationSession)
+    suspend fun continueObserverTurn(session: ConversationSession, claim: ReplyClaim)
     suspend fun emitObserverTurnDone(observerId: Uuid)
     fun reportObserverApprovalFailure(session: ConversationSession, error: Exception)
 
@@ -325,14 +326,30 @@ internal class CrossSessionCoordinator(
         session: ConversationSession,
         decision: DebugCardDecision,
         automatic: Boolean,
+        onDecided: suspend (ReplyClaim) -> Unit = {},
     ): Boolean {
         val observerId = session.id
         val (callId, cardId, approved, options) = decision
         val source = if (automatic) ApprovalGate.Source.DIAGNOSTIC_LEASE else ApprovalGate.Source.DIAGNOSTIC_CARD
         val kind = if (approved) ToolApprovalState.Answered("") else ToolApprovalState.Denied()
-        val chat = session.committed.value
-        if (!automatic && chat.continuation(host.settingsFlow.value).blocksDecision) return false
-        val (_, pending) = chat.approvalTarget(callId, kind, source) ?: return false
+        val initial = synchronized(session) {
+            val chat = session.committed.value
+            if (!automatic && chat.continuation(host.settingsFlow.value).blocksDecision) return false
+            chat.approvalTarget(callId, kind, source) ?: return false
+            session.claimReply()
+        }
+        val (_, pending) = initial.snapshot.approvalTarget(callId, kind, source) ?: return false
+        fun decide(state: ToolApprovalState): ReplyClaim? = synchronized(session) {
+            if (!initial.current(session)) return null
+            session.tryUpdate { it.withToolApproval(callId, state, source) } ?: return null
+            session.claimReply()
+        }
+        suspend fun finish(claim: ReplyClaim): Boolean {
+            session.flush()
+            if (!claim.current(session)) return false
+            if (!claim.snapshot.isAwaitingToolApproval) onDecided(claim)
+            return true
+        }
         if (pending.toolName != DEBUG_ACTION_TOOL_NAME ||
             pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull != cardId
         ) return false
@@ -353,15 +370,12 @@ internal class CrossSessionCoordinator(
         }
         if (!approved || proposal == null) {
             val reason = if (approved) "expired; create a new request" else "rejected"
-            session.tryUpdate {
-                it.withToolApproval(callId, ToolApprovalState.Denied("Debug request $cardId $reason"), source)
-            } ?: return false
-            session.flush()
-            return true
+            return finish(decide(ToolApprovalState.Denied("Debug request $cardId $reason")) ?: return false)
         }
         val id = proposal.requestId
         val consumed = debugAck(id, DebugRequestStatus.CONSUMED, "Approval consumed; dispatch result is pending")
-        if (session.tryUpdate { it.withToolApproval(callId, ToolApprovalState.Answered(consumed), source) } == null) {
+        val claim = decide(ToolApprovalState.Answered(consumed))
+        if (claim == null) {
             diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
             return false
         }
@@ -372,9 +386,16 @@ internal class CrossSessionCoordinator(
             diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
             throw e
         }
+        if (!claim.current(session)) {
+            diagnostics.updateRequest(id, DebugRequestStatus.STALE)
+            return false
+        }
         val effectiveOptions = options.takeUnless { proposal.action.requiresManualSingleApproval }
         val dispatch = try {
-            dispatchDebugRequest(proposal, effectiveOptions, pending.inputAsJson().jsonObject)
+            dispatchDebugRequest(proposal, effectiveOptions, pending.inputAsJson().jsonObject) {
+                session.baseVersion == claim.version && session.committed.value.replyNode?.currentMessage == claim.message &&
+                    claim.message.id !in session.committed.value.contextState.excludedMessages
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -388,21 +409,28 @@ internal class CrossSessionCoordinator(
             is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
         }
         if (status != DebugRequestStatus.ACCEPTED) diagnostics.updateRequest(id, status)
-        session.tryUpdate { it.withDebugAnswer(callId, id, debugAck(id, status, message)) } ?: return false
-        session.flush()
-        return true
+        val answered = synchronized(session) {
+            if (!claim.current(session)) return false
+            session.tryUpdate { it.withDebugAnswer(callId, id, debugAck(id, status, message)) } ?: return false
+            session.claimReply()
+        }
+        return finish(answered)
     }
 
     fun handleApproval(observerId: Uuid, decision: DebugCardDecision) {
         val session = host.getOrCreateSession(observerId)
         synchronized(session) {
             val previousJob = session.getJob()
+            val version = session.baseVersion
             val job = host.launchObserverJob(observerId) {
                 try {
                     afterPreviousGeneration(previousJob) {
                         host.ensureInitialized(session)
-                        if (!resolveDebugSend(session, decision, automatic = false)) return@afterPreviousGeneration
-                        if (!session.committed.value.isAwaitingToolApproval) host.continueObserverTurn(session)
+                        if (session.baseVersion != version) return@afterPreviousGeneration
+                        val resolved = resolveDebugSend(session, decision, automatic = false) { claim ->
+                            host.continueObserverTurn(session, claim)
+                        }
+                        if (!resolved) return@afterPreviousGeneration
                         host.emitObserverTurnDone(observerId)
                     }
                 } catch (e: CancellationException) {
@@ -420,6 +448,7 @@ internal class CrossSessionCoordinator(
         proposal: DebugActionProposal,
         options: DebugGrantOptions?,
         args: JsonObject,
+        observerCurrent: () -> Boolean,
     ): DebugDispatchResult {
         val id = proposal.targetId ?: return DebugDispatchResult.Rejected(DebugRequestStatus.UNKNOWN, "Unknown target")
         val action = proposal.action
@@ -462,7 +491,7 @@ internal class CrossSessionCoordinator(
                     modelAvailable = !action.requiresModel || (settings.getAssistantById(live.assistantId) != null &&
                         settings.localTarget(live, false) != null),
                     busy = action.blocked(live, target.getJob() != null, settings),
-                    currentVersion = version.takeIf { unchanged },
+                    currentVersion = version.takeIf { unchanged && observerCurrent() },
                 ) {
                     permitted = diagnostics.schedule(proposal, scope, options) {
                         when (action) {
@@ -615,7 +644,7 @@ private fun Conversation.withDebugAnswer(toolCallId: String, requestId: String, 
         tool.approvalId == toolCallId && tool.approvalState is ToolApprovalState.Answered &&
         tool.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull == requestId
 
-    val target = currentMessages.lastOrNull { message -> message.getTools().any(::matches) } ?: return null
+    val target = replyNode?.currentMessage?.takeIf { it.getTools().singleOrNull(::matches) != null } ?: return null
     return updateMessageById(target.id) { message ->
         message.copy(parts = message.parts.map { part ->
             if (part is UIMessagePart.Tool && matches(part)) part.copy(approvalState = ToolApprovalState.Answered(answer)) else part

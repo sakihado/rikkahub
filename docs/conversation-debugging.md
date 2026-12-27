@@ -32,7 +32,7 @@
 | 上下文 | `context`、`maintenance`、`handoff`、`request` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
 
 - `send`、`edit` 和 `edit_queued` 可用 `attachments:[{"messageId":"…","index":1}]` 重用目标中已有的图片、音频、视频或文档。不能传入任意文件路径。编辑是替换内容，保留附件时显式提供引用。
-- `config` 是下轮选择，`request` 是准备好的请求。`messages.sources` 按原部件下标标出来源和接续点，`lastSource` 对应最后请求，不代表整条用量归属。工具看 `state` 和 `retired`，`UNKNOWN` 不能当成失败重做。仅对最新读取的 `canContinue=true` 尾部发 `continue`；同目标等待审批仍由用户处理，换目标明确继续才会关闭旧待批操作。排除的回复先重新纳入。读取不授权。
+- `config` 是下轮选择，`request` 是准备好的请求。`messages.sources` 按原部件下标标出来源和接续点，`lastSource` 对应最后请求，不代表整条用量归属。工具看 `state` 和 `retired`，`UNKNOWN` 不能当成失败重做。仅对最新读取的 `canContinue=true` 回复发 `continue`（历史重新生成时不一定是最后一个节点）；历史中的待批记录不代表当前正在等待审批。同目标等待审批仍由用户处理，换目标明确继续才会关闭旧待批操作。排除的回复先重新纳入。读取不授权。
 - 从**用户消息**重新生成会移除后续节点；从助手消息重新生成留在原节点的备选分支。`edit` 产生新分支。生成期间可排队或停止，历史改动应先等待空闲。
 - `context` 对应聊天页的上下文命令。预览摘要会请求模型，归为执行。消息级操作用 `context.version`，修订交接摘要用 `branchVersion`。同一目标的依赖动作应逐个发起，重新读取版本。
 - `request` 只保留目标被观察时最近一次准备完成的模型请求结构、估算预算与投影；两组列表各取最近 256 条，每条最多列出前 64 个部件，倒序分页。纯文本 USER 行的 `sourceTextExact` 按部件与原文逐字比较；仅当选中的系统提示确有变量展开时，`systemExpansionMatches` 比较最终 System 的首段与展开值。缺失字段不代表通过，不输出正文、散列或变量值。它不是 HTTP 抓包，不代表服务端一定收到或采纳。诊断事件日志不写消息正文；模型请求结构只存在内存中。

@@ -54,7 +54,12 @@ internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart
     }
     val edited = UIMessage(
         role = node.role,
-        parts = parts,
+        parts = parts.map { part ->
+            if (part is UIMessagePart.Tool && part.needsLocalHandling) {
+                // An edit can quote an operation, not transfer its approval or execution binding.
+                part.copy(retired = true, interactionId = null, executionScope = null, delegation = null)
+            } else part
+        },
         legacyModelId = original.legacyModelId,
         legacyModelSnapshot = original.legacyModelSnapshot,
         partialToolSteps = retained.partialToolSteps,
@@ -70,11 +75,16 @@ internal fun Conversation.withTranslation(messageId: Uuid, translation: String?)
 }
 
 /** 切换节点选中的分支，调用方负责校验节点和下标 */
-internal fun Conversation.selectBranch(nodeId: Uuid, selectIndex: Int): Conversation = copy(
-    messageNodes = messageNodes.map { node ->
-        if (node.id == nodeId) node.copy(selectIndex = selectIndex) else node
-    }
-)
+internal fun Conversation.selectBranch(nodeId: Uuid, selectIndex: Int): Conversation {
+    val index = messageNodes.indexOfFirst { it.id == nodeId }
+    if (index < 0 || messageNodes[index].selectIndex == selectIndex) return this
+    val selected = copy(messageNodes = messageNodes.toMutableList().apply {
+        this[index] = this[index].copy(selectIndex = selectIndex)
+    }).withRegeneration(null)
+    // A previously hidden reply might have lost its job after a decision was saved.
+    // Never apply this recovery to an ordinary upsert or a newly published checkpoint.
+    return if (index == messageNodes.lastIndex && config?.acp == null) selected.recoverInterruptedTurn() else selected
+}
 
 internal fun Conversation.withNodeFavorite(nodeId: Uuid, favorite: Boolean): Conversation = copy(
     messageNodes = messageNodes.map { node ->
@@ -88,10 +98,12 @@ internal fun Conversation.approvalTarget(
     decision: ToolApprovalState,
     source: ApprovalGate.Source = ApprovalGate.Source.GENERIC,
 ): Pair<Uuid, UIMessagePart.Tool>? {
-    val target = currentMessages.asSequence().filter { it.role == MessageRole.ASSISTANT }.flatMap { message ->
-        message.getTools().asSequence().filter { it.approvalId == toolCallId && !it.retired && !it.isExecuted }.map { message.id to it }
-    }.singleOrNull() ?: return null
-    val tool = target.second
+    val node = replyNode ?: return null
+    val message = node.currentMessage
+    val tool = pendingToolCalls.singleOrNull { it.approvalId == toolCallId } ?: return null
+    if (node.messages.count { it.id == message.id } != 1 ||
+        message.getTools().count { it.approvalId == toolCallId && !it.retired && !it.isExecuted } != 1) return null
+    val target = message.id to tool
     val interaction = when (tool.toolName) {
         in debugExecutionTools -> ApprovalGate.Interaction.LOCAL_PROPOSAL
         ASK_USER_TOOL_NAME -> ApprovalGate.Interaction.ANSWER
@@ -107,11 +119,11 @@ internal fun Conversation.withToolApproval(
     source: ApprovalGate.Source = ApprovalGate.Source.GENERIC,
 ): Conversation? {
     val (messageId, tool) = approvalTarget(toolCallId, approvalState, source) ?: return null
-    return updateMessageById(messageId) { message ->
-        message.copy(parts = message.parts.map { part ->
-            if (part === tool) tool.copy(approvalState = approvalState, outcomeUnknown = false) else part
-        })
-    }
+    val node = replyNode?.takeIf { it.currentMessage.id == messageId } ?: return null
+    val message = node.currentMessage
+    return upsertMessage(node.id, message.copy(parts = message.parts.map { part ->
+        if (part === tool) tool.copy(approvalState = approvalState, outcomeUnknown = false) else part
+    }))
 }
 
 /**
@@ -141,7 +153,7 @@ private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool = too
 /** Only a new-format, in-flight checkpoint is evidence of an interrupted run. Normal pending
  * approvals survive a restart. Loading history never starts a job. */
 internal fun Conversation.recoverInterruptedTurn(): Conversation {
-    val message = messageNodes.lastOrNull()?.currentMessage ?: return this
+    val message = replyNode?.currentMessage ?: return this
     val orphan = message.stopReason == AssistantStopReason.RUNNING ||
         (message.stopReason == AssistantStopReason.AWAITING_APPROVAL && message.getTools().none { it.isPending })
     if (!orphan) return this

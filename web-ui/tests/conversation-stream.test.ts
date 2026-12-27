@@ -317,3 +317,16 @@ test("same-preset drafts, history edits, and delayed first-send acknowledgement 
   clearDraft("draft1", store.getState().drafts.draft1);
   assert.deepEqual(Object.keys(store.getState().drafts), ["draft2"]);
 });
+
+test("changing an endpoint refreshes only the approval hint for the acknowledged revision", () => {
+  const state = reduceConversation(null, { ...snapshot, preview });
+  assert.ok(state);
+  const action = { type: "reply_action", incarnation: 0, commitSeq: 1, replyAction: "HANDOVER" } as const;
+  const changed = reduceConversation(state, action);
+  assert.ok(changed);
+  assert.equal(changed.conversation.replyAction, "HANDOVER");
+  assert.equal(changed.conversation.messages, state.conversation.messages);
+  assert.equal(changed.preview, preview);
+  assert.equal(reduceConversation(changed, { ...action, commitSeq: 2 }), null);
+  assert.equal(reduceConversation(changed, { ...action, incarnation: 1 }), null);
+});

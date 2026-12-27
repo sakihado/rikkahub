@@ -74,6 +74,7 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.DebugCardDecision
@@ -380,7 +381,7 @@ private fun ChatListNormal(
     val continuation = remember(conversation, settings, loading, compressing) {
         if (loading || compressing) ReplyContinuation.NONE else conversation.continuation(settings)
     }
-    val tailId = conversation.messageNodes.lastOrNull()?.currentMessage?.id
+    val replyId = conversation.replyNode?.currentMessage?.id
     val committed = remember(conversation.messageNodes) { conversation.messageNodes.associateBy { it.id } }
     val selectable = remember(indexMap.nodeIds, committed, previewId) {
         indexMap.nodeIds.filter { id -> committed[id]?.let { it.currentMessage.id != previewId } == true }
@@ -478,8 +479,8 @@ private fun ChatListNormal(
                             !streaming && previewId != item.messageId && it.currentMessage.id == item.messageId &&
                                 projection.matchesCommitted(it.currentMessage)
                         }
-                        val entry = if (stored != null && tailId == item.messageId) continuation else ReplyContinuation.NONE
-                        val canDecide = stored != null && !entry.blocksDecision
+                        val entry = if (stored != null && replyId == item.messageId) continuation else ReplyContinuation.NONE
+                        val canDecide = entry == ReplyContinuation.APPROVAL
                         val selectableRow = selectionState.selecting && stored != null
                         val selected = selectableRow && item.nodeId in selectedItems
                         val topSpacing = timelineItemTopSpacing(index = index, firstInNode = first, item = item)
@@ -613,7 +614,7 @@ private fun ChatListNormal(
             ErrorCardsDisplay(
                 errors = errors,
                 onContinue = { id -> onContinue(id) },
-                resumableId = tailId.takeIf { continuation.canContinue },
+                resumableId = replyId.takeIf { continuation.canContinue },
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 modifier = Modifier

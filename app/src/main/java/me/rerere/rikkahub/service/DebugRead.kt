@@ -33,6 +33,7 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.data.model.replyMarks
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
@@ -153,7 +154,7 @@ internal fun StepRequest.debugShape(
     putJsonArray("tools") { params.tools.take(128).forEach { add(JsonPrimitive(it.name.take(128))) } }
 }
 
-private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uuid? = null) = kotlinx.serialization.json.buildJsonArray {
+private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uuid? = null, active: Boolean = false) = kotlinx.serialization.json.buildJsonArray {
     forEachIndexed { index, part ->
         add(buildJsonObject {
             put("index", index)
@@ -165,7 +166,7 @@ private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uu
                     put("name", part.toolName)
                     put("callId", part.toolCallId)
                     put("owner", part.owner.name)
-                    put("pending", part.isPending)
+                    put("pending", active && part.isPending)
                     put("interrupted", part.isInterrupted)
                     put("executed", part.executionState() == "RETURNED")
                     put("state", part.executionState())
@@ -212,6 +213,7 @@ internal suspend fun debugReadView(
     return when (view) {
         DebugView.MESSAGES -> {
             val resumeId = chat.continuableId(settings, running)
+            val activeId = chat.replyNode?.currentMessage?.id
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
             val recent = ProtectionWindow(history, RequestBudget(0, 1, 0, Long.MAX_VALUE)).batches
@@ -264,7 +266,7 @@ internal suspend fun debugReadView(
                                 put("committedPartCount", message.committedPartCount!!)
                             }
                             put("canContinue", message.id == resumeId)
-                            put("parts", message.parts.partList(history, message.id))
+                            put("parts", message.parts.partList(history, message.id, message.id == activeId))
                             status?.let {
                                 val exported = if (includeText) it else it.copy(summary = null)
                                 put("context", JsonInstant.encodeToJsonElement(exported))

@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.repository.writeLocalWorkspaceDebugFile
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.WorkspaceManager
@@ -159,6 +160,32 @@ class CrossSessionCoordinatorTest {
         assertTrue("Answered(CONSUMED) must be persisted before target action executes", sawConsumedOnDiskBeforeTargetMutation)
         assertEquals(listOf(ConversationAction.SetTitle("Renamed")), harness.targetActionsPerformed)
         assertEquals("Renamed", harness.targetSession.committed.value.title)
+    }
+
+    @Test
+    fun `switching the observer branch during CONSUMED prevents dispatch even if switched back`() = runTest {
+        val h = TestHarness(backgroundScope).apply { initialize() }
+        val target = h.coordinator.authorizeDiagnostics(h.observerId, h.targetId)!!
+        val proposal = UIMessagePart.Tool("rename", DEBUG_ACTION_TOOL_NAME,
+            """{"target":"$target","action":"set_title","text":"do not apply"}""",
+            approvalState = ToolApprovalState.Pending)
+        val reply = h.coordinator.registerDebugProposals(h.observerId, UIMessage.assistant("").copy(
+            parts = listOf(proposal), committedPartCount = 1, stopReason = AssistantStopReason.AWAITING_APPROVAL,
+        ), 0)
+        val card = reply.getTools().single().metadata!!.getValue("debug_request_id").jsonPrimitive.content
+        val other = UIMessage.assistant("unchanged")
+        val node = MessageNode(messages = listOf(reply, other))
+        h.observerSession.update { it.copy(messageNodes = it.messageNodes + node) }
+        h.observerSession.flush()
+        h.observerStore.beforeWrite = {
+            h.observerSession.update { it.selectBranch(node.id, 1) }
+            h.observerSession.update { it.selectBranch(node.id, 0) }
+        }
+        assertFalse(h.coordinator.resolveDebugSend(h.observerSession, DebugCardDecision("rename", card, true), false) {
+            error("observer resumed after switch")
+        })
+        assertTrue(h.targetActionsPerformed.isEmpty())
+        assertEquals(other, h.observerSession.committed.value.messageNodes.last().messages.last())
     }
 
     @Test
@@ -761,7 +788,7 @@ class CrossSessionCoordinatorTest {
                 override fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job =
                     scope.launch(start = CoroutineStart.LAZY) { block() }
 
-                override suspend fun continueObserverTurn(session: ConversationSession) {}
+                override suspend fun continueObserverTurn(session: ConversationSession, claim: ReplyClaim) {}
                 override suspend fun emitObserverTurnDone(observerId: Uuid) {}
                 override fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
                     throw error

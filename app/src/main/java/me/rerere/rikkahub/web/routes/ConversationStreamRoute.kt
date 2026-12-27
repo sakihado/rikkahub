@@ -13,6 +13,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.ConversationSnapshotEvent
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.dto.ReplyActionEvent
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
@@ -37,10 +38,14 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
 ): Flow<EventPayload> = flow {
     var previous: ConversationRevision? = null
     var generating = false
+    var action: String? = null
     var shown: TurnPreview? = null
     collect { state ->
         val base = previous
         val current = state.revision
+        // Settings wake the existing writer. Never resolve the endpoint on a token tick or
+        // invent a new commit to update a hint for an unchanged revision.
+        val nextAction = if (current === base && state.previewTick) action else replyAction(current.conversation)
         val preview = state.preview
         val last = shown
         val keep = last != null && preview != null && last.baseVersion == preview.baseVersion &&
@@ -48,7 +53,7 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         val commit = if (base != null && current !== base) state.commitSince(base, keep) else null
         when {
             commit != null -> {
-                val delta = commit.delta.copy(replyAction = replyAction(current.conversation))
+                val delta = commit.delta.copy(replyAction = nextAction)
                 emit(EventPayload(commit.type, JsonInstant.encodeToString(commit.copy(delta = delta))))
                 if (!keep) shown = null
             }
@@ -56,13 +61,18 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
                 // A job-only transition does not invent a commit. Never serialize raw exceptions.
                 val event = ConversationSnapshotEvent(
                     current.incarnation, current.commitSeq, snapshot(current.conversation, state.isGenerating)
-                        .copy(replyAction = replyAction(current.conversation)),
+                        .copy(replyAction = nextAction),
                     preview?.toEvent(current), state.failed,
                 )
                 emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
                 shown = preview
             }
+            nextAction != null && nextAction != action -> {
+                val event = ReplyActionEvent(current.incarnation, current.commitSeq, nextAction)
+                emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
+            }
         }
+        action = nextAction
         previous = current
         generating = state.isGenerating
         if (state.previewTick && preview != null && preview !== shown) {

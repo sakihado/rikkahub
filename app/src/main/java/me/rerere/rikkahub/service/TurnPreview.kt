@@ -34,6 +34,14 @@ data class ConversationDisplay(val committed: Conversation, val preview: TurnPre
         get() = preview?.let { committed.upsertMessage(it.nodeId, it.message).messageNodes } ?: committed.messageNodes
 }
 
+/** Compare coordinates only. Approval and checkpoint validation also compare the actual input. */
+internal fun Conversation.sameSelection(other: Conversation): Boolean = messageNodes === other.messageNodes ||
+    messageNodes.size == other.messageNodes.size && messageNodes.indices.all { i ->
+        val a = messageNodes[i]
+        val b = other.messageNodes[i]
+        a === b || a.id == b.id && a.currentMessage.id == b.currentMessage.id
+    }
+
 /** Display metadata is not agent input. Don't overwrite an edit to the actual continued reply. */
 internal fun Conversation.sameReplyBase(other: Conversation, replyId: Uuid?): Boolean {
     if (messageNodes === other.messageNodes) return true

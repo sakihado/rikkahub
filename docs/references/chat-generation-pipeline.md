@@ -22,7 +22,9 @@
 ## 换模后继续同一条回复
 
 - **选择不是执行。** `ConversationAction.Configure` 只更新下轮偏好。实际换模应用目标模型的联网默认，重选不重置；明确同时选择搜索则以后者为准。工具暴露取 `ConversationOptions.exposed`，显式撤权看 `LocalTurnScope.searchCurrent`。选模不结束阶段、构造摘要或重发请求。
-- **继续不是重新生成。** 只允许当前已提交分支的可恢复尾部，排除后要先纳入。原目标等待审批时只处理原卡；换至其他有效目标后，点「继续」才接手。`ExecutionSource.sameTarget` 包含实际渠道、协议与连接域，不能用名称或模型 UUID 授权。老调用仍需核对能力绑定。`prepareForResume` 在工具规划前关闭旧调用，未知结果仍未知。审批用 `approvalId` 而非可复用的协议调用 ID。重新生成助手回复另建候选。
+- **继续不是重新生成。** 只允许当前已提交分支的有效执行现场，排除后要先纳入。原目标等待审批时只处理原卡；换至其他有效目标后，点「继续」才接手。`ExecutionSource.sameTarget` 包含实际渠道、协议与连接域，不能用名称或模型 UUID 授权。老调用仍需核对能力绑定。`prepareForResume` 在工具规划前关闭旧调用，未知结果仍未知。审批用 `approvalId` 而非可复用的协议调用 ID。重新生成助手回复另建候选。
+- **审批绑定回复，不是整条分支。** `Conversation.replyNode` 通常指向尾部助手回复。重新生成较早节点时，`commitExecution` 随原件记下尚未结束的 `regeneratingReplyId`，重开可定位，结束或切换分支后不再借用。`ReplyClaim` 在审批落盘及启动时复核节点、候选和输入；发包、历史读取与工具接手均截止于该节点。编辑出来的候选不继承待执行授权。
+- **Web 显示不等于原件。** `restoreWebParts` 用原部件位置及公开内容匹配附件，省略状态由服务端原件决定，文字编辑不能恢复附件。`replyMessageId` 标出操作所属回复，`reply_action` 只刷新同代同版本的操作提示，不更新历史或授权。
 - **来源跟随部件。** `AgentLoop.segmentsThrough`、`ExecutionSegment` 和 `ResumePoint` 随回复持久化。`data/model/ReplyPresentation.replyMarks` 把原坐标转换为显示边界，供 `TimelineProjection`、复制导出、Web、诊断复用；`previewSource` 只是流式提示。工具结果语义看 `executionState`，有输出不等于已成功。Web 只交付 `publicPart`、可读标签及操作提示，不能把显示副本当历史原件或授权。
 - **不要从气泡回填账单。** `usage` 是已提交步骤累计，`lastUsage` 及 `lastRequestSource` 是最后请求（空响应可有账单而无来源段），不拆算旧段。`ConversationUsage` 另估下一次输入；模型规划窗口用于维护，会话严格输入上限用于发包检查。重试和未提交尝试以上报给 `UsageRecorder` 的请求为准，切模、预览和重开不记账。
 

@@ -139,6 +139,11 @@ data class ConversationContext(
     val lastUnproductiveSource: String? = null,
     val agreements: List<SessionAgreement> = emptyList(),
     val work: List<WorkChange> = emptyList(),
+    // Only a live regeneration may own a reply before the transcript tail. This is a cursor
+    // into the selected branch, never an approval, an execution snapshot or a second history.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val regeneratingReplyId: Uuid? = null,
 ) {
     /** Keep the original list for UI, persistence and cursor validation. Filter before model-side slicing. */
     fun modelHistory(messages: List<UIMessage>): List<UIMessage> =

@@ -27,6 +27,8 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.changedAcpScope
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.data.model.commitExecution
+import me.rerere.rikkahub.data.model.withRegeneration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import me.rerere.rikkahub.service.acp.AcpPermission
@@ -124,7 +126,9 @@ class ConversationSession(
 
     // Guarded by the session monitor. Never suspend while publishing either flow.
     private var activeReply: ReplyTurn? = null
-    private var baseVersion = 0L
+    @Volatile
+    internal var baseVersion = 0L
+        private set
 
     // A collector can be behind either flow. Sample both together instead of overlaying a
     // buffered chunk on a newer checkpoint, another branch or a replaced conversation.
@@ -226,8 +230,11 @@ class ConversationSession(
     fun tryUpdate(transform: (Conversation) -> Conversation?): Conversation? {
         check(isInitialized) { "Conversation $id is not loaded yet" }
         val before = _committed.value
-        val next = transform(before) ?: return null
-        require(next.id == id)
+        val candidate = transform(before) ?: return null
+        require(candidate.id == id)
+        // Invalidate a pending claim even for an away-and-back switch during a SQL write.
+        val switched = !before.sameSelection(candidate)
+        val next = if (switched) candidate.withRegeneration(null) else candidate
         val acp = before.config?.acp
         val changed = acp != null && before.changedAcpScope(next)
         val config = next.config
@@ -241,7 +248,7 @@ class ConversationSession(
             remotePermission.value = null
             activeReply = null
         }
-        return publishCommitted(updated, clearPreview = invalidated)
+        return publishCommitted(updated, clearPreview = invalidated || switched)
     }
 
     private fun publishCommitted(updated: Conversation, clearPreview: Boolean): Conversation {
@@ -289,10 +296,15 @@ class ConversationSession(
         return turn
     }
 
-    private fun requireReply(turn: ReplyTurn, message: UIMessage) {
+    @Synchronized
+    internal fun requireActiveReply(turn: ReplyTurn) {
         check(activeReply === turn && !turn.settled && turn.incarnation == incarnation && turn.conversationId == id) {
             "Stale reply"
         }
+    }
+
+    private fun requireReply(turn: ReplyTurn, message: UIMessage) {
+        requireActiveReply(turn)
         check(message.role == MessageRole.ASSISTANT)
         val boundId = replyMessageId.value
         if (boundId == null) {
@@ -320,7 +332,7 @@ class ConversationSession(
         val latest = committed.value
         if (terminal) remotePermission.value = null
         turn.settled = terminal
-        publishCommitted(latest.upsertMessage(turn.nodeId, message), clearPreview = true)
+        publishCommitted(latest.commitExecution(turn.nodeId, message, terminal), clearPreview = true)
     }
 
     /** Only a terminal interruption may salvage the visible, non-executable tail. */
@@ -369,6 +381,7 @@ class ConversationSession(
         val expectedIncarnation = incarnation
         fun validateTarget(conversation: Conversation) {
             if (turn != null) synchronized(this) { requireReply(turn, message) }
+            check(message.id !in conversation.contextState.excludedMessages) { "Reply excluded" }
             check(incarnation == expectedIncarnation) { "Conversation replaced during checkpoint" }
             val node = checkNotNull(conversation.messageNodes.singleOrNull { it.id == nodeId }) {
                 "Checkpoint target node changed"
@@ -569,13 +582,20 @@ class ConversationSession(
             if (activeReply !== turn) return@tryUpdate null
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
-            current.copy(
-                // The ACP reducer finishes its own reply. Never close a historical branch's thoughts.
-                messageNodes = if (current.config?.acp != null) current.messageNodes else current.messageNodes.map { node ->
+            // An unscoped finalization reconciles all open reasoning. A real collector
+            // owns only its reply, never other candidates or the suffix of a regeneration.
+            val finished = when {
+                current.config?.acp != null -> current
+                turn == null -> current.copy(messageNodes = current.messageNodes.map { node ->
                     node.copy(messages = node.messages.map { it.finishReasoning() })
-                },
-                updateAt = Instant.now(),
-            )
+                })
+                else -> {
+                    val node = current.messageNodes.lastOrNull { it.id == turn.nodeId }
+                    val reply = node?.messages?.singleOrNull { it.id == replyMessageId.value }
+                    if (reply == null) current else current.upsertMessage(turn.nodeId, reply.finishReasoning())
+                }
+            }
+            finished.copy(updateAt = Instant.now())
         } ?: return@withContext committed.value
         flush(ConversationWriteReason.TERMINAL)
     }

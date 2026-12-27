@@ -4,10 +4,12 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.GenerationPhase
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.model.commitExecution
 import me.rerere.rikkahub.service.InboxState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,8 +82,10 @@ class FloatingChatUiStateTest {
 
     @Test
     fun `pending approval in an earlier node is reported`() {
-        val reply = pendingToolReply()
-        val conversation = regenerated(reply)
+        val reply = pendingToolReply().copy(stopReason = AssistantStopReason.AWAITING_APPROVAL, committedPartCount = 1)
+        val history = regenerated(reply)
+        assertEquals(0, state(history, reply.id).pendingTools.size)
+        val conversation = history.commitExecution(history.messageNodes[1].id, reply)
         assertEquals(listOf("1"), state(conversation, reply.id).pendingTools.map { it.toolCallId })
         // 即使不知道本轮写的是哪条消息，审批也不能漏
         assertEquals(1, state(conversation, replyMessageId = null).pendingTools.size)

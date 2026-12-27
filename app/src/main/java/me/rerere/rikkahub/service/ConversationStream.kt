@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.emptyFlow
 import me.rerere.rikkahub.data.model.Conversation
 import kotlin.uuid.Uuid
 
@@ -26,7 +27,7 @@ class ConversationStreamState internal constructor(
     val failed: Boolean,
 )
 
-private enum class Wake { REVISION, PREVIEW, ERRORS }
+private enum class Wake { REVISION, PREVIEW, ERRORS, SETTINGS }
 
 /**
  * Keep only wake-ups in flight. In particular, never hold the sampled message across a send:
@@ -36,6 +37,7 @@ private enum class Wake { REVISION, PREVIEW, ERRORS }
 internal fun ConversationSessionManager.observeStream(
     id: Uuid,
     errors: StateFlow<List<ChatError>>,
+    settings: Flow<*> = emptyFlow<Unit>(),
     initialize: suspend (ConversationSession) -> Unit,
 ): Flow<ConversationStreamState> = flow {
     withSession(id) { session ->
@@ -44,6 +46,7 @@ internal fun ConversationSessionManager.observeStream(
         merge(
             session.revisions.map { Wake.REVISION },
             session.generationJob.map { Wake.REVISION },
+            settings.map { Wake.SETTINGS },
             // StateFlow conflates while delayed. Do not wake the phone every 40 ms when idle.
             session.preview.filterNotNull().map { delay(40L); Wake.PREVIEW },
             errors.map { Wake.ERRORS },

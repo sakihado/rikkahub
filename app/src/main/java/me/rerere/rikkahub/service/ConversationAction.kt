@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextResponse
 import me.rerere.rikkahub.data.ai.context.HandoffRange
@@ -23,7 +24,12 @@ sealed interface ConversationAction {
     data class EditQueued(val itemId: Uuid, val parts: List<UIMessagePart>) : Immediate
     data object ResumeQueue : Immediate
     data object Stop : ConversationAction
-    data class Edit(val messageId: Uuid, val parts: List<UIMessagePart>) : ConversationAction
+    data class Edit(
+        val messageId: Uuid,
+        val parts: List<UIMessagePart>,
+        // A lossy external projection was matched against this server-side original.
+        val expected: UIMessage? = null,
+    ) : ConversationAction
     data class Delete(val messageId: Uuid, val failIfMissing: Boolean = true) : ConversationAction
     data class Fork(val messageId: Uuid) : ConversationAction
     data class Select(val nodeId: Uuid, val index: Int) : ConversationAction
