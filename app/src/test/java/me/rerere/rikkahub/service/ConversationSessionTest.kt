@@ -448,7 +448,8 @@ class ConversationSessionTest {
     fun `prompt and activation commit together without acknowledging a pending reply`() = runBlocking {
         val preset = Assistant()
         val old = Settings(assistants = listOf(preset))
-        val current = old.copy(assistants = listOf(preset.copy(allowConversationSystemPrompt = true)))
+        // An explicit enable, edit and clear must all work after deleting the original preset.
+        val current = old.copy(assistants = emptyList())
         val chat = Conversation.ofId(Uuid.random(), preset.id).copy(customSystemPrompt = "hidden").bindConfig(old)
         val store = FakeConversationStore(chat)
         val session = ConversationSession(chat.id, chat, this, store, {})

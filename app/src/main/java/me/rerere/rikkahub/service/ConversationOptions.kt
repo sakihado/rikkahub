@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.LocalOptions
+import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.localProblem
 import me.rerere.rikkahub.data.ai.searchUnavailable
 import kotlin.uuid.Uuid
@@ -25,6 +26,7 @@ class ConversationOptions internal constructor(
     val shieldModes: Set<HostAccess>,
     val canEnableAcp: Boolean,
     val canGenerate: Boolean,
+    val modelUnavailable: Boolean,
     val canCompress: Boolean,
     val supportsBuiltInSearch: Boolean,
     val availableModels: Set<Uuid>,
@@ -83,6 +85,9 @@ internal fun ConversationConfig.restoreChoices(): List<Choice> = buildList {
     entries(overrides.quickMessages) { Choice.Quick(it, null) }
 }
 
+internal fun ConversationConfig.searchUnavailable(resources: LocalResources) =
+    searchUnavailable(resources.search != null, resources.target?.capabilities)
+
 private val SERVER_NAME = Regex("[a-zA-Z0-9]+")
 
 internal fun Conversation.options(
@@ -96,8 +101,9 @@ internal fun Conversation.options(
     val target = resources.target
     val capabilities = target?.capabilities
     val enabled = target != null
+    val modelUnavailable = acp == null && !enabled && config.localProblem == null
     val functions = capabilities?.supportsFunctions == true
-    val searchUnavailable = config.searchUnavailable(resources.search != null, capabilities)
+    val searchUnavailable = config.searchUnavailable(resources)
     val canHost = environment.workspaceReady && environment.localWorkspace && environment.hostSupported && acp == null
     val host = canHost && environment.hostReady && config.workspaceHostAccess
     val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)
@@ -108,7 +114,7 @@ internal fun Conversation.options(
     if (acp != null) {
         reasons += "ACP 不使用本地模型与工具"
         if (acp.needsReset || !canAcp) reasons += "ACP 需要重置或重新选择工作区"
-    } else if (target == null && config.localProblem == null) reasons += "模型已移除或停用，请重新选择"
+    } else if (modelUnavailable) reasons += "模型或渠道不可用，请重新选择"
     else if (enabled && !functions) reasons += "当前模型不支持函数工具"
     if (config.workspaceHostAccess && !host) reasons += "当前环境不支持宿主访问或尚未授权"
     if (searchUnavailable != null) reasons += searchUnavailable
@@ -163,6 +169,7 @@ internal fun Conversation.options(
         shieldModes = modes,
         canEnableAcp = canAcp && canSwitch,
         canGenerate = if (acp == null) enabled else canAcp && !acp.needsReset && acp.backendId == me.rerere.rikkahub.data.model.AcpConfig.LOCAL,
+        modelUnavailable = modelUnavailable,
         canCompress = enabled,
         supportsBuiltInSearch = capabilities?.supportsBuiltInSearch == true,
         availableModels = inputs.models.keys,

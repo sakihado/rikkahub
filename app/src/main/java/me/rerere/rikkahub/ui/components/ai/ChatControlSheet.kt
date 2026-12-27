@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
@@ -400,8 +401,20 @@ internal fun PresetPickerPage(
                 val defaultName = stringResource(R.string.assistant_page_default_assistant)
                 preview?.let { plan ->
                     Text(stringResource(R.string.chat_page_switch_preset_preview, plan.name.ifBlank { defaultName }))
-                    val search = stringResource(if (plan.search) R.string.chat_page_search_on else R.string.chat_page_search_off)
+                    Text(stringResource(when (plan.prompt) {
+                        PresetPreview.Prompt.KEEP_OVERRIDE -> R.string.chat_preset_keep_prompt
+                        PresetPreview.Prompt.USE_TEMPLATE -> R.string.chat_preset_use_prompt
+                        PresetPreview.Prompt.KEEP_INACTIVE -> R.string.chat_preset_inactive_prompt
+                    }))
+                    val search = stringResource(when (plan.search) {
+                        SearchMode.OFF -> R.string.chat_page_search_off
+                        SearchMode.EXTERNAL -> R.string.chat_preset_search_external
+                        SearchMode.BUILT_IN -> R.string.chat_preset_search_builtin
+                    })
                     Text(stringResource(R.string.chat_page_preset_tools, plan.tools.size, search, plan.servers.size, plan.skills.size))
+                    plan.searchUnavailable?.let { reason ->
+                        Text(reason, color = MaterialTheme.colorScheme.error)
+                    }
                     TextButton(onClick = {
                         preview = null
                         onPreset(ConversationAction.ApplyPreset(plan)) { onBack() }

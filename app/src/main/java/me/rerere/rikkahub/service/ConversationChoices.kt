@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.availableOn
+import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -8,6 +9,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ModelReference
 import me.rerere.rikkahub.data.model.Overrides
 import me.rerere.rikkahub.data.model.SearchCommand
+import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.model.applyDefaults
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.key
@@ -115,7 +117,7 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         }
         Choice.ReapplyTools -> {
             val preset = checkNotNull(settings.getAssistantById(assistantId)) { "预设已删除，请重新选择" }
-            val defaults = config.applyDefaults(preset, settings, false, settings.modelSearch(config.modelId))
+            val defaults = config.applyDefaults(preset, settings, false, settings.modelSearch(config))
             return base.copy(config = defaults.copy(
                 searchCommand = SearchCommand(defaults.searchMode),
                 defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
@@ -131,24 +133,41 @@ class PresetPreview internal constructor(
     val id: Uuid,
     val name: String,
     val tools: List<LocalToolOption>,
-    val search: Boolean,
+    val search: SearchMode,
+    val searchUnavailable: String?,
+    val prompt: Prompt,
     val servers: Set<Uuid>,
     val skills: Set<String>,
-    private val matches: (Settings, Conversation) -> Boolean,
+    private val confirm: (Settings, Conversation) -> Conversation?,
 ) {
-    internal fun commit(settings: Settings, current: Conversation): Conversation {
-        check(matches(settings, current)) { "预览已过期，请重新确认" }
-        return current.rebind(settings, checkNotNull(settings.getAssistantById(id)))
-    }
+    enum class Prompt { KEEP_OVERRIDE, USE_TEMPLATE, KEEP_INACTIVE }
+
+    internal fun commit(settings: Settings, current: Conversation): Conversation =
+        checkNotNull(confirm(settings, current)) { "预览已过期，请重新确认" }
 }
+
+private fun Conversation.searchProblem(settings: Settings): String? =
+    checkNotNull(config).searchUnavailable(settings.localResources(this, includeLegacyMemory = false))
 
 internal fun Conversation.preview(settings: Settings, id: Uuid): PresetPreview {
     val original = settings.getAssistantById(assistantId)
     val target = checkNotNull(settings.getAssistantById(id)) { "预设已删除，请重新选择" }
-    val config = checkNotNull(rebind(settings, target).config)
-    return PresetPreview(id, target.name, config.localTools, config.web, config.servers, config.skills) { latest, current ->
-        current === this && latest.getAssistantById(id) == target &&
-            latest.getAssistantById(assistantId) == original
+    val merged = rebind(settings, target)
+    val config = checkNotNull(merged.config)
+    val problem = merged.searchProblem(settings)
+    val prompt = when {
+        merged.activeCustomSystemPrompt != null -> PresetPreview.Prompt.KEEP_OVERRIDE
+        !merged.customSystemPrompt.isNullOrBlank() -> PresetPreview.Prompt.KEEP_INACTIVE
+        else -> PresetPreview.Prompt.USE_TEMPLATE
+    }
+    return PresetPreview(id, target.name, config.localTools, config.searchMode, problem, prompt, config.servers, config.skills) { latest, current ->
+        if (current !== this || latest.getAssistantById(id) != target || latest.getAssistantById(assistantId) != original) {
+            null
+        } else {
+            // Model defaults and search availability may change without either preset changing.
+            // Recompute on committed once, and only commit that exact checked result.
+            current.rebind(latest, target).takeIf { it.config == config && it.searchProblem(latest) == problem }
+        }
     }
 }
 

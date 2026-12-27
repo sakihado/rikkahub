@@ -749,7 +749,8 @@ function ChatInputInner({
         </p>
         {blocked && !error && (
           <p className="mt-1 text-center text-xs text-destructive">
-            {t(options?.requiresMigration ? "chat.migrate_parameters" : "chat.model_unavailable")}
+            {t(options?.requiresMigration ? "chat.migrate_parameters"
+              : options?.modelUnavailable ? "chat.reselect_model" : "chat.model_unavailable")}
           </p>
         )}
         {error ? (

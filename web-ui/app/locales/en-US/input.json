@@ -84,6 +84,7 @@
   "chat": {
     "migrate_parameters": "On your phone, move extra preset request parameters to a model or dedicated connection, remove them from the preset and reapply it.",
     "model_unavailable": "Cannot generate. Check the model, connection or conversation configuration.",
+    "reselect_model": "The original model or channel is unavailable. Select a model again.",
     "attachment_image": "Image",
     "attachment_video": "Video",
     "attachment_audio": "Audio",

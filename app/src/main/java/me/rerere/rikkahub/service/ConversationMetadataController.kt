@@ -8,7 +8,6 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceShellStatus
@@ -72,10 +71,10 @@ internal class ConversationMetadataController(
 
     suspend fun updateConversationSystemPrompt(conversationId: Uuid, systemPrompt: String?) {
         withLoadedSession(conversationId, true) { session ->
-            session.updateConfiguration(
+            check(session.updateConfiguration(
                 transform = { it.withCustomPrompt(settingsStore.settingsFlow.value, systemPrompt) },
                 persist = conversationRepo::updateConversationConfig,
-            )
+            )) { "会话已变更" }
             session.retainDraft()
         }
     }
@@ -157,10 +156,10 @@ internal class ConversationMetadataController(
 internal fun Conversation.withCustomPrompt(settings: Settings, text: String?): Conversation {
     val current = bindConfig(settings)
     val config = checkNotNull(current.config)
-    val enabled = if (text.isNullOrBlank()) null else config.bindingProblem == null &&
-        settings.getAssistantById(assistantId)?.allowConversationSystemPrompt == true
+    // Only an explicit edit can enable previously suppressed text. Migration and switching never call this.
+    val prompt = text?.takeIf { it.isNotBlank() }
     return current.copy(
-        customSystemPrompt = text?.ifEmpty { null },
-        config = config.copy(overrides = config.overrides.copy(systemPrompt = enabled)),
+        customSystemPrompt = prompt,
+        config = config.copy(overrides = config.overrides.copy(systemPrompt = prompt?.let { true })),
     )
 }

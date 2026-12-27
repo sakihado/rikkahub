@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.LiveTurn
+import me.rerere.rikkahub.data.ai.SystemPromptVariables
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.tools.RequestCompactionTool
 import me.rerere.rikkahub.data.ai.tools.SessionStateTool
@@ -23,12 +24,17 @@ internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
     val historyScope get() = binding.access.historyScope
     private val servers = resources.servers
     private val search = resources.search
+    private val customPrompt = source.activeCustomSystemPrompt
     val projectPrompt = choices.projectPrompt
     val cwd = source.workspaceCwd
     val hostAccess = source.workspaceHostAccess && !me.rerere.rikkahub.BuildConfig.IS_PLAY_STORE
     private val excluded = source.contextState.excludedMessages
     val sessionState = SessionStateTool()
     val compaction = RequestCompactionTool()
+
+    fun systemPrompt(nickname: String): String =
+        SystemPromptVariables.capture(binding.role, binding.target.model, nickname)
+            .resolve(binding.role, customPrompt, projectPrompt)
 
     fun currentHistory(live: LiveTurn, regenerateNodeId: Uuid?, replyId: Uuid?): ContextHistory {
         val (resources, chat) = live()

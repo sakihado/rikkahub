@@ -34,14 +34,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.ui.components.ai.ModelField
-import me.rerere.rikkahub.ui.components.ai.ModelListSheet
 import me.rerere.rikkahub.ui.components.ai.ReasoningButton
-import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupValue
@@ -66,7 +62,6 @@ fun AssistantBasicPage(id: String) {
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
-    val providers by vm.providers.collectAsStateWithLifecycle()
     val tags by vm.tags.collectAsStateWithLifecycle()
     val workspaces by vm.workspaces.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -90,7 +85,6 @@ fun AssistantBasicPage(id: String) {
         AssistantBasicContent(
             innerPadding = innerPadding,
             assistant = assistant,
-            providers = providers,
             tags = tags,
             workspaces = workspaces,
             onUpdate = { vm.update(it) },
@@ -103,22 +97,11 @@ fun AssistantBasicPage(id: String) {
 internal fun AssistantBasicContent(
     innerPadding: PaddingValues,
     assistant: Assistant,
-    providers: List<me.rerere.ai.provider.ProviderSetting>,
     tags: List<DataTag>,
     workspaces: List<WorkspaceEntity>,
     onUpdate: (Assistant) -> Unit,
     vm: AssistantDetailVM
 ) {
-    val modelListState = rememberModelListState(
-        modelId = assistant.chatModelId,
-        providers = providers,
-        type = ModelType.CHAT,
-    )
-    ModelListSheet(
-        state = modelListState,
-        onSelect = { onUpdate(assistant.copy(chatModelId = it.id)) },
-    )
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -216,15 +199,6 @@ internal fun AssistantBasicContent(
         }
 
         CardGroup {
-            formItem(
-                headlineContent = { Text(stringResource(R.string.assistant_page_chat_model)) },
-                supportingContent = { Text(stringResource(R.string.assistant_page_chat_model_desc)) },
-            ) {
-                ModelField(
-                    model = modelListState.currentModel,
-                    onClick = { modelListState.open() },
-                )
-            }
             item(
                 headlineContent = { Text(stringResource(R.string.assistant_page_thinking_budget)) },
                 trailingContent = {

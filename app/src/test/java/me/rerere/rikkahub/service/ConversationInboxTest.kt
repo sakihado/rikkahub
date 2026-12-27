@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.service
 
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import me.rerere.rikkahub.data.ai.chatInputs
+import me.rerere.rikkahub.data.ai.resolve
+import me.rerere.rikkahub.data.datastore.putSettings
+import me.rerere.rikkahub.data.datastore.validatedSettings
+import me.rerere.rikkahub.data.model.newChatChoice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -81,6 +86,53 @@ class ConversationInboxTest {
         session.inbox.enqueue(text("again"), answer = true)
         assertFalse(session.commitQueuedMessage(session.inbox.nextMessage()!!))
         assertEquals(a.id, session.committed.value.config?.modelId)
+    }
+
+    @Test
+    fun `first sends survive settings reload per preset and abandoned choices do not replace them`() = runTest {
+        val a = Model("same", providerOverwrite = ProviderSetting.Claude())
+        val b = Model("same")
+        val c = Model("same")
+        val d = Model("same")
+        val first = Assistant(chatModelId = b.id)
+        val second = Assistant(chatModelId = a.id)
+        val owner = ProviderSetting.OpenAI(models = listOf(a, b, c, d))
+        var settings = Settings(assistantId = first.id, assistants = listOf(first, second),
+            chatModelId = b.id, providers = listOf(owner))
+        fun draft(role: Assistant) = settings.newConversation(Uuid.random(), role.id, null)
+        fun selected(role: Assistant, model: Model) = draft(role).choose(settings, ConversationAction.Configure(model.id))
+        suspend fun send(chat: Conversation, selectDuringReply: Model? = null): Conversation {
+            val store = FakeConversationStore(chat)
+            val session = ConversationSession(chat.id, chat, backgroundScope, store, {})
+            session.initialize(load = { chat })
+            session.inbox.enqueue(text("first"), answer = true)
+            assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
+            val started = session.committed.value
+            val bound = settings.chatInputs(started).resources.bind(started)
+            selectDuringReply?.let { next -> session.update { it.choose(settings, ConversationAction.Configure(next.id)) } }
+            settings = settings.rememberFirstSend(started.assistantId, bound.target)
+            session.confirmFirstSend(started.assistantId)
+            return JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(checkNotNull(store.persisted)))
+        }
+        fun reloadAndCheck(expected: Model) {
+            settings = mutablePreferencesOf().apply { putSettings(settings) }.validatedSettings()
+            for ((role, model) in listOf(first to expected, second to c)) {
+                val target = checkNotNull(settings.resolve(settings.newChatChoice(role.id)))
+                assertEquals(model.id, target.model.id)
+                assertEquals(model.providerOverwrite?.id ?: owner.id, target.setting.id)
+                assertEquals(model.id, draft(role).config?.modelId)
+            }
+            assertEquals(b.id, settings.chatModelId)
+        }
+        val old = send(selected(first, a), selectDuringReply = b)
+        send(selected(second, c))
+        reloadAndCheck(a)
+        assertEquals(b.id, old.config?.modelId)
+        assertFalse(old.config!!.pendingFirstSend)
+        assertEquals(d.id, selected(first, d).config?.modelId)
+        reloadAndCheck(a)
+        send(selected(first, d))
+        reloadAndCheck(d)
     }
 
     @Test

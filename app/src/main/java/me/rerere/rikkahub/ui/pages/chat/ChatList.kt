@@ -576,11 +576,12 @@ private fun ChatListNormal(
                         }
                     }
 
-                    if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
-                        item(key = "ConversationSystemPrompt") {
+                    if (!loading && conversation.config != null && onConversationSystemPromptChange != null) {
+                        item(key = "ConversationSystemPrompt:${conversation.id}") {
                             Box(modifier = if (projection.items.isNotEmpty()) Modifier.padding(top = 4.dp) else Modifier) {
                                 ConversationSystemPromptButton(
                                     customSystemPrompt = conversation.customSystemPrompt,
+                                    active = conversation.activeCustomSystemPrompt != null,
                                     onSystemPromptChange = onConversationSystemPromptChange,
                                 )
                             }

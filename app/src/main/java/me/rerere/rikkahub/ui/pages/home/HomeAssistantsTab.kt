@@ -46,9 +46,10 @@ import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Edit03
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.resolve
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.newChatChoice
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.utils.plus
 
@@ -158,8 +159,11 @@ private fun AssistantCard(
     modifier: Modifier = Modifier,
 ) {
     val name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
-    // 助手没单独指定模型时跟随全局聊天模型
-    val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+    val modelLabel = remember(settings, assistant.id) {
+        settings.resolve(settings.newChatChoice(assistant.id))?.let { target ->
+            "${target.model.displayName.ifBlank { target.model.modelId }} (${target.setting.name})"
+        }
+    }
     val avatarShape = assistant.expressiveShape().toShape()
 
     // 按下时圆角收紧，松手弹回
@@ -199,17 +203,15 @@ private fun AssistantCard(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
-                if (model != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = model.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = modelLabel ?: stringResource(R.string.chat_model_unavailable),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (modelLabel == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
             }
 
             FilledTonalIconButton(

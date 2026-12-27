@@ -85,14 +85,6 @@ class AssistantDetailVM(
             scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = MemoryConsolidationStatus()
         )
 
-    val providers = settingsStore
-        .settingsFlow
-        .map { settings ->
-            settings.providers
-        }.stateIn(
-            scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = emptyList()
-        )
-
     val tags = settingsStore
         .settingsFlow
         .map { settings ->

@@ -135,6 +135,12 @@ internal fun ChatTopBar(
                             color = LocalContentColor.current.copy(alpha = 0.65f),
                             style = MaterialTheme.typography.labelSmall,
                         )
+                    } else if (conversation.config?.modelId != null && conversation.config?.acp == null) {
+                        Text(
+                            text = stringResource(R.string.chat_model_unavailable),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }

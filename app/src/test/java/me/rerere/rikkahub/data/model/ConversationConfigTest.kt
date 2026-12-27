@@ -33,6 +33,12 @@ import me.rerere.rikkahub.data.ai.consolidationModel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.SearchDefault
+import me.rerere.rikkahub.data.ai.PromptCompiler
+import me.rerere.rikkahub.data.ai.TurnAttachments
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.service.PresetPreview
 import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.service.preview
@@ -166,6 +172,110 @@ class ConversationConfigTest {
         assertEquals(false, switched.config?.overrides?.systemPrompt)
         assertNull(switched.activeCustomSystemPrompt)
         assertEquals("hidden", switched.withCustomPrompt(edited, "hidden").activeCustomSystemPrompt)
+    }
+
+    @Test
+    fun `preview and compiled next input agree on manual template and previously suppressed prompts`() = runTest {
+        val original = assistant.copy(systemPrompt = "original", presetMessages = listOf(UIMessage.assistant("welcome")))
+        val next = Assistant(
+            name = "Second", systemPrompt = "template {{char}}", temperature = 0.3f, topP = 0.6f, maxTokens = 321,
+            presetMessages = listOf(UIMessage.assistant("must not be inserted")), workspaceId = Uuid.random(),
+            localTools = listOf(LocalToolOption.AndroidShell), enableMemory = true, enableRecentChatsReference = true,
+        )
+        val owner = ProviderSetting.OpenAI(models = listOf(modelA, modelB.copy(abilities = listOf(ModelAbility.TOOL))))
+        val s = settings(original).copy(
+            assistants = listOf(original, next), providers = listOf(owner),
+            firstChatModels = mapOf(next.id to FirstChatModel(modelA.id, owner.id)),
+        )
+        val project = Project(name = "existing", systemPrompt = "project")
+        fun draft() = s.newConversation(Uuid.random(), original.id, project).let {
+            it.copy(workspaceCwd = "/workspace/here", contextState = it.contextState.copy(
+                policy = ConversationContextPolicy(enabled = false, keepRecentAgentSteps = 3),
+            ))
+        }
+        suspend fun input(chat: Conversation): String {
+            val scope = LocalTurnScope(s.localResources(chat), chat)
+            val compiler = PromptCompiler(scope.systemPrompt("Kai"), null, null, TurnAttachments(
+                scope.binding.target.capabilities, render = { _, _, _, _ -> error("no documents") }, ocr = { error("no images") },
+            ))
+            val request = compiler.compile(ContextProjection(ContextHistory(chat)), scope.binding.params(), null)
+            assertEquals(0.3f, request.params.temperature)
+            assertEquals(0.6f, request.params.topP)
+            assertEquals(321, request.params.maxTokens)
+            assertEquals(modelB.id, request.params.model.id)
+            assertEquals(original.reasoningLevel, request.params.reasoningLevel)
+            return request.messages.first().toText()
+        }
+        val manual = draft().withCustomPrompt(s, "mine {{model_name}}")
+        val inherited = draft().let { it.copy(config = it.config!!.copy(acp = AcpConfig())) }
+        val hidden = conversation(original).copy(customSystemPrompt = "archived").bindConfig(s)
+        for ((chat, outcome) in listOf(
+            manual to PresetPreview.Prompt.KEEP_OVERRIDE,
+            inherited to PresetPreview.Prompt.USE_TEMPLATE,
+            hidden to PresetPreview.Prompt.KEEP_INACTIVE,
+        )) {
+            val plan = chat.preview(s, next.id)
+            assertEquals(outcome, plan.prompt)
+            assertTrue(runCatching { plan.commit(s, chat.withCustomPrompt(s, "changed")) }.isFailure)
+            val switched = plan.commit(s, chat)
+            assertEquals(chat.messageNodes, switched.messageNodes)
+            assertEquals(chat.folderId, switched.folderId)
+            assertEquals(chat.contextState, switched.contextState)
+            assertEquals(chat.workspaceCwd, switched.workspaceCwd)
+            assertEquals(workspace, switched.config?.workspaceId)
+            assertNull(switched.config?.acp)
+            assertFalse(switched.workspaceHostAccess)
+            assertFalse(LocalToolOption.AndroidShell in plan.tools)
+            val options = switched.options(s.localOptions(switched), true, ToolEnvironment())
+            assertFalse(options.exposed.memory || options.exposed.history)
+            assertNull(switched.dataScopeId)
+            if (chat === hidden) {
+                assertEquals("archived", switched.customSystemPrompt)
+                assertEquals("template Second", LocalTurnScope(s.localResources(switched), switched).systemPrompt("Kai"))
+                val enabled = switched.withCustomPrompt(s, "archived")
+                assertEquals("archived", LocalTurnScope(s.localResources(enabled), enabled).systemPrompt("Kai"))
+            } else {
+                val expected = if (chat === manual) "mine Model B" else "template Second"
+                assertEquals("$expected\n\nproject", input(switched))
+                assertEquals("template Second\n\nproject", input(switched.withCustomPrompt(s, null)))
+            }
+        }
+    }
+
+    @Test
+    fun `only changing the selected model search default invalidates confirmation and changes real declarations`() {
+        val model = modelB.copy(abilities = listOf(ModelAbility.TOOL))
+        val owner = ProviderSetting.Claude(models = listOf(model))
+        val target = Assistant(enableWebSearch = true)
+        val base = settings().copy(assistants = listOf(assistant, target), providers = listOf(owner))
+        fun settingsFor(default: SearchDefault) = base.copy(providers = listOf(owner.copy(
+            models = listOf(model.copy(searchDefault = default)),
+        )))
+        val native = settingsFor(SearchDefault.BUILT_IN)
+        val external = settingsFor(SearchDefault.EXTERNAL)
+        val chat = native.newConversation(Uuid.random(), assistant.id, null)
+        assertNull(chat.config?.overrides?.web)
+        assertNull(chat.config?.overrides?.builtIn)
+        val stale = chat.preview(native, target.id)
+        assertEquals(SearchMode.BUILT_IN, stale.search)
+        assertTrue(runCatching { stale.commit(external, chat) }.isFailure)
+        val missing = external.copy(searchServices = emptyList())
+        assertTrue(runCatching { chat.preview(external, target.id).commit(missing, chat) }.isFailure)
+        for ((s, expected) in listOf(native to SearchMode.BUILT_IN, external to SearchMode.EXTERNAL,
+            settingsFor(SearchDefault.OFF) to SearchMode.OFF, missing to SearchMode.EXTERNAL)) {
+            val plan = chat.preview(s, target.id)
+            assertEquals(expected, plan.search)
+            assertEquals(s === missing, plan.searchUnavailable != null)
+            val applied = plan.commit(s, chat)
+            val resources = s.localResources(applied)
+            val options = applied.options(s.localOptions(applied), true, ToolEnvironment())
+            assertEquals(plan.searchUnavailable, options.exposed.searchUnavailable)
+            val tools = options.searchTools(resources).toList()
+            val turn = ChatTurnContext(s.retryPolicy(), applied, null, LocalTurnScope(resources, applied), { true }, tools, options)
+            val params = turn.chatParams(turn.tools)
+            assertEquals(s === native, BuiltInTools.Search in params.builtInTools)
+            assertEquals(s === external, params.tools.any { it.name == "search_web" })
+        }
     }
 
     @Test
@@ -379,7 +489,10 @@ class ConversationConfigTest {
             .choose(settings, Choice.Shield(HostAccess.SHELL, workspace))
         val plan = chat.preview(settings, b.id)
         assertTrue(runCatching { plan.commit(settings, chat.copy(title = "other")) }.isFailure)
-        assertTrue(runCatching { plan.commit(settings(b.copy(name = "edited")), chat) }.isFailure)
+        val changedSource = settings.copy(assistants = listOf(a.copy(name = "edited"), b))
+        val changedTarget = settings.copy(assistants = listOf(a, b.copy(systemPrompt = "edited")))
+        assertTrue(runCatching { plan.commit(changedSource, chat) }.isFailure)
+        assertTrue(runCatching { plan.commit(changedTarget, chat) }.isFailure)
         val switched = plan.commit(settings, chat)
         assertNull(switched.dataScopeId)
         assertFalse(switched.workspaceHostAccess)

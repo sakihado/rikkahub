@@ -14,7 +14,7 @@ import kotlin.uuid.Uuid
 @Serializable
 data class Assistant(
     val id: Uuid = Uuid.random(),
-    val chatModelId: Uuid? = null, // 如果为null, 使用全局默认模型
+    val chatModelId: Uuid? = null, // 只用于补齐旧会话；不参与新建或切换预设
     val name: String = "",
     val avatar: Avatar = Avatar.Dummy,
     val useAssistantAvatar: Boolean = false, // 使用助手头像替代模型头像
@@ -49,7 +49,7 @@ data class Assistant(
     val enabledSkills: Set<String> = emptySet(), // 启用的 skill 名称列表
     val enableTimeReminder: Boolean = false, // 时间间隔提醒注入
     val timeReminderIntervalMinutes: Int = 60, // 时间提醒间隔（分钟，至少 1 分钟）
-    val allowConversationSystemPrompt: Boolean = false, // 允许对话单独重写 system prompt
+    val allowConversationSystemPrompt: Boolean = false, // 只用于判断旧会话已保存的提示词是否曾生效
 )
 
 @Serializable

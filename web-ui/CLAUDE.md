@@ -6,7 +6,7 @@
 
 - 浏览器是获准的会话入口，不是独立的执行内核。职责见[整体架构](../docs/architecture.md)。服务端路由和 DTO 主要在 `app/src/main/java/me/rerere/rikkahub/web/`，不是静态资源目录 `web/`。下文 `app/` 指 `web-ui/app/`。
 - `app/types/settings.ts` 对应 `WebSettingsDto.kt` 的白名单投影，不是 Android 的完整 `Settings`，更不是可原样回写的对象。模型目录也用于解析已停用渠道的历史名称；列表里有某项不表示当前可以使用。
-- `WebDto.kt` 的 `webConfig` 表示会话选择，`webOptions` 表示允许暴露的能力。`app/hooks/use-current-model.ts` 区分既有会话和新建默认。不要从全局预设推断已有会话的模型，或在浏览器重新实现供应商策略。仅提交本次要改的字段。
+- `WebDto.kt` 的 `webConfig` 表示会话选择，`webOptions` 表示允许暴露的能力。`app/hooks/use-current-model.ts` 对新草稿也等握手返回会话选择，共用输入框的能力查询。不要从预设或全局模型猜测选择，或在浏览器重新实现供应商策略。仅提交本次要改的字段。
 - 修改前后端共享类型时同步核对 Kotlin DTO 与 `app/types/`，从路由到实际消费者检查空值、枚举、类型守卫和序列化，运行两端相关检查。前端局部状态不要混进接口类型。不能为复用 Android 界面直接透传设置、凭据、宿主能力或未获准的协议内部状态。
 
 ## 两条事件流

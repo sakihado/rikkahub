@@ -35,15 +35,6 @@ fun List<ProviderSetting>.findModelById(uuid: Uuid): Model? {
 }
 
 /**
- * 当前助手的聊天模型，助手没有单独指定时用全局聊天模型。
- *
- * 已持久化的会话有自己的配置快照，应改用 [me.rerere.rikkahub.data.model.getChatModelOf]。
- */
-fun Settings.getCurrentChatModel(): Model? {
-    return findModelById(this.getCurrentAssistant().chatModelId ?: this.chatModelId)
-}
-
-/**
  * 当前选中的助手，选中的 ID 已不存在时回退到第一个助手。
  *
  * 已持久化的会话应改用 [me.rerere.rikkahub.data.model.getAssistantOf]。

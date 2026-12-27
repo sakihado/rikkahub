@@ -34,7 +34,6 @@ export interface QuickMessage {
 
 export interface AssistantProfile {
   id: string;
-  chatModelId?: string | null;
   reasoningLevel?: string | null;
   enableWebSearch?: boolean;
   mcpServers?: string[];

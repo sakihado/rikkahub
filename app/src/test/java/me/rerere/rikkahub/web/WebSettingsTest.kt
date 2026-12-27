@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpOAuthState
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.datastore.FirstChatModel
 import me.rerere.rikkahub.data.datastore.NetworkSetting
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -43,6 +44,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.service.ToolEnvironment
 import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.PromptInjection
@@ -127,8 +129,30 @@ class WebSettingsTest {
         val body = me.rerere.rikkahub.utils.JsonInstant.encodeToString(choices)
         assertClean(body)
         assertEquals(model.id.toString(), choices.selected.chatModelId)
-        assertEquals(setOf("selected", "manual", "canGenerate", "requiresMigration", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
+        assertEquals(false, choices.modelUnavailable) // Migration, not a missing model.
+        assertEquals(setOf("selected", "manual", "canGenerate", "modelUnavailable", "requiresMigration", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
             "searchUnavailable", "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
+    }
+
+    @Test
+    fun `draft handshake carries the first-send model but a matching catalogue entry cannot replace its channel`() {
+        val global = Model(model.modelId)
+        val preset = assistant.copy(chatModelId = Uuid.random(), customHeaders = emptyList())
+        val owner = ProviderSetting.OpenAI(models = listOf(model, global))
+        val base = sample.copy(assistants = listOf(preset), chatModelId = global.id, providers = listOf(owner))
+        val route = checkNotNull(model.providerOverwrite).id
+        val remembered = base.copy(firstChatModels = mapOf(preset.id to FirstChatModel(model.id, route)))
+        val replaced = remembered.copy(providers = listOf(owner.copy(models = listOf(model.copy(providerOverwrite = null), global))))
+        for (s in listOf(base, remembered, replaced)) {
+            val draft = s.newConversation(Uuid.random(), preset.id, null)
+            val snapshot = draft.toDto()
+            val options = draft.options(s.localOptions(draft), true, ToolEnvironment()).webOptions()
+            assertEquals(if (s === base) global.id.toString() else model.id.toString(), snapshot.config?.chatModelId)
+            assertEquals(snapshot.config, options.selected)
+            assertEquals(s !== replaced, options.canGenerate)
+            assertEquals(s === replaced, options.modelUnavailable)
+            assertEquals(false, JsonInstant.encodeToString(snapshot).contains(route.toString()))
+        }
     }
 
     private fun assertClean(body: String) = assertEquals(0, Regex(sentinel).findAll(body).count())
@@ -159,6 +183,7 @@ class WebSettingsTest {
             ),
             snapshot.keys,
         )
+        assertEquals(false, snapshot.getValue("assistants").jsonArray.any { "chatModelId" in it.jsonObject })
         return snapshot
     }
 

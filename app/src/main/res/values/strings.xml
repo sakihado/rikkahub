@@ -37,8 +37,6 @@
   <string name="assistant_page_add">Add</string>
   <string name="assistant_page_add_body">Add Body</string>
   <string name="assistant_page_add_header">Add Header</string>
-  <string name="assistant_page_allow_conversation_system_prompt">Per-Conversation System Prompt</string>
-  <string name="assistant_page_allow_conversation_system_prompt_desc">Allow each conversation to override this preset\'s system prompt</string>
   <string name="assistant_page_available_variables">"Available variables: "</string>
   <string name="assistant_page_background_opacity">Background Opacity</string>
   <string name="assistant_page_background_opacity_desc">Adjust chat background image visibility</string>
@@ -51,8 +49,6 @@
   <string name="assistant_page_chaotic">Chaotic (Dangerous)</string>
   <string name="assistant_page_chat_background">Chat Background</string>
   <string name="assistant_page_chat_background_desc">Default chat background image for conversations using this preset</string>
-  <string name="assistant_page_chat_model">Chat Model</string>
-  <string name="assistant_page_chat_model_desc">Default chat model for new conversations created from this preset. Falls back to the global default model if unset</string>
   <string name="assistant_page_clone">Clone</string>
   <string name="assistant_page_confirm">Confirm</string>
   <string name="assistant_page_creative">Creative</string>
@@ -241,7 +237,7 @@
   <string name="chat_page_compress_context_title">Compress Conversation History</string>
   <string name="chat_page_compressing">Compressing...</string>
   <string name="chat_page_conversation_system_prompt">Conversation System Prompt</string>
-  <string name="chat_page_conversation_system_prompt_clear">Clear</string>
+  <string name="chat_page_conversation_system_prompt_clear">Use preset prompt</string>
   <string name="chat_page_conversation_system_prompt_hint">Override the assistant\'s system prompt for this conversation</string>
   <string name="chat_page_conversation_system_prompt_save">Save</string>
   <string name="chat_page_delete">Delete</string>
@@ -1984,7 +1980,16 @@
   <string name="chat_page_switch_preset_busy">This chat is busy. Finish generation, approvals, queued messages and subtasks before switching.</string>
   <string name="chat_page_switch_preset_preview">Switch to %1$s? This keeps the model, workspace and manual selections. It stops background commands, clears host permissions and ACP, and disables cross-chat memory and retrieval.</string>
   <string name="chat_page_preset_tools">Local tools: %1$d · %2$s · MCP: %3$d · Skills: %4$d</string>
-  <string name="chat_page_search_on">Search on</string>
+  <string name="chat_model_unavailable">Model or channel unavailable. Choose again.</string>
+  <string name="chat_prompt_active">Conversation prompt · In use</string>
+  <string name="chat_prompt_inactive">Conversation prompt · Saved, inactive</string>
+  <string name="chat_prompt_inactive_hint">This saved text is not in use. Save and enable it to replace the preset prompt for this chat.</string>
+  <string name="chat_prompt_enable">Save and enable</string>
+  <string name="chat_preset_keep_prompt">Your custom system prompt will stay in use.</string>
+  <string name="chat_preset_use_prompt">This chat will use the new preset’s system prompt.</string>
+  <string name="chat_preset_inactive_prompt">This chat will use the new preset’s system prompt. Your saved text will remain inactive.</string>
+  <string name="chat_preset_search_external">External search</string>
+  <string name="chat_preset_search_builtin">Built-in model search</string>
   <string name="chat_page_search_off">Search off</string>
   <string name="chat_page_confirm_preset">Confirm switch</string>
   <string name="chat_page_project_prompt">Additional project instructions</string>

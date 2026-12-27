@@ -11,18 +11,15 @@ export interface UseCurrentModelResult {
   currentProvider: ProviderProfile | null;
 }
 
-/** 会话开始后用会话上固定的模型，否则用助手当前的模型 */
-export function useCurrentModel(
-  conversation?: ConversationDto | null,
-  draftAssistantId?: string | null,
-): UseCurrentModelResult {
-  const { settings, currentAssistant } = useCurrentAssistant();
-
-  const presetId = conversation?.assistantId ?? draftAssistantId;
-  const preset = presetId ? settings?.assistants.find((item) => item.id === presetId) : currentAssistant;
-  const modelId = conversation
-    ? conversation.config?.chatModelId
-    : preset ? preset.chatModelId ?? settings?.chatModelId : null;
+/** Even a blank draft gets its selection from the handshake. Never guess it from a preset. */
+export function useCurrentModel(conversation?: ConversationDto | null): UseCurrentModelResult {
+  const { settings } = useCurrentAssistant();
+  // Observe the input's query without opening another request. A catalogue match alone
+  // doesn't establish that the conversation's original channel is still available.
+  const options = useConversationOptions(conversation ?? null, false);
+  const modelId = options?.canGenerate && options.selected.chatModelId === conversation?.config?.chatModelId
+    ? options.selected.chatModelId
+    : null;
 
   return React.useMemo(() => {
     if (settings && modelId) {
@@ -40,7 +37,7 @@ export function useCurrentModel(
   }, [modelId, settings]);
 }
 
-/** Only query while a picker is open. Config-only commits keep message bodies and previews intact. */
+/** The input and open pickers refresh this query; display-only observers share the cached result. */
 export function useConversationOptions(conversation: ConversationDto | null, open: boolean) {
   const { settings } = useCurrentAssistant();
   const { data, refetch } = useQuery({

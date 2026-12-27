@@ -160,9 +160,7 @@ class ChatRequestFactory(
         val resources = inputs.resources
         val scope = LocalTurnScope(resources, conversation)
         val role = scope.binding.role
-        val target = scope.binding.target
-        val model = target.model
-        val capabilities = target.capabilities
+        val capabilities = scope.binding.target.capabilities
         val options = chatToolFactory.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
         return ChatTurnContext(
             retry = inputs.retry,
@@ -180,8 +178,7 @@ class ChatRequestFactory(
             },
             inputSource = conversation,
             compiler = PromptCompiler(
-                prompt = SystemPromptVariables.capture(role, model, inputs.nickname)
-                    .resolve(role, conversation.activeCustomSystemPrompt, scope.projectPrompt),
+                prompt = scope.systemPrompt(inputs.nickname),
                 memory = scope.memoryId?.let { buildMemoryPrompt(memoryRepository.getFiles(it)) },
                 reminderMinutes = role.timeReminderIntervalMinutes.takeIf { role.enableTimeReminder },
                 attachments = TurnAttachments(

@@ -46,7 +46,6 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TextArea
-import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.insertAtCursor
 import me.rerere.ui.components.Select
@@ -163,22 +162,6 @@ private fun SystemInstructionsContent(
                     }
                 }
             }
-            switchItem(
-                checked = assistant.allowConversationSystemPrompt,
-                onCheckedChange = {
-                    onUpdate(
-                        assistant.copy(
-                            allowConversationSystemPrompt = it
-                        )
-                    )
-                },
-                supportingContent = {
-                    Text(stringResource(R.string.assistant_page_allow_conversation_system_prompt_desc))
-                },
-                headlineContent = {
-                    Text(stringResource(R.string.assistant_page_allow_conversation_system_prompt))
-                },
-            )
         }
 
         SectionHeader(

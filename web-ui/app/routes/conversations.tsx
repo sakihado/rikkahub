@@ -634,7 +634,7 @@ function ConversationsPageInner() {
   const { detailLoading, detailError, selectedNodeMessages, resetDetail } = stream;
   const detail = activeId ? stream.detail : null;
   const chatPreset = assistants.find((item) => item.id === stream.detail?.assistantId);
-  const { currentModel, currentProvider } = useCurrentModel(stream.detail, chatPreset?.id);
+  const { currentModel, currentProvider } = useCurrentModel(stream.detail);
 
   const {
     draftKey,

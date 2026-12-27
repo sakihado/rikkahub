@@ -32,8 +32,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -273,8 +275,11 @@ class ChatVM(
 
     // 当前模型
     val currentChatModel: StateFlow<Model?> = combine(settings, configuredConversation) { settings, conversation ->
-        settings.getChatModelOf(conversation)
-    }.stateIn(viewModelScope, SharingStarted.Lazily, settings.value.getChatModelOf(conversation.value))
+        if (conversation.config == null) return@combine null
+        settings.getChatModelOf(conversation)?.takeIf { model ->
+            model.findProvider(settings.providers, checkOverwrite = false)?.let(model::availableOn) == true
+        }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     // 错误状态
     val errors: StateFlow<List<ChatError>> = chatService.errors
@@ -508,11 +513,7 @@ class ChatVM(
         }
     }
 
-    fun updateConversationSystemPrompt(systemPrompt: String?) {
-        viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.SetPrompt(systemPrompt))
-        }
-    }
+    fun updateConversationSystemPrompt(systemPrompt: String?) = preset(ConversationAction.SetPrompt(systemPrompt)) {}
 
     fun updateWorkspaceCwd(workspaceCwd: String?) {
         viewModelScope.launch {

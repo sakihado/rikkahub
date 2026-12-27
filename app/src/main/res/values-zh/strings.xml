@@ -37,8 +37,6 @@
   <string name="assistant_page_add">添加</string>
   <string name="assistant_page_add_body">添加 Body</string>
   <string name="assistant_page_add_header">添加 Header</string>
-  <string name="assistant_page_allow_conversation_system_prompt">独立对话系统提示</string>
-  <string name="assistant_page_allow_conversation_system_prompt_desc">允许单个对话覆盖此预设的系统提示词</string>
   <string name="assistant_page_available_variables">"可用变量: "</string>
   <string name="assistant_page_background_opacity">背景透明度</string>
   <string name="assistant_page_background_opacity_desc">调整聊天背景图显示透明度</string>
@@ -51,8 +49,6 @@
   <string name="assistant_page_chaotic">混乱 (危险)</string>
   <string name="assistant_page_chat_background">聊天背景</string>
   <string name="assistant_page_chat_background_desc">使用此预设的对话默认聊天背景图片</string>
-  <string name="assistant_page_chat_model">聊天模型</string>
-  <string name="assistant_page_chat_model_desc">使用此预设新建对话时的默认聊天模型，未设置时回退到全局默认聊天模型</string>
   <string name="assistant_page_clone">复制</string>
   <string name="assistant_page_confirm">确定</string>
   <string name="assistant_page_creative">创造</string>
@@ -234,7 +230,7 @@
   <string name="chat_page_compress_context_title">压缩对话历史</string>
   <string name="chat_page_compressing">正在压缩...</string>
   <string name="chat_page_conversation_system_prompt">对话系统提示</string>
-  <string name="chat_page_conversation_system_prompt_clear">清除</string>
+  <string name="chat_page_conversation_system_prompt_clear">恢复预设提示词</string>
   <string name="chat_page_conversation_system_prompt_hint">覆盖此对话的助手系统提示</string>
   <string name="chat_page_conversation_system_prompt_save">保存</string>
   <string name="chat_page_delete">删除</string>
@@ -1986,8 +1982,17 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_switch_preset_busy">会话忙碌，请先结束生成、审批、队列及子任务再切换。</string>
   <string name="chat_page_switch_preset_preview">切换至「%1$s」？将保留模型、工作区及手动选择，终止后台命令并清除宿主授权和 ACP，同时停用跨会话记忆和检索。</string>
   <string name="chat_page_preset_tools">本地工具 %1$d · %2$s · MCP %3$d · 技能 %4$d</string>
-  <string name="chat_page_search_on">搜索开</string>
-  <string name="chat_page_search_off">搜索关</string>
+  <string name="chat_model_unavailable">模型或渠道不可用，请重新选择</string>
+  <string name="chat_prompt_active">会话提示词 · 已启用</string>
+  <string name="chat_prompt_inactive">会话提示词 · 已保存，未启用</string>
+  <string name="chat_prompt_inactive_hint">下方是旧会话保存的文本，目前未生效。保存并启用后，它将替代本会话的预设提示词。</string>
+  <string name="chat_prompt_enable">保存并启用</string>
+  <string name="chat_preset_keep_prompt">将保留并继续使用本会话的自定义系统提示词。</string>
+  <string name="chat_preset_use_prompt">将使用新预设的系统提示词。</string>
+  <string name="chat_preset_inactive_prompt">将使用新预设的系统提示词。会话中已保存但未启用的文本仍会保留，不会自动启用。</string>
+  <string name="chat_preset_search_external">外部搜索</string>
+  <string name="chat_preset_search_builtin">模型内置搜索</string>
+  <string name="chat_page_search_off">搜索关闭</string>
   <string name="chat_page_confirm_preset">确认切换</string>
   <string name="chat_page_project_prompt">空间补充提示词</string>
   <string name="chat_page_project_defaults_hint">默认配置仅用于此空间中新建的对话。</string>

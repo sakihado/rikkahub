@@ -30,8 +30,10 @@ import me.rerere.rikkahub.R
 @Composable
 fun ConversationSystemPromptButton(
     customSystemPrompt: String?,
+    active: Boolean,
     onSystemPromptChange: (String?) -> Unit,
 ) {
+    val inactive = !active && !customSystemPrompt.isNullOrBlank()
     var expanded by rememberSaveable { mutableStateOf(false) }
     // 提示词可能很大，不放进 saved state 以免触发 TransactionTooLargeException
     var editText by remember(customSystemPrompt) {
@@ -52,11 +54,11 @@ fun ConversationSystemPromptButton(
             )
             Spacer(Modifier.size(4.dp))
             Text(
-                text = if (!customSystemPrompt.isNullOrBlank()) {
-                    stringResource(R.string.chat_page_conversation_system_prompt) + " ✎"
-                } else {
-                    stringResource(R.string.chat_page_conversation_system_prompt)
-                },
+                text = stringResource(when {
+                    inactive -> R.string.chat_prompt_inactive
+                    active -> R.string.chat_prompt_active
+                    else -> R.string.chat_page_conversation_system_prompt
+                }),
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -68,6 +70,12 @@ fun ConversationSystemPromptButton(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (inactive) {
+                    Text(
+                        text = stringResource(R.string.chat_prompt_inactive_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 OutlinedTextField(
                     value = editText,
                     onValueChange = { editText = it },
@@ -87,16 +95,17 @@ fun ConversationSystemPromptButton(
                                 onSystemPromptChange(null)
                             },
                         ) {
-                            Text(stringResource(R.string.chat_page_conversation_system_prompt_clear))
+                            Text(stringResource(if (inactive) R.string.clear else R.string.chat_page_conversation_system_prompt_clear))
                         }
                     }
                     TextButton(
+                        enabled = editText.isNotBlank() && (inactive || editText != customSystemPrompt),
                         onClick = {
-                            onSystemPromptChange(editText.ifBlank { null })
+                            onSystemPromptChange(editText)
                             expanded = false
                         },
                     ) {
-                        Text(stringResource(R.string.chat_page_conversation_system_prompt_save))
+                        Text(stringResource(if (inactive) R.string.chat_prompt_enable else R.string.chat_page_conversation_system_prompt_save))
                     }
                 }
             }
