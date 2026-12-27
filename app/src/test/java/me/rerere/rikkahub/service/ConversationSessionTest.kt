@@ -18,9 +18,13 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,13 +64,16 @@ class ConversationSessionTest {
             val id = Uuid.random()
             val reply = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool("a", "read", "{}")),
                 committedPartCount = 1, stopReason = me.rerere.ai.ui.AssistantStopReason.ERROR)
-            val store = FakeConversationStore(Conversation.ofId(id).updateCurrentMessages(listOf(reply)))
+            val model = Model(modelId = "model", displayName = "Model")
+            val assistant = Assistant(chatModelId = model.id)
+            val settings = Settings(assistants = listOf(assistant), providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
+            val store = FakeConversationStore(Conversation.ofId(id, assistantId = assistant.id).updateCurrentMessages(listOf(reply)))
             val session = ConversationSession(id, Conversation.ofId(id), scope, store, {})
             session.initialize(load = { store.persisted })
-            assertFalse(session.startBreakpointJob(Uuid.random()) { error("wrong target") })
+            assertFalse(session.startBreakpointJob(Uuid.random(), settings) { error("wrong target") })
             val job = scope.launch(start = CoroutineStart.LAZY) { awaitCancellation() }
-            assertTrue(session.startBreakpointJob(reply.id) { job })
-            assertFalse(session.startBreakpointJob(reply.id) { error("second tap") })
+            assertTrue(session.startBreakpointJob(reply.id, settings) { job })
+            assertFalse(session.startBreakpointJob(reply.id, settings) { error("second tap") })
             assertTrue(job.isActive)
         } finally {
             scope.cancel()

@@ -10,4 +10,25 @@
     <string name="agent_unknown_result">The last attempt may already have taken effect. Its result was not saved.</string>
     <string name="agent_tool_skip">Skip and verify</string>
     <string name="agent_tool_rerun">Run again</string>
+    <string name="agent_handover">Continue with the selected model without running the pending operations.</string>
+    <string name="agent_excluded">Include this reply in context before continuing.</string>
+    <string name="agent_choose_model">Select an available model before continuing.</string>
+    <string name="agent_resumed">Resumed after interruption</string>
+    <string name="agent_resumed_pause">Resumed after pause</string>
+    <string name="agent_resumed_approval">Took over while awaiting approval</string>
+    <string name="agent_draft">Incomplete output</string>
+    <string name="agent_unknown_source">Unknown source</string>
+    <string name="agent_not_run">Not run</string>
+    <string name="agent_unknown">Outcome unknown</string>
+    <string name="agent_answered">Answered</string>
+    <string name="agent_denied">Denied</string>
+    <string name="agent_pending">Awaiting approval</string>
+    <string name="agent_result">Result received</string>
+    <string name="agent_open">No result</string>
+    <string name="agent_last_request">Last request</string>
+    <string name="agent_partial">Reported usage only</string>
+    <string name="agent_next">Next: %1$s</string>
+    <string name="agent_cancelled">Stopped. Continue from the completed steps.</string>
+    <string name="agent_planning_window">Planning window</string>
+    <string name="agent_open_chat">Open chat to review</string>
 </resources>

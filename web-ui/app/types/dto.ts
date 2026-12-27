@@ -1,7 +1,7 @@
 import type { TokenUsage } from "./core";
 import type { UIMessageAnnotation } from "./annotations";
 import type { ConversationConfig } from "./conversation";
-import type { ModelSnapshot } from "./message";
+import type { ModelSnapshot, ReplyMark } from "./message";
 import type { UIMessagePart } from "./parts";
 
 export interface ConversationListDto {
@@ -71,6 +71,8 @@ export interface MessageDto {
   finishedAt?: string | null;
   modelId?: string | null;
   modelSnapshot?: ModelSnapshot | null;
+  marks?: ReplyMark[];
+  lastSource?: string | null;
   usage?: TokenUsage | null;
   /** 模型实际生成耗时（毫秒），不含首 token 延迟、工具执行和审批等待 */
   generationTimeMs?: number | null;
@@ -201,6 +203,7 @@ export interface MaintenanceRecord {
 }
 
 export interface ConversationDto {
+  replyAction?: "NONE" | "APPROVAL" | "HANDOVER" | "CONTINUE" | "EXCLUDED" | "SELECT_MODEL" | null;
   contextPolicy?: ContextPolicy;
   handoffs?: Handoff[];
   maintenance?: MaintenanceRecord[];

@@ -16,7 +16,6 @@ import me.rerere.rikkahub.data.ai.context.MaintenanceFollowUp
 import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
 import me.rerere.rikkahub.data.ai.context.MessageContextStatus
 import me.rerere.rikkahub.data.ai.context.slices
-import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
@@ -25,6 +24,10 @@ import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Project
+import me.rerere.rikkahub.data.model.ReplyMark
+import me.rerere.rikkahub.data.model.label
+import me.rerere.rikkahub.data.model.publicPart
+import me.rerere.rikkahub.data.model.visibleMarks
 
 // ========== Request DTOs ==========
 
@@ -172,6 +175,7 @@ data class ConversationDto(
     val createAt: Long,
     val updateAt: Long,
     val isGenerating: Boolean = false,
+    val replyAction: String? = null,
     val contextPolicy: ConversationContextPolicy = ConversationContextPolicy(),
     val handoffs: List<CheckpointDto> = emptyList(),
     val maintenance: List<MaintenanceRecordDto> = emptyList(),
@@ -248,6 +252,8 @@ data class MessageDto(
     val finishedAt: String? = null,
     val modelId: String? = null,
     val modelSnapshot: ModelSnapshot? = null,
+    val marks: List<ReplyMark> = emptyList(),
+    val lastSource: String? = null,
     val usage: TokenUsage? = null,
     val generationTimeMs: Long? = null,
     // usage 是多步累计值，lastUsage 是最后一次请求自己的
@@ -413,22 +419,27 @@ internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
     selectIndex = selectIndex
 )
 
-fun UIMessage.toDto() = MessageDto(
-    id = id.toString(),
-    role = role.name,
-    parts = parts.map { it.sessionReceipt() },
-    annotations = annotations.displayAnnotations(),
-    createdAt = createdAt.toString(),
-    finishedAt = finishedAt?.toString(),
-    modelId = modelId?.toString(),
-    modelSnapshot = modelSnapshot,
-    usage = usage,
-    generationTimeMs = generationTimeMs,
-    lastUsage = lastRequestUsage(),
-    stepCount = stepCount,
-    translation = translation,
-)
-
+fun UIMessage.toDto(preview: Boolean = false): MessageDto {
+    val marks = visibleMarks()
+    val hint = previewSource?.takeIf { outputStart < parts.size }
+    return MessageDto(
+        id = id.toString(),
+        role = role.name,
+        parts = parts.map { it.publicPart() },
+        annotations = annotations.displayAnnotations(),
+        createdAt = createdAt.toString(),
+        finishedAt = finishedAt?.toString(),
+        modelId = (hint?.modelId ?: modelId)?.toString().takeIf { marks.isEmpty() },
+        modelSnapshot = (hint?.model ?: modelSnapshot).takeIf { marks.isEmpty() },
+        marks = marks,
+        usage = usage.takeUnless { preview },
+        generationTimeMs = generationTimeMs.takeUnless { preview },
+        lastUsage = lastRequestUsage().takeUnless { preview },
+        lastSource = lastRequestSource?.label().takeUnless { preview },
+        stepCount = stepCount.takeUnless { preview },
+        translation = translation,
+    )
+}
 
 @Serializable
 data class WebConversationConfig(

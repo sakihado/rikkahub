@@ -174,7 +174,8 @@ class WebSettingsTest {
                 }.jsonObject
                 assertEquals(setOf("id", "name", "enabled", "models"), provider.keys)
                 val chat = provider.getValue("models").jsonArray.single().jsonObject
-                assertEquals(setOf("id", "modelId", "displayName", "type", "abilities", "tools"), chat.keys)
+                assertEquals(setOf("id", "modelId", "displayName", "type", "abilities", "tools", "channelName"), chat.keys)
+                assertEquals(model.providerOverwrite?.name, chat.getValue("channelName").jsonPrimitive.content)
                 assertEquals("demo-chat", chat.getValue("modelId").jsonPrimitive.content)
                 val search = first.getValue("searchServices").jsonArray.first().jsonObject
                 assertEquals(setOf("id", "type"), search.keys)

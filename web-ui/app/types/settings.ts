@@ -72,6 +72,7 @@ export interface ProviderModel {
   modelId: string;
   displayName: string;
   type: ModelType;
+  channelName?: string;
   abilities?: ModelAbility[];
   tools?: BuiltInTool[];
 }

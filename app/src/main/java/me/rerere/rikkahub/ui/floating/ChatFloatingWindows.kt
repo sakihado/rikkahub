@@ -50,16 +50,20 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.conversationIntent
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.GenerationPhase
 import me.rerere.rikkahub.data.model.generationPhase
 import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.service.InboxState
+import me.rerere.rikkahub.service.ReplyContinuation
+import me.rerere.rikkahub.service.continuation
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import kotlin.uuid.Uuid
 
@@ -76,6 +80,7 @@ class ChatFloatingWindows(
     private val context: Application,
     private val appScope: AppScope,
     private val tracker: ChatFloatingTracker,
+    private val settingsStore: SettingsStore,
     private val phoneUseManager: PhoneUseManager,
     lazyChatService: Lazy<ConversationFacade>,
 ) {
@@ -138,16 +143,21 @@ class ChatFloatingWindows(
             since?.let { errors.lastOrNull { it.conversationId == id && it.timestamp >= since } }
         }
         val conversation = combine(chatService.observeDisplay(id), chatService.getReplyMessageIdFlow(id), ::Pair)
+        // The preview ticks independently; changing a token must not resolve the model again.
+        val entry = combine(chatService.observeCommitted(id), settingsStore.settingsFlow) { chat, settings ->
+            chat.continuation(settings)
+        }.distinctUntilChanged()
         return combine(
             conversation,
             chatService.getGenerationJobStateFlow(id).map { it != null },
             chatService.getProcessingStatusFlow(id),
             chatService.getInboxFlow(id),
-            error,
-        ) { (conversation, replyMessageId), generating, processingStatus, queue, error ->
+            combine(error, entry, ::Pair),
+        ) { (conversation, replyMessageId), generating, processingStatus, queue, (error, action) ->
             buildFloatingChatUiState(
                 conversation.committed, replyMessageId, generating, processingStatus, queue, error,
                 preview = conversation.preview?.message,
+                reviewInChat = !generating && action != ReplyContinuation.NONE && action != ReplyContinuation.APPROVAL,
             )
         }.flowOn(Dispatchers.Default)
     }
@@ -279,13 +289,16 @@ internal fun buildFloatingChatUiState(
     queue: InboxState,
     error: ChatError?,
     preview: UIMessage? = null,
+    reviewInChat: Boolean = false,
 ): FloatingChatUiState {
     // 不看末尾也不看节点选中的分支：重新生成较早的消息时，后面的节点还在，用户也可能切回了旧回复
     val reply = preview?.takeIf { it.id == replyMessageId } ?: replyMessageId?.let { id ->
         conversation.messageNodes.firstNotNullOfOrNull { node -> node.messages.firstOrNull { it.id == id } }
     }
-    val text = reply?.parts?.filterIsInstance<UIMessagePart.Text>()?.lastOrNull()?.text?.trim().orEmpty()
-    val reasoning = reply?.parts?.filterIsInstance<UIMessagePart.Reasoning>()?.lastOrNull()?.reasoning?.trim().orEmpty()
+    val parts = reply?.parts.orEmpty()
+    val textIndex = parts.indexOfLast { it is UIMessagePart.Text && it.text.isNotBlank() }
+    val index = if (textIndex >= 0) textIndex else parts.indexOfLast { it is UIMessagePart.Reasoning }
+    val part = parts.getOrNull(index)
     return FloatingChatUiState(
         conversationId = conversation.id,
         title = conversation.title,
@@ -294,8 +307,14 @@ internal fun buildFloatingChatUiState(
         phase = reply?.generationPhase() ?: GenerationPhase.Waiting,
         hasReply = reply != null,
         // 还没写正文时显示思考内容。按 Markdown 渲染，不能截断，切在代码块中间后面会整段错乱
-        preview = text.ifEmpty { reasoning },
-        previewIsReasoning = text.isEmpty(),
+        preview = when (part) {
+            is UIMessagePart.Text -> part.text.trim()
+            is UIMessagePart.Reasoning -> part.reasoning.trim()
+            else -> ""
+        },
+        previewIsReasoning = textIndex < 0,
+        previewMark = reply?.visibleMarks()?.lastOrNull { it.start <= index },
+        reviewInChat = reviewInChat,
         // 和 ChatService 判断是否在等审批用同一个条件，否则快速回复会被审批挡住却看不到原因
         pendingTools = conversation.pendingToolCalls,
         queuedCount = queue.items.size,

@@ -1,7 +1,8 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ReasoningPart, ToolPart, UIMessagePart } from "~/types";
+import { sourceLabel, toolState } from "~/lib/reply-source";
+import type { ReasoningPart, ReplyMark, ToolPart, UIMessagePart } from "~/types";
 
 import { ChainOfThought } from "./chain-of-thought";
 import { AudioPart } from "./parts/audio-part";
@@ -26,6 +27,7 @@ type ThinkingStep =
     };
 
 type MessagePartBlock =
+  | { type: "source"; mark: ReplyMark }
   | {
       type: "thinking";
       steps: ThinkingStep[];
@@ -36,7 +38,7 @@ type MessagePartBlock =
       index: number;
     };
 
-export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
+export function groupMessageParts(parts: UIMessagePart[], marks?: ReplyMark[]): MessagePartBlock[] {
   const result: MessagePartBlock[] = [];
   let currentThinkingSteps: ThinkingStep[] = [];
 
@@ -46,7 +48,13 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
     currentThinkingSteps = [];
   };
 
+  const starts = new Map(marks?.map((mark) => [mark.start, mark]));
   parts.forEach((part, index) => {
+    const mark = starts.get(index);
+    if (mark) {
+      flushThinkingSteps();
+      result.push({ type: "source", mark });
+    }
     if (part.type === "reasoning") {
       currentThinkingSteps.push({ type: "reasoning", reasoning: part });
       return;
@@ -67,6 +75,7 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
 
 interface MessagePartsProps {
   parts: UIMessagePart[];
+  marks?: ReplyMark[];
   loading?: boolean;
   onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
   onClickCitation?: (id: string) => void;
@@ -93,6 +102,8 @@ function renderContentPart(
       return (
         <ReasoningFallbackPart reasoning={part.reasoning} isFinished={part.finishedAt != null} />
       );
+    case "server_tool":
+      return <span className="text-xs text-muted-foreground">{part.toolName} · {t(`source.${part.status}`)}</span>;
     case "tool":
       return (
         <div className="text-xs text-muted-foreground">{t("message_parts.tool_step_hint")}</div>
@@ -102,17 +113,23 @@ function renderContentPart(
 
 export const MessageParts = React.memo(({
   parts,
+  marks,
   loading = false,
   onToolApproval,
   onClickCitation,
 }: MessagePartsProps) => {
   const { t } = useTranslation("message");
-  const groupedParts = React.useMemo(() => groupMessageParts(parts), [parts]);
+  const groupedParts = React.useMemo(() => groupMessageParts(parts, marks), [parts, marks]);
 
   return (
     <>
       {groupedParts.map((block, blockIndex) => {
+        if (block.type === "source") {
+          return <div key={`source-${block.mark.start}`} className="pt-1 text-xs font-medium text-muted-foreground">{sourceLabel(block.mark)}</div>;
+        }
         if (block.type === "thinking") {
+          const firstPending = block.steps.findIndex((step) => step.type === "tool" &&
+            (toolState(step.tool) === "PENDING" || toolState(step.tool) === "UNKNOWN"));
           if (block.steps.length === 0) return null;
 
           const isReasoningOnlyBlock = block.steps.every((step) => step.type === "reasoning");
@@ -125,6 +142,7 @@ export const MessageParts = React.memo(({
             <ChainOfThought
               key={`thinking-${blockIndex}`}
               className="my-1"
+              collapsedVisibleCount={firstPending < 0 ? 2 : Math.max(2, block.steps.length - firstPending)}
               collapsedAdaptiveWidth={enableAdaptiveWidth}
               collapseLabel={t("message_parts.collapse_thinking")}
               showMoreLabel={(hiddenCount) =>

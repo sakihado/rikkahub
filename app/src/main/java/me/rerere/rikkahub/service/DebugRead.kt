@@ -14,8 +14,8 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.executionState
 import me.rerere.rikkahub.data.ai.context.MaterialUse
 import me.rerere.rikkahub.data.ai.context.materialUses
 import me.rerere.rikkahub.data.ai.context.hasPrefix
@@ -29,7 +29,10 @@ import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.label
+import me.rerere.rikkahub.data.model.replyMarks
 import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
@@ -55,9 +58,11 @@ internal fun StepRequest.debugShape(
     budget: RequestBudget,
     history: ContextHistory? = null,
     expandedPrompt: String? = null,
+    channel: String? = null,
 ): JsonObject = buildJsonObject {
     put("turn", turn)
     put("modelId", params.model.id.toString())
+    if (channel != null) put("channel", channel)
     put("estimatedInputTokens", budget.inputTokens)
     put("inputLimit", budget.inputLimit.takeUnless { it == Int.MAX_VALUE })
     budget.capacity?.let { limits ->
@@ -162,7 +167,9 @@ private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uu
                     put("owner", part.owner.name)
                     put("pending", part.isPending)
                     put("interrupted", part.isInterrupted)
-                    put("executed", part.isExecuted)
+                    put("executed", part.executionState() == "RETURNED")
+                    put("state", part.executionState())
+                    put("retired", part.retired)
                     if (history != null && part.toolName == SESSION_STATE) {
                         val action = ((part.inputAsJson() as? JsonObject)?.get("action") as? JsonPrimitive)?.content
                         put("sessionAction", action?.takeIf { it in setOf("view", "update", "activate", "release", "end_phase") } ?: "unknown")
@@ -188,6 +195,7 @@ internal suspend fun debugReadView(
     inbox: InboxState,
     settings: Settings,
     request: JsonObject?,
+    running: Boolean = false,
     dump: ((String?) -> String?)? = null,
     queryOptions: suspend () -> ConversationOptions = { chat.options(settings, false, ToolEnvironment()) },
     reader: () -> ConversationHistoryReader,
@@ -203,6 +211,7 @@ internal suspend fun debugReadView(
     }
     return when (view) {
         DebugView.MESSAGES -> {
+            val resumeId = chat.continuableId(settings, running)
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
             val recent = ProtectionWindow(history, RequestBudget(0, 1, 0, Long.MAX_VALUE)).batches
@@ -228,6 +237,7 @@ internal suspend fun debugReadView(
                                 // An authorized observer can inspect visibility and request re-inclusion,
                                 // but must not receive originals, summaries, tool facts or attachment names.
                                 put("excluded", true)
+                                put("canContinue", false)
                                 if (status != null) putJsonObject("context") {
                                     put("version", status.version)
                                     put("excluded", true)
@@ -241,13 +251,19 @@ internal suspend fun debugReadView(
                                 put("truncated", text.length > 1200)
                             }
                             put("stopReason", message.stopReason?.name)
+                            if (message.role == MessageRole.ASSISTANT) {
+                                put("sources", JsonInstant.encodeToJsonElement(message.replyMarks()))
+                                put("lastSource", message.lastRequestSource?.label())
+                                put("usage", JsonInstant.encodeToJsonElement(message.usage))
+                                put("lastUsage", JsonInstant.encodeToJsonElement(message.lastRequestUsage()))
+                            }
                             put("partCount", message.parts.size)
                             if (message.committedPartCount == null) {
                                 put("committedPartCount", JsonNull)
                             } else {
                                 put("committedPartCount", message.committedPartCount!!)
                             }
-                            put("canContinue", message.id == chat.currentMessages.lastOrNull()?.id && message.canContinueFromBreakpoint())
+                            put("canContinue", message.id == resumeId)
                             put("parts", message.parts.partList(history, message.id))
                             status?.let {
                                 val exported = if (includeText) it else it.copy(summary = null)
@@ -310,7 +326,11 @@ internal suspend fun debugReadView(
             if (models.size - offset > limit) put("nextOffset", offset + limit)
             putJsonArray("models") {
                 models.drop(offset).take(limit).forEach { model ->
-                    add(buildJsonObject { put("modelId", model.id.toString()); put("name", model.displayName) })
+                    add(buildJsonObject {
+                        put("modelId", model.id.toString())
+                        put("name", model.displayName)
+                        put("channel", model.findProvider(settings.providers)?.name)
+                    })
                 }
             }
         }

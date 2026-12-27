@@ -49,6 +49,11 @@ data class UIMessage(
     val executionSegments: List<ExecutionSegment> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val resumePoints: List<ResumePoint> = emptyList(),
+    // A completed empty response can report usage but must not manufacture a part range.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val emptyRequestSource: ExecutionSource? = null,
+    // Display hint on AgentEvent.MessageUpdated only. Never part of a segment, a grant or a checkpoint.
+    @Transient val previewSource: ExecutionSource? = null,
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
@@ -59,7 +64,7 @@ data class UIMessage(
     // Single-label compatibility views, not proof of origin for an individual part.
     val modelId get() = executionSegments.lastOrNull()?.source?.modelId ?: legacyModelId
     val modelSnapshot get() = executionSegments.lastOrNull()?.source?.model ?: legacyModelSnapshot
-    val lastRequestSource get() = if (stepCount == null) null else executionSourceAt(outputStart)
+    val lastRequestSource get() = if (stepCount == null) null else emptyRequestSource ?: executionSourceAt(outputStart)
 
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.mapNotNull { part ->

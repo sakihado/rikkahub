@@ -9,6 +9,8 @@ import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.MarkdownStreamParser
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
+import me.rerere.rikkahub.data.model.ReplyMark
+import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.ui.components.message.MessagePartBlock
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
@@ -26,7 +28,7 @@ internal data class TimelineProjectionConfig(
 )
 
 internal enum class TimelineContentType {
-    HEADER, THINKING, MARKDOWN, TABLE, CODE, CHART, IMAGE, VIDEO, AUDIO, DOCUMENT, TRANSLATION, FOOTER,
+    HEADER, SOURCE, THINKING, MARKDOWN, TABLE, CODE, CHART, IMAGE, VIDEO, AUDIO, DOCUMENT, TRANSLATION, FOOTER,
 }
 
 /**
@@ -66,6 +68,9 @@ internal sealed class TimelineItem(
 
     class Header(node: Uuid, id: Uuid) : TimelineItem(node, id, "header", TimelineContentType.HEADER)
     class Footer(node: Uuid, id: Uuid) : TimelineItem(node, id, "footer", TimelineContentType.FOOTER)
+
+    class Source(node: Uuid, id: Uuid, val mark: ReplyMark) :
+        TimelineItem(node, id, "source:${mark.start}", TimelineContentType.SOURCE)
 
     class Thinking(node: Uuid, id: Uuid, val steps: List<ThinkingStep>, val collapsedVisibleCount: Int) :
         TimelineItem(node, id, "thinking:${steps.first().index}", TimelineContentType.THINKING)
@@ -216,6 +221,7 @@ private fun TimelineItem.reusableFor(next: TimelineItem, old: UIMessage, current
     if (key != next.key || contentType != next.contentType) return false
     return when (this) {
         is TimelineItem.Header, is TimelineItem.Footer -> true // Decorations read the current message by id.
+        is TimelineItem.Source -> next is TimelineItem.Source && mark == next.mark
         is TimelineItem.Thinking -> next is TimelineItem.Thinking && steps == next.steps
         is TimelineItem.Chart -> next is TimelineItem.Chart && tool == next.tool
         is TimelineItem.Attachment -> next is TimelineItem.Attachment && part == next.part
@@ -236,7 +242,14 @@ private fun projectBody(
     streamParser: MarkdownStreamParser,
 ): List<TimelineItem> = buildList {
     val id = message.id
-    for (block in message.parts.groupMessageParts(config.includeNotices, config.includeReasoning)) {
+    val marks = message.visibleMarks()
+    val breaks = if (marks.isEmpty()) emptySet() else marks.mapTo(hashSetOf()) { it.start }
+    var cursor = 0
+    for (block in message.parts.groupMessageParts(config.includeNotices, config.includeReasoning, breaks)) {
+        // Carry a boundary past hidden reasoning/empty signature slots to the first visible block.
+        val before = cursor
+        while (cursor < marks.size && marks[cursor].start <= block.firstPart) cursor++
+        if (cursor > before) add(TimelineItem.Source(node, id, marks[cursor - 1]))
         when (block) {
             is MessagePartBlock.ThinkingBlock -> add(
                 TimelineItem.Thinking(node, id, block.steps, block.collapsedVisibleCount(config.chainOfThoughtStyle)),

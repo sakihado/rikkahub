@@ -12,7 +12,7 @@ import kotlin.uuid.Uuid
 
 class ConversationToolCallsTest {
     @Test
-    fun `messages whose unexecuted tools cannot resume are dropped before generating`() {
+    fun `abandoning a stale batch preserves the selected reply and siblings`() {
         val user = UIMessage.user("run it")
         val answered = toolReply(ToolApprovalState.Pending)
         val stale = toolReply(ToolApprovalState.Pending)
@@ -23,10 +23,12 @@ class ConversationToolCallsTest {
             )
         )
 
-        val cleaned = conversation.withoutUnresumableToolCalls()
+        val cleaned = conversation.closeAbandonedCalls()
 
-        assertEquals(listOf(user.id, answered.id), cleaned.currentMessages.map { it.id })
-        assertEquals(listOf(answered.id), cleaned.messageNodes[1].messages.map { it.id })
+        assertEquals(listOf(user.id, stale.id), cleaned.currentMessages.map { it.id })
+        assertEquals(answered, cleaned.messageNodes[1].messages.first())
+        assertTrue(cleaned.currentMessages.last().getTools().single().retired)
+        assertFalse(cleaned.isAwaitingToolApproval)
     }
 
     @Test
@@ -38,10 +40,12 @@ class ConversationToolCallsTest {
             messageNodes = listOf(earlierStale.toMessageNode(), user.toMessageNode(), pending.toMessageNode())
         )
 
-        // 只清理要发给模型的节点：之前的节点照常去掉，被重新生成的节点保留
-        val cleaned = conversation.withoutUnresumableToolCalls(untilNode = 2)
+        // Close only abandoned calls before the regeneration target.
+        val cleaned = conversation.closeAbandonedCalls(untilNode = 2)
 
-        assertEquals(listOf(user.id, pending.id), cleaned.currentMessages.map { it.id })
+        assertEquals(listOf(earlierStale.id, user.id, pending.id), cleaned.currentMessages.map { it.id })
+        assertTrue(cleaned.currentMessages.first().getTools().single().retired)
+        assertEquals(pending, cleaned.currentMessages.last())
     }
 
     @Test
@@ -52,16 +56,24 @@ class ConversationToolCallsTest {
             messageNodes = listOf(executed.toMessageNode(), approved.toMessageNode())
         )
 
-        assertTrue(conversation.withoutUnresumableToolCalls() === conversation)
+        assertTrue(conversation.closeAbandonedCalls() === conversation)
     }
 
     @Test
-    fun `node left without messages is removed`() {
+    fun `a call without an output cannot erase earlier results and usage`() {
         val conversation = Conversation.ofId(Uuid.random()).copy(
             messageNodes = listOf(UIMessage.user("hi").toMessageNode(), toolReply(ToolApprovalState.Auto).toMessageNode())
         )
 
-        assertEquals(1, conversation.withoutUnresumableToolCalls().messageNodes.size)
+        val done = UIMessagePart.Tool("done", "write", "{}", output = listOf(UIMessagePart.Text("receipt")))
+        val usage = me.rerere.ai.core.TokenUsage(5, 7)
+        val reply = conversation.currentMessages.last()
+        val withReceipt = conversation.updateMessageById(reply.id) { it.copy(parts = listOf(done) + it.parts, usage = usage) }
+        val kept = withReceipt.closeAbandonedCalls().currentMessages.last()
+        assertEquals(reply.id, kept.id)
+        assertEquals(done, kept.parts.first())
+        assertEquals(usage, kept.usage)
+        assertTrue(kept.getTools().last().retired)
     }
 
     @Test

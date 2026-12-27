@@ -61,7 +61,7 @@ import me.rerere.hugeicons.stroke.Image01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.SearchRemove
 import me.rerere.hugeicons.stroke.Wrench01
-import me.rerere.rikkahub.data.model.snapshotModel
+import me.rerere.rikkahub.data.model.headerModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -159,9 +159,6 @@ internal fun ChatListPreview(
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
     }
-    val modelById = remember(settings.providers) {
-        settings.providers.flatMap { it.models }.associateBy { it.id }
-    }
 
     // 打开时的阅读位置；概览期间聊天列表不动，记一次就够
     val currentNode = remember(chatListState) {
@@ -227,7 +224,7 @@ internal fun ChatListPreview(
                     round = round,
                     query = query,
                     assistant = assistant,
-                    model = reply?.let { it.snapshotModel() ?: it.modelId?.let(modelById::get) },
+                    model = reply?.headerModel(),
                     isCurrent = currentIndex in round.firstIndex..round.lastIndex,
                     onClick = { onJumpToMessage(round.id) },
                     modifier = Modifier.animateItem(),

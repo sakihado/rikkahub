@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.shadow.DropShadowPainter
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -77,12 +78,15 @@ import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Stop
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Wrench01
+import me.rerere.rikkahub.utils.title
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.phoneUseActionOf
 import me.rerere.rikkahub.data.model.GenerationPhase
+import me.rerere.rikkahub.data.model.ReplyMark
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.debugExecutionTools
 import me.rerere.rikkahub.ui.components.ui.drawAppLogo
 import me.rerere.rikkahub.ui.components.ui.logoMorphShape
 import me.rerere.rikkahub.ui.components.ui.rememberAppLogoLayers
@@ -117,6 +121,8 @@ data class FloatingChatUiState(
     val queuePaused: Boolean,
     /** 这一轮出现的错误 */
     val error: ChatError?,
+    val previewMark: ReplyMark? = null,
+    val reviewInChat: Boolean = false,
 ) {
     val failed: Boolean get() = !generating && error != null
 }
@@ -237,7 +243,7 @@ fun ChatFloatingPanel(
                     onDismiss = onDismiss,
                 )
                 // 多个审批、横屏或大字体时放不下，中间这段滚动，标题和输入栏始终可见
-                if (state.preview.isNotEmpty() || state.pendingTools.isNotEmpty() || state.queuedCount > 0) {
+                if (state.reviewInChat || state.preview.isNotEmpty() || state.pendingTools.isNotEmpty() || state.queuedCount > 0) {
                     Column(
                         modifier = Modifier
                             .weight(1f, fill = false)
@@ -245,13 +251,16 @@ fun ChatFloatingPanel(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (state.preview.isNotEmpty()) {
+                            state.previewMark?.let { Text(it.title(LocalContext.current), style = MaterialTheme.typography.labelSmall) }
                             MessagePreview(
                                 text = state.preview,
                                 isReasoning = state.previewIsReasoning,
                                 generating = state.generating,
                             )
                         }
-                        state.pendingTools.forEach { tool ->
+                        if (state.reviewInChat) {
+                            Button(onClick = onOpenConversation) { Text(stringResource(R.string.agent_open_chat)) }
+                        } else state.pendingTools.forEach { tool ->
                             key(tool.approvalId) {
                                 PendingToolCard(
                                     tool = tool,
@@ -401,7 +410,9 @@ private fun PendingToolCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                if (isAskUser) {
+                if (tool.outcomeUnknown || tool.toolName in debugExecutionTools) {
+                    Button(onClick = onOpenConversation) { Text(stringResource(R.string.agent_open_chat)) }
+                } else if (isAskUser) {
                     // 问答有多个问题和选项，在应用里回答
                     Button(onClick = onOpenConversation) { Text(stringResource(R.string.floating_chat_answer)) }
                 } else {

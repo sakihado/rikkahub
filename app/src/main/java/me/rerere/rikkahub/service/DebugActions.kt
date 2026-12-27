@@ -14,7 +14,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.canContinueFromBreakpoint
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
@@ -205,13 +204,11 @@ internal fun ConversationAction.approvalVersion(
     }
 }
 
-internal fun ConversationAction.blocked(chat: Conversation, running: Boolean) = when (this) {
+internal fun ConversationAction.blocked(chat: Conversation, running: Boolean, settings: Settings) = when (this) {
     is ConversationAction.Send, ConversationAction.Stop, ConversationAction.ResumeQueue,
     is ConversationAction.EditQueued, is ConversationAction.RemoveQueued,
     ConversationAction.DumpRequest -> false
-    is ConversationAction.Continue -> running || chat.currentMessages.lastOrNull()?.let {
-        it.id == messageId && it.canContinueFromBreakpoint()
-    } != true
+    is ConversationAction.Continue -> messageId != chat.continuableId(settings, running)
     is ConversationAction.Regenerate -> running || chat.isAwaitingToolApproval
     else -> running
 }

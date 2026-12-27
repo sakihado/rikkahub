@@ -66,8 +66,9 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.canContinueFromBreakpoint
-import me.rerere.rikkahub.data.model.snapshotModel
+import me.rerere.rikkahub.service.continuation
+import me.rerere.rikkahub.service.ReplyContinuation
+import me.rerere.rikkahub.data.model.headerModel
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
@@ -376,11 +377,10 @@ private fun ChatListNormal(
         // 工作区等配置在会话开始后以会话上固定的为准
         settings.getAssistantById(conversation.assistantId)?.withConversation(conversation)
     }
-    val modelById = remember(settings.providers) {
-        settings.providers
-            .flatMap { it.models }
-            .associateBy { it.id }
+    val continuation = remember(conversation, settings, loading, compressing) {
+        if (loading || compressing) ReplyContinuation.NONE else conversation.continuation(settings)
     }
+    val tailId = conversation.messageNodes.lastOrNull()?.currentMessage?.id
     val committed = remember(conversation.messageNodes) { conversation.messageNodes.associateBy { it.id } }
     val selectable = remember(indexMap.nodeIds, committed, previewId) {
         indexMap.nodeIds.filter { id -> committed[id]?.let { it.currentMessage.id != previewId } == true }
@@ -478,6 +478,8 @@ private fun ChatListNormal(
                             !streaming && previewId != item.messageId && it.currentMessage.id == item.messageId &&
                                 projection.matchesCommitted(it.currentMessage)
                         }
+                        val entry = if (stored != null && tailId == item.messageId) continuation else ReplyContinuation.NONE
+                        val canDecide = stored != null && !entry.blocksDecision
                         val selectableRow = selectionState.selecting && stored != null
                         val selected = selectableRow && item.nodeId in selectedItems
                         val topSpacing = timelineItemTopSpacing(index = index, firstInNode = first, item = item)
@@ -518,11 +520,11 @@ private fun ChatListNormal(
                                             committed[item.nodeId]?.currentMessage?.takeIf { it.id == item.messageId }
                                         } else message,
                                         actionNode = stored,
-                                        model = message.snapshotModel() ?: message.modelId?.let(modelById::get),
+                                        model = if (first) message.headerModel() else null,
+                                        continuation = entry,
                                         assistant = assistant,
                                         loading = streaming || loading && !compressing && lastMessage,
-                                        onContinue = if (stored != null && !loading && !compressing && lastMessage &&
-                                            stored.currentMessage.canContinueFromBreakpoint()) {
+                                        onContinue = if (entry.canContinue) {
                                             { onContinue(item.messageId) }
                                         } else null,
                                         onRegenerate = { stored?.currentMessage?.let(onRegenerate) },
@@ -549,10 +551,10 @@ private fun ChatListNormal(
                                         onToggleFavorite = stored?.let { original -> onToggleFavorite?.let { toggle -> { toggle(original) } } },
                                         onTranslate = onTranslate.takeIf { stored != null },
                                         onClearTranslation = { if (stored != null) onClearTranslation(it) },
-                                        onToolApproval = onToolApproval.takeIf { stored != null },
-                                        onToolAnswer = onToolAnswer.takeIf { stored != null },
-                                        onDebugSendApproval = onDebugSendApproval.takeIf { stored != null },
-                                        exposure = exposure.takeIf { stored != null },
+                                        onToolApproval = onToolApproval.takeIf { canDecide },
+                                        onToolAnswer = onToolAnswer.takeIf { canDecide },
+                                        onDebugSendApproval = onDebugSendApproval.takeIf { canDecide },
+                                        exposure = exposure.takeIf { canDecide },
                                         lastMessage = lastMessage,
                                     )
                                 }
@@ -611,9 +613,7 @@ private fun ChatListNormal(
             ErrorCardsDisplay(
                 errors = errors,
                 onContinue = { id -> onContinue(id) },
-                resumableId = conversation.messageNodes.lastOrNull()?.currentMessage?.takeIf {
-                    !loading && !compressing && it.canContinueFromBreakpoint()
-                }?.id,
+                resumableId = tailId.takeIf { continuation.canContinue },
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 modifier = Modifier

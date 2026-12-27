@@ -10,4 +10,25 @@
     <string name="agent_unknown_result">上次操作可能已经生效，但结果未保存。请选择是否重新执行。</string>
     <string name="agent_tool_skip">跳过，让 AI 检查</string>
     <string name="agent_tool_rerun">重新执行</string>
+    <string name="agent_handover">继续将由所选模型接手，原待批操作不会执行。</string>
+    <string name="agent_excluded">请先将这条回复重新纳入上下文再继续。</string>
+    <string name="agent_choose_model">请先选择可用模型再继续。</string>
+    <string name="agent_resumed">中断后继续</string>
+    <string name="agent_resumed_pause">暂停后继续</string>
+    <string name="agent_resumed_approval">待审批时接手</string>
+    <string name="agent_draft">未完成的输出</string>
+    <string name="agent_unknown_source">来源未知</string>
+    <string name="agent_not_run">未执行</string>
+    <string name="agent_unknown">结果未知</string>
+    <string name="agent_answered">已回答</string>
+    <string name="agent_denied">已拒绝</string>
+    <string name="agent_pending">待审批</string>
+    <string name="agent_result">已返回结果</string>
+    <string name="agent_open">未返回结果</string>
+    <string name="agent_last_request">最后请求</string>
+    <string name="agent_partial">仅含已上报用量</string>
+    <string name="agent_next">下轮：%1$s</string>
+    <string name="agent_cancelled">已停止，可从完成的步骤继续。</string>
+    <string name="agent_planning_window">规划窗口</string>
+    <string name="agent_open_chat">打开会话处理</string>
 </resources>

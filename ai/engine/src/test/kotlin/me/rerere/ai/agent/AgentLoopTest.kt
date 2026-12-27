@@ -596,8 +596,12 @@ class AgentLoopTest {
         val waiting = runToEnd(request(tools = listOf(write))).finished().message
         assertEquals("original", waiting.tool("w").executionScope)
         val approved = waiting.withApproval("w", ToolApprovalState.Approved)
-        provider.stream { finish() }
-        val result = runToEnd(request(messages = listOf(approved), tools = listOf(write.copy(executionScope = "other")))).finished()
+        provider.stream { usage(25, 2); finish() }
+        val destination = ProviderSetting.OpenAI(name = "empty response channel")
+        val result = runToEnd(request(messages = listOf(approved), tools = listOf(write.copy(executionScope = "other")))
+            .copy(providerSetting = destination)).finished()
+        assertEquals(destination.id, result.message.lastRequestSource?.providerId)
+        assertEquals(25, result.message.lastRequestUsage()?.promptTokens)
         assertTrue(result.message.tool("w").approvalState is ToolApprovalState.Denied)
         assertEquals(waiting.executionSegments, result.message.executionSegments) // empty response from a different target
         assertEquals(0, calls)

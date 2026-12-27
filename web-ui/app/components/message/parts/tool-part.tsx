@@ -1,3 +1,4 @@
+import { toolLabel, toolState } from "~/lib/reply-source";
 import * as React from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -445,6 +446,26 @@ export function ToolPart({
   isFirst,
   isLast,
 }: ToolPartProps) {
+  const state = toolState(tool);
+  if (tool.retired || (state === "UNKNOWN" && (!loading || tool.approvalState.type === "pending"))) {
+    return <HistoricalTool tool={tool} />;
+  }
+  return <LiveTool {...{ tool, loading, onToolApproval, isFirst, isLast }} />;
+}
+
+function HistoricalTool({ tool }: ToolPartProps) {
+  const { t } = useTranslation("message");
+  return (
+    <details className="text-sm">
+      <summary>{toolLabel(tool)} · {tool.toolName}</summary>
+      <pre className="whitespace-pre-wrap break-all text-xs">{tool.input}</pre>
+      {tool.approvalState.type === "answered" && <p>{tool.approvalState.answer}</p>}
+      {!tool.retired && tool.approvalState.type === "pending" && <p>{t("source.REVIEW")}</p>}
+    </details>
+  );
+}
+
+function LiveTool({ tool, loading = false, onToolApproval, isFirst, isLast }: ToolPartProps) {
   const local = tool.owner === undefined || tool.owner === "RIKKAHUB_LOCAL";
   if (local && tool.toolName === TOOL_NAMES.ASK_USER) {
     return (

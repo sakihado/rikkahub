@@ -6,6 +6,13 @@ import type { UIMessagePart } from "./parts";
  * 消息上保存的模型名称快照，模型被删除后用它显示来源
  * @see ai/src/main/java/me/rerere/ai/ui/Message.kt - ModelSnapshot
  */
+export interface ReplyMark {
+  start: number;
+  label?: string | null;
+  after?: string | null;
+  draft?: boolean;
+}
+
 export interface ModelSnapshot {
   modelId: string;
   displayName: string;

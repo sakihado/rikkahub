@@ -81,13 +81,14 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.hugeicons.stroke.Wrench01
-import me.rerere.rikkahub.data.model.snapshotModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.headerModel
+import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.ui.components.message.ChatMessageServerToolStep
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
@@ -111,6 +112,8 @@ import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
+import me.rerere.rikkahub.utils.labelResource
+import me.rerere.rikkahub.utils.title
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.ui.components.BitmapComposer
 import me.rerere.ui.toast.ToastType
@@ -418,7 +421,7 @@ private suspend fun writeMarkdownExport(
     messages: List<UIMessage>,
     options: ExportOptions,
 ): File = withContext(Dispatchers.IO) {
-    val markdown = buildMarkdownExport(conversation, messages, options, ChatExportFormat.Markdown)
+    val markdown = buildMarkdownExport(context, conversation, messages, options, ChatExportFormat.Markdown)
     val file = context.appTempFolder.resolve(exportFileName(ChatExportFormat.Markdown))
     file.writeText(markdown)
     file
@@ -480,6 +483,7 @@ private fun Char.isBase64Char(): Boolean =
 private const val IMAGE_PLACEHOLDER = "[图片]"
 
 private fun buildMarkdownExport(
+    context: Context,
     conversation: Conversation,
     messages: List<UIMessage>,
     options: ExportOptions,
@@ -493,10 +497,26 @@ private fun buildMarkdownExport(
     messages.filterNot { it.isNoticeOnly }.forEach { message ->
         val role = if (message.role == MessageRole.USER) "**User**" else "**Assistant**"
         append("$role · *${message.createdAt.toJavaLocalDateTime().toLocalString()}*:\n\n")
-        message.parts.forEach { part ->
+        val marks = message.visibleMarks()
+        var cursor = 0
+        message.parts.forEachIndexed { index, raw ->
+            val part = raw.sessionReceipt()
+            val visible = when (part) {
+                is UIMessagePart.Text -> part.text.isNotBlank()
+                is UIMessagePart.Image -> true
+                is UIMessagePart.Reasoning -> options.includeReasoning && part.reasoning.isNotBlank()
+                is UIMessagePart.Tool -> options.includeToolSteps
+                else -> false
+            }
+            if (!visible) return@forEachIndexed
+            val before = cursor
+            while (cursor < marks.size && marks[cursor].start <= index) cursor++
+            if (cursor > before) {
+                val label = marks[cursor - 1].title(context).replace('\n', ' ').replace('\r', ' ')
+                appendLine("\n> ${label.replace("<", "&lt;")}\n")
+            }
             when (part) {
                 is UIMessagePart.Text -> {
-                    if (part.text.isBlank()) return@forEach
                     val text = if (mediaCarrier == MediaCarrier.Placeholder) {
                         part.text.stripInlineMediaData(IMAGE_PLACEHOLDER)
                     } else {
@@ -517,7 +537,6 @@ private fun buildMarkdownExport(
                 }
 
                 is UIMessagePart.Reasoning -> {
-                    if (!options.includeReasoning) return@forEach
                     part.reasoning.lines()
                         .filter { it.isNotBlank() }
                         .forEach {
@@ -528,8 +547,7 @@ private fun buildMarkdownExport(
                 }
 
                 is UIMessagePart.Tool -> {
-                    if (!options.includeToolSteps) return@forEach
-                    append("**Tool**: `${part.toolName}`")
+                    append("**Tool**: `${part.toolName}` · ${context.getString(part.labelResource)}")
                     appendLine()
                     if (part.toolCallId.isNotBlank()) {
                         append("- Call ID: `${part.toolCallId}`")
@@ -761,8 +779,7 @@ private fun ExportedChatMessage(
 ) {
     val message = projection.message(projection.items[range.first])
     val context = LocalContext.current
-    val settings = LocalSettings.current
-    val model = message.snapshotModel() ?: message.modelId?.let { settings.findModelById(it) }
+    val model = message.headerModel()
     // Always show model icon for assistant messages in exported images
     val showModelIcon = message.role == MessageRole.ASSISTANT && prevMessage?.role == MessageRole.USER
     val iconLabel = when {
@@ -931,7 +948,7 @@ private fun ChainOfThoughtScope.ExportedToolStep(
         },
         label = {
             Text(
-                text = title,
+                text = "${stringResource(tool.labelResource)} · $title",
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.secondary,
                 maxLines = 2,

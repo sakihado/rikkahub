@@ -57,6 +57,7 @@ internal data class WebSettingsDto(
         val type: ModelType,
         val abilities: List<ModelAbility>,
         val tools: List<Tool>,
+        val channelName: String,
     )
 
     @Serializable
@@ -115,13 +116,13 @@ internal fun Settings.toWebSettings() = WebSettingsDto(
         )
     },
     assistantTags = assistantTags.map { WebSettingsDto.Tag(it.id, it.name) },
-    // History also resolves model names for providers that are no longer enabled.
     providers = providers.map { provider ->
         val models = provider.models.map { model ->
             WebSettingsDto.Model(
                 id = model.id,
                 modelId = model.modelId,
                 displayName = model.displayName,
+                channelName = model.providerOverwrite?.name ?: provider.name,
                 type = model.type,
                 abilities = model.abilities,
                 tools = model.tools.mapNotNull { tool ->

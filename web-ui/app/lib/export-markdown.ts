@@ -1,4 +1,5 @@
-import { type ConversationDto, type MessageDto, isNoticeOnly } from "~/types";
+import { sourceLabel } from "./reply-source";
+import { type ConversationDto, type MessageDto, type ReplyMark, isNoticeOnly } from "~/types";
 
 export function convertMessageToMarkdown(
   message: MessageDto,
@@ -6,7 +7,11 @@ export function convertMessageToMarkdown(
 ): string {
   const lines: string[] = [];
 
-  for (const part of message.parts) {
+  const marks = new Map(message.marks?.map((mark) => [mark.start, mark]));
+  let pending: ReplyMark | undefined;
+  for (const [index, part] of message.parts.entries()) {
+    pending = marks.get(index) ?? pending;
+    const start = lines.length;
     if (part.type === "text" && part.text.trim()) {
       lines.push(part.text.trim());
       lines.push("");
@@ -22,6 +27,11 @@ export function convertMessageToMarkdown(
     } else if (part.type === "document" && part.fileName) {
       lines.push(`[${part.fileName}](${part.url})`);
       lines.push("");
+    }
+    if (pending && lines.length > start) {
+      const label = sourceLabel(pending).replace(/[\n\r]/g, " ").replaceAll("<", "&lt;");
+      lines.splice(start, 0, `> ${label}`, "");
+      pending = undefined;
     }
   }
 
@@ -53,24 +63,7 @@ export function convertConversationToMarkdown(
     lines.push(roleLabel);
     lines.push("");
 
-    for (const part of message.parts) {
-      if (part.type === "text" && part.text.trim()) {
-        lines.push(part.text.trim());
-        lines.push("");
-      } else if (part.type === "reasoning" && includeReasoning && part.reasoning.trim()) {
-        lines.push("> **Thinking:**");
-        for (const line of part.reasoning.trim().split("\n")) {
-          lines.push(`> ${line}`);
-        }
-        lines.push("");
-      } else if (part.type === "image" && part.url) {
-        lines.push(`![image](${part.url})`);
-        lines.push("");
-      } else if (part.type === "document" && part.fileName) {
-        lines.push(`[${part.fileName}](${part.url})`);
-        lines.push("");
-      }
-    }
+    lines.push(convertMessageToMarkdown(message, includeReasoning), "");
   }
 
   return lines.join("\n").trim();

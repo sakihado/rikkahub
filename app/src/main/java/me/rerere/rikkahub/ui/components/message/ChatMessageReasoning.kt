@@ -37,7 +37,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Idea01
@@ -127,7 +126,6 @@ private fun ReasoningContent(
 internal fun ChainOfThoughtScope.ChatMessageReasoningStep(
     interaction: ChatUiInteractionState.Reasoning,
     reasoning: UIMessagePart.Reasoning,
-    model: Model?,
     fadeHeight: Float = 64f,
     collapsedAdaptiveWidth: Boolean = false,
 ) {

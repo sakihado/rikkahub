@@ -10,6 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.StepRequest
+import me.rerere.rikkahub.data.model.publicPart
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.HttpUrl
 import okhttp3.Request
@@ -67,6 +68,8 @@ private val SENSITIVE_NAME_TOKENS = listOf(
 )
 
 private val SENSITIVE_JSON_KEYS = setOf(
+    "signature", "thoughtsignature", "thought_signature", "encrypted_content", "encryptedcontent",
+    "reasoning_details", "reasoningdetails", "interactions_signature", "claude_redacted_data", "continuationkey", "executionscope",
     "authorization",
     "proxy-authorization",
     "api_key",
@@ -217,7 +220,8 @@ internal fun sanitizeDebugJsonElement(element: JsonElement, parentKey: String? =
     is JsonObject -> JsonObject(
         element.entries.associate { (key, value) ->
             val lower = key.lowercase()
-            val sanitized = if (lower in SENSITIVE_JSON_KEYS) {
+            val sanitized = if (lower in SENSITIVE_JSON_KEYS ||
+                (lower == "data" && element["type"] == JsonPrimitive("redacted_thinking"))) {
                 JsonPrimitive("[REDACTED]")
             } else {
                 sanitizeDebugJsonElement(value, parentKey = key)
@@ -288,7 +292,8 @@ internal fun sanitizeOutboundHttpRequest(request: Request): JsonObject {
 internal fun StepRequest.toSanitizedProjectedJson(turn: String): JsonObject {
     // Continuation fingerprints and channel snapshots are local history, not diagnostic payload.
     val messagesJson = sanitizeDebugJsonElement(JsonInstant.encodeToJsonElement(messages.map {
-        it.copy(executionSegments = emptyList(), resumePoints = emptyList())
+        it.copy(executionSegments = emptyList(), resumePoints = emptyList(), emptyRequestSource = null,
+            parts = it.parts.map { part -> part.publicPart() })
     }))
     val customHeadersJson = buildJsonArray {
         for (header in params.customHeaders) {

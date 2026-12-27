@@ -34,13 +34,13 @@ interface UsageRecordDAO {
     )
     suspend fun getRequestCountPerDay(source: String, since: Long): List<DayCount>
 
-    // 回填的旧记录可能只有 model_id 没有 model_name，按 model_id 归并，名称取任意一条非空的
+    // A UUID may be repointed. Keep recorded protocol model names distinct; never rename history from live settings.
     @Query(
-        "SELECT model_id AS modelId, MAX(model_name) AS modelName, " +
+        "SELECT model_id AS modelId, model_name AS modelName, " +
             "SUM(prompt_tokens) AS promptTokens, SUM(completion_tokens) AS completionTokens, " +
             "SUM(cached_tokens) AS cachedTokens " +
             "FROM usage_record WHERE created_at >= :since " +
-            "GROUP BY COALESCE(model_id, model_name) " +
+            "GROUP BY model_id, model_name " +
             "ORDER BY SUM(prompt_tokens + completion_tokens) DESC"
     )
     suspend fun getTotalsByModel(since: Long): List<ModelUsage>

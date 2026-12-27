@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.ConversationAction
 import io.ktor.http.HttpStatusCode
@@ -18,9 +19,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
+import me.rerere.rikkahub.service.continuation
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.ConflictException
 import me.rerere.rikkahub.data.ai.context.ContextStateException
@@ -30,6 +33,7 @@ import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ProjectScope
+import me.rerere.rikkahub.data.model.publicPart
 import me.rerere.rikkahub.web.dto.BulkContextRequest
 import me.rerere.rikkahub.web.dto.MaintainRequest
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -55,6 +59,7 @@ fun Route.conversationRoutes(
     chatService: ConversationFacade,
     conversationRepo: ConversationRepository,
     projectRepo: ProjectRepository,
+    settingsStore: SettingsStore,
 ) {
     route("/conversations") {
         // GET /api/conversations - Global directory
@@ -129,7 +134,7 @@ fun Route.conversationRoutes(
                 ?: throw NotFoundException("Conversation not found")
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating))
+            call.respond(conversation.toDto(isGenerating).copy(replyAction = conversation.continuation(settingsStore.settingsFlow.value).name))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -304,7 +309,9 @@ fun Route.conversationRoutes(
             val request = call.receive<EditMessageRequest>()
 
             chatService.initializeConversation(uuid)
-            chatService.perform(uuid, ConversationAction.Edit(messageId, request.parts))
+            val original = chatService.getConversation(uuid)?.getMessageNodeByMessageId(messageId)
+                ?.messages?.singleOrNull { it.id == messageId } ?: throw NotFoundException("Message not found")
+            chatService.perform(uuid, ConversationAction.Edit(messageId, original.restoreWebParts(request.parts)))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -383,7 +390,7 @@ fun Route.conversationRoutes(
 
         conversationStreamRoute(initialize = { id, preset, project ->
             chatService.initialize(id, preset, project)
-        }, observe = chatService::observeStream)
+        }, observe = chatService::observeStream, replyAction = { it.continuation(settingsStore.settingsFlow.value).name })
     }
 }
 
@@ -416,3 +423,18 @@ internal suspend fun webToolApprovalStatus(
 ): HttpStatusCode = if (submitDecision(request.toolCallId, request.approved, request.reason, request.answer).await()) {
     HttpStatusCode.Accepted
 } else HttpStatusCode.Forbidden
+
+/** Web never receives an execution scope. Resolve unchanged protected slots only from this
+ * reply, in order; normal edit validation still checks the originals against latest committed. */
+internal fun UIMessage.restoreWebParts(edited: List<UIMessagePart>): List<UIMessagePart> {
+    fun protected(part: UIMessagePart) = part is UIMessagePart.Tool || part is UIMessagePart.ServerTool ||
+        part is UIMessagePart.Reasoning || part is UIMessagePart.Notice
+    val kept = parts.filter(::protected).iterator()
+    return edited.map { part ->
+        if (!protected(part)) return@map part
+        if (!kept.hasNext()) throw BadRequestException("Invalid retained part")
+        val original = kept.next()
+        if (original.publicPart() != part) throw BadRequestException("Retained part changed")
+        original
+    }
+}

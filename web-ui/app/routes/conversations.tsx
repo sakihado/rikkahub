@@ -44,7 +44,7 @@ import {
 import {
   type MessageNodeDto,
   type MessageDto,
-  type ProviderModel,
+  type ConversationDto,
   type Settings,
   type UIMessagePart,
   isNoticeOnly,
@@ -128,6 +128,7 @@ function getQuickJumpPreview(
       return fallbackPart.reasoning.trim().length > 0
         ? truncatePreviewText(fallbackPart.reasoning.trim().replace(/\s+/g, " "))
         : t("conversations.preview.thinking");
+    case "server_tool":
     case "tool":
       return fallbackPart.toolName.trim().length > 0
         ? t("conversations.preview.tool_with_name", {
@@ -442,6 +443,7 @@ const ConversationTimeline = React.memo(
     isGenerating,
     settings,
     conversationAssistantId,
+    replyAction,
     contentClassName,
     onEdit,
     onDelete,
@@ -458,6 +460,7 @@ const ConversationTimeline = React.memo(
     isGenerating: boolean;
     settings: Settings | null;
     conversationAssistantId: string | null;
+    replyAction: ConversationDto["replyAction"];
     contentClassName?: string;
     onEdit: (message: MessageDto) => void | Promise<void>;
     onDelete: (messageId: string) => Promise<void>;
@@ -478,21 +481,6 @@ const ConversationTimeline = React.memo(
       if (!settings || !conversationAssistantId) return null;
       return settings.assistants.find((item) => item.id === conversationAssistantId) ?? null;
     }, [conversationAssistantId, settings]);
-    const modelById = React.useMemo(() => {
-      const map = new Map<string, ProviderModel>();
-      if (!settings) return map;
-
-      for (const provider of settings.providers) {
-        for (const model of provider.models) {
-          if (!map.has(model.id)) {
-            map.set(model.id, model);
-          }
-        }
-      }
-
-      return map;
-    }, [settings]);
-
     return (
       <Conversation className="flex-1 min-h-0">
         <ConversationContent
@@ -528,8 +516,6 @@ const ConversationTimeline = React.memo(
             !detailError &&
             activeId &&
             selectedNodeMessages.map(({ node, message }, index) => {
-              const model = message.modelId ? (modelById.get(message.modelId) ?? null) : null;
-
               return (
                 <div
                   key={message.id}
@@ -542,7 +528,7 @@ const ConversationTimeline = React.memo(
                     loading={isGenerating && index === selectedNodeMessages.length - 1}
                     isLastMessage={index === selectedNodeMessages.length - 1}
                     assistant={assistant}
-                    model={model}
+                    replyAction={index === selectedNodeMessages.length - 1 ? replyAction : null}
                     onEdit={onEdit}
                     onDelete={onDelete}
                     onFork={onFork}
@@ -944,6 +930,7 @@ function ConversationsPageInner() {
             isGenerating={detail?.isGenerating ?? false}
             settings={settings}
             conversationAssistantId={detail?.assistantId ?? null}
+            replyAction={detail?.replyAction}
             onEdit={handleStartEdit}
             onDelete={handleDeleteMessage}
             onFork={handleForkMessage}
@@ -1052,7 +1039,7 @@ function ConversationsPageInner() {
             </div>
             {currentModel && currentProvider ? (
               <div className="truncate text-xs text-muted-foreground/80">
-                {`${getAssistantDisplayName(chatPreset?.name)} / ${getModelDisplayName(currentModel.displayName, currentModel.modelId)} (${currentProvider.name})`}
+                {`${t("message:source.next")}${getAssistantDisplayName(chatPreset?.name)} / ${getModelDisplayName(currentModel.displayName, currentModel.modelId)} (${currentModel.channelName ?? currentProvider.name})`}
               </div>
             ) : null}
           </div>

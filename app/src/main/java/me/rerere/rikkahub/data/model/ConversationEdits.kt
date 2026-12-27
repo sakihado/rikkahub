@@ -36,18 +36,21 @@ internal val Conversation.isAwaitingToolApproval: Boolean
 internal val Conversation.pendingToolCalls: List<UIMessagePart.Tool>
     get() = currentMessages.flatMap { message -> message.getTools().filter { it.isPending } }
 
-/**
- * 去掉还有未执行、又没法继续执行的工具调用的消息（比如还在等待审批），这样的消息发给模型会被拒绝。
- * 已经批准、拒绝或回答过的工具调用之后会继续执行，保留。只处理下标小于 [untilNode] 的节点。
- */
-internal fun Conversation.withoutUnresumableToolCalls(untilNode: Int = messageNodes.size): Conversation {
-    val nodes = messageNodes.mapIndexedNotNull { index, node ->
-        if (index >= untilNode) return@mapIndexedNotNull node
-        val unexecuted = node.currentMessage.getTools().filter { it.needsLocalHandling }
-        if (unexecuted.isEmpty() || unexecuted.any { it.canResumeExecution }) return@mapIndexedNotNull node
-        val messages = node.messages.filter { it.id != node.currentMessage.id }
-        if (messages.isEmpty()) return@mapIndexedNotNull null
-        node.copy(messages = messages, selectIndex = (node.selectIndex - 1).coerceIn(messages.indices))
+/** Abandoned, non-resumable calls must not become live on a later turn. Protocol replay
+ * projects them as evidence; deleting the entire reply used to lose prior results, change
+ * the selected candidate and discard usage. Never touch the candidate being regenerated. */
+internal fun Conversation.closeAbandonedCalls(untilNode: Int = messageNodes.size): Conversation {
+    var changed = false
+    val nodes = messageNodes.mapIndexed { index, node ->
+        if (index >= untilNode) return@mapIndexed node
+        val reply = node.currentMessage
+        val open = reply.getTools().filter { it.needsLocalHandling }
+        if (open.isEmpty() || open.any { it.canResumeExecution }) return@mapIndexed node
+        val closed = reply.copy(parts = reply.parts.map { part ->
+            if (part is UIMessagePart.Tool && part.needsLocalHandling) part.copy(retired = true) else part
+        })
+        changed = true
+        node.copy(messages = node.messages.mapIndexed { i, message -> if (i == node.selectIndex) closed else message })
     }
-    return if (nodes == messageNodes) this else copy(messageNodes = nodes)
+    return if (changed) copy(messageNodes = nodes) else this
 }

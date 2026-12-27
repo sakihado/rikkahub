@@ -20,7 +20,7 @@ internal fun TurnPreview.toEvent(base: ConversationRevision): MessagePreviewEven
         else -> PreviewTarget.BRANCH
     }
     return MessagePreviewEvent(
-        incarnation, base.commitSeq, turnId, nodeId.toString(), messageId.toString(), target, message.toDto(),
+        incarnation, base.commitSeq, turnId, nodeId.toString(), messageId.toString(), target, message.toDto(preview = true),
     )
 }
 

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.rikkahub.data.ai.selectedSource
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
@@ -226,7 +227,7 @@ private fun ChatPageContent(
     val hazeState = rememberHazeState()
     var showUsage by remember { mutableStateOf(false) }
     if (showUsage) {
-        ConversationUsageDialog(conversation, currentChatModel?.inputCapacity()?.window) { showUsage = false }
+        ConversationUsageDialog(conversation, setting, currentChatModel?.inputCapacity()?.window) { showUsage = false }
     }
     var showControlSheet by remember { mutableStateOf(false) }
     var showContextPolicy by remember(conversation.id) { mutableStateOf(false) }
@@ -513,10 +514,10 @@ private fun ChatPageContent(
 }
 
 @Composable
-private fun ConversationUsageDialog(chat: me.rerere.rikkahub.data.model.Conversation, limit: Int?, dismiss: () -> Unit) {
+private fun ConversationUsageDialog(chat: Conversation, settings: Settings, limit: Int?, dismiss: () -> Unit) {
     val stats = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, chat, limit,
-    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.usageSummary(limit) } }.value
+        null, chat, settings, limit,
+    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.usageSummary(limit, settings.selectedSource(chat)) } }.value
     fun describe(usage: me.rerere.ai.core.TokenUsage?): String {
         if (usage == null) return "未上报"
         val d = usage.details
@@ -532,8 +533,9 @@ private fun ConversationUsageDialog(chat: me.rerere.rikkahub.data.model.Conversa
         onDismissRequest = dismiss,
         title = { androidx.compose.material3.Text("Token 用量") },
         text = { androidx.compose.material3.Text(stats?.let {
-            "下次输入粗估 ${it.estimatedNext} · 总窗口 ${it.limit ?: "—"}\n\n" +
-                "上次请求\n${describe(it.lastRequest)}\n\n" +
+            "下次输入粗估 ${it.estimatedNext} · 规划窗口 ${it.limit ?: "—"}\n" +
+                "会话严格输入上限 ${chat.contextState.policy.strictInputTokens ?: "未设置"}\n\n" +
+                "最后请求 · ${it.lastSource ?: "来源未知"}\n${describe(it.lastRequest)}\n\n" +
                 "本轮\n${describe(it.turn)}\n\n当前分支累计\n${describe(it.branch)}"
         } ?: "…", modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { androidx.compose.material3.TextButton(onClick = dismiss) { androidx.compose.material3.Text("关闭") } },

@@ -111,7 +111,7 @@ class ChatTurnContext internal constructor(
     val assistant get() = scope.assistant
     val model get() = target.model
     val providerSetting get() = target.setting
-    internal val requestHeaders get() = assistant.customHeaders + model.customHeaders
+    internal val requestHeaders get() = target.requestHeaders(assistant)
 
     internal fun executorTools(excluded: Set<String>) = tools.filterNot {
         it.name in excluded || (it.delegation != null && excluded.isNotEmpty())
@@ -237,21 +237,10 @@ class ChatRequestFactory(
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         var estimatedInput: Int? = null
-        val request = AgentRequest(
-            provider = usageRecorder.wrap(
-                providerManager.getProviderByType(turn.providerSetting),
-                UsageTag(UsageSource.CHAT, turn.assistant.id, turn.conversationId),
-            ),
-            providerSetting = turn.providerSetting,
-            messages = messages,
-            tools = executorTools,
-            stream = turn.target.stream,
-            retry = turn.settings.retryPolicy(),
-            checkBinding = {
-                estimatedInput?.let { requireAvailableInput(it, turn.strictInputLimit()) }
-                check((!includesWorkspace || turn.workspaceCurrent()) && turn.bindingIsCurrent()) { "Conversation environment changed" }
-            },
-        )
+        val request = turn.agentRequest(providerManager, usageRecorder, messages, executorTools) {
+            estimatedInput?.let { requireAvailableInput(it, turn.strictInputLimit()) }
+            check(!includesWorkspace || turn.workspaceCurrent()) { "Conversation environment changed" }
+        }
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
         val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history, rejected ->
@@ -360,6 +349,30 @@ class ChatRequestFactory(
         )
     }
 }
+
+/** The chat dispatch boundary: resolve the adapter and attribute each transport attempt to
+ * the same immutable target used by the compiler and the resume guard. */
+internal fun ChatTurnContext.agentRequest(
+    manager: ProviderManager,
+    recorder: UsageRecorder,
+    messages: List<UIMessage>,
+    executors: List<Tool>,
+    validateInput: suspend () -> Unit,
+) = AgentRequest(
+    provider = recorder.wrap(
+        manager.getProviderByType(providerSetting),
+        UsageTag(UsageSource.CHAT, assistant.id, conversationId),
+    ),
+    providerSetting = providerSetting,
+    messages = messages,
+    tools = executors,
+    stream = target.stream,
+    retry = settings.retryPolicy(),
+    checkBinding = {
+        validateInput()
+        check(bindingIsCurrent()) { "Conversation environment changed" }
+    },
+)
 
 internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationParams {
     val native = if (options?.exposed?.search == SearchMode.BUILT_IN) model.tools + BuiltInTools.Search else model.tools

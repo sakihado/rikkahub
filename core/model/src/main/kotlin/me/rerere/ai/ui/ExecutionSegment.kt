@@ -117,6 +117,7 @@ fun UIMessage.projectParts(projected: List<UIMessagePart>, indexOf: (Int) -> Int
         partialToolSteps = partial,
         annotations = projectedAnnotations(indices),
         parts = projected, executionSegments = spans, resumePoints = emptyList(), outputStart = output,
+        emptyRequestSource = null, previewSource = null,
         lastUsage = lastUsage.takeIf { executionSegments.isEmpty() || output in projected.indices },
         // Never promote a partial preview to a dispatchable prefix on a request-only copy.
         committedPartCount = committedPartCount?.let { if (it == parts.size) projected.size else 0 },

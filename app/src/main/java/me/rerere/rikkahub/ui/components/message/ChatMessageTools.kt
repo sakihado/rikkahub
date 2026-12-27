@@ -87,6 +87,7 @@ import me.rerere.rikkahub.ui.components.ui.stepLabelMaxLines
 import me.rerere.rikkahub.ui.components.ui.stepLabelTextStyle
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.labelResource
 import me.rerere.ui.components.CompactIconButton
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.components.DotLoading
@@ -98,9 +99,10 @@ import kotlin.time.DurationUnit
 @Composable
 fun ChainOfThoughtScope.ChatMessageServerToolStep(
     tool: UIMessagePart.ServerTool,
+    active: Boolean = false,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
-    val loading = !tool.isFinished
+    val loading = active && !tool.isFinished
     val trimmed = tool.isHistoryTrimmed()
     val failed = tool.status == ServerToolStatus.FAILED
     ControlledChainOfThoughtStep(
@@ -120,7 +122,8 @@ fun ChainOfThoughtScope.ChatMessageServerToolStep(
         },
         label = {
             Text(
-                text = stringResource(R.string.chat_message_tool_call_generic, tool.toolName),
+                text = if (!active && !tool.isFinished) "${stringResource(R.string.agent_unknown)} · ${tool.toolName}"
+                    else stringResource(R.string.chat_message_tool_call_generic, tool.toolName),
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -190,6 +193,24 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     exposure: DebugCardExposure? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
+    // Retired calls are evidence, not a live question, diagnostic proposal or task.
+    if (tool.retired || tool.isInterrupted || (tool.outcomeUnknown && !tool.isPending && !loading)) {
+        val status = stringResource(tool.labelResource)
+        ControlledChainOfThoughtStep(
+            expanded = interaction.expanded == true,
+            onExpandedChange = { interaction.expanded = it },
+            icon = { Icon(HugeIcons.AlertCircle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.tertiary) },
+            label = { Text("$status · ${tool.toolName}", style = stepLabelTextStyle) },
+            content = {
+                StepContentBlock {
+                    Text(tool.input, style = MaterialTheme.typography.bodySmall)
+                    (tool.approvalState as? ToolApprovalState.Answered)?.let { Text(it.answer) }
+                    (tool.approvalState as? ToolApprovalState.Denied)?.let { Text(it.reason) }
+                }
+            },
+        )
+        return
+    }
     if (tool.isLocallyOwned && tool.toolName in debugExecutionTools) {
         DebugSendRequestToolStep(
             tool = tool,
@@ -359,6 +380,9 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         },
     )
 
+    if (isPending && tool.outcomeUnknown && onToolApproval == null) {
+        Text(stringResource(R.string.agent_unknown), color = MaterialTheme.colorScheme.tertiary)
+    }
     if (isPending && tool.outcomeUnknown && onToolApproval != null) {
         Column(Modifier.padding(8.dp)) {
             Text(stringResource(R.string.agent_unknown_result), color = MaterialTheme.colorScheme.error)

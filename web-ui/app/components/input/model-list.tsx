@@ -94,7 +94,7 @@ function ModelOptionRow({
           {getModelDisplayName(model.displayName, model.modelId)}
         </div>
         <div className="text-muted-foreground truncate text-[11px] leading-tight">
-          {model.modelId}
+          {model.modelId}{model.channelName ? ` · ${model.channelName}` : ""}
         </div>
 
       </div>

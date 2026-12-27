@@ -184,6 +184,7 @@ internal class CrossSessionCoordinator(
                 settings = settings,
                 queryOptions = { host.options(chat, session.canSwitchPreset, settings) },
                 request = diagnostics.shapeFor(observer, target),
+                running = session.getJob() != null,
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
             ) {
                 host.createHistoryReader(id) { chat.messageNodes.flatMap { it.messages } }
@@ -329,7 +330,9 @@ internal class CrossSessionCoordinator(
         val (callId, cardId, approved, options) = decision
         val source = if (automatic) ApprovalGate.Source.DIAGNOSTIC_LEASE else ApprovalGate.Source.DIAGNOSTIC_CARD
         val kind = if (approved) ToolApprovalState.Answered("") else ToolApprovalState.Denied()
-        val (_, pending) = session.committed.value.approvalTarget(callId, kind, source) ?: return false
+        val chat = session.committed.value
+        if (!automatic && chat.continuation(host.settingsFlow.value).blocksDecision) return false
+        val (_, pending) = chat.approvalTarget(callId, kind, source) ?: return false
         if (pending.toolName != DEBUG_ACTION_TOOL_NAME ||
             pending.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull != cardId
         ) return false
@@ -458,7 +461,7 @@ internal class CrossSessionCoordinator(
                     persisted = target.existsInDatabase,
                     modelAvailable = !action.requiresModel || (settings.getAssistantById(live.assistantId) != null &&
                         settings.localTarget(live, false) != null),
-                    busy = action.blocked(live, target.isGenerating),
+                    busy = action.blocked(live, target.getJob() != null, settings),
                     currentVersion = version.takeIf { unchanged },
                 ) {
                     permitted = diagnostics.schedule(proposal, scope, options) {

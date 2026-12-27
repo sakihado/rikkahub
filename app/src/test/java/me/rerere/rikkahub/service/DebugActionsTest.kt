@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.web.routes.restoreWebParts
+import me.rerere.rikkahub.web.dto.toDto
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +15,9 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -25,6 +30,7 @@ import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
+import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -58,6 +64,42 @@ class DebugActionsTest {
         debugReadView(args(fields), value, InboxState(), settings, null) { error("unexpected archive access") }
 
     @Test
+    fun `same UUID changed channel exposes explicit handover but never the approval binding or excluded originals`() = runTest {
+        val target = checkNotNull(settings.selectedSource(chat))
+        val hidden = "do-not-export"
+        val tool = UIMessagePart.Tool("reused", "publish", "{}", approvalState = ToolApprovalState.Pending,
+            interactionId = "decision", executionScope = hidden, metadata = args("\"signature\":\"$hidden\""))
+        val message = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("ok", metadata = tool.metadata), tool),
+            committedPartCount = 2, stopReason = AssistantStopReason.AWAITING_APPROVAL,
+            executionSegments = listOf(ExecutionSegment(0, 2, target)))
+        val waiting = chat.copy(messageNodes = listOf(node, MessageNode.of(message)))
+        val command = ConversationAction.Continue(message.id)
+        assertTrue(command.blocked(waiting, false, settings))
+        val rerouted = settings.copy(providers = listOf((settings.providers.single() as ProviderSetting.OpenAI)
+            .copy(baseUrl = "https://different.invalid")))
+        assertFalse(command.blocked(waiting, false, rerouted))
+        assertTrue(command.blocked(waiting, true, rerouted))
+        suspend fun row(source: Conversation) = debugReadView(args("\"view\":\"messages\""), source, InboxState(), rerouted, null) {
+            error("no tool result requested")
+        }.getValue("messages").jsonArray.first().jsonObject
+        val exposed = row(waiting)
+        assertEquals("true", exposed.getValue("canContinue").jsonPrimitive.content)
+        val dto = message.toDto()
+        assertEquals(message.parts, message.restoreWebParts(dto.parts))
+        assertTrue(runCatching { message.restoreWebParts(dto.parts + tool) }.isFailure)
+        val web = JsonInstant.encodeToString(dto)
+        assertTrue("decision" in web)
+        for (secret in listOf(hidden, target.continuationKey, "never-expose-this")) {
+            assertFalse(secret in web || secret in exposed.toString())
+        }
+        val excluded = waiting.copy(contextState = ConversationContext(excludedMessages = setOf(message.id)))
+        assertTrue(command.blocked(excluded, false, rerouted))
+        val omitted = row(excluded)
+        assertEquals("false", omitted.getValue("canContinue").jsonPrimitive.content)
+        assertFalse("parts" in omitted || "sources" in omitted)
+    }
+
+    @Test
     fun `maintenance read is local paged and equivalent to the separately approved command`() = runTest {
         val current = UIMessage.user("next")
         val hidden = UIMessage.user("hidden")
@@ -77,7 +119,7 @@ class DebugActionsTest {
         val apply = """"action":"maintain","version":"${preview.version}",$fields"""
         val action = parseDebugCommand(args(apply), source, settings).action as ConversationAction.Maintain
         assertTrue(action.requiresModel)
-        assertTrue(action.blocked(source, running = true))
+        assertTrue(action.blocked(source, true, Settings()))
         preview.requireApproval(action.options, action.version, action.confirmModel)
         assertTrue(runCatching { action(""""action":"maintain",$fields""") }.isFailure)
         assertTrue(runCatching { action("""$apply,"confirmModel":true""") }.isFailure)
@@ -140,7 +182,7 @@ class DebugActionsTest {
         assertEquals(listOf(image), send.parts)
         assertFalse(send.answer)
         assertFalse(send.requiresModel)
-        assertFalse(send.blocked(chat, true))
+        assertFalse(send.blocked(chat, true, Settings()))
         val inbox = ConversationInbox()
         inbox.enqueue(send.parts, send.answer, debugRequestId = "request")
         val id = inbox.state.value.messages.single().id
@@ -230,8 +272,8 @@ class DebugActionsTest {
         assertNotEquals(version(stop, job), version(stop, Uuid.random()))
         assertEquals(version(remove, job), version(remove, Uuid.random()))
         assertNotEquals(version(remove, job), version(remove, job, item.copy(parts = alternative.parts)))
-        assertTrue(ConversationAction.Delete(message.id).blocked(chat, running = true))
-        assertFalse(remove.blocked(chat, running = true))
+        assertTrue(ConversationAction.Delete(message.id).blocked(chat, true, Settings()))
+        assertFalse(remove.blocked(chat, true, Settings()))
     }
 
     @Test

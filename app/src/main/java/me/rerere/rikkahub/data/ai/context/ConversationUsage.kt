@@ -6,8 +6,10 @@ import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.sum
+import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Message usage is already a sum of tool steps. The billing ledger includes discarded attempts. */
@@ -18,6 +20,7 @@ internal data class ConversationUsage(
     val turn: TokenUsage?,
     val branch: TokenUsage?,
     val lastRequest: TokenUsage?,
+    val lastSource: String?,
     val estimatedNext: Int,
 )
 
@@ -33,14 +36,15 @@ internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size
     }
 })
 
-internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
+internal fun Conversation.usageSummary(limit: Int?, selected: ExecutionSource? = null): ConversationUsage {
     val config = this.config
     val history = ContextHistory(this)
     val replies = history.branch.filter { it.role == MessageRole.ASSISTANT }
     val tail = history.branch.lastOrNull()?.takeIf { message ->
         message.role == MessageRole.ASSISTANT && message.id !in contextState.excludedMessages &&
             message.stopReason !in TERMINAL_INTERRUPTED_STOPS && config?.acp == null &&
-            (message.executionSegments.isEmpty() || message.lastRequestSource != null) &&
+            message.emptyRequestSource == null &&
+            (message.executionSegments.isEmpty() || selected != null && message.lastRequestSource?.sameTarget(selected) == true) &&
             (message.modelId == null || config == null || message.modelId == config.modelId) &&
             (message.windowKey?.let { it.substringBefore(':') == history.windowKey(this) } ?: (
                 history.checkpoint == null && contextState.work.isEmpty() && contextState.agreements.isEmpty() &&
@@ -68,11 +72,13 @@ internal fun Conversation.usageSummary(limit: Int?): ConversationUsage {
         (message.usage == null && (message.stepCount ?: 0) > 0) ||
             (message.usage == null && message.stopReason !in TERMINAL_INTERRUPTED_STOPS && message.parts.isNotEmpty())
     }
+    // The last committed report is a fact even when it cannot calibrate the *next* request.
+    val latest = replies.lastOrNull { (it.stepCount ?: 0) > 0 || it.usage != null || it.lastUsage != null }
     return ConversationUsage(
         window, measured != null, limit?.takeIf { it > 0 && config?.acp == null },
         history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.usage,
         if (missing) total?.copy(partial = true, details = null) else total,
-        last, estimate,
+        latest?.lastUsage ?: latest?.lastRequestUsage(), latest?.lastRequestSource?.label(), estimate,
     )
 }
 

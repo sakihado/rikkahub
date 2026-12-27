@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.rikkahub.service.Choice
@@ -50,6 +51,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.AcpConfig
@@ -307,10 +309,11 @@ internal fun ContextMaintenanceSection(
     onOpenContextPolicy: () -> Unit,
     onOpenMaintenance: (() -> Unit)?,
 ) {
+    val settings = LocalSettings.current
     val window = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, conversation, chatModel?.inputCapacity()?.window,
+        null, conversation, settings, chatModel?.inputCapacity()?.window,
     ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        conversation.usageSummary(chatModel?.inputCapacity()?.window)
+        conversation.usageSummary(chatModel?.inputCapacity()?.window, settings.selectedSource(conversation))
     } }.value
     val contextTokens = window?.window
     val contextLength = window?.limit
@@ -324,6 +327,10 @@ internal fun ContextMaintenanceSection(
                 Text(
                     text = buildList {
                         add(stringResource(R.string.chat_page_message_count, conversation.messageNodes.size))
+                        if (contextLength != null) add(stringResource(R.string.agent_planning_window))
+                        conversation.contextState.policy.strictInputTokens?.let {
+                            add("${stringResource(R.string.context_strict_limit)} ${it.formatNumber()}")
+                        }
                         add(
                             stringResource(
                                 if (conversation.contextState.policy.enabled) R.string.chat_control_token_overview_auto_on

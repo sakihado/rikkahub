@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.ui.ExecutionSource
 import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
@@ -8,12 +9,15 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.provider.usesResponsesApi
+import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Resolved for one local execution. Not a serializable conversation setting or a permission grant. */
@@ -108,3 +112,12 @@ internal fun LocalExecutionTarget.routeKey(): String {
     }
     return fingerprint(JsonInstant.encodeToString(fields))
 }
+
+/** Same override, assistant headers and model headers as ChatTurnContext. No tool discovery or I/O. */
+internal fun Settings.selectedSource(chat: Conversation): ExecutionSource? {
+    val assistant = getAssistantById(chat.assistantId) ?: return null
+    val target = localTarget(chat, assistant.streamOutput) ?: return null
+    return target.setting.executionSource(target.model, target.requestHeaders(assistant))
+}
+
+internal fun LocalExecutionTarget.requestHeaders(assistant: Assistant) = assistant.customHeaders + model.customHeaders

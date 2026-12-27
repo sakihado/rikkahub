@@ -237,8 +237,8 @@ function ChatInputInner({
   const canSend = ready && !isGenerating && !disabled && !isEmpty;
   const canUpload =
     ready && !disabled && !isGenerating && !uploading && !submitting;
-  const canSwitchModel =
-    ready && !disabled && !isGenerating && !uploading && !submitting;
+  const canSwitchModel = ready && !disabled && !uploading && !submitting;
+  const canConfigureTools = canSwitchModel && !isGenerating;
   const canUseQuickMessage = ready && !disabled && !uploading && !submitting;
   const actionDisabled = submitting || uploading || (!canStop && !canSend);
 
@@ -699,9 +699,9 @@ function ChatInputInner({
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <SearchPickerButton disabled={!canSwitchModel} conversation={conversation} />
-              <McpPickerButton disabled={!canSwitchModel} conversation={conversation} />
-              {conversation && <QuickMessagePicker disabled={!canSwitchModel} conversation={conversation} />}
+              <SearchPickerButton disabled={!canConfigureTools} conversation={conversation} />
+              <McpPickerButton disabled={!canConfigureTools} conversation={conversation} />
+              {conversation && <QuickMessagePicker disabled={!canConfigureTools} conversation={conversation} />}
               <QuickMessageButton
                 quickMessages={quickMessages}
                 disabled={!canUseQuickMessage}
@@ -714,7 +714,7 @@ function ChatInputInner({
                 className="max-w-[120px] sm:max-w-56"
                 conversation={conversation}
               />
-              <ReasoningPickerButton disabled={!canSwitchModel} conversation={conversation} />
+              <ReasoningPickerButton disabled={!canConfigureTools} conversation={conversation} />
               <Button
                 aria-label={canStop ? "停止生成" : "发送消息"}
                 title={sendHint}

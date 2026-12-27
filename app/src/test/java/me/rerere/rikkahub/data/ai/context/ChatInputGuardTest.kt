@@ -65,11 +65,17 @@ class ChatInputGuardTest {
             stepCount = 1, committedPartCount = 1, lastUsage = bill, usage = bill,
         )
         val saved = chat.copy(messageNodes = chat.messageNodes + reply.toMessageNode())
-        val stats = saved.usageSummary(1_000_000)
+        val stats = saved.usageSummary(1_000_000, provider.executionSource(model))
         assertEquals(bill, stats.lastRequest)
         assertEquals(bill, stats.branch)
         assertFalse(stats.reported)
         assertEquals(sent.inputTokens + 1, stats.estimatedNext)
+        // Same UUID, different continuation domain: retain the bill but not the measured plan.
+        val other = provider.copy(baseUrl = "https://other.invalid").executionSource(model)
+        val switched = saved.usageSummary(1_000_000, other)
+        assertEquals(bill, switched.lastRequest)
+        assertFalse(switched.reported)
+        assertEquals(ContextProjection(ContextHistory(saved)).historyTokens(), switched.estimatedNext)
         val question = UIMessage.user("continue")
         suspend fun reopen(answer: UIMessage, next: UIMessage = question): PreparedContext {
             val history = ContextHistory(prefix + answer + next, saved.contextState)

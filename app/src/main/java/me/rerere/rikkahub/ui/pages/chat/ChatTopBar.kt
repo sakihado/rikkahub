@@ -119,7 +119,7 @@ internal fun ChatTopBar(
                 color = Color.Transparent,
             ) {
                 Column {
-                    val provider = chatModel?.findProvider(providers = settings.providers, checkOverwrite = false)
+                    val provider = chatModel?.findProvider(providers = settings.providers)
                     Text(
                         text = conversation.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
                         maxLines = 1,
@@ -129,7 +129,7 @@ internal fun ChatTopBar(
                     if (chatModel != null && provider != null) {
                         val presetName = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
                         Text(
-                            text = "$presetName / ${chatModel.displayName} (${provider.name})",
+                            text = stringResource(R.string.agent_next, "$presetName / ${chatModel.displayName} (${provider.name})"),
                             overflow = TextOverflow.Ellipsis,
                             maxLines = 1,
                             color = LocalContentColor.current.copy(alpha = 0.65f),

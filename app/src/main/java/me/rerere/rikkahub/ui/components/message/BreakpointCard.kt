@@ -33,6 +33,8 @@ internal fun BreakpointCard(
         else -> HugeIcons.AlertCircle
     }
     val textRes = when (reason) {
+        AssistantStopReason.AWAITING_APPROVAL -> R.string.agent_handover
+        AssistantStopReason.CANCELLED -> R.string.agent_cancelled
         AssistantStopReason.STEP_LIMIT -> R.string.agent_step_limit
         AssistantStopReason.TRUNCATED -> R.string.agent_truncated
         else -> R.string.agent_interrupted

@@ -78,6 +78,7 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.service.DebugCardDecision
+import me.rerere.rikkahub.service.ReplyContinuation
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -97,6 +98,7 @@ import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
 import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.openUrl
+import me.rerere.rikkahub.utils.title
 import me.rerere.rikkahub.utils.urlDecode
 import me.rerere.ui.charts.ChartCard
 import me.rerere.ui.charts.ChartSpec
@@ -116,6 +118,7 @@ internal fun ChatMessage(
     message: UIMessage,
     committedStats: UIMessage?,
     actionNode: MessageNode?,
+    continuation: ReplyContinuation,
     modifier: Modifier = Modifier,
     loading: Boolean = false,
     model: Model? = null,
@@ -202,7 +205,6 @@ internal fun ChatMessage(
                 assistant = assistant,
                 message = message,
                 loading = loading,
-                model = model,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onDebugSendApproval = onDebugSendApproval,
@@ -232,8 +234,14 @@ internal fun ChatMessage(
                     modifier = Modifier.animateContentSize(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (onContinue != null && message.stopReason != me.rerere.ai.ui.AssistantStopReason.CANCELLED) {
+                    if (onContinue != null) {
                         BreakpointCard(message.stopReason, onContinue)
+                    } else if (continuation.blocksDecision) {
+                        Text(
+                            stringResource(if (continuation == ReplyContinuation.EXCLUDED) R.string.agent_excluded else R.string.agent_choose_model),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
                     }
                     ChatMessageActionButtons(
                         onRegenerate = onRegenerate,
@@ -262,10 +270,10 @@ internal fun ChatMessage(
                 assistant = assistant,
             )
 
-            ProvideTextStyle(textStyle) {
+            if (committedStats != null) ProvideTextStyle(textStyle) {
                 ChatMessageNerdLine(
-                    message = message,
-                    snapshot = committedStats?.inlineUsage(interactions.inlineUsage),
+                    message = committedStats,
+                    snapshot = committedStats.inlineUsage(interactions.inlineUsage),
                 )
             }
 
@@ -279,7 +287,6 @@ internal fun ChatMessage(
             onDelete = onDelete,
             onShare = onShare,
             onFork = onFork,
-            model = model,
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },
@@ -345,7 +352,6 @@ private fun ChatMessageBlock(
     interactions: ChatUiInteractionState.Message,
     assistant: Assistant?,
     message: UIMessage,
-    model: Model?,
     loading: Boolean,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
@@ -412,7 +418,6 @@ private fun ChatMessageBlock(
                             ChatMessageReasoningStep(
                                 interaction = interactions.reasoning(step.index, step.reasoning.createdAt),
                                 reasoning = step.reasoning,
-                                model = model,
                                 collapsedAdaptiveWidth = isReasoningOnlyBlock,
                             )
                         }
@@ -440,6 +445,7 @@ private fun ChatMessageBlock(
                         key(contextMessageId, step.index, step.tool.toolCallId) {
                             ChatMessageServerToolStep(
                                 tool = step.tool,
+                                active = loading && step.index >= (message.committedPartCount ?: 0),
                                 onRestoreTrimmed = toolContextAction(contextMessageId, step.index),
                             )
                         }
@@ -557,6 +563,12 @@ internal fun TimelineBlock(
 ) {
     when (item) {
         is TimelineItem.Header, is TimelineItem.Footer -> Unit
+        is TimelineItem.Source -> Text(
+            text = item.mark.title(LocalContext.current),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (item.mark.after != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.padding(vertical = 4.dp),
+        )
         is TimelineItem.Thinking -> Box(modifier) { thinking(item) }
         is TimelineItem.Attachment -> Box(modifier) { attachment(item) }
         is TimelineItem.Translation -> Box(modifier) { translation(item.text) }

@@ -7,6 +7,8 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.ai.ui.ResumePoint
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.bettertext.markdown.MarkdownBlock
 import me.rerere.bettertext.markdown.MarkdownStreamParser
@@ -15,12 +17,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.TrimmedOutput
+import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.service.ConversationDisplay
 import me.rerere.rikkahub.service.TurnPreview
 import me.rerere.rikkahub.ui.components.message.BubbleCorner
@@ -48,6 +54,39 @@ class TimelineProjectionTest {
     private val server = UIMessagePart.ServerTool("search", "search_web", status = ServerToolStatus.COMPLETED)
     private val table = "| key | value |\n| --- | --- |\n| a | b |"
     private val code = "```kt\nval n = 42\n\n// $table\n```"
+
+    @Test
+    fun `live takeover splits a collapsed tool chain only at visible boundaries without publishing a segment`() {
+        val model = Model(modelId = "shared", displayName = "Twin")
+        val a = ProviderSetting.OpenAI(name = "A").executionSource(model)
+        val b = ProviderSetting.Claude(name = "B").executionSource(model)
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(reasoning, pending.copy(retired = true)), committedPartCount = 2,
+            executionSegments = listOf(ExecutionSegment(0, 1, a), ExecutionSegment(1, 2, a)),
+            resumePoints = listOf(ResumePoint(2, AssistantStopReason.AWAITING_APPROVAL)),
+        )
+        assertTrue(reply.visibleMarks().isEmpty())
+        val live = reply.copy(parts = reply.parts + reasoning + pending + UIMessagePart.Image("photo"),
+            previewSource = b, outputStart = 2)
+        val node = MessageNode.of(reply)
+        val chat = Conversation.ofId(Uuid.random(), messages = listOf(node))
+        val display = ConversationDisplay(chat, TurnPreview(chat.id, 1, "run", node.id, 1, live))
+        val first = TimelineProjection.project(display, ContextHistory(chat), cache)
+        val labels = first.items.filterIsInstance<TimelineItem.Source>().map { it.mark }
+        assertEquals(listOf(0, 2), labels.map { it.start })
+        assertEquals(listOf("Twin · A", "Twin · B"), labels.map { it.label })
+        assertEquals(AssistantStopReason.AWAITING_APPROVAL, labels.last().after)
+        assertEquals(listOf(listOf(0, 1), listOf(2, 3)), first.items.filterIsInstance<TimelineItem.Thinking>()
+            .map { row -> row.steps.map { it.index } })
+        assertEquals(4, first.items.filterIsInstance<TimelineItem.Attachment>().single().partIndex)
+        assertEquals(listOf(node.id), first.indexMap.nodeIds.toList())
+        assertTrue(chat.currentMessages.single().visibleMarks().isEmpty())
+        val saved = live.copy(previewSource = null, committedPartCount = 5,
+            executionSegments = reply.executionSegments + ExecutionSegment(2, 5, b))
+        assertEquals(labels, saved.visibleMarks())
+        val back = saved.copy(resumePoints = listOf(ResumePoint(1, AssistantStopReason.ERROR)))
+        assertEquals(listOf(0, 1, 2), back.visibleMarks().map { it.start })
+    }
 
     @Test
     fun `non-tail delegation remains visible by original part in both styles and only its row updates`() {

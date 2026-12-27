@@ -24,13 +24,14 @@ import type {
   AssistantProfile,
   MessageDto,
   MessageNodeDto,
-  ProviderModel,
+  ConversationDto,
   TokenUsage,
   UIMessagePart,
 } from "~/types";
 
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { convertMessageToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
+import { sourceLabel, toolLabel } from "~/lib/reply-source";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import {
@@ -50,7 +51,7 @@ interface ChatMessageProps {
   loading?: boolean;
   isLastMessage?: boolean;
   assistant?: AssistantProfile | null;
-  model?: ProviderModel | null;
+  replyAction?: ConversationDto["replyAction"];
   onEdit?: (message: MessageDto) => void | Promise<void>;
   onRegenerate?: (messageId: string) => void | Promise<void>;
   onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
@@ -72,6 +73,7 @@ function hasRenderablePart(part: UIMessagePart): boolean {
     case "reasoning":
       return part.reasoning.trim().length > 0;
     case "tool":
+    case "server_tool":
       return true;
     case "notice":
       return false;
@@ -93,15 +95,21 @@ function formatPartForCopy(part: UIMessagePart, t: TFunction): string | null {
     case "reasoning":
       return part.reasoning;
     case "tool":
+      return `[${t("chat_message.copy_tool")}] ${part.toolName} · ${toolLabel(part)}`;
+    case "server_tool":
       return `[${t("chat_message.copy_tool")}] ${part.toolName}`;
     case "notice":
       return null;
   }
 }
 
-function buildCopyText(parts: UIMessagePart[], t: TFunction): string {
-  return parts
-    .map((part) => formatPartForCopy(part, t))
+function buildCopyText(message: MessageDto, t: TFunction): string {
+  const marks = new Map(message.marks?.map((mark) => [mark.start, mark]));
+  return message.parts
+    .flatMap((part, index) => {
+      const mark = marks.get(index);
+      return [mark && `[${sourceLabel(mark)}]`, formatPartForCopy(part, t)];
+    })
     .filter((value): value is string => Boolean(value && value.trim().length > 0))
     .join("\n\n")
     .trim();
@@ -152,14 +160,15 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
     key: "prompt",
     icon: <ArrowUp className="size-3" />,
     label:
-      lastUsage.cachedTokens > 0
+      (steps > 1 ? `${t("source.last")} · ${message.lastSource ?? t("source.unknown")} · ` : "") +
+      (lastUsage.cachedTokens > 0
         ? t("chat_message.prompt_tokens_with_cache", {
             promptTokens: formatNumber(lastUsage.promptTokens),
             cachedTokens: formatNumber(lastUsage.cachedTokens),
           })
         : t("chat_message.prompt_tokens", {
             promptTokens: formatNumber(lastUsage.promptTokens),
-          }),
+          })),
     title:
       steps > 1
         ? t("chat_message.total_prompt_tokens", { value: formatNumber(usage.promptTokens) })
@@ -169,7 +178,7 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
   if (usage.completionTokens > 0 || usage.details?.output === 0) stats.push({
     key: "completion",
     icon: <ArrowDown className="size-3" />,
-    label: t("chat_message.completion_tokens", {
+    label: (steps > 1 || usage.partial ? `${t(usage.partial ? "source.partial" : "source.total")} · ` : "") + t("chat_message.completion_tokens", {
       completionTokens: formatNumber(usage.completionTokens),
     }),
   });
@@ -274,7 +283,7 @@ const ChatMessageActionsRow = React.memo(({
   const [forking, setForking] = React.useState(false);
 
   const handleCopy = React.useCallback(async () => {
-    const text = buildCopyText(message.parts, t);
+    const text = buildCopyText(message, t);
     if (!text) return;
 
     try {
@@ -282,7 +291,7 @@ const ChatMessageActionsRow = React.memo(({
     } catch {
       // Ignore copy failures to keep action row interaction uninterrupted.
     }
-  }, [message.parts, t]);
+  }, [message, t]);
 
   const handleRegenerate = React.useCallback(async () => {
     if (!onRegenerate) return;
@@ -537,7 +546,7 @@ export const ChatMessage = React.memo(({
   loading = false,
   isLastMessage = false,
   assistant,
-  model,
+  replyAction,
   onEdit,
   onRegenerate,
   onSelectBranch,
@@ -547,6 +556,8 @@ export const ChatMessage = React.memo(({
 }: ChatMessageProps) => {
   const isUser = message.role === "USER";
   const hasMessageContent = message.parts.some(hasRenderablePart);
+  const { t } = useTranslation("message");
+  const review = replyAction && replyAction !== "NONE" && replyAction !== "APPROVAL" ? replyAction : null;
   const showActions = isLastMessage ? !loading : hasMessageContent;
   const citationUrlMap = React.useMemo(() => buildCitationUrlMap(message.parts), [message.parts]);
   const handleClickCitation = React.useCallback(
@@ -575,7 +586,6 @@ export const ChatMessage = React.memo(({
           hasMessageContent={hasMessageContent}
           loading={loading}
           assistant={assistant}
-          model={model}
         />
 
         <ContextLabel status={node.contextStatus} message={message} />
@@ -590,11 +600,13 @@ export const ChatMessage = React.memo(({
             <MessageContext.Provider value={node.contextStatus}>
               <MessageParts
                 parts={message.parts}
+                marks={message.marks}
                 loading={loading}
-                onToolApproval={onToolApproval}
+                onToolApproval={review || loading ? undefined : onToolApproval}
                 onClickCitation={handleClickCitation}
               />
             </MessageContext.Provider>
+            {review && !loading && <p className="text-sm text-muted-foreground">{t(`source.${review}`)}</p>}
           </div>
         </div>
       </div>

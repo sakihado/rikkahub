@@ -144,9 +144,9 @@ internal class AgentLoop(
             val outbound = step.copy(messages = step.messages.withoutToolMirrors(), params = params)
             val source = request.providerSetting.executionSource(params.model, params.customHeaders)
             val output = if (request.stream) {
-                stream(outbound, base, retry) { received = true }
+                stream(outbound, base, source, retry) { received = true }
             } else {
-                generate(outbound, base, retry) { received = true }
+                generate(outbound, base, source, retry) { received = true }
             }
             return output to source
         }
@@ -210,6 +210,7 @@ internal class AgentLoop(
             outputStart = base.parts.size,
             // An empty finish has no source range to calibrate. Preserve its actual usage,
             // but never attribute it to the last nonempty segment.
+            emptyRequestSource = source.takeIf { !hasOutput },
             lastUsage = generated.lastUsage,
             windowKey = generated.windowKey.takeIf { hasOutput },
             estimatedInput = generated.estimatedInput.takeIf { hasOutput },
@@ -237,6 +238,7 @@ internal class AgentLoop(
     private suspend fun stream(
         step: StepRequest,
         base: UIMessage,
+        source: ExecutionSource,
         retry: RetryPolicy,
         received: () -> Unit,
     ): UIMessage {
@@ -267,7 +269,7 @@ internal class AgentLoop(
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         if (chunk is StreamChunk.Finish) finish = chunk
                         attempt = handler.handle(listOf(attempt), chunk).single()
-                        preview(combined().withStepStats(base, mark.elapsedNow()), base, step)
+                        preview(combined().withStepStats(base, mark.elapsedNow()), base, source)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -288,6 +290,7 @@ internal class AgentLoop(
     private suspend fun generate(
         step: StepRequest,
         base: UIMessage,
+        source: ExecutionSource,
         retry: RetryPolicy,
         received: () -> Unit,
     ): UIMessage {
@@ -308,7 +311,7 @@ internal class AgentLoop(
             annotations = (base.annotations + result.message.annotations).distinct(),
             usage = result.usage,
         ).withStepStats(base, requestTime, step, result.continuation)
-        preview(generated, base, step)
+        preview(generated, base, source)
         checkToolTermination(generated, base, result.finishReason)
         return generated
     }
@@ -368,11 +371,11 @@ internal class AgentLoop(
     }
 
     // 生成中途的内容只发给调用方，这一步结束前循环内部一直基于原始内容合并
-    private suspend fun preview(generating: UIMessage, base: UIMessage, step: StepRequest) {
+    private suspend fun preview(generating: UIMessage, base: UIMessage, source: ExecutionSource) {
         // Keep the first streaming avatar before there is a segment. Neither the hint nor
         // the attempt's statistics may enter the confirmed prefix on cancellation.
         val visible = hooks.previewStep(generating, base.parts.size).copy(
-            legacyModelId = base.legacyModelId ?: step.params.model.id.takeIf { base.executionSegments.isEmpty() },
+            previewSource = source, emptyRequestSource = null,
             stepCount = base.stepCount, outputStart = base.parts.size, lastUsage = null,
         )
         events.emit(AgentEvent.MessageUpdated(visible))

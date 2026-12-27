@@ -28,6 +28,7 @@ import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
+import me.rerere.rikkahub.utils.labelResource
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.DurationUnit
@@ -168,9 +169,13 @@ private fun finishedSummary(steps: List<ThinkingStep>): String {
                 )
             )
         }
-        // 文案写成"Tools used: N"这种与单复数无关的形式，不用 plurals
-        if (toolCount > 0) {
-            add(stringResource(R.string.chain_of_thought_summary_tools, toolCount))
+        val unfinished = steps.filterIsInstance<ThinkingStep.ToolStep>().map { it.tool }
+            .filter { it.retired || it.isInterrupted || it.outcomeUnknown || !it.isExecuted }
+        if (toolCount > unfinished.size) {
+            add(stringResource(R.string.chain_of_thought_summary_tools, toolCount - unfinished.size))
+        }
+        unfinished.groupingBy { it.labelResource }.eachCount().forEach { (fact, count) ->
+            add("${stringResource(fact)} × $count")
         }
     }
     return parts.joinToString(" · ").ifEmpty {

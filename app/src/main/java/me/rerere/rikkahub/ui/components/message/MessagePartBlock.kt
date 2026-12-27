@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.executionState
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -41,6 +42,12 @@ sealed interface ThinkingStep {
  * 消息部分块类型，用于保持渲染顺序
  */
 internal sealed interface MessagePartBlock {
+    val firstPart: Int get() = when (this) {
+        is ThinkingBlock -> steps.first().index
+        is ContentBlock -> index
+        is ChartBlock -> index
+    }
+
     data class ThinkingBlock(val steps: List<ThinkingStep>) : MessagePartBlock {
         // 从首个待审批步骤起全部露出；折叠不能让对话卡在不可见的决定上。
         fun collapsedVisibleCount(style: ChainOfThoughtStyle): Int {
@@ -69,6 +76,7 @@ internal sealed interface MessagePartBlock {
 internal fun List<UIMessagePart>.groupMessageParts(
     includeNotices: Boolean = true,
     includeReasoning: Boolean = true,
+    breaks: Set<Int> = emptySet(),
 ): List<MessagePartBlock> {
     val result = mutableListOf<MessagePartBlock>()
     var currentThinkingSteps = mutableListOf<ThinkingStep>()
@@ -81,6 +89,7 @@ internal fun List<UIMessagePart>.groupMessageParts(
     }
 
     forEachIndexed { index, part ->
+        if (index in breaks) flushThinkingSteps()
         when (part) {
             is UIMessagePart.Reasoning -> {
                 if (includeReasoning && (part.reasoning.isNotBlank() || part.finishedAt == null)) {
@@ -123,7 +132,7 @@ internal fun List<UIMessagePart>.groupMessageParts(
 }
 
 private fun UIMessagePart.Tool.isSuccessfulChartDisplay(): Boolean {
-    if (toolName != CHART_DISPLAY_TOOL_NAME || !isExecuted) return false
+    if (toolName != CHART_DISPLAY_TOOL_NAME || executionState() != "RETURNED") return false
     val outputText = output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
     val result = runCatching { JsonInstant.parseToJsonElement(outputText) }.getOrNull() as? JsonObject
     return (result?.get("success") as? JsonPrimitive)?.booleanOrNull == true

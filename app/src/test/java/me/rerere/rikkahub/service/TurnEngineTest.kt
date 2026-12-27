@@ -37,6 +37,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.executionSource
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.CitationScope
@@ -48,6 +49,12 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.executionSegmentAt
 import me.rerere.ai.ui.executionSourceAt
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
@@ -56,6 +63,7 @@ import me.rerere.rikkahub.data.ai.chatParams
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
@@ -63,7 +71,11 @@ import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
 import me.rerere.rikkahub.data.ai.tools.local.androidShellApproval
 import me.rerere.rikkahub.data.ai.tools.workspaceFileApproval
+import me.rerere.rikkahub.data.ai.PromptCompiler
+import me.rerere.rikkahub.data.ai.TurnAttachments
+import me.rerere.rikkahub.data.ai.agentRequest
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.NetworkSetting
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import me.rerere.rikkahub.data.model.Assistant
@@ -78,6 +90,8 @@ import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.snapshotModel
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.data.repository.planNodeWrites
 import me.rerere.rikkahub.data.repository.readConversationNodes
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -721,12 +735,7 @@ class TurnEngineTest {
         session.initialize(load = { initial })
 
         val recordedUsages = mutableListOf<UsageRecordEntity>()
-        val usageDao = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(UsageRecordDAO::class.java)) { _, method, args ->
-            if (method.name == "insert") {
-                recordedUsages += args[0] as UsageRecordEntity
-                Unit
-            } else error("Unexpected UsageRecordDAO call: ${method.name}")
-        } as UsageRecordDAO
+        val usageDao = recordingDao(recordedUsages)
         val usageRecorder = UsageRecorder(usageDao, backgroundScope)
 
         val step1ReasoningMeta = buildJsonObject {
@@ -1069,7 +1078,7 @@ class TurnEngineTest {
         assertEquals(original, session.committed.value.currentMessages.last())
 
         val result = CompletableDeferred<TurnOutcome>()
-        assertTrue(session.startBreakpointJob(original.id) { stopped ->
+        assertTrue(session.startBreakpointJob(original.id, settings) { stopped ->
             launch(start = CoroutineStart.LAZY) {
                 result.complete(engine.runTurn(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
             }
@@ -1287,6 +1296,165 @@ class TurnEngineTest {
             assertEquals(0, executions)
         }
     }
+
+    @Test
+    fun `selected channel drives send stop handover reload and approval on the same reply`() = runTest {
+        val a = model.copy(modelId = "a-wire", displayName = "Twin")
+        val b = model.copy(id = Uuid.random(), modelId = "b-wire", displayName = "Twin")
+        val first = providerSetting.copy(name = "East", baseUrl = "https://a.invalid/v1", apiKey = "key-a", models = listOf(a))
+        val second = ProviderSetting.Claude(name = "West", baseUrl = "https://b.invalid/v1", apiKey = "key-b", models = listOf(b))
+        val assistant = Assistant(chatModelId = b.id, streamOutput = false)
+        val settings = Settings(assistants = listOf(assistant), providers = listOf(first, second),
+            networkSetting = NetworkSetting(enableAutoRetry = false))
+        val initial = settings.newConversation(Uuid.random(), assistant.id, null)
+        val store = FakeConversationStore(initial)
+        suspend fun open() = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {}).also {
+            it.initialize(load = { store.persisted })
+        }
+        var session = open()
+        val urls = mutableListOf<String>()
+        val bodies = mutableListOf<String>()
+        fun call(name: String, id: String, tokens: Int) = """{"choices":[{"message":{"role":"assistant","reasoning_content":"private-a","tool_calls":[{"id":"$id","type":"function","function":{"name":"$name","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":$tokens,"completion_tokens":2}}"""
+        fun claude(name: String, id: String, tokens: Int) = """{"content":[{"type":"tool_use","id":"$id","name":"$name","input":{}}],"stop_reason":"tool_use","usage":{"input_tokens":$tokens,"output_tokens":2}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            urls += request.url.toString()
+            bodies += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val response = when (urls.size) {
+                1 -> call("inspect", "read", 10)
+                2 -> call("write", "once", 20)
+                3 -> call("sync", "uncertain", 30)
+                4 -> claude("verify", "check", 40)
+                5 -> claude("publish", "shared", 50)
+                6 -> call("publish", "shared", 60)
+                7 -> """{"choices":[{"message":{"role":"assistant","content":"all done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":70,"completion_tokens":2}}"""
+                else -> error("unexpected request")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(client, null) { _, _ -> error("no account") }
+        val ledger = mutableListOf<UsageRecordEntity>()
+        val recorder = UsageRecorder(recordingDao(ledger), backgroundScope)
+        val runs = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        val tools = listOf("inspect", "write", "sync", "verify", "publish").map { name ->
+            buildTool(name, isReadOnly = name == "inspect" || name == "verify", needsApproval = name == "publish") {
+                runs += name
+                if (name == "sync") {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+                listOf(UIMessagePart.Text("receipt-$name"))
+            }
+        }
+        suspend fun select(model: Model) {
+            val before = urls.size
+            val command = ConversationAction.Configure(modelId = model.id)
+            assertTrue(session.updateMetadata(transform = { it.choose(settings, command) }, persist = { store.persisted = it }))
+            assertEquals(before, urls.size)
+        }
+        suspend fun turn(token: String, stopped: UIMessage? = null) = engine.runTurn(session, token, breakpoint = stopped) { chat ->
+            val target = settings.requireChatTarget(chat)
+            val scope = LocalTurnScope(settings, chat)
+            val compiler = PromptCompiler("finish the task", null, null, TurnAttachments(target.capabilities,
+                render = { _, _, _, _ -> error("no files") }, ocr = { error("no images") }))
+            val turn = ChatTurnContext(settings, target, chat, compiler, scope,
+                { scope.requestCurrent(settings, session.committed.value) }, tools)
+            val executors = turn.executorTools(emptySet())
+            val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) = context.prepare(messages, null) { projection ->
+                        compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true)
+                    }
+                }
+            }, resumeTarget = turn.resumeTarget(executors), onDurableStep = context::onDurableStep)
+        }
+        suspend fun resume(token: String): String {
+            val chat = session.committed.value
+            val action = ConversationAction.Continue(chat.currentMessages.last().id)
+            assertFalse(action.blocked(chat, false, settings))
+            val result = CompletableDeferred<TurnOutcome>()
+            assertTrue(session.startBreakpointJob(action.messageId, settings) { stopped ->
+                launch(start = CoroutineStart.LAZY) { result.complete(turn(token, stopped)) }
+            })
+            val outcome = result.await()
+            assertTrue(outcome.toString(), outcome is TurnOutcome.AwaitingApproval)
+            return (outcome as TurnOutcome.AwaitingApproval).approvalIds.single()
+        }
+
+        select(a)
+        val send = ConversationAction.Send(listOf(UIMessagePart.Text("publish only after checking")))
+        session.inbox.enqueue(send.parts, send.answer)
+        session.commitQueuedMessage((session.inbox.takeNext() as InboxTurn.Message).message)
+        val job = launch { turn("send") }
+        started.await()
+        job.cancelAndJoin()
+        val node = store.persisted!!.messageNodes.last()
+        val original = node.currentMessage
+        assertEquals(3, urls.size)
+        assertTrue(original.getTools().last().outcomeUnknown)
+        select(b)
+        assertEquals(node, session.committed.value.messageNodes.last())
+        val oldCard = resume("takeover")
+        assertTrue("receipt-write" in bodies[3] && "UNKNOWN" in bodies[3] && "private-a" !in bodies[3])
+        assertEquals(ReplyContinuation.APPROVAL, session.committed.value.continuation(settings))
+        assertFalse(session.startBreakpointJob(original.id, settings) { error("same target must wait") })
+        val saved = checkNotNull(store.persisted)
+        val rows = planNodeWrites(null, saved).inserts
+        store.persisted = saved.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+            rows.drop(offset).take(limit)
+        })
+        session = open()
+        assertEquals(5, urls.size)
+        select(a)
+        val waiting = session.committed.value
+        assertEquals(ReplyContinuation.HANDOVER, waiting.continuation(settings))
+        assertEquals(saved.currentMessages, waiting.currentMessages)
+        val summary = waiting.usageSummary(null)
+        assertEquals(50, summary.lastRequest?.promptTokens)
+        assertEquals("Twin · West", summary.lastSource)
+        assertEquals(150, summary.branch?.promptTokens)
+        assertFalse(summary.reported)
+        val fresh = resume("return")
+        assertTrue("receipt-verify" in bodies[5] && "NOT_EXECUTED" in bodies[5] && "UNKNOWN" in bodies[5])
+        assertFalse(engine.resolveToolApproval(session, oldCard, ToolApprovalState.Approved) { error("stale card") })
+        assertTrue(engine.resolveToolApproval(session, fresh, ToolApprovalState.Approved) {
+            assertEquals(TurnOutcome.Completed, turn("approved"))
+        })
+        runCurrent()
+        assertEquals(listOf("inspect", "write", "sync", "verify", "publish"), runs)
+        val east = "https://a.invalid/v1/chat/completions"
+        val west = "https://b.invalid/v1/messages"
+        assertEquals(listOf(east, east, east, west, west, east, east), urls)
+        assertEquals(listOf(a, a, a, b, b, a, a).map { it.modelId }, bodies.map {
+            JsonInstant.parseToJsonElement(it).jsonObject.getValue("model").jsonPrimitive.content
+        })
+        val final = store.persisted!!.messageNodes.last()
+        assertEquals(node.id, final.id)
+        val reply = final.messages.single()
+        assertEquals(original.id, reply.id)
+        assertEquals(original.parts.dropLast(1), reply.parts.take(original.parts.lastIndex))
+        assertEquals(listOf("Twin · East", "Twin · West", "Twin · East"), reply.visibleMarks().map { it.label })
+        assertEquals(listOf(AssistantStopReason.CANCELLED, AssistantStopReason.AWAITING_APPROVAL), reply.resumePoints.map { it.reason })
+        assertEquals(reply.visibleMarks(), reply.toDto().marks)
+        assertEquals("Twin · East", reply.toDto().lastSource)
+        assertEquals(280, reply.usage?.promptTokens)
+        assertEquals(14, reply.usage?.completionTokens)
+        assertEquals(70, reply.lastRequestUsage()?.promptTokens)
+        assertEquals(first.id, reply.lastRequestSource?.providerId)
+        assertEquals(listOf(10, 20, 30, 40, 50, 60, 70), ledger.map { it.promptTokens })
+        assertEquals(listOf(first, first, first, second, second, first, first).map { it.id.toString() }, ledger.map { it.providerId })
+    }
+
+    private fun recordingDao(recordedUsages: MutableList<UsageRecordEntity>) =
+        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(UsageRecordDAO::class.java)) { _, method, args ->
+            if (method.name == "insert") {
+                recordedUsages += args[0] as UsageRecordEntity
+                Unit
+            } else error("Unexpected UsageRecordDAO call: ${method.name}")
+        } as UsageRecordDAO
 
     private fun localTurn(
         session: ConversationSession,

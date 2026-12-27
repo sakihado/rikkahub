@@ -84,4 +84,5 @@ export type UIMessagePart =
   | DocumentPart
   | ReasoningPart
   | ToolPart
+  | (BaseMessagePart & { type: "server_tool"; toolCallId: string; toolName: string; status: string })
   | NoticePart;

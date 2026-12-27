@@ -18,6 +18,7 @@ import kotlin.uuid.Uuid
 
 internal fun Route.conversationStreamRoute(
     initialize: suspend (Uuid, Uuid?, Uuid?) -> Unit = { _, _, _ -> },
+    replyAction: (Conversation) -> String? = { null },
     observe: (Uuid) -> Flow<ConversationStreamState>,
 ) {
     sse("/{id}/stream") {
@@ -25,12 +26,13 @@ internal fun Route.conversationStreamRoute(
         val query = call.request.queryParameters
         if (query["draft"] == "true") initialize(id, query["preset"]?.toUuid("preset"), query["project"]?.toUuid("project"))
         heartbeat { period = 1.seconds }
-        observe(id).conversationEvents().collect { send(data = it.json, event = it.event) }
+        observe(id).conversationEvents(replyAction).collect { send(data = it.json, event = it.event) }
     }
 }
 
 /** One writer per connection. Missed revisions are never diffed against a stale baseline. */
 internal fun Flow<ConversationStreamState>.conversationEvents(
+    replyAction: (Conversation) -> String? = { null },
     snapshot: (Conversation, Boolean) -> ConversationDto = { conversation, generating -> conversation.toDto(generating) },
 ): Flow<EventPayload> = flow {
     var previous: ConversationRevision? = null
@@ -46,13 +48,15 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         val commit = if (base != null && current !== base) state.commitSince(base, keep) else null
         when {
             commit != null -> {
-                emit(EventPayload(commit.type, JsonInstant.encodeToString(commit)))
+                val delta = commit.delta.copy(replyAction = replyAction(current.conversation))
+                emit(EventPayload(commit.type, JsonInstant.encodeToString(commit.copy(delta = delta))))
                 if (!keep) shown = null
             }
             current !== base || generating != state.isGenerating || state.failed -> {
                 // A job-only transition does not invent a commit. Never serialize raw exceptions.
                 val event = ConversationSnapshotEvent(
-                    current.incarnation, current.commitSeq, snapshot(current.conversation, state.isGenerating),
+                    current.incarnation, current.commitSeq, snapshot(current.conversation, state.isGenerating)
+                        .copy(replyAction = replyAction(current.conversation)),
                     preview?.toEvent(current), state.failed,
                 )
                 emit(EventPayload(event.type, JsonInstant.encodeToString(event)))

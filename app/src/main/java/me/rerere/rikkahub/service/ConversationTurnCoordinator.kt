@@ -102,18 +102,7 @@ internal class ConversationTurnCoordinator(
                         runTurn(session, debugRequestId = receipt, external = prepared)
                     }
                 } else {
-                    finishInterruptedPendingTools(session)
-                    // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
-                    // 不回复时留在收件箱，这一轮结束后单独开一轮
-                    val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
-                    session.update {
-                        it.copy(
-                            messageNodes = it.messageNodes +
-                                listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                                queued.asUserMessage().toMessageNode(),
-                        )
-                    }
-                    session.flush()
+                    session.commitQueuedMessage(queued)
                     diagnostics.record(
                         targetId = conversationId,
                         phase = "initial_flush_ok",
@@ -210,9 +199,6 @@ internal class ConversationTurnCoordinator(
         return job
     }
 
-    private fun List<UIMessagePart.Notice>.toNoticeNode() =
-        UIMessage(role = MessageRole.USER, parts = this).toMessageNode()
-
     // 发送、重新生成和审批失败时报告错误并暂停队列，排队的消息等用户处理完再继续
     fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
         if (error is CancellationException) throw error
@@ -261,7 +247,7 @@ internal class ConversationTurnCoordinator(
 
     fun continueFromBreakpoint(conversationId: Uuid, messageId: Uuid, debugRequestId: String? = null) {
         val session = sessionManager.get(conversationId) ?: return
-        val started = session.startBreakpointJob(messageId) { target ->
+        val started = session.startBreakpointJob(messageId, settingsStore.settingsFlow.value) { target ->
             launchGenerationJob(conversationId, true) {
                 try {
                     clearResumeErrors(conversationId, messageId)
@@ -298,7 +284,9 @@ internal class ConversationTurnCoordinator(
         }
         val receipt = CompletableDeferred<Boolean>()
         synchronized(session) {
-            if (session.isInitialized && session.committed.value.approvalTarget(toolCallId, decision) == null) {
+            val current = session.committed.value
+            if (session.isInitialized && (current.approvalTarget(toolCallId, decision) == null ||
+                    current.continuation(settingsStore.settingsFlow.value).blocksDecision)) {
                 receipt.complete(false)
                 return receipt
             }
@@ -311,7 +299,9 @@ internal class ConversationTurnCoordinator(
                 try {
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
-                        val handled = turnEngine.resolveToolApproval(session, toolCallId, decision) { updated ->
+                        val handled = turnEngine.resolveToolApproval(session, toolCallId, decision,
+                            canDecide = { !it.continuation(settingsStore.settingsFlow.value).blocksDecision },
+                        ) { updated ->
                             receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
                             val replyId = updated.messageNodes.lastOrNull()?.currentMessage?.id
                             val requestId = diagnostics.continuation(conversationId, replyId)
@@ -468,7 +458,7 @@ internal class ConversationTurnCoordinator(
                             conversation.customSystemPrompt, conversation.config?.projectPrompt,
                         )
                         val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
-                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded))
+                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded, channel = turn.providerSetting.name))
                         diagnostics.recordProjectedStep(conversationId, turnToken, step.toSanitizedProjectedJson(turnToken))
                     }
                 },
@@ -546,11 +536,26 @@ internal class ConversationTurnCoordinator(
             attempt.maxRetries,
         )
     }
+}
 
-    private suspend fun finishInterruptedPendingTools(session: ConversationSession) {
-        session.tryUpdate { it.cancelInterruptedTools() }
-        session.flush()
+private fun List<UIMessagePart.Notice>.toNoticeNode() =
+    UIMessage(role = MessageRole.USER, parts = this).toMessageNode()
+
+/** Initial local send shares the same persistence barrier for immediate and queued turns. */
+internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessage) {
+    tryUpdate { it.cancelInterruptedTools() }
+    flush()
+    // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
+    // 不回复时留在收件箱，这一轮结束后单独开一轮
+    val notices = if (queued.answer) inbox.takeNotices() else emptyList()
+    update {
+        it.copy(
+            messageNodes = it.messageNodes +
+                listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
+                queued.asUserMessage().toMessageNode(),
+        )
     }
+    flush()
 }
 
 /** The diagnostic audit marker changes only metadata. Queued and immediate sends share this path. */

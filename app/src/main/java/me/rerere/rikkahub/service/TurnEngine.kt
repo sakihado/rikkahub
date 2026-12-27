@@ -17,7 +17,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.withToolApproval
-import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
+import me.rerere.rikkahub.data.model.closeAbandonedCalls
 import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
 
@@ -174,7 +174,7 @@ internal class TurnEngine {
                         ?.takeIf { it != -1 }
                         ?: latest.messageNodes.size
                     val base = latest.copy(chatSuggestions = emptyList())
-                    if (base.config?.acp != null) base else base.withoutUnresumableToolCalls(untilNode)
+                    if (base.config?.acp != null) base else base.closeAbandonedCalls(untilNode)
                 }
             } else {
                 // Bind once, before changing the stopped reply. Setup may suspend or fail;
@@ -320,7 +320,7 @@ internal class TurnEngine {
             val resumeId = if (e is Exception && latest.config?.acp == null) {
                 tail?.takeIf {
                     it.id == session.replyMessageId.value && it.id !in latest.contextState.excludedMessages &&
-                        it.canContinueFromBreakpoint()
+                        it.canContinueFromBreakpoint(includePending = true)
                 }?.id
             } else {
                 null
@@ -339,9 +339,10 @@ internal class TurnEngine {
         session: ConversationSession,
         toolCallId: String,
         decision: ToolApprovalState,
+        canDecide: (Conversation) -> Boolean = { true },
         continueTurn: suspend (Conversation) -> Unit,
     ): Boolean {
-        val updated = session.tryUpdate { it.withToolApproval(toolCallId, decision) } ?: return false
+        val updated = session.tryUpdate { it.takeIf(canDecide)?.withToolApproval(toolCallId, decision) } ?: return false
         session.flush()
         if (!updated.isAwaitingToolApproval) {
             continueTurn(updated)

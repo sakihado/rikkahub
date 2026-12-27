@@ -13,3 +13,9 @@ internal fun UIMessage.snapshotModel(): Model? {
     val snapshot = modelSnapshot ?: return null
     return Model(modelId = snapshot.modelId, displayName = snapshot.displayName, id = id)
 }
+
+internal fun UIMessage.headerModel(): Model? {
+    if (visibleMarks().isNotEmpty()) return null // No single model represents this whole reply.
+    val source = previewSource?.takeIf { outputStart < parts.size } ?: return snapshotModel()
+    return Model(modelId = source.model.modelId, displayName = source.model.displayName, id = source.modelId)
+}

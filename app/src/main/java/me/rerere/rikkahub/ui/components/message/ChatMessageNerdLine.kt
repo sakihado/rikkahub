@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.components.message
 
-import me.rerere.rikkahub.data.ai.context.inputCapacity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -52,7 +51,7 @@ import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Repeat
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -82,10 +81,6 @@ internal fun ChatMessageNerdLine(
     val steps = message.stepCount ?: 1
     val tps = if (snapshot != null) snapshot.tps else stats?.tps
     val lastUsage = snapshot?.lastUsage ?: stats?.lastUsage
-    // 消息里的模型快照不带上下文窗口，只能从设置里按 ID 找；模型被删了就不显示窗口大小
-    val contextLength = remember(settings.providers, message.modelId) {
-        settings.findModelById(message.modelId)?.inputCapacity()?.window?.takeIf { it > 0 }
-    }
     var showDetails by rememberSaveable { mutableStateOf(false) }
 
     ProvideTextStyle(MaterialTheme.typography.labelSmall.copy(color = color)) {
@@ -127,7 +122,7 @@ internal fun ChatMessageNerdLine(
     if (showDetails && stats != null) {
         UsageSheet(
             stats = stats,
-            contextLength = contextLength,
+            source = message.lastRequestSource?.label(),
             onDismiss = { showDetails = false },
         )
     }
@@ -137,7 +132,7 @@ internal fun ChatMessageNerdLine(
 @Composable
 private fun UsageSheet(
     stats: NerdStats,
-    contextLength: Int?,
+    source: String?,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -156,8 +151,11 @@ private fun UsageSheet(
                 text = stringResource(R.string.chat_message_usage_title),
                 style = MaterialTheme.typography.titleMedium,
             )
+            if (stats.total.partial) Text(stringResource(R.string.agent_partial))
+            val lastSource = source ?: stringResource(R.string.agent_unknown_source)
             CardGroup {
-                stats.lastUsage?.let { contextUsageItem(lastUsage = it, contextLength = contextLength) }
+                usageItem(R.string.agent_last_request, lastSource)
+                stats.lastUsage?.let { contextUsageItem(it) }
                 val total = stats.total
                 if (stats.steps > 1 || stats.lastUsage == null) {
                     usageItem(R.string.chat_message_usage_step_count, stats.steps.toString())
@@ -191,37 +189,16 @@ private fun UsageValue(text: String, color: Color = Color.Unspecified) {
 
 private data class UsageSegment(val label: String, val tokens: Int, val color: Color)
 
-/**
- * 最后一次请求的上下文占用：缓存命中、未命中的输入、输出依次排开，剩下的是窗口里的空余
- */
-private fun CardGroupScope.contextUsageItem(
-    lastUsage: TokenUsage,
-    contextLength: Int?,
-) {
-    val contextTokens = lastUsage.promptTokens + lastUsage.completionTokens
+/** Historical composition, not a percentage of today's configured planning window. */
+private fun CardGroupScope.contextUsageItem(lastUsage: TokenUsage) {
     formItem(
         headlineContent = { Text(stringResource(R.string.chat_message_usage_context)) },
-        trailingContent = {
-            if (contextLength != null) {
-                val fraction = contextTokens.toFloat() / contextLength
-                UsageValue(
-                    text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()} · ${(fraction * 100).toFixed(0)}%",
-                    color = if (fraction >= 0.9f) MaterialTheme.colorScheme.error else Color.Unspecified,
-                )
-            } else {
-                UsageValue(contextTokens.exact())
-            }
-        },
-    ) {
-        ContextUsageBar(lastUsage = lastUsage, contextLength = contextLength)
-    }
+        trailingContent = { UsageValue((lastUsage.promptTokens + lastUsage.completionTokens).exact()) },
+    ) { ContextUsageBar(lastUsage) }
 }
 
 @Composable
-private fun ContextUsageBar(
-    lastUsage: TokenUsage,
-    contextLength: Int?,
-) {
+private fun ContextUsageBar(lastUsage: TokenUsage) {
     val colorScheme = MaterialTheme.colorScheme
     val segments = listOf(
         UsageSegment(stringResource(R.string.chat_message_usage_cached), lastUsage.cachedTokens, colorScheme.primary),
@@ -233,10 +210,7 @@ private fun ContextUsageBar(
         UsageSegment(stringResource(R.string.chat_message_usage_output), lastUsage.completionTokens, colorScheme.tertiary),
     ).filter { it.tokens > 0 }
     val contextTokens = lastUsage.promptTokens + lastUsage.completionTokens
-    // 窗口未知或已经超出时，占用本身铺满整条
-    val capacity = maxOf(contextLength ?: 0, contextTokens, 1)
-    val hasFreeSpace = capacity > contextTokens
-    val trackColor = colorScheme.surfaceContainerHighest
+    val capacity = contextTokens.coerceAtLeast(1)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Canvas(
@@ -246,8 +220,7 @@ private fun ContextUsageBar(
         ) {
             val gap = 2.dp.toPx()
             val radius = CornerRadius(size.height / 2)
-            // 每段之间留出间隔；还有空余时最后一段和空余之间也要留
-            val gaps = if (hasFreeSpace) segments.size else segments.size - 1
+            val gaps = segments.size - 1
             val available = size.width - gap * gaps
             var x = 0f
             segments.forEach { segment ->
@@ -261,14 +234,6 @@ private fun ContextUsageBar(
                     cornerRadius = radius,
                 )
                 x += width + gap
-            }
-            if (hasFreeSpace && x < size.width) {
-                drawRoundRect(
-                    color = trackColor,
-                    topLeft = Offset(x, 0f),
-                    size = Size(size.width - x, size.height),
-                    cornerRadius = radius,
-                )
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

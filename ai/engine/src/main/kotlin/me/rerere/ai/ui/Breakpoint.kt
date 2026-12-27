@@ -19,12 +19,24 @@ class ResumeTarget(private val source: ExecutionSource, private val tools: List<
 
     internal fun owns(message: UIMessage, index: Int, call: UIMessagePart.Tool): Boolean {
         val origin = message.executionSegmentAt(index)
-        if (origin != null) return origin.intact && origin.source.sameTarget(source)
+        if (origin != null) return origin.ownedBy(source)
         if (message.executionSegments.isNotEmpty()) return false
         val tool = tools.firstOrNull { it.name == call.toolName } ?: return false
         val delegation = call.delegation
         if (delegation != null) return delegation.scope == tool.delegation?.binding(message.id, call)
         return call.executionScope != null && call.executionScope == tool.executionScope
+    }
+}
+
+private fun ExecutionSegment.ownedBy(target: ExecutionSource) = intact && source.sameTarget(target)
+
+/** An unresolved legacy binding is not proof of a switch. Only the real executor table
+ * can validate it; a different recorded model can rule out continuity, never grant it. */
+fun UIMessage.requiresHandover(target: ExecutionSource): Boolean {
+    if (executionSegments.isEmpty()) return legacyModelId != null && legacyModelId != target.modelId
+    return parts.indices.any { index ->
+        val call = parts[index] as? UIMessagePart.Tool
+        call?.isPending == true && executionSegmentAt(index)?.ownedBy(target) != true
     }
 }
 

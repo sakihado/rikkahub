@@ -3,14 +3,13 @@ import { useTranslation } from "react-i18next";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { UIAvatar } from "~/components/ui/ui-avatar";
 import { useSettingsStore } from "~/stores";
-import type { AssistantProfile, MessageDto, ProviderModel } from "~/types";
+import type { AssistantProfile, MessageDto } from "~/types";
 
 export interface ChatMessageAvatarRowProps {
   message: MessageDto;
   hasMessageContent: boolean;
   loading: boolean;
   assistant?: AssistantProfile | null;
-  model?: ProviderModel | null;
 }
 
 function formatMessageTimestamp(createdAt: string, locale?: string): string | null {
@@ -28,7 +27,6 @@ export function ChatMessageAvatarRow({
   hasMessageContent,
   loading,
   assistant,
-  model,
 }: ChatMessageAvatarRowProps) {
   const { t, i18n } = useTranslation(["common", "page"]);
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
@@ -70,8 +68,8 @@ export function ChatMessageAvatarRow({
   const showModelIcon = displaySetting?.showModelIcon !== false;
   const showModelName = displaySetting?.showModelName === true;
 
-  // 模型被删除后用消息上的快照；两者都没有时退回助手名称，时间照常显示
-  const modelInfo = model ?? message.modelSnapshot ?? null;
+  // 历史只用快照，多来源由正文分隔显示，时间照常显示
+  const modelInfo = message.modelSnapshot ?? null;
   const useAssistantAvatar = assistant?.useAssistantAvatar === true;
   const defaultAssistantName = t("common:quick_jump.role_assistant", { defaultValue: "Assistant" });
   const assistantName = assistant?.name?.trim() || defaultAssistantName;

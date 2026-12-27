@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.dao.SourceUsage
@@ -22,7 +21,6 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
-import kotlin.uuid.Uuid
 
 data class AppStats(
     val isLoading: Boolean = true,
@@ -52,7 +50,7 @@ data class UsagePoint(
 }
 
 data class ModelUsageItem(
-    // 模型已被删除且没有名称快照时为空
+    // 旧记录没有保存真实请求名称时为空
     val name: String?,
     val totalTokens: Long,
 )
@@ -140,13 +138,9 @@ class StatsVM(
             val byMonth = range.days == null
             val buckets = usageRecordDAO.getTotalsByBucket(if (byMonth) "%Y-%m" else "%Y-%m-%d", since)
             val points = if (byMonth) monthlyPoints(buckets, today) else dailyPoints(buckets, startDate!!, today)
-            val settings = settingsStore.awaitLoaded()
             val models = usageRecordDAO.getTotalsByModel(since).map { usage ->
-                val model = usage.modelId
-                    ?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                    ?.let { settings.findModelById(it) }
                 ModelUsageItem(
-                    name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
+                    name = usage.modelName?.takeIf { it.isNotBlank() },
                     totalTokens = usage.promptTokens + usage.completionTokens,
                 )
             }
