@@ -120,7 +120,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         }
         // Preserve uncertainty before spending the budget on completed work or prose.
         for ((message, unit) in units) {
-            if (unit.part.incomplete) add(operation(message, unit))
+            if (unit.part.lacksFinalResult) add(operation(message, unit))
         }
         val question = units.firstOrNull { (message, unit) ->
             message.role == MessageRole.USER && unit.part is UIMessagePart.Text
@@ -143,7 +143,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         cwd?.let { add(buildJsonObject { put("kind", "workspace"); put("cwd", it) }) }
         // Newest first, retaining canonical coordinates rather than filtered part indices.
         for ((message, unit) in units) {
-            if (unit === question?.second || unit.part.incomplete) continue
+            if (unit === question?.second || unit.part.lacksFinalResult) continue
             if (remaining < 64 || records.size == MAX_RECORDS) {
                 truncated = true
                 break

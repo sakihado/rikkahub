@@ -112,7 +112,7 @@ class AgentLoopTest {
         assertEquals("storage offline", failure?.message)
         val saved = checkNotNull(atBarrier)
         val restarted = runToEnd(request(messages = listOf(saved), tools = listOf(write))).finished()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("a")), restarted.reason)
+        restarted.assertWaitingFor("a")
         assertEquals(0, calls)
     }
 
@@ -284,7 +284,7 @@ class AgentLoopTest {
             finish()
         }
         val waiting = runToEnd(request(tools = tools)).finished()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("good")), waiting.reason)
+        waiting.assertWaitingFor("good")
         val error = waiting.message.tool("bad").outputText()
         assertTrue(error.contains("limit must be in 1..5"))
         assertFalse(error.contains("private"))
@@ -322,7 +322,7 @@ class AgentLoopTest {
 
         val finished = runToEnd(request(tools = tools)).finished()
 
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("call-1")), finished.reason)
+        finished.assertWaitingFor("call-1")
         assertEquals(ToolApprovalState.Pending, finished.message.tool("call-1").approvalState)
         assertEquals(ToolApprovalState.Auto, finished.message.tool("call-2").approvalState)
         assertTrue(executed.isEmpty())
@@ -374,7 +374,7 @@ class AgentLoopTest {
 
         val finished = runToEnd(request(messages = listOf(UIMessage.user("hi"), message), tools = tools)).finished()
 
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("call-1")), finished.reason)
+        finished.assertWaitingFor("call-1")
         assertFalse(executed)
         assertTrue(provider.requests.isEmpty())
     }
@@ -432,7 +432,7 @@ class AgentLoopTest {
         val tools = listOf(delegate)
         provider.stream { repeat(4) { toolCall("$it", "delegate") }; finish() }
         val waiting = runToEnd(request(tools = tools)).finished()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("0", "1", "2")), waiting.reason)
+        waiting.assertWaitingFor("0", "1", "2")
         assertTrue(waiting.message.tool("3").outputText().contains("budget exhausted"))
         val ready = (0..2).fold(waiting.message) { msg, i -> msg.withApproval("$i", ToolApprovalState.Approved) }
         val job = launch { runToEnd(request(messages = listOf(ready), tools = tools), storage) }
@@ -610,7 +610,7 @@ class AgentLoopTest {
         val tools = listOf(read("read") { reads++; ok() }, tool("write", true) { writes++; ok() })
         provider.stream { toolCall("a", "read"); toolCall("b", "read"); toolCall("w", "write"); finish() }
         val waiting = runToEnd(request(tools = tools)).finished()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("w")), waiting.reason)
+        waiting.assertWaitingFor("w")
         assertEquals(0, reads)
         val storage = object : AgentHooks by hooks {
             override suspend fun onCheckpoint(message: UIMessage) {
@@ -1295,6 +1295,12 @@ private fun tool(
 private fun ok() = listOf(UIMessagePart.Text("ok"))
 
 private fun assistant(vararg parts: UIMessagePart) = UIMessage(role = MessageRole.ASSISTANT, parts = parts.toList())
+
+private fun AgentEvent.Finished.assertWaitingFor(vararg protocolIds: String) {
+    val ids = protocolIds.map { checkNotNull(message.tool(it).interactionId) }.toSet()
+    assertEquals(protocolIds.size, ids.size)
+    assertEquals(AgentFinishReason.AwaitingApproval(ids), reason)
+}
 
 private fun UIMessage.tool(id: String) = getTools().single { it.toolCallId == id }
 

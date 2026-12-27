@@ -100,8 +100,8 @@ internal suspend fun ContextHistory.handoffPlan(
     }
     var tokens = 0L
     var bytes = 0L
-    suspend fun select(message: UIMessage, limit: Int = message.parts.size) {
-        val group = units(message.id).take(limit).filterNot { it.covered }
+    suspend fun select(message: UIMessage, range: List<ContextUnit> = units(message.id)) {
+        val group = range.filterNot { it.covered }
         val available = group.filterNot {
             it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
                 it.part.isAttachmentPart() && window.material(it) == MaterialUse.ACTIVE ||
@@ -207,9 +207,15 @@ internal suspend fun ContextHistory.handoffPlan(
         slices.clear()
         tokens = 0L
         bytes = 0L
-        select(reply, batch.throughParts)
-        // No sparse cuts inside a live reply: a protected part also protects its protocol group.
-        if (slices.isEmpty() || slices.single().parts.size != units(batch.replyId).take(batch.throughParts).count { !it.covered }) {
+        // Start a contiguous range after the last closed step, including all its siblings
+        // and protocol tail. Never claim its evidence or count it as a saving.
+        val prefix = units(batch.replyId).subList(0, batch.throughParts)
+        val retired = prefix.indexOfLast { it.part.retiredCall }
+        val from = if (retired == -1) 0 else reply.phaseCut(retired + 1) ?: return@fit null
+        val range = prefix.subList(from, prefix.size)
+        select(reply, range)
+        // No sparse cuts inside a live range: a protected part also protects its protocol group.
+        if (slices.isEmpty() || slices.single().parts.size != range.count { !it.covered }) {
             return@fit null
         }
         // The question provides context for the summary but stays live in the chat.

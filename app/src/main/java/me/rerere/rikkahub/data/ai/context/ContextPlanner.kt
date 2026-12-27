@@ -38,20 +38,29 @@ internal object ContextPlanner {
             !reply.hasLocalTimeline()) return emptyList()
         val groups = history.units(reply.id).filter { it.part is UIMessagePart.Tool }.groupBy { it.batch }
         val limit = reply.localPrefixLimit()
-        val complete = groups.values.takeWhile { group -> group.none { it.part.incomplete } }
-        val covered = history.units(reply.id).takeWhile { it.covered }.size
-        // The shared window also protects recent groups across messages. For the live reply never
-        // relax its own last batches, even under a hard limit.
+        // A retired step closes a range. The next range can be maintained independently
+        // without cutting through a decision, an uncertain result or any of its siblings.
+        val finished = groups.values.takeWhile { group -> group.none { it.part.incomplete } }
         val keep = if (index == messages.lastIndex) keepSteps.coerceAtLeast(1) else 0
-        return complete.dropLast(keep)
-            .takeWhile { group -> group.none { it.hard } }
-            .mapNotNull { group ->
+        var remaining = finished.count { group -> group.none { it.part.retiredCall } }
+        return buildList {
+            var blocked = false
+            for (group in finished) {
+                if (group.any { it.part.retiredCall }) {
+                    blocked = false
+                    continue
+                }
+                if (remaining-- <= keep) break
+                if (group.any { it.hard }) blocked = true
+                if (blocked || group.all { it.covered }) continue
                 val last = group.last()
                 val tool = last.part as UIMessagePart.Tool
                 val cut = last.index + 1 + tool.followingPartCount
-                if (cut > limit || cut <= covered || cut !in 1 until reply.parts.size) return@mapNotNull null
-                CompletedBatch(user.id, reply.id, cut, tool.toolCallId)
+                if (cut <= limit && cut in 1 until reply.parts.size) {
+                    add(CompletedBatch(user.id, reply.id, cut, tool.toolCallId))
+                }
             }
+        }
     }
 
     fun completedPrefix(history: ContextHistory): CompletedBatch? = completedPrefixes(history).lastOrNull()
@@ -113,7 +122,7 @@ internal class ProtectionWindow(
     }.mapTo(mutableSetOf()) { it.id }
     // Settled legacy / server results can be referenced as a whole. Do not invent Agent steps for them.
     private val timeline = groups.filter { (key, units) ->
-        key.step != null && key.messageId !in uncertain && units.none { it.part.incomplete }
+        key.step != null && key.messageId !in uncertain && units.none { it.part.lacksFinalResult }
     }.keys.toList()
     val batches = timeline.takeLast(keepSteps).toSet()
     val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }

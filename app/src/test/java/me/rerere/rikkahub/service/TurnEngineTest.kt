@@ -270,7 +270,7 @@ class TurnEngineTest {
 
         var crashedToolCalls = 0
         val toolStarted = CompletableDeferred<Unit>()
-        val hangingWriteTool = buildTool("write_file", isReadOnly = false) {
+        val hangingWriteTool = buildTool("write_file", isReadOnly = false, needsApproval = true) {
             crashedToolCalls++
             toolStarted.complete(Unit)
             awaitCancellation()
@@ -281,19 +281,14 @@ class TurnEngineTest {
             emit(StreamChunk.Finish("tool_calls"))
         }
 
+        suspend fun writeTurn() = engine.runTurn(liveSession, turnId = "t-crash") {
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                AgentRequest(provider2, providerSetting, history, listOf(hangingWriteTool)) to SimpleHooks(model)
+            })
+        }
+        val originalApproval = (writeTurn() as TurnOutcome.AwaitingApproval).approvalIds.single()
         val runningJob = launch {
-            engine.runTurn(liveSession, turnId = "t-crash") {
-                PreparedTurn(
-                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-                        AgentRequest(
-                            provider = provider2,
-                            providerSetting = providerSetting,
-                            messages = history,
-                            tools = listOf(hangingWriteTool),
-                        ) to SimpleHooks(model)
-                    }
-                )
-            }
+            engine.resolveToolApproval(liveSession, originalApproval, ToolApprovalState.Approved) { writeTurn() }
         }
         toolStarted.await()
         assertEquals(1, crashedToolCalls)
@@ -301,7 +296,10 @@ class TurnEngineTest {
         val crashedDbSnapshot = checkNotNull(liveStore.persisted)
         val durableTool = crashedDbSnapshot.currentMessages.last().getTools().single()
         assertTrue("outcomeUnknown must already be durable on disk before tool executes", durableTool.outcomeUnknown)
-        assertEquals(AssistantStopReason.RUNNING, crashedDbSnapshot.currentMessages.last().stopReason)
+        // Approval continuation retains the prior stop label until the next model step.
+        assertEquals(AssistantStopReason.AWAITING_APPROVAL, crashedDbSnapshot.currentMessages.last().stopReason)
+        assertFalse(crashedDbSnapshot.isAwaitingToolApproval)
+        assertEquals(ToolApprovalState.Approved, durableTool.approvalState)
         runningJob.cancelAndJoin()
 
         // Reopen from crashed database row: recovery marks it interrupted without executing any tool.
@@ -332,8 +330,17 @@ class TurnEngineTest {
                 }
             )
         }
-        assertEquals(TurnOutcome.AwaitingApproval(setOf("call-2")), resumeOutcome)
+        val retry = reopenedStore.persisted!!.currentMessages.last().getTools().single()
+        assertEquals(TurnOutcome.AwaitingApproval(setOf(checkNotNull(retry.interactionId))), resumeOutcome)
         assertTrue(reopenedStore.persisted!!.isAwaitingToolApproval)
+        assertFalse(engine.resolveToolApproval(reopenedSession, originalApproval, ToolApprovalState.Approved) {
+            engine.runTurn(reopenedSession, "stale-retry") {
+                PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(provider2, providerSetting, history, listOf(replaySafeTool)) to SimpleHooks(model)
+                })
+            }
+        })
+        assertTrue(retry.isPending && retry.outcomeUnknown && retry.approvalId != originalApproval)
         assertEquals("Interrupted side-effect tool must never auto-replay without fresh approval", 1, crashedToolCalls)
         assertEquals(1, provider2.calls)
 
@@ -403,7 +410,9 @@ class TurnEngineTest {
                 onCompleted = { completedCount++ },
             )
         }
-        assertEquals(TurnOutcome.AwaitingApproval(setOf("call-a", "call-b")), firstOutcome)
+        val waiting = checkNotNull(store.persisted).currentMessages.last()
+        val (alpha, beta) = waiting.getTools().map { checkNotNull(it.interactionId) }
+        assertEquals(TurnOutcome.AwaitingApproval(setOf(alpha, beta)), firstOutcome)
         assertEquals(0, completedCount)
         assertEquals(0, activeCollectors)
         assertEquals(1, maxConcurrentCollectors)
@@ -413,7 +422,8 @@ class TurnEngineTest {
         assertEquals(AssistantStopReason.AWAITING_APPROVAL, store.persisted!!.currentMessages.last().stopReason)
 
         // Simulate process restart & reopen: pending approval survives recoverInterruptedTurn().
-        val reopenedData = store.persisted!!.recoverInterruptedTurn()
+        val restored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(waiting))
+        val reopenedData = store.persisted!!.upsertMessage(store.persisted!!.messageNodes.last().id, restored).recoverInterruptedTurn()
         val reopenedStore = FakeConversationStore(reopenedData)
         val reopened = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, reopenedStore, {})
         reopened.initialize(load = { reopenedData })
@@ -433,7 +443,7 @@ class TurnEngineTest {
         val writesBeforeWrongBranch = reopenedStore.writes.size
         var continuations = 0
         assertFalse(
-            engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Approved) { continuations++ }
+            engine.resolveToolApproval(reopened, alpha, ToolApprovalState.Approved) { continuations++ }
         )
         assertEquals(writesBeforeWrongBranch, reopenedStore.writes.size)
         assertEquals(0, continuations)
@@ -448,7 +458,7 @@ class TurnEngineTest {
         assertEquals(0, continuations)
 
         // Approve call-a: persists decision, but call-b is still pending -> 0 continuations.
-        assertTrue(engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Approved) { continuations++ })
+        assertTrue(engine.resolveToolApproval(reopened, alpha, ToolApprovalState.Approved) { continuations++ })
         assertEquals(0, continuations)
         assertEquals(
             ToolApprovalState.Approved,
@@ -456,7 +466,7 @@ class TurnEngineTest {
         )
 
         // Duplicate / conflicting decision on already-decided call-a is ignored.
-        assertFalse(engine.resolveToolApproval(reopened, "call-a", ToolApprovalState.Denied("too late")) { continuations++ })
+        assertFalse(engine.resolveToolApproval(reopened, alpha, ToolApprovalState.Denied("too late")) { continuations++ })
         assertEquals(
             ToolApprovalState.Approved,
             reopenedStore.persisted!!.currentMessages.last().getTools().first { it.toolCallId == "call-a" }.approvalState,
@@ -468,7 +478,7 @@ class TurnEngineTest {
             emit(StreamChunk.Finish("stop"))
         }
         var secondOutcome: TurnOutcome? = null
-        val decided = engine.resolveToolApproval(reopened, "call-b", ToolApprovalState.Denied("rejected")) { persistedBeforeRun ->
+        val decided = engine.resolveToolApproval(reopened, beta, ToolApprovalState.Denied("rejected")) { persistedBeforeRun ->
             continuations++
             val persistedTools = checkNotNull(reopenedStore.persisted).currentMessages.last().getTools()
             assertEquals(ToolApprovalState.Approved, persistedTools.first { it.toolCallId == "call-a" }.approvalState)
@@ -592,16 +602,18 @@ class TurnEngineTest {
                 AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
             })
         }
-        assertEquals(TurnOutcome.AwaitingApproval(setOf("ask")), turn("first"))
+        val first = turn("first")
+        val ask = session.committed.value.currentMessages.last().getTools().single { it.toolCallId == "ask" }.approvalId
+        assertEquals(TurnOutcome.AwaitingApproval(setOf(ask)), first)
         assertEquals(0, allowedWrites)
         assertEquals(0, writes + shellCalls + askCalls)
         val before = session.committed.value.currentMessages.last().getTools()
         assertEquals(setOf("host", "cross", "readonly", "shell"), before.filter {
             it.approvalState is ToolApprovalState.Denied
         }.map { it.toolCallId }.toSet())
-        assertFalse(engine.resolveToolApproval(session, "ask", ToolApprovalState.Approved) { error("must not run") })
+        assertFalse(engine.resolveToolApproval(session, ask, ToolApprovalState.Approved) { error("must not run") })
         val answer = """{"choice":"yes"}"""
-        assertTrue(engine.resolveToolApproval(session, "ask", ToolApprovalState.Answered(answer)) {
+        assertTrue(engine.resolveToolApproval(session, ask, ToolApprovalState.Answered(answer)) {
             assertEquals(TurnOutcome.Completed, turn("after-answer"))
         })
         val after = session.committed.value.currentMessages.last().getTools().associateBy { it.toolCallId }
@@ -910,6 +922,16 @@ class TurnEngineTest {
         assertEquals(interrupted.usage, prefix.usage)
         assertEquals(2, prefix.resumePoints.single().throughParts)
         assertEquals(AssistantStopReason.ERROR, prefix.resumePoints.single().reason)
+        session.update { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(prefix.id))) }
+        val excluded = engine.runTurn(session, "excluded", breakpoint = prefix) { chat ->
+            localTurn(session, chat, settings, next, listOf(write))
+        }
+        assertTrue("重新纳入上下文" in (excluded as TurnOutcome.Failed).error.message.orEmpty())
+        assertNull(excluded.resumeMessageId)
+        assertEquals(prefix, session.committed.value.currentMessages.last())
+        assertEquals(setOf(prefix.id), session.committed.value.contextState.excludedMessages)
+        assertEquals(1, next.calls)
+        session.update { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(older.id))) }
         next.enqueueStream {
             emitText("text", "B")
             emit(StreamChunk.Usage(TokenUsage(21, 3)))
@@ -923,9 +945,11 @@ class TurnEngineTest {
         assertEquals(2, provider.calls)
         assertEquals(2, next.calls)
         for (request in next.inputs) {
-            assertEquals("write-receipt", (request.last().getTools().single().output.single() as UIMessagePart.Text).text)
-            assertFalse("draft" in request.last().toText())
+            val assistantInput = request.last { it.role == MessageRole.ASSISTANT }
+            assertEquals("write-receipt", (assistantInput.getTools().single().output.single() as UIMessagePart.Text).text)
+            assertFalse("draft" in assistantInput.toText())
         }
+        assertFalse(next.inputs.last().any { it.id == older.id })
         assertEquals(node.id, store.persisted!!.messageNodes.last().id)
         assertEquals(1, store.persisted!!.messageNodes.last().messages.size)
         assertEquals(3, store.persisted!!.messageNodes.size)
@@ -977,7 +1001,8 @@ class TurnEngineTest {
             AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(target)
         }, resumeTarget = ResumeTarget(providerSetting.executionSource(target), tools))
         assertTrue(engine.runTurn(session, "A") { prepared(model) } is TurnOutcome.AwaitingApproval)
-        assertTrue(engine.resolveToolApproval(session, "write", ToolApprovalState.Approved) {
+        val card = session.committed.value.currentMessages.last().getTools().single().approvalId
+        assertTrue(engine.resolveToolApproval(session, card, ToolApprovalState.Approved) {
             val blocked = engine.runTurn(session, "approval") { prepared(model.copy(id = Uuid.random())) }
             assertTrue(blocked is TurnOutcome.Failed)
         })
@@ -1011,9 +1036,13 @@ class TurnEngineTest {
         })
         val a = ScriptedProvider().apply {
             enqueueStream {
+                emitToolCall("pending", "publish", """{"item":"alternative"}""")
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            enqueueStream {
                 emitToolCall("approved", "publish", """{"item":"old"}""")
                 emitToolCall("question", "ask_user", "{}")
-                emitToolCall("pending", "publish", """{"item":"stale"}""")
+                emitToolCall("sibling", "publish", """{"item":"stale"}""")
                 emit(StreamChunk.Finish("tool_calls"))
             }
         }
@@ -1024,10 +1053,15 @@ class TurnEngineTest {
             }
             enqueueStream { emitText("done", "done"); emit(StreamChunk.Finish("stop")) }
         }
-        val waiting = engine.runTurn(session, "A") { localTurn(session, it, settings, a, tools) }
+        // The colliding card lives only on the abandoned candidate, outside B's input history.
+        val first = engine.runTurn(session, "alternative") { localTurn(session, it, settings, a, tools) }
+        val hiddenCard = (first as TurnOutcome.AwaitingApproval).approvalIds.single()
+        val node = store.persisted!!.messageNodes.last()
+        val waiting = engine.runTurn(session, "A", regenerateNodeId = node.id) { localTurn(session, it, settings, a, tools) }
         assertTrue(waiting is TurnOutcome.AwaitingApproval)
-        assertTrue(engine.resolveToolApproval(session, "approved", ToolApprovalState.Approved) { error("pending sibling") })
-        assertTrue(engine.resolveToolApproval(session, "question", ToolApprovalState.Answered("only fresh")) { error("pending sibling") })
+        val (oldApproval, question, oldPending) = session.committed.value.currentMessages.last().getTools().map { it.approvalId }
+        assertTrue(engine.resolveToolApproval(session, oldApproval, ToolApprovalState.Approved) { error("pending sibling") })
+        assertTrue(engine.resolveToolApproval(session, question, ToolApprovalState.Answered("only fresh")) { error("pending sibling") })
         val original = store.persisted!!.currentMessages.last()
         session.update { it.choose(settings, ConversationAction.Configure(modelId = other.id)) }
         assertEquals(original, session.committed.value.currentMessages.last())
@@ -1049,19 +1083,24 @@ class TurnEngineTest {
         val saved = store.persisted!!.currentMessages.last()
         val fresh = saved.getTools().last()
         assertEquals("pending", fresh.toolCallId)
-        assertEquals(setOf(fresh.approvalId), pending.toolCallIds)
+        assertEquals(setOf(fresh.approvalId), pending.approvalIds)
         assertTrue(fresh.isPending && fresh.approvalId != "pending")
         val reopened = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(saved))
         assertEquals(original.getTools().map { it.copy(retired = true) }, reopened.getTools().dropLast(1))
         assertEquals(fresh, reopened.getTools().last())
-        assertFalse(engine.resolveToolApproval(session, "pending", ToolApprovalState.Approved) { error("stale card") })
-        assertTrue(engine.resolveToolApproval(session, fresh.approvalId, ToolApprovalState.Approved) {
+        assertEquals(node.currentMessage, store.persisted!!.messageNodes.last().messages.first())
+        suspend fun approve(id: String) = engine.resolveToolApproval(session, id, ToolApprovalState.Approved) {
             assertEquals(TurnOutcome.Completed, engine.runTurn(session, "B-approved") { chat ->
                 localTurn(session, chat, settings, b, tools)
             })
-        })
+        }
+        assertFalse(approve(oldPending))
+        assertFalse(approve(hiddenCard))
+        assertFalse(approve(fresh.toolCallId))
+        assertTrue(executed.isEmpty())
+        assertTrue(approve(fresh.approvalId))
         assertEquals(listOf("fresh"), executed)
-        assertEquals(1, a.calls)
+        assertEquals(2, a.calls)
         assertEquals("pending", b.inputs.last().last().getTools().single().toolCallId)
         assertEquals(listOf(model.id, other.id), store.persisted!!.currentMessages.last().executionSegments.map { it.source.modelId })
     }

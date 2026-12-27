@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.compressionMessages
@@ -14,6 +16,7 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.pendingMemoryTurns
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.data.model.Conversation
@@ -175,6 +178,37 @@ class StageHandoffTest {
         assertTrue("actual evidence" in input.toString())
         assertTrue(historyRef(reply.id, call) in input.last().toText())
         assertEquals(listOf("s", "real"), input.flatMap { it.getTools() }.map { it.toolCallId })
+    }
+
+    @Test
+    fun `closed operations stay protected without locking the reply or later completed batches`() = runTest {
+        fun done(step: Int) = UIMessagePart.Tool("c$step", "read", "{}", stepIndex = step,
+            output = listOf(UIMessagePart.Text("done $step")))
+        val old = listOf(
+            done(0).copy(approvalState = ToolApprovalState.Denied("leave it")),
+            UIMessagePart.Tool("pending", "publish", "{}", stepIndex = 1, retired = true, approvalState = ToolApprovalState.Pending),
+            UIMessagePart.Tool("write", "write", "{}", stepIndex = 1, retired = true, outcomeUnknown = true),
+            done(1).copy(followingPartCount = 1), UIMessagePart.Text("step tail"),
+        )
+        val parts = old + done(2) + done(3) + UIMessagePart.Text("finished")
+        val reply = UIMessage.assistant("").copy(parts = parts, committedPartCount = parts.size,
+            stopReason = AssistantStopReason.COMPLETED)
+        val history = ContextHistory(listOf(current, reply), state)
+        val status = checkNotNull(history.statusFor(reply.id))
+        assertTrue(status.editable)
+        assertTrue(reply.id in history.applyCommand(ContextCommand(reply.id, status.version, ContextAction.EXCLUDE), null)
+            .state.excludedMessages)
+        assertEquals(1, pendingMemoryTurns(history.branch, 0, 0).totalTurns)
+        val cut = old.size + 1
+        assertEquals(listOf(cut), ContextPlanner.completedPrefixes(history).map { it.throughParts })
+        val manager = ContextManager(null) { source, _ ->
+            assertEquals(listOf(done(2)), source.messages.last().parts)
+            "summarized step 2"
+        }
+        val result = manager.compact(history, 0, "", range = HandoffRange.Batches(reply.id, cut))
+        assertEquals(listOf(old.size), result.stages.single().replaced!!.single().parts)
+        assertEquals(old + done(3) + UIMessagePart.Text("finished"), result.active.last().parts)
+        assertTrue(ContextPlanner.completedPrefixes(result).isEmpty())
     }
 
     @Test

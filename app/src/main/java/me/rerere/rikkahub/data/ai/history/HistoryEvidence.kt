@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.history
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.UIMessage
@@ -16,8 +17,10 @@ import me.rerere.rikkahub.data.ai.context.bodySource
 import me.rerere.rikkahub.data.ai.context.callId
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.isSettledInterruptedText
+import me.rerere.rikkahub.data.ai.context.lacksFinalResult
 import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.model.CoveredSlice
 import me.rerere.rikkahub.data.model.mapLocalFileUrls
 import kotlin.uuid.Uuid
@@ -66,6 +69,18 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     private val call = part as? UIMessagePart.Tool
     private val server = part as? UIMessagePart.ServerTool
     val name = call?.toolName ?: server?.toolName
+
+    // An answer can be durable before a sibling is approved. Only an actual local
+    // ask_user decision is user evidence, never tool output or a diagnostic receipt.
+    val userAnswer: String? get() {
+        val tool = call ?: return null
+        if (message.role != MessageRole.ASSISTANT || !tool.isLocallyOwned || tool.toolName != ASK_USER_TOOL_NAME) return null
+        if (tool.retired) {
+            if (tool.outcomeUnknown || tool.startedAt != null) return null
+        } else if (tool.lacksFinalResult) return null
+        return (tool.approvalState as? ToolApprovalState.Answered)?.answer
+    }
+
     val archive by lazy { call?.archive() }
     val ref by lazy {
         when (part) {
@@ -111,6 +126,8 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
 
     // Preserve the legacy character coordinates: archive refs point at raw output, tool refs include arguments.
     fun text(): String = when {
+        call != null && call.retired && userAnswer != null ->
+            "tool: ${call.toolName}\ninput: ${call.input}\nUser answer:\n$userAnswer"
         call != null -> "tool: ${call.toolName}\ninput: ${call.input}\noutput:\n" + if (archive != null) "" else {
             call.output.joinToString("\n") { output ->
                 when (output) {

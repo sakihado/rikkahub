@@ -35,7 +35,7 @@ sealed interface TurnEvent {
     data class Finished(
         val message: UIMessage,
         val reason: AgentFinishReason,
-        val existingApprovalIds: Set<String> = emptySet(),
+        val existingParts: Int = 0,
         val availableToolNames: Set<String> = emptySet(),
     ) : TurnEvent
 }
@@ -52,7 +52,7 @@ fun interface TurnBackend {
 sealed interface TurnOutcome {
     sealed interface Settled : TurnOutcome
     data object Completed : Settled
-    data class AwaitingApproval(val toolCallIds: Set<String>) : Settled
+    data class AwaitingApproval(val approvalIds: Set<String>) : Settled
     data object StepLimitReached : Settled
     data object Truncated : Settled
     data object Paused : Settled
@@ -66,7 +66,7 @@ sealed interface TurnOutcome {
 
 internal fun AgentFinishReason.toTurnOutcome(): TurnOutcome.Settled = when (this) {
     AgentFinishReason.Completed -> TurnOutcome.Completed
-    is AgentFinishReason.AwaitingApproval -> TurnOutcome.AwaitingApproval(toolCallIds)
+    is AgentFinishReason.AwaitingApproval -> TurnOutcome.AwaitingApproval(approvalIds)
     AgentFinishReason.StepLimitReached -> TurnOutcome.StepLimitReached
     AgentFinishReason.Truncated -> TurnOutcome.Truncated
     AgentFinishReason.Paused -> TurnOutcome.Paused
@@ -94,7 +94,7 @@ internal class PreparedTurn(
 internal interface TurnApprovalHandler {
     fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean = false
 
-    suspend fun preparePendingMessage(message: UIMessage, existingApprovalIds: Set<String>): UIMessage = message
+    suspend fun preparePendingMessage(message: UIMessage, existingParts: Int): UIMessage = message
 
     suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean = false
 }
@@ -182,10 +182,12 @@ internal class TurnEngine {
                 val start = session.committed.value
                 check(regenerateNodeId == null && start.config?.acp == null &&
                     start.messageNodes.lastOrNull()?.currentMessage == breakpoint) { "Resume target changed" }
+                start.requireIncludedReply(breakpoint.id)
                 continuation = prepare(start)
                 val owner = checkNotNull(continuation.resumeTarget)
                 conversation = session.update { latest ->
                     check(latest.config?.acp == null && start.sameReplyBase(latest, breakpoint.id)) { "Resume target changed" }
+                    latest.requireIncludedReply(breakpoint.id)
                     val node = latest.messageNodes.last()
                     val prefix = checkNotNull(node.currentMessage.prepareForResume(owner))
                     latest.upsertMessage(node.id, prefix).copy(chatSuggestions = emptyList())
@@ -241,7 +243,7 @@ internal class TurnEngine {
                                     finishReason = event.reason
                                     val intercept = approvalHandler.shouldIntercept(event.reason, event.availableToolNames)
                                     val visibleMessage = if (intercept) {
-                                        approvalHandler.preparePendingMessage(event.message, event.existingApprovalIds)
+                                        approvalHandler.preparePendingMessage(event.message, event.existingParts)
                                     } else {
                                         event.message
                                     }
@@ -313,9 +315,13 @@ internal class TurnEngine {
                 throw ce
             } catch (_: Exception) {
             }
-            val tail = session.committed.value.messageNodes.lastOrNull()?.currentMessage
-            val resumeId = if (e is Exception && session.committed.value.config?.acp == null) {
-                tail?.takeIf { it.id == session.replyMessageId.value && it.canContinueFromBreakpoint() }?.id
+            val latest = session.committed.value
+            val tail = latest.messageNodes.lastOrNull()?.currentMessage
+            val resumeId = if (e is Exception && latest.config?.acp == null) {
+                tail?.takeIf {
+                    it.id == session.replyMessageId.value && it.id !in latest.contextState.excludedMessages &&
+                        it.canContinueFromBreakpoint()
+                }?.id
             } else {
                 null
             }
@@ -342,6 +348,11 @@ internal class TurnEngine {
         }
         return true
     }
+}
+
+/** A continued reply reuses its id. Exclusion would hide both the prefix and every new result. */
+private fun Conversation.requireIncludedReply(id: Uuid) {
+    check(id !in contextState.excludedMessages) { "这条回复已被排除，请先将它重新纳入上下文再继续。" }
 }
 
 // Setup may fail before the backend collector (and its inner finally) is entered.

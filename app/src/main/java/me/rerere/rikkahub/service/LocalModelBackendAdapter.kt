@@ -7,6 +7,7 @@ import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.runAgent
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import kotlin.coroutines.CoroutineContext
 
@@ -22,8 +23,7 @@ internal class LocalModelBackendAdapter(
 ) : TurnBackend {
     override suspend fun run(messages: List<UIMessage>, sink: TurnEventSink) {
         val (request, hooks) = createExecution(messages)
-        val existingApprovalIds = request.messages.lastOrNull()?.getTools().orEmpty()
-            .mapTo(LinkedHashSet()) { it.approvalId }
+        val existingParts = request.messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.parts?.size ?: 0
         val availableToolNames = request.tools.mapTo(LinkedHashSet()) { it.name }
         // [FORK-MERGE-POLICY: CHECKPOINTS] Keep synchronous durableHooks + single runAgent collector;
         // drop upstream's flowOn collector & 30s saveTurnCheckpoint (never leave two runAgent loops).
@@ -47,7 +47,7 @@ internal class LocalModelBackendAdapter(
                         TurnEvent.Finished(
                             message = event.message,
                             reason = event.reason,
-                            existingApprovalIds = existingApprovalIds,
+                            existingParts = existingParts,
                             availableToolNames = availableToolNames,
                         )
                     )

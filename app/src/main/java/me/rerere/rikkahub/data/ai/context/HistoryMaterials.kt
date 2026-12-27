@@ -74,7 +74,7 @@ internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet(), exp
             val message = byId.getValue(unit.messageId)
             if (message.isSynthetic || unit.index >= (message.committedPartCount ?: message.parts.size)) continue
             val recentUse = !unit.historical() && unit.batch in recent && tool.isLocallyOwned &&
-                tool.executionScope != null && tool.finishedAt != null && !tool.incomplete
+                tool.executionScope != null && tool.finishedAt != null && !tool.lacksFinalResult
             if (tool.toolName == "conversation_history") {
                 // A successful recent read is only a hint. Do not promote the copied page or persist it as a note.
                 tool.recalledRef()?.let { ref ->

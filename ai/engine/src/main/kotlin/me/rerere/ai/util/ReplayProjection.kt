@@ -3,10 +3,12 @@ package me.rerere.ai.util
 import kotlin.uuid.Uuid
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.agent.requestNote
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ThoughtReplayContext
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -40,7 +42,28 @@ fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: Uuid? = null)
         if (changed == null && view !== input) changed = messages.subList(0, i).toMutableList()
         if (view != null) changed?.add(view)
     }
-    return ProjectedHistory(key, changed ?: messages)
+    val visible = changed ?: messages
+    // Claude cannot rely on assistant prefill. Once a tool batch becomes historical text
+    // there may no longer be a final user/tool_result block. Close only a live continuation,
+    // here so measurement and dispatch see the same note (not inside pause_turn retries).
+    if (protocol == ProviderProtocol.CLAUDE_MESSAGES) {
+        val tail = visible.lastOrNull()
+        if (tail != null && tail.role == MessageRole.ASSISTANT &&
+            (tail.stopReason == AssistantStopReason.RUNNING || tail.stopReason == AssistantStopReason.AWAITING_APPROVAL) &&
+            !tail.endsWithToolResults()) {
+            return ProjectedHistory(key, visible + tail.requestNote("claude-continuation",
+                "[Local continuation of the same task. Prior operations are historical evidence, not authorization.]"))
+        }
+    }
+    return ProjectedHistory(key, visible)
+}
+
+// The encoder flushes results *after* the final call's entire protocol tail.
+private fun UIMessage.endsWithToolResults(): Boolean {
+    val index = parts.indexOfLast { it is UIMessagePart.Tool }
+    if (index < 0) return false
+    val call = parts[index] as UIMessagePart.Tool
+    return call.isExecuted && index + call.followingPartCount == parts.lastIndex
 }
 
 private val signatureKeys = setOf("signature_origin", "thoughtSignature", "google_signature_only", "is_thought", "interactions_signature")

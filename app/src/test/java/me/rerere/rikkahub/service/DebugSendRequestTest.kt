@@ -127,10 +127,10 @@ class DebugSendRequestTest {
     fun `auto answer neither executes the debug function again nor approves another tool`() = runTest {
         val provider = CountingProvider()
         val debug = UIMessagePart.Tool("call", DEBUG_ACTION_TOOL_NAME, "{}", approvalState = ToolApprovalState.Pending)
-        assertTrue(debug.isNewDebugCard(emptySet()))
-        assertFalse(debug.copy(outcomeUnknown = true).isNewDebugCard(emptySet()))
-        assertFalse(debug.copy(isInterrupted = true).isNewDebugCard(emptySet()))
-        assertFalse(debug.isNewDebugCard(setOf("call")))
+        assertTrue(debug.isNewDebugCard(0, 0))
+        assertFalse(debug.copy(outcomeUnknown = true).isNewDebugCard(0, 0))
+        assertFalse(debug.copy(isInterrupted = true).isNewDebugCard(0, 0))
+        assertFalse(debug.copy(interactionId = "fresh").isNewDebugCard(0, 1))
         val automatic = debug.copy(approvalState = ToolApprovalState.Answered("accepted"))
         val other = debug.copy(toolName = "unrelated", toolCallId = "other")
         val hooks = object : AgentHooks {

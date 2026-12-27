@@ -90,14 +90,15 @@ class SubagentActivitiesTest {
             }
             try {
                 assertTrue(turn() is TurnOutcome.AwaitingApproval)
-                val parent = session.committed.value.currentMessages.last().id
+                val pending = session.committed.value.currentMessages.last()
+                val parent = pending.id
                 val first = manager.observeSubagentTask(id, parent, 0)
                 val second = manager.observeSubagentTask(id, parent, 1)
                 assertEquals(TaskStatus.WAITING_APPROVAL, first.first()?.status)
-                assertTrue(engine.resolveToolApproval(session, "explore", ToolApprovalState.Approved) { error("early start") })
+                assertTrue(engine.resolveToolApproval(session, pending.getTools()[0].approvalId, ToolApprovalState.Approved) { error("early start") })
                 assertEquals(TaskStatus.QUEUED, first.first()?.status)
                 val outcome = async {
-                    engine.resolveToolApproval(session, "review", ToolApprovalState.Approved) {
+                    engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) {
                         assertEquals(TurnOutcome.Completed, turn())
                     }
                 }

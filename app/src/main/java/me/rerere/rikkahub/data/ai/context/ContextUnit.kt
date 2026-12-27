@@ -81,8 +81,12 @@ internal val UIMessagePart.callId: String? get() = when (this) {
 
 internal val UIMessagePart.decision get() = this is UIMessagePart.Tool && (toolName == "ask_user" ||
     approvalState is ToolApprovalState.Answered || approvalState is ToolApprovalState.Denied)
-internal val UIMessagePart.incomplete get() = when (this) {
-    is UIMessagePart.Tool -> !isExecuted || isInterrupted || outcomeUnknown || approvalState == ToolApprovalState.Pending
+// Retirement ends local handling, not uncertainty. Keep the operation protected and
+// out of result-based observations without holding the whole reply open forever.
+internal val UIMessagePart.retiredCall get() = this is UIMessagePart.Tool && retired
+internal val UIMessagePart.incomplete get() = !retiredCall && lacksFinalResult
+internal val UIMessagePart.lacksFinalResult get() = when (this) {
+    is UIMessagePart.Tool -> retired || !isExecuted || isInterrupted || outcomeUnknown || approvalState == ToolApprovalState.Pending
     is UIMessagePart.ServerTool -> !isFinished
     else -> false
 }
@@ -110,7 +114,7 @@ internal data class ContextUnit(
         val step = (part as? UIMessagePart.Tool)?.stepIndex
         BatchKey(messageId, step, if (step == null) index else -1)
     }
-    val hard get() = pinned || temporary || part.decision || part.incomplete ||
+    val hard get() = pinned || temporary || part.decision || part.lacksFinalResult ||
         (part.callId != null && !part.recoverable)
     val covered get() = representation == Representation.COVERED
     val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable &&

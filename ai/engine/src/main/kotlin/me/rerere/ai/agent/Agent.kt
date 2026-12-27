@@ -105,7 +105,7 @@ sealed interface AgentFinishReason {
     data object Completed : AgentFinishReason
 
     /** 有工具在等待用户审批；写入审批结果后，用这条消息再运行一次即可继续 */
-    data class AwaitingApproval(val toolCallIds: Set<String>) : AgentFinishReason
+    data class AwaitingApproval(val approvalIds: Set<String>) : AgentFinishReason
 
     /** [AgentHooks.shouldPause] 要求停下：工具都已经执行，模型还没有回复；再运行一次即可继续 */
     data object Paused : AgentFinishReason

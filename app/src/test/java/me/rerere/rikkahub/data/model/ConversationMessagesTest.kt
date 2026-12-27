@@ -158,7 +158,7 @@ class ConversationMessagesTest {
                 assertTrue(uncertain.isPending && uncertain.outcomeUnknown)
                 val conversation = conversationOf(prepared.toMessageNode())
                 assertEquals(conversation, conversation.recoverInterruptedTurn())
-                val skipped = conversation.withToolApproval("b", ToolApprovalState.Denied("verify"))!!
+                val skipped = conversation.withToolApproval(uncertain.approvalId, ToolApprovalState.Denied("verify"))!!
                 assertEquals(ToolApprovalState.Denied("verify"), skipped.currentMessages.single().getTools().last().approvalState)
             }
         }

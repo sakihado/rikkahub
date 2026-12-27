@@ -4,11 +4,15 @@ import java.io.EOFException
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -62,6 +66,38 @@ class ReplayContinuityTest {
         val step = StepRequest(messages.requestHistory(), params).measure(route).step
         manager.getProviderByType(route).generateText(route, step.messages, step.params)
         return sent.last()
+    }
+
+    @Test
+    fun `Claude meters one request-only continuation after closed evidence but not native results`() = runTest {
+        val target = params.copy(model = params.model.copy(modelId = "claude-sonnet-4-6"))
+        response = """{"id":"last","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"""
+        val unknown = UIMessagePart.Tool("old", "write", "{}", stepIndex = 1, retired = true, outcomeUnknown = true)
+        val resumed = UIMessage.assistant("").copy(parts = listOf(unknown), committedPartCount = 1,
+            stopReason = AssistantStopReason.RUNNING)
+        suspend fun send(request: StepRequest): List<String> {
+            manager.getProviderByType(claude).generateText(claude, request.messages, request.params)
+            return JsonInstant.parseToJsonElement(sent.last()).jsonObject.getValue("messages").jsonArray
+                .map { it.jsonObject.getValue("role").jsonPrimitive.content }
+        }
+        val request = StepRequest(listOf(question, resumed), target)
+        val measured = request.measure(claude)
+        val note = measured.step.messages.last()
+        assertTrue(note.isSynthetic && note.role == MessageRole.USER)
+        assertEquals(listOf("user", "assistant", "user"), send(measured.step))
+        assertTrue(note.toText() in sent.last() && "Outcome unknown" in sent.last() && "tool_result" !in sent.last())
+        val withoutNote = request.copy(messages = listOf(question, resumed.copy(stopReason = AssistantStopReason.COMPLETED)))
+            .measure(claude)
+        assertTrue(measured.budget.inputTokens > withoutNote.budget.inputTokens)
+        assertTrue(measured.budget.bodyBytes > withoutNote.budget.bodyBytes)
+        assertEquals(2, request.measure(responses).step.messages.size)
+
+        val native = UIMessagePart.Tool("fresh", "lookup", "{}", stepIndex = 2, followingPartCount = 1,
+            output = listOf(UIMessagePart.Text("found")))
+        val next = resumed.copy(parts = listOf(unknown, native, UIMessagePart.Text("trailing")), committedPartCount = 3)
+        val second = request.copy(messages = listOf(question, next)).measure(claude)
+        assertEquals(listOf("user", "assistant", "user"), send(second.step))
+        assertTrue("tool_result" in sent.last() && "found" in sent.last() && note.toText() !in sent.last())
     }
 
     @Test

@@ -241,8 +241,8 @@ internal class CrossSessionCoordinator(
 
             override suspend fun preparePendingMessage(
                 message: UIMessage,
-                existingApprovalIds: Set<String>,
-            ): UIMessage = registerDebugProposals(observerId, message, existingApprovalIds)
+                existingParts: Int,
+            ): UIMessage = registerDebugProposals(observerId, message, existingParts)
 
             override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
                 var resolved = false
@@ -263,11 +263,11 @@ internal class CrossSessionCoordinator(
     suspend fun registerDebugProposals(
         observerId: Uuid,
         message: UIMessage,
-        existingCalls: Set<String>,
+        existingParts: Int,
     ): UIMessage {
         var changed = false
-        val parts = message.parts.map { part ->
-            if (part !is UIMessagePart.Tool || !part.isNewDebugCard(existingCalls)) {
+        val parts = message.parts.mapIndexed { index, part ->
+            if (part !is UIMessagePart.Tool || !part.isNewDebugCard(index, existingParts)) {
                 part
             } else {
                 val args = part.inputAsJson() as? JsonObject

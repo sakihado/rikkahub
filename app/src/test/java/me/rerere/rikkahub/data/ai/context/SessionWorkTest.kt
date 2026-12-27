@@ -12,10 +12,14 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
@@ -34,11 +38,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 class SessionWorkTest {
+    @get:Rule val temp = TemporaryFolder()
     private val question = UIMessage.user("use blue")
     private val tool = UIMessagePart.Tool("read", "read", "{}", listOf(UIMessagePart.Text("blob".repeat(2000))), stepIndex = 1)
     private val old = UIMessage.assistant("").copy(parts = listOf(tool), committedPartCount = 1)
@@ -114,6 +121,40 @@ class SessionWorkTest {
         assertTrue(excluded.state.work.isEmpty())
         assertFalse(JsonInstant.encodeToString(ContextProjection(excluded).render()).contains("maybe mint"))
         assertTrue(excluded.work.agreement!!.locked)
+    }
+
+    @Test
+    fun `a retired ask_user answer is searchable and can confirm work without a fabricated result`() = runTest {
+        val answer = UIMessagePart.Tool("ask", "ask_user", "{}", retired = true,
+            approvalState = ToolApprovalState.Answered("use orange"))
+        val prefix = listOf(answer, answer.copy(toolName = "debug_action"),
+            answer.copy(toolCallId = "grant", approvalState = ToolApprovalState.Approved))
+        val id = Uuid.random()
+        fun update(index: Int) = UIMessagePart.Tool("note", SESSION_STATE,
+            """{"action":"update","confirmed":"orange","source":"${partRef(id, index)}"}""",
+            executionScope = "bound", startedAt = Clock.System.now(), outcomeUnknown = true)
+        fun history(note: UIMessagePart.Tool) = ContextHistory(initial.original + UIMessage.assistant("").copy(
+            id = id, parts = prefix + note, committedPartCount = prefix.size + 1), initial.state)
+        val host = SessionStateTool()
+        var live = history(update(0))
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), Uuid.random()) { live.modelBranch }
+        val page = reader.read(partRef(id, 0))
+        assertTrue("use orange" in page.content)
+        assertEquals(page.ref, reader.search("orange", tool = "ask_user").hits.single().ref)
+        val definition = host.definition("bound") { live to id }
+        for (index in listOf(1, 2)) {
+            val bad = update(index)
+            live = history(bad)
+            assertTrue(runCatching { definition.execute(bad.inputAsJson()) }.isFailure)
+            assertFalse(host.awaitingResult)
+        }
+        val call = update(0)
+        live = history(call)
+        val receipt = definition.execute(call.inputAsJson())
+        live = history(call.copy(output = receipt, outcomeUnknown = false, finishedAt = Clock.System.now()))
+        val change = checkNotNull(host.committed(live.original.last(), live))
+        assertEquals(WorkPatch(confirmed = "orange", source = page.ref), change.patch)
+        assertFalse(live.original.last().getTools().first().isExecuted)
     }
 
     @Test

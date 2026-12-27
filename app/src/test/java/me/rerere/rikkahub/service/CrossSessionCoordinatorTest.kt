@@ -91,7 +91,7 @@ class CrossSessionCoordinatorTest {
                 committedPartCount = 1,
                 stopReason = AssistantStopReason.AWAITING_APPROVAL,
             ),
-            existingCalls = emptySet(),
+            existingParts = 0,
         )
         val requestId = prepared.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
         assertTrue(requestId.isNotBlank())
@@ -137,7 +137,7 @@ class CrossSessionCoordinatorTest {
                 committedPartCount = 1,
                 stopReason = AssistantStopReason.AWAITING_APPROVAL,
             ),
-            existingCalls = emptySet(),
+            existingParts = 0,
         )
         val requestId2 = prepared2.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
         harness.observerStore.beforeWrite = {}
@@ -451,7 +451,7 @@ class CrossSessionCoordinatorTest {
                     committedPartCount = 1,
                     stopReason = AssistantStopReason.AWAITING_APPROVAL,
                 ),
-                existingCalls = emptySet(),
+                existingParts = 0,
             )
             assertEquals(true, titleCardMsg.getTools().single().metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull)
             assertNotNull(harness.diagnostics.proposal(harness.observerId, "call-auto-title")?.leaseId)
@@ -471,7 +471,7 @@ class CrossSessionCoordinatorTest {
                     committedPartCount = 1,
                     stopReason = AssistantStopReason.AWAITING_APPROVAL,
                 ),
-                existingCalls = emptySet(),
+                existingParts = 0,
             )
             val dumpTool = dumpCardMsg.getTools().single()
             val dumpProposal = checkNotNull(harness.diagnostics.proposal(harness.observerId, "call-dump-ws"))
@@ -568,7 +568,7 @@ class CrossSessionCoordinatorTest {
                     committedPartCount = 1,
                     stopReason = AssistantStopReason.AWAITING_APPROVAL,
                 ),
-                existingCalls = emptySet(),
+                existingParts = 0,
             )
             val memRequestId = noWsMsg.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
             harness.observerSession.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(noWsMsg)) }

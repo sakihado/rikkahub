@@ -1,6 +1,7 @@
 package me.rerere.ai.ui
 
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.util.json
@@ -54,11 +55,8 @@ fun UIMessage.prepareForResume(target: ResumeTarget? = null): UIMessage? {
         if ((target != null && !target.owns(this, index, part)) || !part.hasCompleteCall()) {
             return@mapIndexed part.copy(retired = true)
         }
-        part.copy(
-            output = emptyList(),
-            isInterrupted = false,
-            approvalState = if (part.outcomeUnknown) ToolApprovalState.Pending else part.approvalState,
-        )
+        val restored = part.copy(output = emptyList(), isInterrupted = false)
+        if (restored.outcomeUnknown) ApprovalGate.awaitDecision(restored) else restored
     }
     // Selecting the same target is not a decision on a live approval card.
     if (stopReason == AssistantStopReason.AWAITING_APPROVAL && prefix == parts) return this

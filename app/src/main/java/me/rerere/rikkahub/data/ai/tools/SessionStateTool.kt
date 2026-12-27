@@ -15,7 +15,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ACTIVE_LIMIT
 import me.rerere.rikkahub.data.ai.context.ContextHistory
-import me.rerere.rikkahub.data.ai.context.incomplete
+import me.rerere.rikkahub.data.ai.context.lacksFinalResult
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.WorkChange
@@ -183,10 +183,10 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         val source = item.source()
         val message = byId.getValue(source.messageId)
         val part = source.partIndex?.let { message.parts[it] }
-        require(part?.incomplete != true && item.name !in setOf(SESSION_STATE, "conversation_history"))
+        require(item.name !in setOf(SESSION_STATE, "conversation_history"))
+        require(part?.lacksFinalResult != true || item.userAnswer != null)
         if (decision) require(part == null && message.role == MessageRole.USER && !message.isNoticeOnly ||
-            part is UIMessagePart.Tool && part.isLocallyOwned && part.toolName == "ask_user" &&
-                part.approvalState is ToolApprovalState.Answered
+            item.userAnswer != null
         ) { DECISION }
         return item.ref
     }

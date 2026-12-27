@@ -213,7 +213,7 @@ sealed class UIMessagePart {
         // uncertainty as evidence, without fabricating an output or changing its owner.
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val retired: Boolean = false,
-        // Only needed when a provider reuses a prior card's id. Never sent as a protocol id.
+        // Stable for one local decision. Only legacy cards fall back to the protocol id.
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val interactionId: String? = null,
     ) : UIMessagePart() {

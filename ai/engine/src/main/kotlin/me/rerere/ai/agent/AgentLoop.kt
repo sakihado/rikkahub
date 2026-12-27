@@ -4,7 +4,6 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -49,18 +48,6 @@ internal class AgentLoop(
 ) {
     private val binding = GenerationBinding(request.checkBinding)
     private val history: List<UIMessage>
-    // Provider call ids are not unique across executions. A stale action (even one queued
-    // behind this turn) must not address a fresh proposal. Index the input once, not per step.
-    private val previousApprovalIds by lazy {
-        buildSet {
-            for (message in request.messages) {
-                if (message.role != MessageRole.ASSISTANT) continue
-                for (part in message.parts) {
-                    if (part is UIMessagePart.Tool && part.isLocallyOwned) add(part.approvalId)
-                }
-            }
-        }
-    }
 
     // 本轮的助手消息；新的一轮在第一次请求模型时才创建
     private var message: UIMessage?
@@ -199,9 +186,7 @@ internal class AgentLoop(
                     executionScope = definition?.executionScope, stepIndex = generated.stepCount,
                     approvalState = if (part.isLocallyOwned) ToolApprovalState.Auto else part.approvalState,
                     retired = false,
-                    interactionId = if (part.isLocallyOwned && part.toolCallId in previousApprovalIds) {
-                        Uuid.random().toString()
-                    } else null,
+                    interactionId = null,
                     followingPartCount = finished.parts.asSequence().drop(index + 1).takeWhile { it !is UIMessagePart.Tool }.count(),
                 )
             }

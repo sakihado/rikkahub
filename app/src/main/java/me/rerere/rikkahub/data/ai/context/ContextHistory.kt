@@ -139,7 +139,7 @@ internal class ContextHistory(
             val override = useSummary && (order[summary.after] ?: -1) >= (order[last[key]] ?: 0)
             val ref = marked[index]
             val representation = when {
-                pin || part.decision || part.incomplete -> part.normalRepresentation()
+                pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
                 !once && ref != null && part.callId == ref.toolCallId && part.recoverable &&
@@ -202,7 +202,7 @@ internal class ContextHistory(
                 verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
                 unit.representation == Representation.SUMMARY -> null
                 (unsafeReplay || unit.batch in absentBatches) && unit.firstCoverage != null &&
-                    unit.part is UIMessagePart.Tool && !unit.part.incomplete &&
+                    unit.part is UIMessagePart.Tool && !unit.part.lacksFinalResult &&
                     unit.representation != Representation.REFERENCE -> {
                     val tool = marked.parts[unit.index] as UIMessagePart.Tool
                     tool.historyEvidence(historyRef(message.id, unit.part))

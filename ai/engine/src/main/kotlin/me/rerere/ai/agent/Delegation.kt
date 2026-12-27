@@ -1,5 +1,6 @@
 package me.rerere.ai.agent
 
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.ApprovalGate.LocalCall
 import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.ui.ToolApprovalState
@@ -58,7 +59,7 @@ internal class DelegationBudget(message: UIMessage, private val nested: Boolean)
             else -> {
                 starts++
                 return if (call.approvalState == ToolApprovalState.Auto) {
-                    plan.copy(call = call.copy(approvalState = ToolApprovalState.Pending))
+                    plan.copy(call = ApprovalGate.awaitDecision(call))
                 } else plan
             }
         }

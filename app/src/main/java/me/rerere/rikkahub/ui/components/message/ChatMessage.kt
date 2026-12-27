@@ -419,9 +419,9 @@ private fun ChatMessageBlock(
                     }
 
                     is ThinkingStep.ToolStep -> {
-                        key(contextMessageId, step.index, step.tool.toolCallId) {
+                        key(contextMessageId, step.index, step.tool.approvalId) {
                             ChatMessageToolStep(
-                                interaction = interactions.tool(step.index, step.tool.toolCallId),
+                                interaction = interactions.tool(step.index, step.tool.approvalId),
                                 tool = step.tool,
                                 parent = message,
                                 partIndex = step.index,

@@ -1,5 +1,6 @@
 package me.rerere.ai.core
 
+import kotlin.uuid.Uuid
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 
@@ -33,6 +34,14 @@ object ApprovalGate {
         }
     }
 
+    // One identity per decision, not per provider call or execution target. Keep an open
+    // card (including a legacy card) on re-entry, rotate after a consumed decision.
+    internal fun awaitDecision(call: UIMessagePart.Tool): UIMessagePart.Tool =
+        if (call.isPending) call else call.copy(
+            approvalState = ToolApprovalState.Pending,
+            interactionId = Uuid.random().toString(),
+        )
+
     internal data class LocalCall(
         val call: UIMessagePart.Tool,
         val definition: Tool? = null,
@@ -63,6 +72,6 @@ object ApprovalGate {
             return LocalCall(call.copy(approvalState = ToolApprovalState.Denied(requirement.reason)), rejection = requirement)
         }
         val pending = call.outcomeUnknown || state == ToolApprovalState.Auto && requirement != Requirement.Allow
-        return LocalCall(if (pending) call.copy(approvalState = ToolApprovalState.Pending) else call, definition)
+        return LocalCall(if (pending) awaitDecision(call) else call, definition)
     }
 }

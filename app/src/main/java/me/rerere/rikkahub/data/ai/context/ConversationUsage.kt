@@ -90,7 +90,7 @@ internal fun ContextHistory.maintenanceFollowUp(): MaintenanceFollowUp? {
         if (message.isSynthetic || message.role != MessageRole.ASSISTANT) continue
         for (part in message.parts) {
             if (part is UIMessagePart.Tool && part.toolName == "conversation_history" && part.isLocallyOwned &&
-                !part.incomplete && (part.finishedAt?.toEpochMilliseconds() ?: continue) > since) reads++
+                !part.lacksFinalResult && (part.finishedAt?.toEpochMilliseconds() ?: continue) > since) reads++
         }
     }
     return MaintenanceFollowUp(usage?.details?.cacheRead, reads.takeIf { it > 0 || finished != null && finished > since })

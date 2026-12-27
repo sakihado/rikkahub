@@ -127,12 +127,13 @@ class SubagentRuntimeTest {
         val input = listOf(UIMessage.system("parent secret"), UIMessage.user("unrelated user history"))
         val request = AgentRequest(provider, setting, input, listOf(definition), stream = false)
         val wait = runAgent(request, hooks).filterIsInstance<AgentEvent.Finished>().single()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("tool")), wait.reason)
+        val approvalId = checkNotNull(wait.message.getTools().single().interactionId)
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf(approvalId)), wait.reason)
         val stamp = checkNotNull(wait.message.getTools().single().delegation)
         assertEquals(definition.delegation?.modelLabel, stamp.modelLabel)
         assertEquals(definition.delegation?.workspaceRef, stamp.workspaceRef)
         val pending = parent.copy(messageNodes = listOf(wait.message.toMessageNode()))
-        val approved = checkNotNull(pending.withToolApproval("tool", ToolApprovalState.Approved)).currentMessages.single()
+        val approved = checkNotNull(pending.withToolApproval(approvalId, ToolApprovalState.Approved)).currentMessages.single()
         val done = runAgent(request.copy(messages = input + approved), hooks).filterIsInstance<AgentEvent.Finished>().single()
         assertEquals(AgentFinishReason.Completed, done.reason)
         val call = done.message.getTools().single()
@@ -372,10 +373,11 @@ class SubagentRuntimeTest {
         val initial = rebuild()
         val request = AgentRequest(provider, setting, input, listOf(initial), stream = false)
         val waiting = runAgent(request, hooks).filterIsInstance<AgentEvent.Finished>().single()
-        assertEquals(AgentFinishReason.AwaitingApproval(setOf("tool")), waiting.reason)
+        val approvalId = checkNotNull(waiting.message.getTools().single().interactionId)
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf(approvalId)), waiting.reason)
         assertFalse(Json.encodeToString(waiting.message).contains("private project instructions"))
         val pending = original.copy(messageNodes = listOf(waiting.message.toMessageNode()))
-        val approved = checkNotNull(pending.withToolApproval("tool", ToolApprovalState.Approved))
+        val approved = checkNotNull(pending.withToolApproval(approvalId, ToolApprovalState.Approved))
         suspend fun resume(next: Conversation): UIMessage {
             live = next
             val resumed = request.copy(messages = input + next.currentMessages.single(), tools = listOf(rebuild()))
@@ -388,7 +390,7 @@ class SubagentRuntimeTest {
             approved.copy(config = config.copy(workspaceId = Uuid.random())),
             approved.choose(settings, Choice.Shield(HostAccess.OFF, null)),
             checkNotNull(approved.fork(waiting.message.id, emptySet()) { error("no attachments") }),
-            checkNotNull(pendingFork.withToolApproval("tool", ToolApprovalState.Approved)),
+            checkNotNull(pendingFork.withToolApproval(approvalId, ToolApprovalState.Approved)),
         )) {
             val rejected = resume(changed).getTools().single()
             assertTrue(rejected.approvalState is ToolApprovalState.Denied)

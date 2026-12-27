@@ -145,7 +145,7 @@ export const MessageParts = React.memo(({
                   );
                 }
 
-                const stepKey = `${step.tool.toolCallId}-${step.index}`;
+                const stepKey = `${step.tool.interactionId ?? step.tool.toolCallId}-${step.index}`;
                 return (
                   <div key={stepKey} className="relative pr-6">
                     <ToolContextButton index={step.index} />

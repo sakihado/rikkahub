@@ -18,6 +18,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
@@ -348,7 +349,8 @@ internal class MemoryTurn(val messages: List<IndexedValue<UIMessage>>) {
     // 回复还没出来，或者停在等待工具审批上
     val isFinished: Boolean
         get() = messages.last().value.let { last ->
-            last.role == MessageRole.ASSISTANT && last.getTools().all { it.isExecuted }
+            last.role == MessageRole.ASSISTANT && last.stopReason != AssistantStopReason.RUNNING &&
+                last.stopReason != AssistantStopReason.AWAITING_APPROVAL && last.getTools().all { it.isExecuted || it.retired }
         }
 }
 
