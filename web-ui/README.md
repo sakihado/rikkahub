@@ -1,88 +1,22 @@
-# Welcome to React Router!
+# RikkaHub Web
 
-A modern, production-ready template for building full-stack React applications using React Router.
+这是 RikkaHub 内嵌 Web 服务的浏览器客户端。React Router 以 SPA 模式构建，生产环境由应用的 Ktor 服务提供静态资源和 API，无需另部署 Node 渲染服务器。
 
-[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/remix-run/react-router-templates/tree/main/default)
+## 本地开发
 
-## Features
+在 `web-ui/` 下使用 pnpm，具体脚本和依赖以 [package.json](package.json) 为准。
 
-- 🚀 Server-side rendering
-- ⚡️ Hot Module Replacement (HMR)
-- 📦 Asset bundling and optimization
-- 🔄 Data loading and mutations
-- 🔒 TypeScript by default
-- 🎉 TailwindCSS for styling
-- 📖 [React Router docs](https://reactrouter.com/)
-
-## Getting Started
-
-### Installation
-
-Install the dependencies:
-
-```bash
-npm install
+```sh
+pnpm install --frozen-lockfile
+pnpm run dev
 ```
 
-### Development
+开发页面地址以 Vite 输出为准。`/api` 默认代理至 `http://localhost:8080`，见 [vite.config.ts](vite.config.ts)。先确认开发环境能连到已启用的 RikkaHub Web 服务；只启动前端不提供真实会话数据。不要把访问凭据写入源码或日志。
 
-Start the development server with HMR:
+## 检查与构建
 
-```bash
-npm run dev
-```
+- `pnpm run typecheck`：生成路由类型、运行 TypeScript 检查和会话流回归，不复制静态站点。
+- `pnpm run fmt:check`：只检查格式。`fmt` 和 `lint` 脚本会修改文件，先确认范围。
+- `pnpm run build`：构建 `build/client/`，随后 [copy.ts](copy.ts) 清理并替换 `../web/src/main/resources/static/`。不要在产物目录手改源码，也不要把打包当成普通类型检查。
 
-Your application will be available at `http://localhost:5173`.
-
-## Building for Production
-
-Create a production build:
-
-```bash
-npm run build
-```
-
-## Deployment
-
-### Docker Deployment
-
-To build and run using Docker:
-
-```bash
-docker build -t my-app .
-
-# Run the container
-docker run -p 3000:3000 my-app
-```
-
-The containerized application can be deployed to any platform that supports Docker, including:
-
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
-
-### DIY Deployment
-
-If you're familiar with deploying Node applications, the built-in app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
-
-```
-├── package.json
-├── package-lock.json (or pnpm-lock.yaml, or bun.lockb)
-├── build/
-│   ├── client/    # Static assets
-│   └── server/    # Server-side code
-```
-
-## Styling
-
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting
-experience. You can use whatever CSS framework you prefer.
-
----
-
-Built with ❤️ using React Router.
+数据契约、事件流、草稿和修改入口见[开发指南](CLAUDE.md)，全项目验证与交付见[检查与交付](../tools/FAST_CHECK.md)。

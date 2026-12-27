@@ -1,31 +1,37 @@
 # 消息生成链路：从哪里开始读
 
-这是主线代码索引，不是施工顺序。App 路径相对于 `app/src/main/java/me/rerere/rikkahub/`。施工范围看[内核总纲](../core-decoupling-design.md)和[Provider 路线](../provider-continuation-design.md)。
+这是主线代码索引，不是施工顺序。App 路径相对于 `app/src/main/java/me/rerere/rikkahub/`。查行为见[执行、工具与恢复](../mechanisms/execution.md)和[模型、渠道与跨模型接手](../mechanisms/provider.md)，查迁移范围见[内核路线](../core-decoupling-design.md)。
 
 | 要追的问题 | 起点 |
 | --- | --- |
 | 输入、排队、继续、重新生成 | `service/ConversationFacade` 的 `submit` / `perform` → `ChatService` → `ConversationTurnCoordinator` |
 | 下一轮选择从哪里来 | 新建看 `data/model/Project.kt`、`ConversationBindings`；修改看 `service/ConversationMetadataController.configure` → `ConversationChoices.kt` 的 `choose`；持久化值见 `:core:model` 的 `ConversationConfig` |
-| 本轮实际发往哪里 | `data/ai/ChatRequestFactory.createContext` → `LocalExecutionTarget.kt`；`LocalTurnScope.requestCurrent` 复核原目标。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议和最终请求 |
-| 提示词、搜索与工具 | `service/ConversationOptions`、`data/ai/tools/ChatToolFactory`、`data/ai/PromptCompiler`；还要看协议最终声明的内置工具 |
-| 模型步骤和工具循环 | `service/LocalModelBackendAdapter` 驱动 `:ai:engine` 的 `runAgent`；每次实际请求前做[上下文维护](../context-management.md) |
-| 重开后的审批如何生效 | `recoverInterruptedTurn`、`TurnEngine.resolveToolApproval`；对照 `routeKey` → `LocalTurnScope.toolBinding` → `UIMessagePart.Tool.executionScope` 和 `ApprovalGate.planLocal`，区分决定已保存与工具实际派发 |
-| 换模与显式接手 | `service/ReplyContinuation.kt` → `ConversationSession.startBreakpointJob` → `TurnEngine.runTurn` → `:ai:engine` 的 `Breakpoint.kt`。见下方边界 |
-| 按目标回放与计量 | `ContextHistory` → `ContextProjection` → `PromptCompiler` → `StepRequest.measure`；协议兼容在 `ProtocolMeasurement.replayTarget`、`ReplayProjection` 和 `ReplayEvidence`，校准见 `InputObservation` |
-| 外部 Agent | `service/acp/AcpTurnHost` 管理连接与绑定，`AcpBackend` 处理协议事件。远端工具显示不等于本地派发 |
+| 本轮实际发往哪里 | `data/ai/ChatRequestFactory.createContext` → `LocalExecutionTarget.kt` 的 `localTarget` / `targetFor` / `targetOn`；`LocalTurnScope.requestCurrent` 按原模型复核 `routeKey`。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
+| 保存的协议和实际报文不同 | `ProviderConfigure` → 各 API Key 类型的 `effectiveClientCompat` → `requestProtocol()` / `ProviderCapabilities`。核对[客户端标识与参数合并](../../ai/README.md#客户端兼容模式)，追到最终 URL、系统提示和正文 |
+| 选了搜索却没有工具 | `ConversationChoices.kt` 的 `choose` 在实际换模时用 `withSearchDefault` 更新默认，最终看 `ConversationOptions.exposed`。外部工具查 `ChatToolFactory` 与 `searchTools`，内置声明查 `ChatTurnContext.chatParams` 与 `allowedBuiltIns`，撤权查 `LocalTurnScope.searchCurrent` |
+| 模型步骤和工具循环 | `service/LocalModelBackendAdapter` 驱动 `:ai:engine` 的 `runAgent`；`AgentHooks.prepareStep` 在模型步骤前做[上下文维护](../mechanisms/context.md) |
+| 哪些历史进了请求 | `ContextHistory` → `ContextProjection` → `PromptCompiler`。从 `ProtocolMeasurement.kt` 的 `requestHistory` 与 `replayTarget` 追到 `ReplayProjection`、`ReplayEvidence`，按原部件核对来源和整批配对 |
+| 计量是否和出站一致 | `StepRequest.measure` → `measurementPayload` / `countedHistory`；对照 `generationOverrides` 和实际编码。文件上传回退看 `GoogleFileManager`；连续与重开校准看 `InputObservation.kt`，发送限制看 `InputCapacity` |
 | 流式内容、审批与落盘 | `service/TurnEngine` 归约 `TurnEvent`；`ConversationSession` 分开维护已提交状态与流式预览。副作用前的 `StepCheckpointed` 不能用预览或异步保存代替 |
-| 页面和 Web 看到了什么 | `observeDisplay`、`observeStream`，以及 `web/routes/ConversationStreamRoute.kt`；需要定位现场时见[跨对话调试](../conversation-debugging.md) |
-| 生成结束后的工作 | `service/PostTurnCoordinator`；单次请求用量另看 `data/ai/UsageRecorder` |
+| 页面和 Web 看到了什么 | `observeDisplay`、`observeStream`、`web/routes/ConversationStreamRoute.kt`。`replyMessageId` 标出操作对象，`reply_action` 只刷新同代同版本的操作提示。附件编辑看 `restoreWebParts`；现场检查见[跨对话调试](../conversation-debugging.md) |
+| 外部 Agent | `service/acp/AcpTurnHost` 管理连接与绑定，`AcpBackend` 处理协议事件。远端工具显示不等于本地派发 |
+| 生成结束后的工作 | `service/PostTurnCoordinator`；按请求记账另看 `data/ai/UsageRecorder` |
 
 核对选路别只看聊天入口。从 `getProviderByType`、`generateText` / `streamText` 反查 `TranslationHandler`、`ConversationMetaGenerator`、`ImageOcr`、`MemoryConsolidator`、委派和摘要。`findProvider` 可用于查归属，不证明目标可执行；设置页 `ProviderConnectionTester` 用的是编辑草稿，不代表会话实际选路。
 
 ## 换模后继续同一条回复
 
-- **选择不是执行。** `ConversationAction.Configure` 只更新下轮偏好。实际换模应用目标模型的联网默认，重选不重置；明确同时选择搜索则以后者为准。工具暴露取 `ConversationOptions.exposed`，显式撤权看 `LocalTurnScope.searchCurrent`。选模不结束阶段、构造摘要或重发请求。
-- **继续不是重新生成。** 只允许当前已提交分支的有效执行现场，排除后要先纳入。原目标等待审批时只处理原卡；换至其他有效目标后，点「继续」才接手。`ExecutionSource.sameTarget` 包含实际渠道、协议与连接域，不能用名称或模型 UUID 授权。老调用仍需核对能力绑定。`prepareForResume` 在工具规划前关闭旧调用，未知结果仍未知。审批用 `approvalId` 而非可复用的协议调用 ID。重新生成助手回复另建候选。
-- **审批绑定回复，不是整条分支。** `Conversation.replyNode` 通常指向尾部助手回复。重新生成较早节点时，`commitExecution` 随原件记下尚未结束的 `regeneratingReplyId`，重开可定位，结束或切换分支后不再借用。`ReplyClaim` 在审批落盘及启动时复核节点、候选和输入；发包、历史读取与工具接手均截止于该节点。编辑出来的候选不继承待执行授权。
-- **Web 显示不等于原件。** `restoreWebParts` 用原部件位置及公开内容匹配附件，省略状态由服务端原件决定，文字编辑不能恢复附件。`replyMessageId` 标出操作所属回复，`reply_action` 只刷新同代同版本的操作提示，不更新历史或授权。
-- **来源跟随部件。** `AgentLoop.segmentsThrough`、`ExecutionSegment` 和 `ResumePoint` 随回复持久化。`data/model/ReplyPresentation.replyMarks` 把原坐标转换为显示边界，供 `TimelineProjection`、复制导出、Web、诊断复用；`previewSource` 只是流式提示。工具结果语义看 `executionState`，有输出不等于已成功。Web 只交付 `publicPart`、可读标签及操作提示，不能把显示副本当历史原件或授权。
-- **不要从气泡回填账单。** `usage` 是已提交步骤累计，`lastUsage` 及 `lastRequestSource` 是最后请求（空响应可有账单而无来源段），不拆算旧段。`ConversationUsage` 另估下一次输入；模型规划窗口用于维护，会话严格输入上限用于发包检查。重试和未提交尝试以上报给 `UsageRecorder` 的请求为准，切模、预览和重开不记账。
+1. **定位回复。** `ConversationEdits.kt` 的 `replyNode` 通常指向尾部助手回复。较早节点重新生成时，`commitExecution` 随原件保存未结束的 `regeneratingReplyId`。对照 `replyTargetOf` 和 `LocalTurnScope.currentHistory`，发包、回读和审批续行都不能借用后续节点。
+2. **区分两条入口。** 显式继续看 `ReplyContinuation.kt` 的 `continuation` → `ConversationTurnCoordinator.continueFromBreakpoint` → `ConversationSession.startBreakpointJob`。审批看 `recoverInterruptedTurn`、`approvalTarget` → `TurnEngine.resolveToolApproval` → `ReplyClaim.current`。匹配 `approvalId` 而非可复用的协议调用编号；复核提交版本、选中候选、输入与排除。操作提示不授权。
+3. **在工具规划前确认归属。** `TurnEngine.runTurn` → `Breakpoint.kt` 的 `prepareForResume` / `ResumeTarget`。显式接手可关闭旧调用；普通审批或自动续行须通过 `requireOwnership`。`AgentLoop` 可能先 `planTools` 再请求模型，只改出站历史无法阻止重派。旧记录还要核对 `LocalTurnScope.toolBinding` → `UIMessagePart.Tool.executionScope`、委派绑定及 `ApprovalGate.planLocal`。
+4. **核对追加位置。** `AgentLoop.kt` 的 `segmentsThrough` 依据 `ExecutionSource.sameTarget`、用户问题和完整边界归段。`ExecutionSegment` 与 `ResumePoint` 随回复保存，`previewSource` 只供展示。`ReplyPresentation.kt` 的 `replyMarks` / `visibleMarks` 供时间线、复制导出、Web 和诊断复用；工具事实看 `executionState`，Web 公开字段看 `publicPart`。
+5. **分开核算。** `withStepStats` 累加已提交步骤的 `usage`，`lastUsage` 与 `lastRequestSource` 描述最后请求。`ConversationUsage` 另估下一次输入。未提交尝试以上报给 `UsageRecorder` 的请求为准，不从显示段拆算账单。
 
-综合回归：`TurnEngineTest` 中 `selected channel drives send …`，真实渠道分发至离线 HTTP 拦截器，模拟写入、未知结果、审批和重开。核对行为可从 `TurnEngineTest`、`ConversationCheckpointPersistenceTest`、`AcpBackendTest` 与 `ConversationStreamTest` 入手。自动化回放不代表已验证真实外部 CLI。
+## 按故障选离线样本
+
+| 想复核什么 | 从哪里看、对照什么 |
+| --- | --- |
+| 选路与兼容 | `LocalExecutionTargetTest`、`GenerationDispatchTest`、`ConversationConfigTest`：对照已保存选择、真实分发和出站工具声明，不在测试里先指定预期编码器。 |
+| 回放与体积 | `ProtocolReplayBudgetTest`、`ReplayContinuityTest`、`GoogleRequestBudgetTest`：同协议不同渠道 A → B → B → A，检查私有材料、证据配对和最终报文的体积变化。 |
+| 中断、重开与换目标 | `TurnEngineTest` 中 `selected channel drives send …` 用离线 HTTP 拦截器核对写入次数、未知结果、旧卡失效、回复 ID 和用量。另看 `approving regenerated history …` 与 `switch during approval SQL …`，验证中间节点及候选切换。 |
+| 存储与观察入口 | `ConversationCheckpointPersistenceTest`、`ConversationStreamTest`、`WebSettingsTest`：核对落盘失败、提示刷新和字段白名单。原生续接另看 `AcpBackendTest`，离线样本不代表已验证真实外部 CLI。 |

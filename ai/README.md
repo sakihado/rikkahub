@@ -4,7 +4,16 @@
 
 `ProviderSetting` 是持久化配置。`Model.providerOverwrite` 表示这个模型独立使用的连接，不是让模型改属另一个目录。`findProvider()` 查询到配置，不等于允许发送。新增模型调用入口应复用应用的有效目标解析，检查所属渠道和覆盖均可用，使用解析后的模型与连接，不要取出连接再配回原始模型。
 
-`ProviderManager` 按连接类型分发实现，**不负责判断模型是否可用**。同一个 OpenAI 配置类型可走两种协议；不同账号类型也可能共用 Responses。能力、回放和请求应依据同一有效协议，不能仅凭类型或界面开关推断。定位消费者见[生成链路](../docs/references/chat-generation-pipeline.md)，重构目标见[Provider 施工路线](../docs/provider-continuation-design.md)。
+`ProviderManager` 按连接类型分发实现，**不负责判断模型是否可用**。同一个 OpenAI 配置类型可走两种协议；不同账号类型也可能共用 Responses。能力、回放和请求应依据同一有效协议，不能仅凭类型或界面开关推断。会话如何使用这些判断见[模型、渠道与跨模型接手](../docs/mechanisms/provider.md)，定位消费者见[生成链路](../docs/references/chat-generation-pipeline.md)。
+
+## 客户端兼容模式
+
+[各模式的实际效果](../docs/mechanisms/provider.md#客户端兼容模式改变什么)按连接区分。不要把模拟某个客户端、使用某种协议和获得某个账号的凭据混成一个开关。例如 API Key 的 Codex 模式与 ChatGPT 账号共用 Responses 编码，但各自的地址、认证和传输方式仍由自己的入口决定。
+
+- **配置与选路**：`ProviderSetting` 按连接类型解析 `effectiveClientCompat`。旧数据未存 `clientCompat` 时，`restrictedResponses`、`messagesCompatibility`、`gatewayCompatibility` 分别对应 Codex、Claude Code、Antigravity。账号与 Vertex 不启用这组模拟。看 `requestProtocol()`、`requestPath`、`messagesCompatActive`、`gatewayActive` 判断最终约束，不直接读某个原始字段。
+- **标识与会话**：`ClientCompat.kt` 集中维护版本和客户端特征。`effectiveHeaders` 合并静态头，同名时请求级自定义头优先于渠道自定义头，再优先于模式默认值；`configureSessionHeaders` 单独处理会话标识，保留显式同名头。模型列表也可能有客户端标识，不能由此推断它带了聊天会话或使用生成接口。
+- **请求内容**：看 `ResponseAPI` 的 `ResponsesEndpoint` 与 `responseCapabilities()`、`ClaudeProvider` 的系统块与缓存、`GoogleProvider` 的工具组合。`Request.kt` 的 `generationOverrides` 按实际协议过滤自定义参数，不能用自定义正文替换模型、历史或工具表。改变出站字段时同步核对 `MeasurementPayload` 和 `InputObservation`，避免预算仍按原设置计算。
+- **离线验证**：`GenerationDispatchTest`、`RequestHeadersTest` 检查模型发现和生成的实际请求；`LocalExecutionTargetTest` 从模型覆盖走到最终路径和报文。切换模式前后同时核对保存值、有效能力和出站结果。拦截器能验证客户端发了什么，不能证明某个网关会接受。
 
 ## Provider 身份验证
 
@@ -172,7 +181,7 @@ sequenceDiagram
 | 模型级提供商覆盖              | 账号类提供商不提供这个选项，否则凭据会被复制成一份不会刷新的副本                                                           |
 | 在设置页切换提供商类型（只用于模型级覆盖） | 从账号类转成 API Key 类时不带凭据，地址取目标类型的默认值                                                            |
 | 备份、WebDAV/S3 同步       | 和 API Key 一样随设置一起保存。恢复到另一台设备后两边共用同一个 refresh token，任何一边刷新都会让另一边失效，需要重新登录                     |
-| Web 端事件流              | 和 API Key 一样包含在推送的完整设置里                                                                        |
+| Web 端设置事件流 | `EventsRoutes` 的首帧与更新都经 `Settings.toWebSettings()` 白名单投影；不发送完整连接、API Key 或账号凭据。见 `WebSettingsTest`。 |
 
 #### ChatGPT 的请求约定
 
@@ -204,7 +213,8 @@ SuperGrok 订阅，参照 can1357/oh-my-pi 的 xai-oauth，详见 `GrokProvider`
 | 模块     | 文件                                                       | 职责                                                                       |
 |--------|----------------------------------------------------------|--------------------------------------------------------------------------|
 | ai:engine | `provider/ProviderSetting.kt`、`provider/Model.kt` | 供应商、模型及其覆盖配置 |
-| ai:engine | `provider/ProviderCapabilities.kt` | `requestProtocol`、`ProviderProtocol`、能力判断 |
+| ai:engine | `provider/ProviderCapabilities.kt`、`provider/ClientCompat.kt` | 生效协议、能力判断、客户端兼容特征与版本 |
+| ai:engine | `provider/ExecutionSource.kt`、`util/ReplayProjection.kt`、`util/ReplayEvidence.kt` | 记录实际来源，按目标选择原生回放或历史证据 |
 | ai     | `provider/AccountCredentialProvider.kt`                  | 凭据接口                                                                     |
 | ai:engine | `provider/ProviderQuota.kt` | 额度类型、自定义查询配置 |
 | ai     | `provider/QuotaQueryRunner.kt` | 执行自定义额度查询 |

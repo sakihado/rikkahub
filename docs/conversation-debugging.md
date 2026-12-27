@@ -4,7 +4,7 @@
 
 ## 权限只有读和执行
 
-- 读：只对当前调试对话明确获准的目标生效。包含历史正文、未选中的备选消息、工具输入输出、会话配置、上下文、队列和诊断信息。读取的内容可能会发送给调试助手的模型，并保存在调试对话中。撤销不会删除已经读出的内容。
+- 读：只对当前调试对话明确获准的目标生效。可读历史正文、未选中的备选消息、工具输入输出、会话配置、上下文、队列和诊断信息。**未选中与已排除不同**：对已排除的消息，`view=messages` 只给标识、排除状态等元数据，不给正文、摘要、工具详情或附件名；`view=message` 也不能按消息或部件回读原件。读取的内容可能会发送给调试助手的模型，并保存在调试对话中。撤销不会删除已经读出的内容。
 - 执行：每次通过本地卡片批准具体动作，或为同一对话对临时开启连续调试（15/30/60 分钟，最多 30 次，每分钟最多 6 次）。连续授权也允许编辑、删除和更换模型，不是沙盒。改动会话配置可能使授权失效。关闭连续调试恢复逐次审批；撤销读取同时撤销执行，不能恢复已撤销的待审卡片。授权不跨进程重启。
 - 批准执行不等于批准目标里的其他工具。目标请求工具许可时由用户在目标对话中处理。被委派的生成不提供跨对话诊断工具。分叉不会自动给新对话授权。已开始的生成不会因为撤销而回滚，需要停止时请主动停止。
 
@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | 消息与生成 | `messages`、`message` | `send`（`answer=false` 仅添加）、`stop`、`continue`、`regenerate`、`edit`、`delete`、`select`、`fork` |
 | 队列 | `queue` | `edit_queued`、`remove_queued`、`resume_queue` |
+| 请求导出 | `dump`（只读已批准的导出） | `dump_request`（必须本机单次批准） |
 | 配置 | `config` | `set_title`、`set_prompt`、`clear_prompt`、`configure`（模型与推理等级）、`search` |
 | 上下文 | `context`、`maintenance`、`handoff`、`request` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
 
@@ -36,6 +37,15 @@
 - 从**用户消息**重新生成会移除后续节点；从助手消息重新生成留在原节点的备选分支。`edit` 产生新分支。生成期间可排队或停止，历史改动应先等待空闲。
 - `context` 对应聊天页的上下文命令。预览摘要会请求模型，归为执行。消息级操作用 `context.version`，修订交接摘要用 `branchVersion`。同一目标的依赖动作应逐个发起，重新读取版本。
 - `request` 只保留目标被观察时最近一次准备完成的模型请求结构、估算预算与投影；两组列表各取最近 256 条，每条最多列出前 64 个部件，倒序分页。纯文本 USER 行的 `sourceTextExact` 按部件与原文逐字比较；仅当选中的系统提示确有变量展开时，`systemExpansionMatches` 比较最终 System 的首段与展开值。缺失字段不代表通过，不输出正文、散列或变量值。它不是 HTTP 抓包，不代表服务端一定收到或采纳。诊断事件日志不写消息正文；模型请求结构只存在内存中。
+
+### 请求结构与导出不是同一权限
+
+先用 `view=request` 判断是否选对消息、协议材料与预算。只有结构不足以解释问题时才考虑 `dump_request`。它必须经本机单次批准，连续执行授权不能替代；导出已有捕获，不重新发送模型请求。没有捕获或只捕获到一侧时，不推断另一侧的内容。
+
+- `projectedStep` 是编译后的请求投影，`outboundHttp` 是捕获到的出站请求表示。即使做过敏感字段遮盖和大块媒体折叠，仍可能含消息、提示词和工具内容，不是匿名样本、原始网络字节或服务端收据。
+- 按回执的 `delivered` 判断去向：`workspace` 写到**观察方**可用的本地工作区，`paginated` 先返回预览，如有 `nextOffset`，用 `debug_read(target, view="dump", requestId=dumpId, offset=nextOffset)` 续读。不要为翻页再次请求导出。撤销授权不删除已经写出的文件或已读出的副本。
+
+核对实现看 `DebugRead`、`DebugRequestCapture`、`ChatDiagnostics` 和 `CrossSessionCoordinator`，用合成请求验证权限和回执，不把真实导出提交到仓库。
 
 ### 手动维护计划
 

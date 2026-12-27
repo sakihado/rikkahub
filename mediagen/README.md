@@ -4,6 +4,14 @@
 `MediaGenerationProviderSetting`（sealed class，带 `id` / `name`，可序列化保存多份）、无状态的
 `MediaGenerationProvider` 和按 setting 类型分发的 `MediaGenerationManager`。
 
+## App 里的停止与重试
+
+协议适配器和 App 的任务记录不是同一个生命周期。查应用行为看 `MediaCreationService` 的 `cancel`、`resumePending`、`generate`，不要套用聊天的断点语义。
+
+- 停止等待不等于撤销厂商任务。已取得的远端 `taskId` 要保留，之后可以继续查询；新建任务收到异步 ID 后，即使本地正在取消也要先保存它。
+- 应用重启只接管仍活跃的记录。有远端 ID 就接着查询；没有 ID 的中断记录标为失败，不自动重新提交。已取消的记录不会因此自动复活。
+- 用户主动重试时，有 ID 继续查，缺 ID 则可能重新创建并计费。已知远端失败或无可用产物时会清掉 ID。界面应区分继续查询与重新生成，别把所有失败都描述成同一种重试。
+
 ## 厂商与模型
 
 setting 是厂商级的，只保存凭据（`apiKey` / `baseUrl`）和该厂商下的 `models` 列表，同一份配置可以同时提供图像和视频模型。

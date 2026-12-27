@@ -28,14 +28,29 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 ## CI 和装机
 
-[工作流](../.github/workflows/build-fileapi-debug.yml)只对符合路径规则的 `main` 推送触发。末次提交默认走 `release`（测试通过后构建 ARM64 Release APK，显式标 `[apk]` 同效）；中间过渡批次、纯工具/CI 或仅测试改动标 `[verify]`（或 `[no-apk]`）只跑测试不打包；标 `[both]` 同时构建 Release 和 Debug。纯文档路径不触发。
+**推送前由施工 Agent 判断交付目的。** 用户明确要求优先；否则看本次目标、上次实际交付以来的累计变化，以及现在装机能获得什么收益或验证什么。不要只看最后一笔提交、改动量或是否到达批次终点。最后只补了测试，也可能正好完成了值得试用的功能。
+
+| 目的 | 何时选 | 末次提交与后续动作 |
+| --- | --- | --- |
+| 仅验证 | 内部重构、中间批次、仅工具或测试等，尚无独立装机价值 | `[verify]`（兼容 `[no-apk]`），不挂下载监听 |
+| 打包验证 | 需要确认 Release 能构建，例如大规模模块迁移后，但无需装机 | `[apk]`，核对远程构建结论，不下载、不导出 |
+| 装机交付 | 用户要包、约定实机验收、修复用户正在遇到的问题，或已有可直接体验的收益 | `[apk]`，主动后台下载，完成后申请导出 |
+
+[工作流](../.github/workflows/build-fileapi-debug.yml)按 `main` 推送的路径过滤，命中忽略规则的纯文档不触发。对会触发的推送，在末次提交显式选一个标记；无标记仍默认 Release，只作兜底。测试通过后才打 ARM64 Release 包，需要同时构建 Debug 时改标 `[both]`。手动运行以指定模式为准，`compose` 含模拟器验证，不产出交付包。构建模式不能代替交付目的：有 APK 不等于要导出。
+
+### 后台交付不占用施工回复
+
+1. 完成必要的本地检查。推送时记下实际推送的完整 SHA。只在装机交付时用 `workspace_shell(run_in_background=true)` 启动一次 `python3 /workspace/watch_ci_download.py --sha <完整提交SHA>`，让脚本自己查找对应的 push 运行。手动运行则先核对提交和模式，传入对应的 `run_id` 与 `--sha <完整提交SHA>`。
+2. **取得任务 ID 后立即收尾。** 简报本批结果、选择的交付目的和未验项。不要在当前回答轮询、用 `workspace_shell_output` 等待或反复发进度。打包验证只在后台跟踪运行状态，不启动下载器。远程结果未出就写「待验证」，不能报通过。
+3. 收到完成通知后，核对提交、运行和产物。若用户已取消交付，不再导出。仅对本次装机交付，用 `workspace_export_file` 申请将 `RELEASE_APK` 导出到 `Download/RikkaHub`，用户批准且导出成功才算已交付。失败、取消或超时就说明卡在哪一步，不重复监听、导出或自动重触发。没有后台能力时给出可追踪的 SHA 或运行 ID，不承诺已挂监听。
+
+按需查询目标运行，不用「最新一次」代替目标提交。手动构建是单独的操作，不与查询连跑：
 
 ```bash
-gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "$(git rev-parse HEAD)" --json databaseId,headSha,event,displayTitle,status,url
-# 仅在确定需要、分支仍指向目标且没有对应运行时手动触发，避免空提交或重复请求
-gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=release
+# sha 为本次实际推送的完整提交 ID，不随工作树后续变化
+gh run list -R sakihado/rikkahub -b main -w build-fileapi-debug.yml -c "${sha:?需要目标 SHA}" --json databaseId,headSha,event,displayTitle,status,conclusion,url
 ```
 
-核对目标提交与模式。打包任务（`release` / `both`）在后台运行 `python3 /workspace/watch_ci_download.py <run_id>`，成功后用 `workspace_export_file` 导出 `RELEASE_APK` 到 `Download/RikkaHub`。`verify` 和可选的 `compose`（模拟器时间线测试）都不交付 APK，无需挂下载监听。失败直接说明原因。
+仅在确需打包、`main` 仍指向目标且没有对应构建时，才用 `gh workflow run build-fileapi-debug.yml -R sakihado/rikkahub --ref main -f mode=release`，不推空提交。
 
 装机里程碑让用户顺手用一两分钟，核心路径正常、体验满意即可。不要求固定 trace、截图或签字。仅出现异常时按需用 `debug_render`、`debug_trace` 等定位。体感不能替代迁移、权限等正确性测试；没测的设备或在线行为不要宣称验证过。
