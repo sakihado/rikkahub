@@ -173,7 +173,9 @@
 
 内核决定本轮暴露范围、资源绑定与动态复核；实现方提供环境事实、操作要求和实际执行。询问可用性不能启动权限申请。保留同一份实际工具表、单项撤权、执行归属、审批及同步屏障。分清本地派发、外部工具记录和原生权限应答，展示和批准都不是执行成功。先用定向回调切断 `LocalTools → Lazy<ChatService>`，不要传完整会话门面替代。会话历史、状态、交接请求和委派的语义仍在内核。
 
-**验收**：沿用 R1.1 的旧待审批样本，原目标重开后经用户批准只派发一次；资源或授权发生变化时旧决定不能执行。远端同名工具不进入本地执行器。看 `AgentLoopTest`、`TurnEngineTest`、`SubagentRuntimeTest`。
+**宿主访问从配置端追到派发端。** 沿 `ConversationMetadataController.configure` 的 `Choice.Shield`、`ConversationOptions`、`LocalTurnScope` 和 `ChatToolFactory`，分开会话允许的范围、设备当前能提供的能力与本次操作审批。Runtime 依据工作区、执行目标和有效授权决定是否允许，不直接调用 `HostPrivilegeManager` 或读取 `BuildConfig.IS_PLAY_STORE`。授权申请返回后复核原会话和工作区，实际派发前再核对撤权；设备已有特权不等于当前会话有权使用。
+
+**验收**：授权等待时切换工作区，旧回调不能给新工作区开通权限；只读访问不暴露 `android_shell`，撤权后旧工具表不得继续派发特权操作。沿用 R1.1 的旧待审批样本，原目标重开后经用户批准只派发一次；资源或授权发生变化时旧决定不能执行。远端同名工具不进入本地执行器。看 `AgentLoopTest`、`TurnEngineTest`、`SubagentRuntimeTest`。
 
 迁移 D 系列时验证：授权撤销后不能再派、目标工具审批不因受委派而跳过、迟到结果不重复开轮。完成本批后执行[会话协作复查](session-collaboration-design.md#k14-后复查)，只判断有无值得另行安排的变化。
 
@@ -183,7 +185,9 @@
 
 建立工具实现模块（`:tools` 为逻辑名，源码目录与已有 `tools/` 开发脚本分开）。先用工作区读写和后台任务接通真实契约，再按搜索与 MCP、设备操作等独立调用链分批搬迁，不必一次读完所有工具。文件、命令、搜索、MCP、设备和诊断实现只取需要的服务；系统组件和渠道限制在宿主侧装配。用工作区事实和受限操作替代把 `WorkspaceEntity`、整个设置或 DAO 交给 Runtime。主任务和只读子任务不能因共用实现而获得相同授权。工作区、搜索和设备服务在装配侧接入；翻译、OCR 等独立业务按需复用能力，不必创建聊天会话。
 
-**验收**：同一路径在主会话和受限子任务中遵守各自边界，停止目标正确。看 `WorkspaceFileToolsTest`、`SubagentSourceTest`、`PhoneUseToolTest`，保留 CI 的宿主环境专测。
+**两条 Shell 路径分别接入。** 沿 `WorkspaceTools` 和后台命令核对本地工作区的 `host-sh`：`RootfsPatcher` 提供客户端，`HostBridgeDaemon` 经 `HostQueryEvaluator` 限定只读查询，不能以 Root 执行。另沿 `LocalTools` → `buildAndroidShellTool` 核对直接的 `android_shell` 命令策略、审批和身份要求。两者可共用 `HostShellExecutor`，不能共用放行结论。桥接和命令执行留在具体实现侧，不把 Android 服务传入 Runtime。
+
+**验收**：对照关闭、只读、允许 Shell 三种会话选择，检查真正暴露的能力和执行身份，覆盖后端不可用与撤权。参考 `HostQueryEvaluatorTest`、`ShellPolicyEngineTest`。同一路径在主会话和受限子任务中遵守各自边界，停止目标正确。看 `WorkspaceFileToolsTest`、`SubagentSourceTest`、`PhoneUseToolTest`，保留 CI 的宿主环境专测。
 
 ## K16 让客户端驱动的模型循环脱离具体宿主
 
@@ -214,6 +218,8 @@ ACP 是特殊供应商的原生能力适配，不是第二套会话系统。只�
 **入口**：`ChatService.launchGenerationJob`、`PostTurnCoordinator`、`AppModule`、`ChatGenerationForegroundService`、`ChatNotificationManager`、`CrossSessionCoordinator`。
 
 前台保活、通知、应用作用域来源、资源文案、渠道与系统服务归宿主；会话引用、任务归属、取消和后处理时序归内核。App 注入实现，不把 Koin 或 Application 变成全局入口。页面销毁不等于任务结束；换宿主只需替换平台能力，不重新定义执行、授权或恢复规则。核对语音、悬浮窗、Web、后台任务和启动恢复仍连接同一实例。此时应能明确列出待搬文件，剩余问题若仍是业务决策就先解决，不留给机械迁移。
+
+从 `AppModule` 反查宿主特权装配：Shizuku、Sui、Root 的探测与系统授权、渠道限制、`HostBridgeDaemon` 生命周期和 `HostShellExecutor` 接线归 Android 宿主。保留会话选择和授权语义，不为去除平台实现依赖而改写旧配置。以不提供宿主特权的实现替换后，内核不依赖具体后端仍能判定能力不可用，普通聊天与非特权工作区操作不受牵连。
 
 **验收**：切离聊天页不误停后台生成，停止只影响对应任务，后处理只执行一次。看 `ConversationSessionManagerTest`、`PostTurnCoordinatorTest`、`ChatFloatingTrackerTest`。
 
