@@ -78,6 +78,7 @@ internal fun AssistantRequestContent(
             .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(stringResource(R.string.assistant_request_migration))
         CustomHeaders(
             headers = assistant.customHeaders,
             onUpdate = {

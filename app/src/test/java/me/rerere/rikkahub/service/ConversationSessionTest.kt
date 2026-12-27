@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.selectedSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -72,10 +73,10 @@ class ConversationSessionTest {
             val store = FakeConversationStore(Conversation.ofId(id, assistantId = assistant.id).updateCurrentMessages(listOf(reply)))
             val session = ConversationSession(id, Conversation.ofId(id), scope, store, {})
             session.initialize(load = { store.persisted })
-            assertFalse(session.startBreakpointJob(Uuid.random(), settings) { error("wrong target") })
+            assertFalse(session.startBreakpointJob(Uuid.random(), settings::selectedSource) { error("wrong target") })
             val job = scope.launch(start = CoroutineStart.LAZY) { awaitCancellation() }
-            assertTrue(session.startBreakpointJob(reply.id, settings) { job })
-            assertFalse(session.startBreakpointJob(reply.id, settings) { error("second tap") })
+            assertTrue(session.startBreakpointJob(reply.id, settings::selectedSource) { job })
+            assertFalse(session.startBreakpointJob(reply.id, settings::selectedSource) { error("second tap") })
             assertTrue(job.isActive)
         } finally {
             scope.cancel()

@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.selectedSource
+import me.rerere.rikkahub.data.ai.chatInputs
+import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import android.app.Application
 import android.util.Log
 import androidx.annotation.StringRes
@@ -27,6 +32,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
+import me.rerere.rikkahub.data.datastore.FirstChatModel
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEvent
@@ -92,7 +98,8 @@ internal class ConversationTurnCoordinator(
                 ensureInitialized(session)
                 val settings = settingsStore.awaitLoaded()
                 val receipt = queued.debugRequestId
-                if (receipt != null && !diagnostics.beginQueued(receipt, session.id, session.committed.value.debugScopeKey(settings))) {
+                val source = session.committed.value
+                if (receipt != null && !diagnostics.beginQueued(receipt, session.id, source.debugScopeKey(settings.localResources(source)))) {
                     diagnostics.progress(receipt, "authorization_changed", DebugExecution.CANCELLED)
                     conversationStore.cleanupQueuedAttachments(queued)
                     return@launchGenerationJob
@@ -104,7 +111,7 @@ internal class ConversationTurnCoordinator(
                         runTurn(session, debugRequestId = receipt, external = prepared)
                     }
                 } else {
-                    session.commitQueuedMessage(queued)
+                    val firstSend = session.commitQueuedMessage(queued)
                     diagnostics.record(
                         targetId = conversationId,
                         phase = "initial_flush_ok",
@@ -115,7 +122,7 @@ internal class ConversationTurnCoordinator(
                     session.submittingMessage = null
 
                     if (!queued.answer) diagnostics.progress(queued.debugRequestId, "added", DebugExecution.COMPLETED, persisted = true)
-                    if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId) else null
+                    if (queued.answer) runTurn(session, debugRequestId = queued.debugRequestId, firstSend = firstSend) else null
                 }
 
                 queued.reply?.completeWith(runCatching {
@@ -249,7 +256,7 @@ internal class ConversationTurnCoordinator(
 
     fun continueFromBreakpoint(conversationId: Uuid, messageId: Uuid, debugRequestId: String? = null) {
         val session = sessionManager.get(conversationId) ?: return
-        val started = session.startBreakpointJob(messageId, settingsStore.settingsFlow.value) { target ->
+        val started = session.startBreakpointJob(messageId, { settingsStore.settingsFlow.value.selectedSource(it) }) { target ->
             val claim = session.claimReply()
             launchGenerationJob(conversationId, true) {
                 try {
@@ -289,7 +296,7 @@ internal class ConversationTurnCoordinator(
         synchronized(session) {
             val current = session.committed.value
             if (session.isInitialized && (current.approvalTarget(toolCallId, decision) == null ||
-                    current.continuation(settingsStore.settingsFlow.value).blocksDecision)) {
+                    current.continuation(settingsStore.settingsFlow.value.selectedSource(current)).blocksDecision)) {
                 receipt.complete(false)
                 return receipt
             }
@@ -302,7 +309,7 @@ internal class ConversationTurnCoordinator(
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
                         val handled = turnEngine.resolveToolApproval(session, toolCallId, decision,
-                            canDecide = { session.baseVersion == version && !it.continuation(settingsStore.settingsFlow.value).blocksDecision },
+                            canDecide = { session.baseVersion == version && !it.continuation(settingsStore.settingsFlow.value.selectedSource(it)).blocksDecision },
                         ) { claim ->
                             receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
                             val replyId = claim.message.id
@@ -333,17 +340,17 @@ internal class ConversationTurnCoordinator(
         claim: ReplyClaim? = null,
         debugRequestId: String? = null,
         external: PreparedTurn? = null,
+        firstSend: Boolean = false,
     ): TurnOutcome {
         val conversationId = session.id
         val turnToken = diagnostics.nextTurnToken()
-        var settings: Settings? = null
         return turnEngine.runTurn(
             session = session,
             turnId = turnToken,
             regenerateNodeId = regenerateNodeId,
             breakpoint = breakpoint,
             claim = claim,
-            beforeBegin = { settings = settingsStore.awaitLoaded() },
+            beforeBegin = { settingsStore.awaitLoaded() },
             approvalHandler = turnApprovalHandler(conversationId, debugRequestId != null),
             callbacks = object : TurnCallbacks {
                 override fun onTurnAccepted(turnId: String, stage: String) {
@@ -447,20 +454,30 @@ internal class ConversationTurnCoordinator(
         ) prepare@{ conversation ->
             if (external != null) return@prepare external
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
-            val loadedSettings = checkNotNull(settings)
+            val inputs = settingsStore.settingsFlow.value.chatInputs(conversation)
+            // A queued send can suspend in the initial flush. Do not let a changed target
+            // inherit the receipt checked at dequeue. A user-approved continuation is a new claim.
+            if (debugRequestId != null && claim == null) {
+                check(diagnostics.request(debugRequestId)?.scopeKey == conversation.debugScopeKey(inputs.resources)) {
+                    "诊断授权范围已变化，请重新确认"
+                }
+            }
             val turn = requestFactory.createContext(
-                loadedSettings, conversation,
-                live = { settingsStore.settingsFlow.value to session.committed.value },
+                inputs, conversation,
+                live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(conversation.config)) },
                 // Tool recall and handoff must use exactly the same cutoff as the backend.
                 regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
                 allowDelegation = debugRequestId == null,
             )
+            if (firstSend && turn.bindingIsCurrent()) {
+                settingsStore.update { it.rememberFirstSend(conversation.assistantId, turn.target) }
+            }
             val maintenance = SessionContext(
                 session, turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
-                        val source = turn.assistant.systemPromptSource(
+                        val source = turn.role.systemPromptSource(
                             conversation.activeCustomSystemPrompt, conversation.config?.projectPrompt,
                         )
                         val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
@@ -479,8 +496,8 @@ internal class ConversationTurnCoordinator(
                 requestId = debugRequestId,
             )
             refreshDiagnostics(session, "context_ready")
-            val senderName = if (turn.assistant.useAssistantAvatar) {
-                turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
+            val senderName = if (inputs.useRoleName) {
+                turn.role.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
                 turn.model.displayName
             }
@@ -548,20 +565,29 @@ private fun List<UIMessagePart.Notice>.toNoticeNode() =
     UIMessage(role = MessageRole.USER, parts = this).toMessageNode()
 
 /** Initial local send shares the same persistence barrier for immediate and queued turns. */
-internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessage) {
+internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessage): Boolean {
     tryUpdate { it.cancelInterruptedTools() }
     flush()
     // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
+    var firstSend = false
     update {
+        firstSend = queued.answer && it.config?.pendingFirstSend == true
         it.copy(
+            config = if (firstSend) it.config?.copy(pendingFirstSend = false) else it.config,
             messageNodes = it.messageNodes +
                 listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
                 queued.asUserMessage().toMessageNode(),
         )
     }
     flush()
+    return firstSend
+}
+
+internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarget): Settings {
+    val actual = FirstChatModel(target.model.id, target.setting.id)
+    return copy(firstChatModels = firstChatModels + (preset to actual))
 }
 
 /** The diagnostic audit marker changes only metadata. Queued and immediate sends share this path. */

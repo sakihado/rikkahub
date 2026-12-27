@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
-import me.rerere.ai.agent.StepRequest
+import me.rerere.rikkahub.data.ai.prepareCompressionStep
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -61,8 +61,7 @@ internal class HandoffBudget(
                 high = index - 1
             } else {
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
-                val budget = StepRequest(messages, TextGenerationParams(model.copy(tools = emptySet()), customHeaders = params.customHeaders))
-                    .measure(provider, reserve, strictInputTokens).budget
+                val budget = prepareCompressionStep(messages, params, provider, strictInputTokens).budget
                 if (budget.fits) {
                     val measured = plan.copy(
                         inputTokens = budget.inputTokens,

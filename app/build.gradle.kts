@@ -538,6 +538,7 @@ dependencies {
 
     // modules
     implementation(project(":ai"))
+    implementation(project(":core:runtime"))
     implementation(project(":web"))
     implementation(project(":document"))
     implementation(project(":search"))

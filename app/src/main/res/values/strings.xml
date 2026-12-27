@@ -16,7 +16,8 @@
   <string name="assistant_detail_mcp_desc">Choose default MCP server tools enabled for this preset</string>
   <string name="assistant_detail_memory_desc">Manage memory scope and recent chat references</string>
   <string name="assistant_detail_prompt_desc">Set the default system prompt and starter messages for new chats</string>
-  <string name="assistant_detail_request_desc">Configure preset custom request headers and body parameters</string>
+  <string name="assistant_detail_request_desc">Sampling parameters and legacy request settings</string>
+  <string name="assistant_request_migration">Presets accept numeric temperature, top_p, frequency_penalty and presence_penalty within their valid ranges. Other body fields or headers block sending. Move required parameters to a model or dedicated connection, remove them here, then reapply the preset in each affected chat.</string>
   <string name="assistant_extensions_page_empty_quick_messages">No quick messages available, create one in Extensions</string>
   <string name="assistant_extensions_page_empty_skills">No skills available, install one in Extensions</string>
   <string name="assistant_extensions_page_goto_extensions">Go to Extensions</string>

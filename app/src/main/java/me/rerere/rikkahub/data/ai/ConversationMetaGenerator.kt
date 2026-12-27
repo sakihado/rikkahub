@@ -4,8 +4,8 @@ import android.content.Context
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
+import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.applyPlaceholders
 import java.util.Locale
@@ -17,16 +17,10 @@ class ConversationMetaGenerator(
     private val usageRecorder: UsageRecorder,
 ) {
     /** 快速模型或它的提供商找不到时抛出异常，提示用户检查设置 */
-    suspend fun generateTitle(settings: Settings, conversation: Conversation): String {
-        val model = settings.findModelById(settings.fastModelId)
-            ?: throw IllegalStateException(context.getString(R.string.error_fast_model_not_found))
-        val target = settings.targetFor(model)
-            ?: throw IllegalStateException(context.getString(R.string.error_fast_model_provider_not_found))
+    internal suspend fun generateTitle(request: AuxiliaryRequest, conversation: Conversation): String {
+        val target = request.target ?: throw IllegalStateException(context.getString(R.string.error_fast_model_provider_not_found))
         return generate(
-            settings,
-            target,
-            conversation,
-            settings.titlePrompt,
+            request, target, conversation,
             recentMessages = 4,
             UsageSource.TITLE
         )
@@ -34,14 +28,9 @@ class ConversationMetaGenerator(
     }
 
     /** 没有配置快速模型时返回 null */
-    suspend fun generateSuggestions(settings: Settings, conversation: Conversation): List<String>? {
-        val model = settings.findModelById(settings.fastModelId) ?: return null
-        val target = settings.targetFor(model) ?: return null
+    internal suspend fun generateSuggestions(request: AuxiliaryRequest, conversation: Conversation): List<String>? {
         return generate(
-            settings,
-            target,
-            conversation,
-            settings.suggestionPrompt,
+            request, request.target ?: return null, conversation,
             recentMessages = 8,
             UsageSource.SUGGESTION,
         )
@@ -52,13 +41,13 @@ class ConversationMetaGenerator(
     }
 
     private suspend fun generate(
-        settings: Settings,
+        request: AuxiliaryRequest,
         target: LocalExecutionTarget,
         conversation: Conversation,
-        prompt: String,
         recentMessages: Int,
         source: UsageSource,
-    ): String {
+    ): String = withContext(GenerationBinding { request.requireCurrent() }) {
+        request.requireCurrent()
         val model = target.model
         val providerSetting = target.setting
         val result = usageRecorder.wrap(
@@ -68,15 +57,15 @@ class ConversationMetaGenerator(
             providerSetting = providerSetting,
             messages = listOf(
                 UIMessage.user(
-                    prompt.applyPlaceholders(
+                    request.prompt.applyPlaceholders(
                         "locale" to Locale.getDefault().displayName,
                         "content" to conversation.contextState.modelHistory(conversation.currentMessages)
                             .takeLast(recentMessages).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
                     )
                 ),
             ),
-            params = backgroundTextGenerationParams(model, conversation.id, settings.fastModelReasoningLevel),
+            params = backgroundTextGenerationParams(model, conversation.id, request.reasoning),
         )
-        return result.message.toText()
+        result.message.toText()
     }
 }

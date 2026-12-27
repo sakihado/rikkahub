@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.localProblem
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.BuildConfig
@@ -37,7 +38,7 @@ internal class ConversationMetadataController(
             val incarnation = session.incarnation
             val source = session.committed.value
             if (choice is Choice.Shield && choice.mode > source.hostAccess) {
-                check(settingsStore.settingsFlow.value.assistants.any { it.id == source.assistantId }) { "预设已删除，请重新选择" }
+                check(source.config?.let { it.localProblem == null } == true) { "请先补齐会话配置" }
                 check(!BuildConfig.IS_PLAY_STORE && source.config?.acp == null && source.config?.workspaceId == choice.workspace)
                 val workspace = choice.workspace?.let { workspaceRepository?.getById(it.toString()) }
                 check(workspace != null && workspace.type == me.rerere.workspace.WorkspaceType.LOCAL.name && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
@@ -48,7 +49,7 @@ internal class ConversationMetadataController(
             }
             check(session.updateConfiguration(transform = { current ->
                 if (choice is Choice.Shield && choice.mode != HostAccess.OFF) {
-                    check((choice.mode <= source.hostAccess || settingsStore.settingsFlow.value.assistants.any { it.id == source.assistantId }) &&
+                    check((choice.mode <= source.hostAccess || current.config?.let { it.localProblem == null } == true) &&
                         source.assistantId == current.assistantId && source.hostAccess == current.hostAccess) { "请重新确认授权" }
                 }
                 val next = current.choose(settingsStore.settingsFlow.value, choice)

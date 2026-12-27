@@ -11,7 +11,6 @@ import me.rerere.rikkahub.data.ai.compressionMessages
 import me.rerere.rikkahub.data.ai.prepareCompressionStep
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.requestHistory
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import org.junit.Assert.assertEquals
@@ -67,7 +66,7 @@ class HandoffBudgetTest {
         assertTrue(plan.estimatedNetTokens < plan.estimatedTokens - 2048)
         assertFalse(plan.projection.render().any { "旧" in it.toText() })
         val input = compressionMessages(plan.projection.render(), buildCompressPrompt(""))
-        val expected = prepareCompressionStep(input, Assistant(), model, ProviderSetting.OpenAI(), Uuid.random())
+        val expected = prepareCompressionStep(input, TextGenerationParams(model), ProviderSetting.OpenAI())
         assertEquals(expected.budget.inputTokens, plan.inputTokens)
         assertTrue(plan.inputTokens < plan.estimatedTokens + 1800)
     }
@@ -96,7 +95,7 @@ class HandoffBudgetTest {
     fun `summary uses its own reservation and independently enforces both strict and channel input caps`() = runTest {
         val limited = model.copy(providerInputLimit = 5000)
         val provider = ProviderSetting.OpenAI()
-        val step = prepareCompressionStep(listOf(current), Assistant(maxTokens = 6200), limited, provider, Uuid.random(), 4800)
+        val step = prepareCompressionStep(listOf(current), TextGenerationParams(limited, maxTokens = 6200), provider, 4800)
         assertEquals(2048, step.budget.capacity?.outputReserve)
         assertEquals(4800, step.budget.inputLimit)
         assertEquals(1992, StepRequest(listOf(current), TextGenerationParams(limited, maxTokens = 6200))

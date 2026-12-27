@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.translator
 
+import me.rerere.rikkahub.data.ai.translationRequest
+import me.rerere.rikkahub.data.ai.resolve
+import me.rerere.rikkahub.data.ai.ModelChoice
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.Pager
@@ -113,7 +116,10 @@ class TranslatorVM(
                 val settings = settings.value
                 val targetLanguage = targetLanguage.value
                 translationHandler.translateText(
-                    settings = settings,
+                    request = settings.translationRequest {
+                        val latest = settingsStore.settingsFlow.value
+                        latest.resolve(ModelChoice(latest.translateModeId))
+                    },
                     sourceText = inputText,
                     targetLanguage = targetLanguage
                 ) { translatedText ->

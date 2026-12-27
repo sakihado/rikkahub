@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.resolve
+import me.rerere.rikkahub.data.ai.ModelChoice
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -239,7 +241,7 @@ class ConversationHandoffTest {
         assertFalse(resolved.stream || resolved.toString().contains("not-for-logs"))
         assertFalse(BuiltInTools.Search in resolved.model.tools)
         assertNull(settings.localTarget(chat.copy(config = ConversationConfig(chatModelId = Uuid.random())), true)?.model?.id)
-        assertNull(settings.localTarget(chat, true, Uuid.random()))
+        assertNull(settings.resolve(ModelChoice(Uuid.random())))
         val external = chat.copy(config = ConversationConfig(acp = AcpConfig()))
         assertNull(settings.localTarget(external, true))
         assertTrue(runCatching { external.conversationHandoff() }.isFailure)

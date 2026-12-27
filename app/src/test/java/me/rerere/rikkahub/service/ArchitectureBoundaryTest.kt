@@ -8,6 +8,19 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 class ArchitectureBoundaryTest {
+    @Test fun `execution and authorization do not import the settings catalogue or preset`() {
+        val root = File("src/main/java/me/rerere/rikkahub")
+        val forbidden = Regex("""^import me\.rerere\.rikkahub\.data\.(datastore\.|model\.(Assistant$|getAssistantOf|getStoredAssistantOf))""")
+        for (name in listOf(
+            "data/ai/ChatRequestFactory", "data/ai/context/LocalTurnScope", "data/ai/tools/ChatToolFactory",
+            "data/ai/subagent/DelegationBinding", "service/ConversationOptions", "service/ReplyContinuation",
+            "service/DebugActions", "service/DebugApproval", "service/DebugRead", "service/CrossSessionCoordinator",
+        )) {
+            val imports = root.resolve("$name.kt").readLines().filter { forbidden.containsMatchIn(it) }
+            assertTrue("$name must take resolved inputs, not $imports", imports.isEmpty())
+        }
+    }
+
     @Test
     fun `released Room schemas are append only`() {
         // Freeze the published prefix, not the directory: a new migration may add a new version.

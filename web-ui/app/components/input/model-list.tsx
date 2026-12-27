@@ -126,7 +126,7 @@ export function ModelList({
   onChanged,
 }: ModelListProps) {
   const { t } = useTranslation("input");
-  const { settings, currentAssistant } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
   const { currentModelId } = useCurrentModel(conversation);
 
   const [open, setOpen] = React.useState(false);
@@ -252,7 +252,7 @@ export function ModelList({
 
   const handleSelectModel = React.useCallback(
     async (model: ProviderModel) => {
-      if (disabled || !currentAssistant) {
+      if (disabled || !conversation?.config) {
         return;
       }
 
@@ -260,7 +260,6 @@ export function ModelList({
       setError(null);
 
       try {
-        if (!conversation) return;
         await api.post(`conversations/${conversation.id}/config`, { chatModelId: model.id });
         onChanged?.(model);
         setOpen(false);
@@ -274,7 +273,7 @@ export function ModelList({
         setUpdatingModelId(null);
       }
     },
-    [conversation, currentAssistant, currentModelId, disabled, onChanged, t],
+    [conversation, disabled, onChanged, t],
   );
 
   const handleToggleFavorite = React.useCallback(
@@ -312,7 +311,7 @@ export function ModelList({
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
-        if (disabled || !currentAssistant) {
+        if (disabled || !conversation?.config) {
           setOpen(false);
           return;
         }
@@ -329,7 +328,7 @@ export function ModelList({
             "h-8 min-w-0 justify-start gap-1.5 rounded-full px-2 font-normal text-foreground",
             className,
           )}
-          disabled={disabled || !currentAssistant}
+          disabled={disabled || !conversation?.config}
         >
           <AIIcon
             name={currentModel?.modelId ?? "auto"}

@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalOptions
+import me.rerere.rikkahub.data.ai.LocalResources
+import me.rerere.rikkahub.data.ai.localProblem
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -8,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,12 +34,8 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
-import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withToolApproval
@@ -48,10 +48,11 @@ private val prettyDumpJson = Json {
 }
 
 internal interface CrossSessionHost {
-    val settingsFlow: StateFlow<Settings>
-    suspend fun awaitSettings(): Settings
-    suspend fun options(chat: Conversation, switchable: Boolean, settings: Settings): ConversationOptions =
-        chat.options(settings, switchable, ToolEnvironment())
+    val resourceChanges: Flow<Unit>
+    fun resources(chat: Conversation): LocalResources
+    fun picker(chat: Conversation): LocalOptions
+    suspend fun options(chat: Conversation, switchable: Boolean, inputs: LocalOptions): ConversationOptions =
+        chat.options(inputs, switchable, ToolEnvironment())
 
     fun getOrCreateSession(conversationId: Uuid): ConversationSession
     suspend fun <T> withSession(conversationId: Uuid, block: suspend (ConversationSession) -> T): T
@@ -105,10 +106,10 @@ internal class CrossSessionCoordinator(
                             delay((until - monotonicClock()).coerceAtLeast(1L))
                             diagnostics.expireLeases()
                         }
-                        host.settingsFlow.collect { settings ->
+                        host.resourceChanges.collect {
                             for (id in active.keys.map { it.second }.distinct()) {
                                 val scopeKey = try {
-                                    host.getConversation(id)?.debugScopeKey(settings)
+                                    host.getConversation(id)?.let { it.debugScopeKey(host.resources(it)) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
@@ -149,12 +150,11 @@ internal class CrossSessionCoordinator(
     suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? {
         if (!diagnostics.isAuthorized(observer, target)) return null
         return host.withLoadedSession(target, createIfMissing = false) { session ->
-            val settings = host.awaitSettings()
             val chat = session.committed.value
             refreshDiagnostics(session)
             val snapshot = diagnosticTargets(observer).firstOrNull { it.conversationId == target }
                 ?: return@withLoadedSession null
-            DebugGrantTarget(snapshot, chat.debugScopeKey(settings))
+            DebugGrantTarget(snapshot, chat.debugScopeKey(host.resources(chat)))
         }
     }
 
@@ -177,13 +177,13 @@ internal class CrossSessionCoordinator(
         host.withLoadedSession(id, createIfMissing = false) { session ->
             val chat = session.committed.value
             if (!session.existsInDatabase || chat.id != id) return@withLoadedSession denied
-            val settings = host.awaitSettings()
+            val inputs = host.picker(chat)
             val view = debugReadView(
                 args = args,
                 chat = chat,
                 inbox = session.inbox.state.value,
-                settings = settings,
-                queryOptions = { host.options(chat, session.canSwitchPreset, settings) },
+                inputs = inputs,
+                queryOptions = { host.options(chat, session.canSwitchPreset, inputs) },
                 request = diagnostics.shapeFor(observer, target),
                 running = session.getJob() != null,
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
@@ -198,8 +198,7 @@ internal class CrossSessionCoordinator(
 
     fun buildDiagnosticSnapshot(session: ConversationSession, phase: String? = null): DebugTargetSnapshot {
         val conversation = session.committed.value
-        val settings = host.settingsFlow.value
-        val model = settings.getChatModelOf(conversation)
+        val model = host.resources(conversation).target?.model
         val effectivePhase = phase ?: when {
             session.isGenerating -> "running"
             conversation.isAwaitingToolApproval -> "awaiting_approval"
@@ -225,7 +224,7 @@ internal class CrossSessionCoordinator(
     fun refreshDiagnostics(session: ConversationSession, phase: String? = null) {
         if (!diagnostics.isTracked(session.id)) return
         if (debugLeases.value.keys.any { it.second == session.id }) {
-            val scope = runCatching { session.committed.value.debugScopeKey(host.settingsFlow.value) }.getOrNull()
+            val scope = runCatching { session.committed.value.let { it.debugScopeKey(host.resources(it)) } }.getOrNull()
             diagnostics.validateScope(session.id, scope.orEmpty())
         }
         diagnostics.updateSnapshot(buildDiagnosticSnapshot(session, phase))
@@ -277,13 +276,13 @@ internal class CrossSessionCoordinator(
                 val proposal = try {
                     val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
                     host.withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
-                        val settings = host.awaitSettings()
                         val current = session.committed.value
-                        val command = parseDebugCommand(requireNotNull(args), current, settings)
+                        val inputs = host.picker(current)
+                        val command = parseDebugCommand(requireNotNull(args), current) { inputs.models[it]?.displayName }
                         val reason = if ("reason" in args) args.stringArg("reason") else ""
-                        val scope = current.debugScopeKey(settings)
+                        val scope = current.debugScopeKey(inputs.resources)
                         val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
-                        val version = command.action.approvalVersion(current, inbox, job, settings, scope, command.preview)
+                        val version = command.action.approvalVersion(current, inbox, job, inputs.resources.target, scope, command.preview)
                         refreshDiagnostics(session)
                         diagnostics.ensureProposal(
                             observerId, part.approvalId, target, command.preview, reason, version, command.action, scope,
@@ -334,7 +333,7 @@ internal class CrossSessionCoordinator(
         val kind = if (approved) ToolApprovalState.Answered("") else ToolApprovalState.Denied()
         val initial = synchronized(session) {
             val chat = session.committed.value
-            if (!automatic && chat.continuation(host.settingsFlow.value).blocksDecision) return false
+            if (!automatic && chat.continuation(host.resources(chat).target?.source).blocksDecision) return false
             chat.approvalTarget(callId, kind, source) ?: return false
             session.claimReply()
         }
@@ -454,17 +453,17 @@ internal class CrossSessionCoordinator(
         val action = proposal.action
         val request = proposal.requestId
         return host.withLoadedSession(id, createIfMissing = false) { target ->
-            val settings = host.awaitSettings()
             val current = target.committed.value
+            val inputs = host.picker(current)
             val (inbox, job) = synchronized(target) { target.inbox.state.value to target.jobToken }
-            val scope = current.debugScopeKey(settings)
+            val scope = current.debugScopeKey(inputs.resources)
             diagnostics.validateScope(id, scope)
             // Re-resolve attachment references, configuration and the effective preview. No IO under either lock.
             val version = withContext(Dispatchers.Default) {
                 runCatching {
-                    val latest = parseDebugCommand(args, current, settings)
+                    val latest = parseDebugCommand(args, current) { inputs.models[it]?.displayName }
                     require(latest.action == action && latest.preview == proposal.preview)
-                    action.approvalVersion(current, inbox, job, settings, scope, latest.preview)
+                    action.approvalVersion(current, inbox, job, inputs.resources.target, scope, latest.preview)
                 }.getOrNull()
             }
             var permitted = true
@@ -479,18 +478,19 @@ internal class CrossSessionCoordinator(
 
                     else -> false
                 }
-                val unchanged = (live === current || streaming && live.debugScopeKey(settings) == scope) &&
+                val fresh = host.resources(live)
+                val configured = (action as? ConversationAction.Configure)?.modelId
+                val unchanged = (live === current || streaming) && live.debugScopeKey(fresh) == scope &&
                     (action is ConversationAction.Send || action == ConversationAction.DumpRequest || target.inbox.state.value === inbox) &&
                     (action != ConversationAction.Stop && action !is ConversationAction.Send || target.jobToken == job) &&
-                    host.settingsFlow.value === settings
+                    (configured == null || host.picker(live).models[configured]?.displayName == inputs.models[configured]?.displayName)
                 dispatchApprovedDebugRequest(
                     proposal = proposal,
                     actualTargetId = live.id,
                     authorized = diagnostics.isAuthorized(proposal.observerId, id),
                     persisted = target.existsInDatabase,
-                    modelAvailable = !action.requiresModel || (settings.getAssistantById(live.assistantId) != null &&
-                        settings.localTarget(live, false) != null),
-                    busy = action.blocked(live, target.getJob() != null, settings),
+                    modelAvailable = !action.requiresModel || fresh.target != null,
+                    busy = action.blocked(live, target.getJob() != null, fresh.target?.source),
                     currentVersion = version.takeIf { unchanged && observerCurrent() },
                 ) {
                     permitted = diagnostics.schedule(proposal, scope, options) {
@@ -599,9 +599,8 @@ internal class CrossSessionCoordinator(
         val formatted = prettyDumpJson.encodeToString(JsonObject.serializer(), payload)
         diagnostics.recordApprovedDump(observerId, targetId, requestId, formatted)
 
-        val settings = host.awaitSettings()
         val observerChat = host.getConversation(observerId)
-        val workspaceId = observerChat?.takeIf { settings.getAssistantById(it.assistantId) != null }?.config?.workspaceId?.toString()
+        val workspaceId = observerChat?.takeIf { it.config?.let { config -> config.localProblem == null } == true }?.config?.workspaceId?.toString()
         val workspacePath = if (!workspaceId.isNullOrBlank()) {
             runCatching { host.writeWorkspaceDebugFile(workspaceId, "$requestId.json", formatted) }.getOrNull()
         } else {

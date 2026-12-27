@@ -3,7 +3,6 @@ package me.rerere.rikkahub.data.ai.context
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.rikkahub.data.model.omitAttachments
@@ -134,7 +133,7 @@ data class MaintenancePreview(
 
 internal fun MaintenancePlan.preview(
     model: Model?,
-    provider: ProviderSetting?,
+    requestKey: String?,
     offset: Int = 0,
     limit: Int = Int.MAX_VALUE,
 ): MaintenancePreview {
@@ -155,7 +154,7 @@ internal fun MaintenancePlan.preview(
         (window.before.toLong() - it - estimatedNetTokens).coerceAtLeast(0L)
     }
     val version = fingerprint(buildString {
-        append(history.maintenanceVersion(model, provider)).append(':').append(JsonInstant.encodeToString(options))
+        append(history.maintenanceVersion(model, requestKey)).append(':').append(JsonInstant.encodeToString(options))
         append(':').append(estimatedNetTokens).append(':').append(handoff?.inputTokens).append(':').append(handoff?.slices)
         for (entry in reused) append(":s:${entry.id}")
         for (step in targets) append(":t:${step.messageId}:${step.partIndex}:${step.foldCall}")

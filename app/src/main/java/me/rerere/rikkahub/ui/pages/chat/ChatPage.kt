@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.localProblem
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.usageSummary
 import me.rerere.rikkahub.data.ai.selectedSource
@@ -268,7 +270,7 @@ private fun ChatPageContent(
             contents = inputState.getContents(),
             editingMessageId = inputState.editingMessage,
             loading = loadingJob != null,
-            chatModel = currentChatModel,
+            chatModel = setting.localTarget(conversation)?.model,
             acp = conversation.config?.acp,
         )
         when (decision) {
@@ -287,7 +289,7 @@ private fun ChatPageContent(
             is ChatSendDecision.Rejected -> when (decision.reason) {
                 ChatSendRejection.EMPTY_INPUT -> Unit
                 ChatSendRejection.MISSING_MODEL ->
-                    toaster.show(context.getString(R.string.chat_send_select_model_first), type = ToastType.Error)
+                    toaster.show(conversation.config?.localProblem ?: context.getString(R.string.chat_send_select_model_first), type = ToastType.Error)
                 ChatSendRejection.ACP_NON_TEXT_UNSUPPORTED ->
                     toaster.show(context.getString(R.string.chat_send_acp_text_only), type = ToastType.Error)
                 ChatSendRejection.ACP_NEEDS_RESET ->

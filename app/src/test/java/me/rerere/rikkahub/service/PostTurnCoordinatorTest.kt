@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.AuxiliaryRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,11 +43,11 @@ class PostTurnCoordinatorTest {
         val leftConversations = mutableListOf<Uuid>()
         val forkedConversations = mutableListOf<Conversation>()
 
-        var onRequestTitle: suspend (Settings, Conversation) -> String = { _, _ -> "Generated Title" }
-        var onRequestSuggestions: suspend (Settings, Conversation) -> List<String>? = { _, _ ->
+        var onRequestTitle: suspend (AuxiliaryRequest, Conversation) -> String = { _, _ -> "Generated Title" }
+        var onRequestSuggestions: suspend (AuxiliaryRequest, Conversation) -> List<String>? = { _, _ ->
             listOf("Follow up 1", "Follow up 2")
         }
-        var onStreamTranslation: (Settings, String, Locale, (String) -> Unit) -> Flow<Unit> =
+        var onStreamTranslation: (AuxiliaryRequest, String, Locale, (String) -> Unit) -> Flow<Unit> =
             { _, _, _, onPartial ->
                 flow {
                     onPartial("第一段")
@@ -58,7 +59,10 @@ class PostTurnCoordinatorTest {
 
         val launchedJobs = mutableListOf<Job>()
 
-        override suspend fun awaitSettings(): Settings = settings
+        private fun request() = AuxiliaryRequest(null, "", settings.fastModelReasoningLevel) { null }
+        override suspend fun titleRequest(force: Boolean) = request().takeIf { force || settings.enableAutoTitle }
+        override suspend fun suggestionRequest() = request().takeIf { settings.enableSuggestion }
+        override suspend fun translationRequest() = request()
 
         override fun launchWithSession(
             conversationId: Uuid,
@@ -89,9 +93,9 @@ class PostTurnCoordinatorTest {
             session.initialize(load = { store.persisted })
         }
 
-        override suspend fun requestTitle(settings: Settings, conversation: Conversation): String {
+        override suspend fun requestTitle(request: AuxiliaryRequest, conversation: Conversation): String {
             titleRequests++
-            return onRequestTitle(settings, conversation)
+            return onRequestTitle(request, conversation)
         }
 
         override suspend fun persistTitle(conversationId: Uuid, title: String) {
@@ -103,11 +107,11 @@ class PostTurnCoordinatorTest {
         }
 
         override suspend fun requestSuggestions(
-            settings: Settings,
+            request: AuxiliaryRequest,
             conversation: Conversation,
         ): List<String>? {
             suggestionRequests++
-            return onRequestSuggestions(settings, conversation)
+            return onRequestSuggestions(request, conversation)
         }
 
         override suspend fun persistSuggestions(conversationId: Uuid, suggestions: List<String>) {
@@ -117,11 +121,11 @@ class PostTurnCoordinatorTest {
         override fun translatingPlaceholder(): String = "Translating..."
 
         override fun streamTranslation(
-            settings: Settings,
+            request: AuxiliaryRequest,
             sourceText: String,
             targetLanguage: Locale,
             onPartial: (String) -> Unit,
-        ): Flow<*> = onStreamTranslation(settings, sourceText, targetLanguage, onPartial)
+        ): Flow<*> = onStreamTranslation(request, sourceText, targetLanguage, onPartial)
 
         override fun onTranslationError(conversationId: Uuid, error: Throwable) {
             translationErrors += error

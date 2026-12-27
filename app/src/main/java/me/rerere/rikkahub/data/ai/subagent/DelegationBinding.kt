@@ -1,39 +1,25 @@
 package me.rerere.rikkahub.data.ai.subagent
 
-import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.ai.LocalResources
+import me.rerere.rikkahub.data.ai.LiveTurn
 import java.security.MessageDigest
 import kotlinx.serialization.json.Json
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
-import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.search.SearchServiceOptions
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceType
-
-/** Resolve only user settings. A missing explicit target must not silently send data elsewhere. */
-internal fun Settings.childTarget(conversation: Conversation): LocalExecutionTarget? {
-    if (conversation.config?.acp != null) return null
-    val assistant = getAssistantById(conversation.assistantId) ?: return null
-    val config = checkNotNull(conversation.bindConfig(this).config)
-    val option = config.localTools.filterIsInstance<LocalToolOption.Subagents>().singleOrNull() ?: return null
-    val target = localTarget(conversation, assistant.streamOutput, option.modelId) ?: return null
-    val model = target.model
-    return target.takeIf { Modality.TEXT in model.outputModalities }
-}
 
 internal fun LocalExecutionTarget.displayLabel(): String = listOf(setting.name.bounded(72), model.modelId.bounded(128))
     .filter { it.isNotBlank() }.joinToString(" · ")
@@ -42,10 +28,6 @@ internal fun LocalExecutionTarget.displayLabel(): String = listOf(setting.name.b
 internal fun WorkspaceEntity.sourceRef(): String {
     val identity = listOf(id, type, createdAt.toString(), root, storageMounts)
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(identity).toByteArray()).toHexString()
-}
-
-private fun Settings.childSearch(id: kotlin.uuid.Uuid?) = searchServices.find { it.id == id }?.takeIf {
-    it is SearchServiceOptions.BingLocalOptions || it is SearchServiceOptions.TavilyOptions
 }
 
 /** Keep endpoint and local paths out of persisted messages. No headers, API keys or account tokens. */
@@ -71,16 +53,16 @@ internal fun LocalExecutionTarget.bindingId(
 
 /** Construct AFTER filtering the parent tool table. Never pass the table itself to a child. */
 internal suspend fun bindDelegation(
-    settings: Settings,
+    resources: LocalResources,
     conversation: Conversation,
     parentTools: List<Tool>,
     loadWorkspace: suspend (String) -> WorkspaceEntity?,
     openFiles: (WorkspaceEntity, () -> Boolean) -> ChildFiles,
-    live: () -> Pair<Settings, Conversation>,
-    scope: LocalTurnScope = LocalTurnScope(settings, conversation),
+    live: LiveTurn,
+    scope: LocalTurnScope = LocalTurnScope(resources, conversation),
     provider: (ProviderSetting) -> Provider<ProviderSetting>,
 ): Tool? {
-    val target = settings.childTarget(conversation) ?: return null
+    val target = resources.child ?: return null
     val choices = scope.choices
     val canCall = ModelAbility.TOOL in target.model.abilities
     val names = parentTools.filter { it.isReadOnly }.mapTo(mutableSetOf()) { it.name }
@@ -89,15 +71,16 @@ internal suspend fun bindDelegation(
         it.id == choices.workspaceId.toString() && it.type == WorkspaceType.LOCAL.name &&
             it.shellStatus == WorkspaceShellStatus.READY.name
     } else null
-    val search = if (canCall && choices.web && "search_web" in names) settings.childSearch(choices.searchService) else null
+    val search = if (canCall && choices.web && "search_web" in names) resources.search?.takeIf {
+        it is SearchServiceOptions.BingLocalOptions || it is SearchServiceOptions.TavilyOptions
+    } else null
     val binding = scope.toolBinding("delegate_task", target.bindingId(conversation, workspace, search, choices.workspaceId))
-    val childRoute = target.routeKey()
     fun current(): Boolean {
         val (latest, active) = live()
         if (!scope.requestCurrent(latest, active)) return false
         if (!scope.localCurrent(latest, active, LocalToolOption.Subagents(choices.delegationTarget))) return false
         // Follow-parent was resolved when this turn started, not when the child happens to run.
-        return latest.localTarget(active, target.stream, target.model.id)?.routeKey() == childRoute
+        return latest.child?.requestKey == target.requestKey
     }
     fun workspaceCurrent() = live().let { (s, c) -> scope.isCurrent(s, c) }
     val files = workspace?.let { openFiles(it) { current() && workspaceCurrent() } }

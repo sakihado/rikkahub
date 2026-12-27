@@ -65,7 +65,6 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
     }
     val next = when (change) {
         is ConversationAction.Configure -> {
-            change.modelId?.let { settings.selectableModel(it) }
             var servers = o.servers
             change.searchService?.let { id -> require(settings.searchServices.any { it.id == id }) }
             change.server?.let { server ->
@@ -78,6 +77,7 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
             }
             search(change.web, change.builtIn).copy(
                 searchService = change.searchService ?: o.searchService, quickMessages = quick ?: o.quickMessages,
+                providerId = if (change.modelId == null) o.providerId else settings.selectableModel(change.modelId).providerOverwrite?.id,
                 model = change.modelId ?: o.model, reasoning = change.reasoning ?: o.reasoning, servers = servers,
             )
         }
@@ -90,11 +90,11 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         is Choice.Skill -> o.copy(skills = o.skills.set(change.name, change.enabled))
         is Choice.Quick -> o.copy(quickMessages = o.quickMessages.set(change.id, change.enabled))
         is Choice.Target -> {
-            change.model?.let { settings.selectableModel(it) }
-            o.copy(target = ModelReference(change.model))
+            val providerId = change.model?.let { settings.selectableModel(it).providerOverwrite?.id }
+            o.copy(target = ModelReference(change.model, providerId))
         }
         is Choice.Restore -> when (change.field) {
-            Choice.Field.MODEL -> o.copy(model = null)
+            Choice.Field.MODEL -> o.copy(model = null, providerId = null)
             Choice.Field.REASONING -> o.copy(reasoning = null)
             Choice.Field.SEARCH_SERVICE -> o.copy(searchService = null)
             Choice.Field.SEARCH -> {
@@ -115,7 +115,7 @@ internal fun Conversation.choose(settings: Settings, change: Choice): Conversati
         }
         Choice.ReapplyTools -> {
             val preset = checkNotNull(settings.getAssistantById(assistantId)) { "预设已删除，请重新选择" }
-            val defaults = config.applyDefaults(preset, false, settings.modelSearch(config.modelId))
+            val defaults = config.applyDefaults(preset, settings, false, settings.modelSearch(config.modelId))
             return base.copy(config = defaults.copy(
                 searchCommand = SearchCommand(defaults.searchMode),
                 defaultSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,

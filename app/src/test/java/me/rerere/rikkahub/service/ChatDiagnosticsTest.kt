@@ -153,7 +153,7 @@ class ChatDiagnosticsTest {
         val command = parseDebugCommand(buildJsonObject {
             put("action", "send")
             put("text", "x {{user}}")
-        }, chat, Settings(assistants = listOf(assistant), assistantId = assistant.id))
+        }, chat) { error("send does not require a model picker") }
         assertFalse(command.preview.contains("After input rules"))
         val sent = command.action as ConversationAction.Send
         assertEquals(listOf(UIMessagePart.Text("x {{user}}")), sent.parts)

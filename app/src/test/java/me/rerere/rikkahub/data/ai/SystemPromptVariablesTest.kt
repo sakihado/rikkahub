@@ -7,6 +7,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.conversationRole
 import me.rerere.rikkahub.data.repository.conversationEntityToConversation
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -27,10 +28,10 @@ class SystemPromptVariablesTest {
         val literal = " {{foo}} {{nickname}} {{model_id}} {user} {{USER}} {% if %} {{ message }}"
         val assistant = Assistant(systemPrompt = raw + literal)
         repeat(3) {
-            assertEquals(expected + literal, variables.resolve(assistant, "ignored {{user}}"))
+            assertEquals(expected + literal, variables.resolve(assistant.conversationRole(), null))
             val enabled = assistant.copy(allowConversationSystemPrompt = true)
-            assertEquals("override $expected$literal", variables.resolve(enabled, "override $raw$literal"))
-            assertEquals(expected + literal, variables.resolve(enabled, "  "))
+            assertEquals("override $expected$literal", variables.resolve(enabled.conversationRole(), "override $raw$literal"))
+            assertEquals(expected + literal, variables.resolve(enabled.conversationRole(), "  "))
         }
     }
 
@@ -77,7 +78,7 @@ class SystemPromptVariablesTest {
         )
         val before = JsonInstant.encodeToString(raw)
         val output = assembleChatInput(
-            resolvedPrompt = variables.resolve(assistant, null), memory = "memory: {{char}}",
+            resolvedPrompt = variables.resolve(assistant.conversationRole(), null), memory = "memory: {{char}}",
             toolPrompts = listOf("tool: {{user}}"), book = null, history = raw,
         )
         assertEquals("Hi Kai\nmemory: {{char}}\ntool: {{user}}", output.first().toText())

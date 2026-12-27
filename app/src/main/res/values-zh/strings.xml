@@ -16,7 +16,8 @@
   <string name="assistant_detail_mcp_desc">选择此预设默认启用的 MCP 服务器工具</string>
   <string name="assistant_detail_memory_desc">管理记忆范围与最近聊天引用</string>
   <string name="assistant_detail_prompt_desc">设置新建对话的默认系统提示词和预设消息</string>
-  <string name="assistant_detail_request_desc">配置此预设的自定义请求头和正文参数</string>
+  <string name="assistant_detail_request_desc">采样参数与旧请求配置</string>
+  <string name="assistant_request_migration">预设仅支持有效范围内的数值 temperature、top_p、frequency_penalty 和 presence_penalty。其他请求体参数或请求头会阻止发送。请将必要参数迁到模型或独立连接，从这里清除后在受影响会话中重新应用预设。</string>
   <string name="assistant_extensions_page_empty_quick_messages">暂无快捷消息，请在扩展中创建</string>
   <string name="assistant_extensions_page_empty_skills">没有可用的 Skill，前往扩展管理安装</string>
   <string name="assistant_extensions_page_goto_extensions">前往扩展管理</string>

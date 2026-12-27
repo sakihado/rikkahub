@@ -1,34 +1,24 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.ai.provider.Model
-import me.rerere.rikkahub.data.ai.localTarget
-import me.rerere.rikkahub.data.ai.routeKey
-import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.version
-import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.model.bindConfig
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
 import java.security.MessageDigest
 
-/** Excludes history and list fields. Re-evaluate against the effective assistant, not just its ID. */
-internal fun Conversation.debugScopeKey(settings: Settings): String {
-    val assistant = settings.getAssistantById(assistantId)
-    val choices = checkNotNull(bindConfig(settings).config)
+/** Excludes history and list fields. Re-evaluate the actual target and grants, not the source preset. */
+internal fun Conversation.debugScopeKey(resources: LocalResources): String {
+    val choices = checkNotNull(config)
     val permissions = listOf(
-        assistant?.id.toString(), dataScopeId.toString(), choices.workspaceId.toString(), choices.skills.sorted().toString(),
-        settings.localTarget(this, false)?.routeKey().orEmpty(), settings.childTarget(this)?.routeKey().orEmpty(),
-        JsonInstant.encodeToString(assistant?.customHeaders),
-        JsonInstant.encodeToString(settings.searchServices.find { choices.web && it.id == choices.searchService }),
-        JsonInstant.encodeToString(choices.localTools),
-        JsonInstant.encodeToString(settings.mcpServers.filter { it.id in choices.servers }),
-        choices.web.toString(), assistant?.enableMemory.toString(), assistant?.useGlobalMemory.toString(),
-        assistant?.enableRecentChatsReference.toString(),
+        dataScopeId.toString(), choices.workspaceId.toString(), choices.skills.sorted().toString(),
+        resources.target?.requestKey.orEmpty(), resources.child?.requestKey.orEmpty(),
+        JsonInstant.encodeToString(resources.search), JsonInstant.encodeToString(choices.localTools),
+        JsonInstant.encodeToString(resources.servers), choices.web.toString(),
+        resources.access.memoryId.orEmpty(), resources.access.historyScope.toString(),
     )
-    return debugKey(settings.getChatModelOf(this), permissions, null)
+    return debugKey(resources.target?.model, permissions, null)
 }
 
 internal fun Conversation.debugApprovalKey(model: Model?, input: String, scopeKey: String = ""): String =
@@ -45,7 +35,8 @@ private fun Conversation.debugKey(model: Model?, permissions: List<String>, inpu
     add(assistantId.toString())
     add(model?.id.toString())
     add(model?.modelId.orEmpty())
-    add(JsonInstant.encodeToString(config))
+    // Consuming a first-send preference is not an authorization change.
+    add(JsonInstant.encodeToString(config?.copy(pendingFirstSend = false)))
     add(customSystemPrompt.orEmpty())
     add(workspaceCwd.orEmpty())
     add(workspaceHostAccess.toString())

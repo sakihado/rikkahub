@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.modelChoice
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -19,7 +20,9 @@ import kotlin.uuid.Uuid
 
 // Idle planning can suspend while inspecting local evidence. A model switch leaves messages
 // and context_state intact, but must invalidate the preview before dispatch and at commit.
-internal val Conversation.maintenanceTarget get() = "$id:$assistantId:${config?.modelId}:${config?.acp != null}"
+internal val Conversation.maintenanceTarget get() =
+    "$id:$assistantId:${config?.modelChoice}:${config?.acp != null}:${config?.bindingProblem}:" +
+        fingerprint(me.rerere.rikkahub.utils.JsonInstant.encodeToString(config?.role))
 
 /** A snapshot scoped to the selected branch. Cursor validation is separate from unit visibility. */
 internal class ContextHistory(

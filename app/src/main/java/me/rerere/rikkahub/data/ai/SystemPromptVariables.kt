@@ -2,7 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import android.os.Build
 import me.rerere.ai.provider.Model
-import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ConversationRole
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -31,19 +31,19 @@ internal class SystemPromptVariables(
         "user" to user.ifBlank { "user" },
     )
 
-    fun resolve(assistant: Assistant, conversationPrompt: String?, projectPrompt: String? = null): String {
-        val source = assistant.systemPromptSource(conversationPrompt, projectPrompt)
+    fun resolve(role: ConversationRole, conversationPrompt: String?, projectPrompt: String? = null): String {
+        val source = role.systemPromptSource(conversationPrompt, projectPrompt)
         return TOKEN.replace(source) { match -> values[match.groupValues[1]] ?: match.value }
     }
 
     companion object {
         private val TOKEN = Regex("""(?<!\{)\{\{([a-z_]+)\}\}(?!\})""")
 
-        fun capture(assistant: Assistant, model: Model, nickname: String): SystemPromptVariables {
+        fun capture(role: ConversationRole, model: Model, nickname: String): SystemPromptVariables {
             val locale = Locale.getDefault()
             val zone = TimeZone.getDefault()
             return SystemPromptVariables(
-                character = assistant.name,
+                character = role.name,
                 modelName = model.displayName,
                 date = LocalDate.now(zone.toZoneId()).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)),
                 locale = locale.displayName,
@@ -56,8 +56,8 @@ internal class SystemPromptVariables(
     }
 }
 
-internal fun Assistant.systemPromptSource(conversationPrompt: String?, projectPrompt: String? = null): String {
-    val base = conversationPrompt?.takeIf { allowConversationSystemPrompt && it.isNotBlank() } ?: systemPrompt
+internal fun ConversationRole.systemPromptSource(conversationPrompt: String?, projectPrompt: String? = null): String {
+    val base = conversationPrompt?.takeIf { it.isNotBlank() } ?: systemPrompt
     if (projectPrompt.isNullOrBlank()) return base
     return if (base.isBlank()) projectPrompt else "$base\n\n$projectPrompt"
 }

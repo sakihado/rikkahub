@@ -64,6 +64,7 @@ internal fun DirectoryPresetSheet(
             PresetPickerPage(
                 currentId = target?.assistantId ?: conversation.assistantId,
                 presets = presets,
+                repair = target?.repair == true,
                 canSwitch = target?.canSwitch,
                 onPreset = { action, result ->
                     if (!pending) {

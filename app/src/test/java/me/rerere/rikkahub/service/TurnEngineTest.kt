@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.selectedSource
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.retryPolicy
 import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.AttachmentSize
 import io.ktor.http.HttpStatusCode
@@ -171,7 +174,7 @@ class TurnEngineTest {
         var inspections = 0
         val requests = mutableListOf<List<UIMessage>>()
         val outcome = engine.runTurn(session, "handoff") { chat ->
-            val scope = LocalTurnScope(settings, chat)
+            val scope = LocalTurnScope(settings.localResources(chat), chat)
             val binding = scope.toolBinding(REQUEST_COMPACTION, scope.compaction.execution)
             val request = scope.compaction.definition(binding) {
                 ContextHistory(session.committed.value) to session.replyMessageId.value
@@ -188,7 +191,7 @@ class TurnEngineTest {
                 listOf(UIMessagePart.Text("finding-$inspections"))
             }
             val tools = listOf(request, inspect)
-            val turn = ChatTurnContext(settings, checkNotNull(settings.localTarget(chat, false)), chat, null, scope, { true }, tools)
+            val turn = ChatTurnContext(settings.retryPolicy(), chat, null, scope, { true }, tools)
             val maintenance = SessionContext(session, turn, { _, source, prompt, _ ->
                 summaries++
                 val durable = store.persisted!!.currentMessages.last()
@@ -712,8 +715,8 @@ class TurnEngineTest {
         })
         val requests = mutableListOf<StepRequest>()
         val outcome = engine.runTurn(session, "outlier") { chat ->
-            val turn = ChatTurnContext(settings, checkNotNull(settings.localTarget(chat, false)), chat, null,
-                LocalTurnScope(settings, chat), { true }, tools)
+            val turn = ChatTurnContext(settings.retryPolicy(), chat, null,
+                LocalTurnScope(settings.localResources(chat), chat), { true }, tools)
             val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected handoff") }, "compressing")
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, channel, history, tools) to object : AgentHooks {
@@ -1087,7 +1090,7 @@ class TurnEngineTest {
         assertEquals(original, session.committed.value.currentMessages.last())
 
         val result = CompletableDeferred<TurnOutcome>()
-        assertTrue(session.startBreakpointJob(original.id, settings) { stopped ->
+        assertTrue(session.startBreakpointJob(original.id, settings::selectedSource) { stopped ->
             launch(start = CoroutineStart.LAZY) {
                 result.complete(engine.runTurn(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
             }
@@ -1313,9 +1316,10 @@ class TurnEngineTest {
         val first = providerSetting.copy(name = "East", baseUrl = "https://a.invalid/v1", apiKey = "key-a", models = listOf(a))
         val second = ProviderSetting.Claude(name = "West", baseUrl = "https://b.invalid/v1", apiKey = "key-b", models = listOf(b))
         val assistant = Assistant(chatModelId = b.id, streamOutput = false)
-        val settings = Settings(assistants = listOf(assistant), chatModelId = b.id, providers = listOf(first, second),
+        val creation = Settings(assistants = listOf(assistant), chatModelId = b.id, providers = listOf(first, second),
             networkSetting = NetworkSetting(enableAutoRetry = false))
-        val initial = settings.newConversation(Uuid.random(), assistant.id, null)
+        val initial = creation.newConversation(Uuid.random(), assistant.id, null)
+        val settings = creation.copy(assistants = emptyList())
         val store = FakeConversationStore(initial)
         suspend fun open() = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {}).also {
             it.initialize(load = { store.persisted })
@@ -1369,9 +1373,9 @@ class TurnEngineTest {
         suspend fun resume(token: String): String {
             val chat = session.committed.value
             val action = ConversationAction.Continue(chat.currentMessages.last().id)
-            assertFalse(action.blocked(chat, false, settings))
+            assertFalse(action.blocked(chat, false, settings.selectedSource(chat)))
             val result = CompletableDeferred<TurnOutcome>()
-            assertTrue(session.startBreakpointJob(action.messageId, settings) { stopped ->
+            assertTrue(session.startBreakpointJob(action.messageId, settings::selectedSource) { stopped ->
                 launch(start = CoroutineStart.LAZY) { result.complete(turn(token, stopped)) }
             })
             val outcome = result.await()
@@ -1394,8 +1398,8 @@ class TurnEngineTest {
         assertEquals(node, session.committed.value.messageNodes.last())
         val oldCard = resume("takeover")
         assertTrue("receipt-write" in bodies[3] && "UNKNOWN" in bodies[3] && "private-a" !in bodies[3])
-        assertEquals(ReplyContinuation.APPROVAL, session.committed.value.continuation(settings))
-        assertFalse(session.startBreakpointJob(original.id, settings) { error("same target must wait") })
+        assertEquals(ReplyContinuation.APPROVAL, session.committed.value.continuation(settings.selectedSource(session.committed.value)))
+        assertFalse(session.startBreakpointJob(original.id, settings::selectedSource) { error("same target must wait") })
         val saved = checkNotNull(store.persisted)
         val rows = planNodeWrites(null, saved).inserts
         store.persisted = saved.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
@@ -1405,7 +1409,7 @@ class TurnEngineTest {
         assertEquals(5, urls.size)
         select(a)
         val waiting = session.committed.value
-        assertEquals(ReplyContinuation.HANDOVER, waiting.continuation(settings))
+        assertEquals(ReplyContinuation.HANDOVER, waiting.continuation(settings.selectedSource(waiting)))
         assertEquals(saved.currentMessages, waiting.currentMessages)
         val summary = waiting.usageSummary(null)
         assertEquals(50, summary.lastRequest?.promptTokens)
@@ -1480,7 +1484,7 @@ class TurnEngineTest {
         session = open()
         val waiting = session.committed.value
         val original = waiting.messageNodes[1].currentMessage
-        assertEquals(ReplyContinuation.APPROVAL, waiting.continuation(settings))
+        assertEquals(ReplyContinuation.APPROVAL, waiting.continuation(settings.selectedSource(waiting)))
         assertFalse(session.canStartNextTurn)
         assertTrue(engine.resolveToolApproval(session, card, ToolApprovalState.Approved) { claim ->
             assertEquals(node.id, claim.node.id)
@@ -1659,11 +1663,11 @@ class TurnEngineTest {
         read: (UIMessagePart.Document, java.io.File) -> String = { _, _ -> error("no files") },
     ): PreparedTurn {
         val target = settings.requireChatTarget(chat)
-        val scope = LocalTurnScope(settings, chat)
+        val scope = LocalTurnScope(settings.localResources(chat), chat)
         val compiler = PromptCompiler("finish the task", null, null, TurnAttachments(target.capabilities,
             render = { _, _, _, _ -> error("no files") }, ocr = { error("no images") }, read = read))
-        val turn = ChatTurnContext(settings, target, chat, compiler, scope,
-            { scope.requestCurrent(settings, session.committed.value) }, tools)
+        val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope,
+            { scope.requestCurrent(settings.localResources(session.committed.value, scope.choices), session.committed.value) }, tools)
         val executors = turn.executorTools(emptySet())
         val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
@@ -1690,9 +1694,9 @@ class TurnEngineTest {
         provider: ScriptedProvider,
         tools: List<Tool>,
     ): PreparedTurn {
-        val scope = LocalTurnScope(settings, chat)
-        val turn = ChatTurnContext(settings, settings.requireChatTarget(chat), chat, null, scope,
-            { scope.requestCurrent(settings, session.committed.value) }, tools)
+        val scope = LocalTurnScope(settings.localResources(chat), chat)
+        val turn = ChatTurnContext(settings.retryPolicy(), chat, null, scope,
+            { scope.requestCurrent(settings.localResources(session.committed.value, scope.choices), session.committed.value) }, tools)
         val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             AgentRequest(provider, turn.providerSetting, history, tools) to object : AgentHooks {

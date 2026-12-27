@@ -90,12 +90,13 @@ interface MemoryConsolidationWorker {
 
     /**
      * 整理 [conversationIds] 里新增的轮次，[fullReview] 时再把整个记忆库清理一遍。
-     * 没有可做的事时返回 null，失败时抛出。
+     * [manual] 适用于手动整理的每一批；只有第一批可以清理全库。没有可做的事时返回 null，失败时抛出。
      */
     suspend fun consolidate(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        manual: Boolean,
     ): MemoryConsolidationRun?
 }
 
@@ -233,7 +234,7 @@ class MemoryConsolidationScheduler(
         try {
             var fullReview = manual
             while (true) {
-                val pass = runOnce(memoryId, pendingOf(memoryId, manual).keys, fullReview)
+                val pass = runOnce(memoryId, pendingOf(memoryId, manual).keys, fullReview, manual)
                 if (pass != null) run = run?.let { it + pass } ?: pass
                 if (pass?.error != null) break
                 // 有对话可能因为超出长度预算被留到下一次，从数据库里再找一遍
@@ -258,10 +259,11 @@ class MemoryConsolidationScheduler(
         memoryId: String,
         ids: Set<Uuid>,
         fullReview: Boolean,
+        manual: Boolean,
     ): MemoryConsolidationRun? {
         val started = TimeSource.Monotonic.markNow()
         val result = try {
-            worker.consolidate(memoryId, ids, fullReview)
+            worker.consolidate(memoryId, ids, fullReview, manual)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

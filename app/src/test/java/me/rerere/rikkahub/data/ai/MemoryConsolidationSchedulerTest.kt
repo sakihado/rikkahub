@@ -71,6 +71,7 @@ class MemoryConsolidationSchedulerTest {
             memoryId: String,
             conversationIds: Set<Uuid>,
             fullReview: Boolean,
+            manual: Boolean,
         ): MemoryConsolidationRun? {
             calls += Call(conversationIds, fullReview)
             gate?.await()

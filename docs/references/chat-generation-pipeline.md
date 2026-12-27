@@ -6,7 +6,9 @@
 | --- | --- |
 | 输入、排队、继续、重新生成 | `service/ConversationFacade` 的 `submit` / `perform` → `ChatService` → `ConversationTurnCoordinator` |
 | 下一轮选择从哪里来 | 新建看 `data/model/Project.kt`、`ConversationBindings`；修改看 `service/ConversationMetadataController.configure` → `ConversationChoices.kt` 的 `choose`；持久化值见 `:core:model` 的 `ConversationConfig` |
-| 本轮实际发往哪里 | `data/ai/ChatRequestFactory.createContext` → `LocalExecutionTarget.kt` 的 `localTarget` / `targetFor` / `targetOn`；`LocalTurnScope.requestCurrent` 按原模型复核 `routeKey`。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
+| 本轮实际发往哪里 | `data/ai/LocalResources.kt` 的 `chatInputs` / `resolve` → `:core:runtime` 的 `targetOn`、`LocalExecutionTarget` 与 `LocalTurnBinding`。`ChatRequestFactory.createContext` 装配请求，`LocalTurnScope.requestCurrent` 按原选择复核 `requestKey` 与授权。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
+| 首发偏好何时记录 | `ConversationTurnCoordinator.sendQueuedMessage` → `commitQueuedMessage` → `runTurn` 绑定后 `rememberFirstSend`；不从回复或后续选择反推 |
+| 空闲维护和单条摘要 | `SessionContext.kt` 中 `manualPlan` → `MaintenancePreview.requireApproval`；`compressionContext` → `dispatchCompression`，同 `HandoffBudget` 使用 `prepareCompressionStep` |
 | 保存的协议和实际报文不同 | `ProviderConfigure` → 各 API Key 类型的 `effectiveClientCompat` → `requestProtocol()` / `ProviderCapabilities`。核对[客户端标识与参数合并](../../ai/README.md#客户端兼容模式)，追到最终 URL、系统提示和正文 |
 | 选了搜索却没有工具 | `ConversationChoices.kt` 的 `choose` 在实际换模时用 `withSearchDefault` 更新默认，最终看 `ConversationOptions.exposed`。外部工具查 `ChatToolFactory` 与 `searchTools`，内置声明查 `ChatTurnContext.chatParams` 与 `allowedBuiltIns`，撤权查 `LocalTurnScope.searchCurrent` |
 | 模型步骤和工具循环 | `service/LocalModelBackendAdapter` 驱动 `:ai:engine` 的 `runAgent`；`AgentHooks.prepareStep` 在模型步骤前做[上下文维护](../mechanisms/context.md) |

@@ -960,7 +960,7 @@ function ConversationsPageInner() {
           value={inputText}
           attachments={inputAttachments}
           conversation={stream.detail}
-          ready={draftKey !== null && !!stream.detail && !!chatPreset}
+          ready={draftKey !== null && !!stream.detail?.config}
           isGenerating={detail?.isGenerating ?? false}
           disabled={detailLoading || Boolean(detailError)}
           onValueChange={handleInputTextChange}

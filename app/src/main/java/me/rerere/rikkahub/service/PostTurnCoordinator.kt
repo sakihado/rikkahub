@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.AuxiliaryRequest
+import me.rerere.rikkahub.data.ai.translationRequest
+import me.rerere.rikkahub.data.ai.resolve
+import me.rerere.rikkahub.data.ai.ModelChoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +19,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.TranslationHandler
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.withTranslation
@@ -25,22 +28,24 @@ import java.util.Locale
 import kotlin.uuid.Uuid
 
 internal interface PostTurnHost {
-    suspend fun awaitSettings(): Settings
+    suspend fun titleRequest(force: Boolean): AuxiliaryRequest?
+    suspend fun suggestionRequest(): AuxiliaryRequest?
+    suspend fun translationRequest(): AuxiliaryRequest
     fun launchWithSession(conversationId: Uuid, block: suspend (ConversationSession) -> Unit): Job
     suspend fun <T> withSession(conversationId: Uuid, block: suspend (ConversationSession) -> T): T
     suspend fun <T> withLoadedSession(conversationId: Uuid, block: suspend (ConversationSession) -> T): T
     suspend fun ensureInitialized(session: ConversationSession)
 
-    suspend fun requestTitle(settings: Settings, conversation: Conversation): String
+    suspend fun requestTitle(request: AuxiliaryRequest, conversation: Conversation): String
     suspend fun persistTitle(conversationId: Uuid, title: String)
     fun onTitleError(conversationId: Uuid, error: Throwable)
 
-    suspend fun requestSuggestions(settings: Settings, conversation: Conversation): List<String>?
+    suspend fun requestSuggestions(request: AuxiliaryRequest, conversation: Conversation): List<String>?
     suspend fun persistSuggestions(conversationId: Uuid, suggestions: List<String>)
 
     fun translatingPlaceholder(): String
     fun streamTranslation(
-        settings: Settings,
+        request: AuxiliaryRequest,
         sourceText: String,
         targetLanguage: Locale,
         onPartial: (String) -> Unit,
@@ -64,7 +69,23 @@ internal class ServicePostTurnHost(
     private val onLoadedSession: suspend (Uuid, suspend (ConversationSession) -> Unit) -> Unit,
     private val addError: (Throwable, Uuid?, String?, ChatErrorSolution?) -> Unit,
 ) : PostTurnHost {
-    override suspend fun awaitSettings(): Settings = settingsStore.awaitLoaded()
+    private fun fastTarget() = settingsStore.settingsFlow.value.run { resolve(ModelChoice(fastModelId)) }
+
+    override suspend fun titleRequest(force: Boolean) = settingsStore.awaitLoaded().run {
+        if (!force && !enableAutoTitle) null else AuxiliaryRequest(
+            resolve(ModelChoice(fastModelId)), titlePrompt, fastModelReasoningLevel, ::fastTarget,
+        )
+    }
+
+    override suspend fun suggestionRequest() = settingsStore.awaitLoaded().run {
+        if (!enableSuggestion) null else AuxiliaryRequest(
+            resolve(ModelChoice(fastModelId)), suggestionPrompt, fastModelReasoningLevel, ::fastTarget,
+        )
+    }
+
+    override suspend fun translationRequest() = settingsStore.awaitLoaded().translationRequest {
+        settingsStore.settingsFlow.value.run { resolve(ModelChoice(translateModeId)) }
+    }
 
     override fun launchWithSession(
         conversationId: Uuid,
@@ -89,8 +110,8 @@ internal class ServicePostTurnHost(
     override suspend fun ensureInitialized(session: ConversationSession) =
         ensureSessionInitialized(session)
 
-    override suspend fun requestTitle(settings: Settings, conversation: Conversation): String =
-        metaGenerator.generateTitle(settings, conversation)
+    override suspend fun requestTitle(request: AuxiliaryRequest, conversation: Conversation): String =
+        metaGenerator.generateTitle(request, conversation)
 
     override suspend fun persistTitle(conversationId: Uuid, title: String) =
         conversationRepo.updateTitle(conversationId, title)
@@ -104,8 +125,8 @@ internal class ServicePostTurnHost(
         )
     }
 
-    override suspend fun requestSuggestions(settings: Settings, conversation: Conversation): List<String>? =
-        metaGenerator.generateSuggestions(settings, conversation)
+    override suspend fun requestSuggestions(request: AuxiliaryRequest, conversation: Conversation): List<String>? =
+        metaGenerator.generateSuggestions(request, conversation)
 
     override suspend fun persistSuggestions(conversationId: Uuid, suggestions: List<String>) =
         conversationRepo.updateChatSuggestions(conversationId, suggestions)
@@ -113,11 +134,11 @@ internal class ServicePostTurnHost(
     override fun translatingPlaceholder(): String = context.getString(R.string.translating)
 
     override fun streamTranslation(
-        settings: Settings,
+        request: AuxiliaryRequest,
         sourceText: String,
         targetLanguage: Locale,
         onPartial: (String) -> Unit,
-    ): Flow<*> = translationHandler.translateText(settings, sourceText, targetLanguage, onPartial)
+    ): Flow<*> = translationHandler.translateText(request, sourceText, targetLanguage, onPartial)
 
     override fun onTranslationError(conversationId: Uuid, error: Throwable) {
         addError(error, conversationId, context.getString(R.string.error_title_translate_message), null)
@@ -170,12 +191,9 @@ internal class PostTurnCoordinator(
             val conversation = session.committed.value
             if (!force && conversation.title.isNotBlank()) return@withLoadedSession
 
-            val settings = host.awaitSettings()
-            // Automatic generation only runs when enabled; manual regeneration always runs.
-            if (!force && !settings.enableAutoTitle) return@withLoadedSession
-
+            val request = host.titleRequest(force) ?: return@withLoadedSession
             runCatching {
-                val title = host.requestTitle(settings, conversation)
+                val title = host.requestTitle(request, conversation)
                 session.updateMetadata(
                     transform = { it.copy(title = title) },
                     persist = { host.persistTitle(conversationId, title) },
@@ -192,12 +210,11 @@ internal class PostTurnCoordinator(
     suspend fun generateSuggestion(conversationId: Uuid): Unit = withContext(ioDispatcher) {
         host.withSession(conversationId) { session ->
             runCatching {
-                val settings = host.awaitSettings()
-                if (!settings.enableSuggestion) return@runCatching
+                val request = host.suggestionRequest() ?: return@runCatching
 
                 host.ensureInitialized(session)
                 val incarnation = session.incarnation
-                val suggestions = host.requestSuggestions(settings, session.committed.value)
+                val suggestions = host.requestSuggestions(request, session.committed.value)
                     ?: return@runCatching
 
                 session.updateMetadata(
@@ -220,7 +237,7 @@ internal class PostTurnCoordinator(
         host.withSession(conversationId) { session ->
             try {
                 host.ensureInitialized(session)
-                val settings = host.awaitSettings()
+                val request = host.translationRequest()
                 val messageText = message.parts.filterIsInstance<UIMessagePart.Text>()
                     .joinToString("\n\n") { it.text }
                     .trim()
@@ -230,7 +247,7 @@ internal class PostTurnCoordinator(
                 session.update { it.withTranslation(message.id, loadingText) }
 
                 host.streamTranslation(
-                    settings = settings,
+                    request = request,
                     sourceText = messageText,
                     targetLanguage = targetLanguage,
                 ) { translatedText ->

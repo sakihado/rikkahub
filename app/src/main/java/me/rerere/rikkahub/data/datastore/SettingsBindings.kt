@@ -32,16 +32,19 @@ internal fun IsolatedServices.checkBindings(settings: Settings, references: Conv
     }
     val models = if (providers.isEmpty()) emptySet() else checkProviders(settings)
     references.forEach { assistantId, config ->
-        // Even a malformed entry without an ID could have owned an unresolved conversation.
-        if (assistants.isNotEmpty() && Uuid.parseOrNull(assistantId) !in healthy) {
+        val record = if (config.isEmpty()) null else try {
+            JsonInstant.decodeFromString<ConversationConfig>(config)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        // A source ID on a complete role is provenance, not a foreign key. A partial or
+        // damaged row cannot prove independence. Keep the selected/duplicate checks above.
+        val independent = record?.role != null && record.defaults != null && record.bindingProblem == null
+        if (assistants.isNotEmpty() && !independent && Uuid.parseOrNull(assistantId) !in healthy) {
             throw UnsafeServiceList("无法确认旧会话的助手（损坏 ${assistants.size} 项）")
         }
         if (providers.isNotEmpty() && config.isNotEmpty()) {
-            val pinned = try {
-                JsonInstant.decodeFromString<ConversationConfig>(config).modelId
-            } catch (_: IllegalArgumentException) {
-                throw UnsafeServiceList("无法核对旧会话的模型配置")
-            }
+            val pinned = (record ?: throw UnsafeServiceList("无法核对旧会话的模型配置")).modelId
             if (pinned != null && pinned !in models) {
                 throw UnsafeServiceList("无法确认旧会话的模型（服务商损坏 ${providers.size} 项）")
             }

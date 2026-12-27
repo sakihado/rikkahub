@@ -476,6 +476,7 @@ internal data class WebOptions(
     val selected: WebConversationConfig,
     val manual: Set<String>,
     val canGenerate: Boolean,
+    val requiresMigration: Boolean,
     val supportsBuiltInSearch: Boolean,
     val builtInSearch: Boolean,
     val externalSearch: Boolean,
@@ -492,6 +493,6 @@ internal fun ConversationOptions.webOptions() = WebOptions(
             is Choice.Quick -> "QUICK:${choice.id}"
             else -> null
         }
-    }, canGenerate, supportsBuiltInSearch, exposed.search == SearchMode.BUILT_IN, exposed.search == SearchMode.EXTERNAL, exposed.searchUnavailable,
+    }, canGenerate, selected.role?.requiresConnectionParameters == true, supportsBuiltInSearch, exposed.search == SearchMode.BUILT_IN, exposed.search == SearchMode.EXTERNAL, exposed.searchUnavailable,
     exposed.servers.keys.mapTo(linkedSetOf()) { it.toString() }, availableModels.mapTo(linkedSetOf()) { it.toString() },
 )

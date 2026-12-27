@@ -1,15 +1,16 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.ai.LocalOptions
+import me.rerere.rikkahub.data.ai.LocalResources
+import me.rerere.rikkahub.data.ai.LiveTurn
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.service.options
 import me.rerere.rikkahub.data.ai.context.forCall
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.rikkahub.service.ToolEnvironment
-import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.core.ApprovalGate.Requirement
-import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.subagent.sourceRef
@@ -32,7 +33,6 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.transformers.VisualTextPdfConverter
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -101,15 +101,13 @@ class ChatToolFactory(
     internal val hostReady get() = localTools.backend.isPrivileged
 
     internal suspend fun options(
-        settings: Settings,
+        inputs: LocalOptions,
         chat: Conversation,
         switchable: Boolean,
         executing: Boolean = false,
-        executionTarget: LocalExecutionTarget? = null,
     ) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val bound = chat.bindConfig(settings)
-            val config = checkNotNull(bound.config)
+            val config = checkNotNull(chat.config)
             val workspace = config.workspaceId?.let { workspaceRepository.getById(it.toString()) }
             val local = workspace?.type == me.rerere.workspace.WorkspaceType.LOCAL.name
             val ready = workspace?.shellStatus == WorkspaceShellStatus.READY.name
@@ -125,15 +123,15 @@ class ChatToolFactory(
                 skills = if (executing && config.skills.isEmpty()) emptySet() else skillManager.listSkills().mapTo(hashSetOf()) { it.name },
                 connectedServers = mcpManager.syncingStatus.value.filterValues { it == McpStatus.Connected }.keys,
             )
-            bound.options(settings, switchable, environment, executionTarget)
+            chat.options(inputs, switchable, environment)
         }
 
     internal suspend fun createTools(
-        settings: Settings,
+        resources: LocalResources,
         scope: LocalTurnScope,
         options: ConversationOptions,
         conversationId: Uuid,
-        live: () -> Pair<Settings, Conversation>,
+        live: LiveTurn,
         currentHandoff: suspend () -> JsonObject,
         currentHistory: () -> Pair<ContextHistory, Uuid?>,
     ): List<Tool> {
@@ -179,8 +177,8 @@ class ChatToolFactory(
                 register(tool, id.toString()) { scope.historyCurrent(live().first) }
             }
         }
-        options.searchTools(settings).forEach { tool ->
-            val service = settings.searchServices.single { it.id == choices.searchService }
+        options.searchTools(resources).forEach { tool ->
+            val service = checkNotNull(resources.search)
             register(tool, JsonInstant.encodeToString(service)) { live().let { (s, c) -> scope.searchCurrent(s, c) } }
         }
         for (option in exposed.local) {
@@ -205,7 +203,7 @@ class ChatToolFactory(
                 name in live().second.config?.skills.orEmpty()
             }.forEach { register(it) }
         }
-        for (server in settings.mcpServers) {
+        for (server in resources.servers) {
             val names = exposed.servers[server.id] ?: continue
             for (name in names) {
                 val binding = server.forCall(name) ?: continue

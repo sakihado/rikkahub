@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.floating
 
+import me.rerere.rikkahub.data.ai.selectedSource
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -145,7 +146,7 @@ class ChatFloatingWindows(
         val conversation = combine(chatService.observeDisplay(id), chatService.getReplyMessageIdFlow(id), ::Pair)
         // The preview ticks independently; changing a token must not resolve the model again.
         val entry = combine(chatService.observeCommitted(id), settingsStore.settingsFlow) { chat, settings ->
-            chat.continuation(settings)
+            chat.continuation(settings.selectedSource(chat))
         }.distinctUntilChanged()
         return combine(
             conversation,

@@ -122,11 +122,11 @@ export function ReasoningPickerButton({
   conversation = null,
 }: ReasoningPickerButtonProps) {
   const { t } = useTranslation("input");
-  const { settings, currentAssistant } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
   const { currentModel } = useCurrentModel(conversation);
   const config = conversation?.config ?? null;
 
-  const canUse = Boolean(settings && currentAssistant && !disabled);
+  const canUse = Boolean(settings && config && !disabled);
   const canReasoning = isReasoningModel(currentModel);
   const { open, error, setError, popoverProps } = usePickerPopover(canUse);
 
@@ -253,7 +253,7 @@ export function ReasoningPickerButton({
           disabled={disabled || loading}
           onValueChange={setLocalIndex}
           onValueCommit={(index) => {
-            if (!currentAssistant) return;
+            if (!canUse) return;
             updateReasoningLevelMutation.mutate({
               reasoningLevel: REASONING_LEVELS[index],
             });

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web
 
+import me.rerere.rikkahub.data.ai.localOptions
 import kotlin.uuid.Uuid
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.ktor.server.application.install
@@ -122,11 +123,11 @@ class WebSettingsTest {
     @Test
     fun `remote options contain only public selections and no local authorization or provider secrets`() {
         val chat = sample.newConversation(Uuid.random(), assistant.id, null)
-        val choices = chat.options(sample, true, ToolEnvironment(rootAvailable = true, skills = setOf(sentinel))).webOptions()
+        val choices = chat.options(sample.localOptions(chat), true, ToolEnvironment(rootAvailable = true, skills = setOf(sentinel))).webOptions()
         val body = me.rerere.rikkahub.utils.JsonInstant.encodeToString(choices)
         assertClean(body)
         assertEquals(model.id.toString(), choices.selected.chatModelId)
-        assertEquals(setOf("selected", "manual", "canGenerate", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
+        assertEquals(setOf("selected", "manual", "canGenerate", "requiresMigration", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
             "searchUnavailable", "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
     }
 

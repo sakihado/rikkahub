@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.localProblem
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -148,7 +149,7 @@ class ChatDrawerVM(
         viewModelScope.launch { chatService.moveConversationToFolder(id, projectId) }
     }
 
-    internal data class PresetTarget(val assistantId: Uuid, val canSwitch: Boolean)
+    internal data class PresetTarget(val assistantId: Uuid, val canSwitch: Boolean, val repair: Boolean)
 
     internal fun presetTarget(id: Uuid) = flow {
         // Keep an off-screen conversation loaded: confirmation checks the exact revision previewed.
@@ -157,7 +158,7 @@ class ChatDrawerVM(
             chatService.getGenerationJobStateFlow(id).collect {
                 val options = checkNotNull(chatService.perform(id, ConversationAction.Options).options)
                 val current = chatService.observeCommitted(id).value
-                emit(PresetTarget(current.assistantId, options.canSwitch))
+                emit(PresetTarget(current.assistantId, options.canSwitch, options.selected.localProblem != null))
             }
         } finally {
             chatService.removeConversationReference(id)

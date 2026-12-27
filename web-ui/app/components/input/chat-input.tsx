@@ -17,6 +17,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
+import { useConversationOptions } from "~/hooks/use-current-model";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { ModelList } from "~/components/input/model-list";
 import { ReasoningPickerButton } from "~/components/input/reasoning-picker";
@@ -203,7 +204,8 @@ function ChatInputInner({
   const pasteLongTextThreshold = useSettingsStore(
     (state) => state.settings?.displaySetting.pasteLongTextThreshold ?? 1000,
   );
-  const { currentAssistant, settings } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
+  const options = useConversationOptions(conversation, ready);
 
   const quickMessages = React.useMemo(() => {
     const ids = conversation?.config?.quickMessageIds;
@@ -234,7 +236,8 @@ function ChatInputInner({
   const isEmpty = value.trim().length === 0 && attachments.length === 0;
 
   const canStop = ready && Boolean(onStop) && isGenerating && !disabled;
-  const canSend = ready && !isGenerating && !disabled && !isEmpty;
+  const blocked = !isEditing && !isGenerating && options?.canGenerate === false;
+  const canSend = ready && !blocked && !isGenerating && !disabled && !isEmpty;
   const canUpload =
     ready && !disabled && !isGenerating && !uploading && !submitting;
   const canSwitchModel = ready && !disabled && !uploading && !submitting;
@@ -744,6 +747,11 @@ function ChatInputInner({
         <p className="sr-only">
           {sendHint}
         </p>
+        {blocked && !error && (
+          <p className="mt-1 text-center text-xs text-destructive">
+            {t(options?.requiresMigration ? "chat.migrate_parameters" : "chat.model_unavailable")}
+          </p>
+        )}
         {error ? (
           <p className="mt-1 text-center text-xs text-destructive">{error}</p>
         ) : null}

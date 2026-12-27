@@ -38,8 +38,10 @@ data class ConversationConfig(
     // Tool defaults predate role capture. Neither an empty prompt nor a null temperature is a hole.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val role: ConversationRole? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val bindingProblem: BindingProblem? = null,
-    // Only a remembered first-send selection pins the channel in addition to the model entry.
+    // Pin remembered and independent connections. Reopening is not permission to fall back to the owner.
     @EncodeDefault(EncodeDefault.Mode.NEVER) val initialProviderId: Uuid? = null,
+    // Set by new draft creation only. Neither legacy history nor a fork proves a new first send.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val pendingFirstSend: Boolean = false,
     // Only a live turn needs to distinguish explicit permission changes from model defaults.
     @Transient val searchCommand: SearchCommand? = null,
 ) {
@@ -105,12 +107,14 @@ data class SamplingParameter(val key: String, val value: JsonPrimitive) {
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PresetDefaults(
     @Serializable(with = LenientLocalToolOptionListSerializer::class)
     val local: List<LocalToolOption>,
     val quickMessages: Set<Uuid> = emptySet(),
     val web: Boolean? = null, // Legacy snapshots have the preset value in enableWebSearch.
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val delegateProviderId: Uuid? = null,
 ) {
     val delegateModel get() = local.filterIsInstance<LocalToolOption.Subagents>().singleOrNull()?.modelId
 }
@@ -124,13 +128,18 @@ data class Selection<T>(val enabled: Set<T> = emptySet(), val disabled: Set<T> =
     )
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class ModelReference(val id: Uuid?)
+data class ModelReference(
+    val id: Uuid?,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val providerId: Uuid? = null,
+)
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Overrides(
     val model: Uuid? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val providerId: Uuid? = null,
     val searchService: Uuid? = null,
     val reasoning: ReasoningLevel? = null,
     val web: Boolean? = null,

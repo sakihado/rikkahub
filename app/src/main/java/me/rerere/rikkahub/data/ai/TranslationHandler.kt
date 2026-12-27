@@ -7,15 +7,13 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
-import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.utils.applyPlaceholders
 import java.util.Locale
 
@@ -23,16 +21,14 @@ class TranslationHandler(
     private val providerManager: ProviderManager,
     private val usageRecorder: UsageRecorder,
 ) {
-    fun translateText(
-        settings: Settings,
+    internal fun translateText(
+        request: AuxiliaryRequest,
         sourceText: String,
         targetLanguage: Locale,
         onStreamUpdate: ((String) -> Unit)? = null,
     ): Flow<String> = flow {
-        val selectedModel = settings.providers.findModelById(settings.translateModeId)
-            ?: error("Translation model not found")
-        val target = settings.targetFor(selectedModel)
-            ?: error("Translation model or provider is unavailable")
+        val target = request.target ?: error("Translation model or provider is unavailable")
+        request.requireCurrent()
         val model = target.model
         val providerSetting = target.setting
 
@@ -43,7 +39,7 @@ class TranslationHandler(
 
         if (!ModelRegistry.QWEN_MT.match(model.modelId)) {
             // Use regular translation with prompt
-            val prompt = settings.translatePrompt.applyPlaceholders(
+            val prompt = request.prompt.applyPlaceholders(
                 "source_text" to sourceText,
                 "target_lang" to targetLanguage.getDisplayName(Locale.ENGLISH),
             )
@@ -56,7 +52,7 @@ class TranslationHandler(
                 messages = messages,
                 params = TextGenerationParams(
                     model = model,
-                    reasoningLevel = ReasoningLevel.fromBudgetTokens(settings.translateThinkingBudget),
+                    reasoningLevel = request.reasoning,
                 ),
             ).collect { chunk ->
                 messages = streamChunkHandler.handle(messages, chunk)
@@ -98,5 +94,5 @@ class TranslationHandler(
                 emit(translatedText)
             }
         }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO + GenerationBinding { request.requireCurrent() })
 }

@@ -19,7 +19,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import kotlin.uuid.Uuid
 
 /** Local receipt, never imported with settings. A restored database always gets its own pass. */
-internal val Context.baselineReceipt get() = File(noBackupFilesDir, "conversation-baselines-v1")
+internal val Context.baselineReceipt get() = File(noBackupFilesDir, "conversation-baselines-v2")
 
 /** Only at startup, after restore and before settings or sessions are published. */
 internal suspend fun Context.freezeConversationBaselines(settings: Settings) = withContext(Dispatchers.IO) {
@@ -56,6 +56,13 @@ internal fun SupportSQLiteDatabase.freezeConversationBaselines(settings: Setting
                 arrayOf<Any>(draft.id.toString(), draft.preset.toString(), draft.preset.toString(), draft.updatedAt, draft.updatedAt),
             )
         }
+        // K06A recorded the entry ID, but only remembered first sends also carried the
+        // connection ID. Pin independent connections still identifiable at upgrade once.
+        // Never consult a replacement preset to infer an earlier route or rewrite an existing pin.
+        val connections = settings.providers.flatMap { it.models }.mapNotNull { model ->
+            model.providerOverwrite?.let { model.id to it.id }
+        }.toMap()
+        val legacyDrafts = drafts.associate { it.id to it.preset }
         var after = ""
         do {
             val previous = after
@@ -75,7 +82,21 @@ internal fun SupportSQLiteDatabase.freezeConversationBaselines(settings: Setting
                             customSystemPrompt = rows.getString(4).ifEmpty { null },
                         )
                         val bound = chat.bindConfig(settings)
-                        if (bound !== chat) add(after to bound)
+                        val config = checkNotNull(bound.config)
+                        val next = if (config.bindingProblem != null) config else {
+                            val o = config.overrides
+                            val defaults = config.defaults
+                            config.copy(
+                                initialProviderId = config.initialProviderId ?: connections[config.chatModelId],
+                                pendingFirstSend = config.pendingFirstSend || (raw.isEmpty() && legacyDrafts[id] == preset),
+                                defaults = defaults?.copy(delegateProviderId = defaults.delegateProviderId ?: connections[defaults.delegateModel]),
+                                overrides = o.copy(
+                                    providerId = o.providerId ?: connections[o.model],
+                                    target = o.target?.let { it.copy(providerId = it.providerId ?: connections[it.id]) },
+                                ),
+                            )
+                        }
+                        if (bound !== chat || config != next) add(after to bound.copy(config = next))
                     }
                 }
             }

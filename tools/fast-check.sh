@@ -12,10 +12,10 @@ Usage: tools/fast-check.sh [app|ai|resources|web|pre-push] [options]
 
 Scopes:
   app        App Kotlin/KSP compilation + core app tests (default).
-  ai         Model, engine and protocol unit tests; no implicit App compilation.
+  ai         Model, engine, runtime and protocol unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
   web        Frontend typecheck and SSE tests; no Gradle or auto-fixing lint.
-  pre-push   Model + engine + AI + workspace tests + App compilation/resource linking + core app tests.
+  pre-push   Model + engine + runtime + AI + workspace tests + App compilation/resource linking + core app tests.
 
 Options:
   --tests PATTERN   Replace default app filters, or filter the protocol test task.
@@ -122,11 +122,11 @@ esac
 
 tasks=()
 case "$mode" in
-    ai) tasks=(:core:model:test :ai:engine:test :ai:testDebugUnitTest) ;;
+    ai) tasks=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest) ;;
     app) tasks=(:app:compileGithubDebugKotlin :app:testGithubDebugUnitTest) ;;
     resources) tasks=(:app:processGithubDebugResources) ;;
     pre-push)
-        tasks=(:core:model:test :ai:engine:test :ai:testDebugUnitTest)
+        tasks=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest)
         if [[ $include_workspace == 1 ]]; then
             tasks+=(:workspace:testDebugUnitTest)
         fi

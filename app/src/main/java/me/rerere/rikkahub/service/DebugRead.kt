@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.web.dto.webConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -28,8 +29,6 @@ import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
 import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
-import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.data.model.replyMarks
@@ -194,11 +193,11 @@ internal suspend fun debugReadView(
     args: JsonObject,
     chat: Conversation,
     inbox: InboxState,
-    settings: Settings,
+    inputs: LocalOptions,
     request: JsonObject?,
     running: Boolean = false,
     dump: ((String?) -> String?)? = null,
-    queryOptions: suspend () -> ConversationOptions = { chat.options(settings, false, ToolEnvironment()) },
+    queryOptions: suspend () -> ConversationOptions = { chat.options(inputs, false, ToolEnvironment()) },
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -212,7 +211,7 @@ internal suspend fun debugReadView(
     }
     return when (view) {
         DebugView.MESSAGES -> {
-            val resumeId = chat.continuableId(settings, running)
+            val resumeId = chat.continuableId(inputs.resources.target?.source, running)
             val activeId = chat.replyNode?.currentMessage?.id
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
@@ -324,21 +323,21 @@ internal suspend fun debugReadView(
             put("options", JsonInstant.encodeToJsonElement(options.webOptions()))
             put("localTools", JsonInstant.encodeToJsonElement(options.selected.localTools))
             put("exposedLocalTools", JsonInstant.encodeToJsonElement(options.exposed.local))
-            val models = settings.providers.flatMap { it.models }.filter { it.id in options.availableModels }
+            val models = inputs.models.values
             if (models.size - offset > limit) put("nextOffset", offset + limit)
             putJsonArray("models") {
                 models.drop(offset).take(limit).forEach { model ->
                     add(buildJsonObject {
                         put("modelId", model.id.toString())
                         put("name", model.displayName)
-                        put("channel", model.findProvider(settings.providers)?.name)
+                        put("channel", model.channel)
                     })
                 }
             }
         }
         DebugView.MAINTENANCE -> {
             val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
-            val (_, preview) = chat.manualPlan(settings, options, MaintenanceOrigin.DEBUG, offset, limit)
+            val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit)
             JsonInstant.encodeToJsonElement(preview).jsonObject
         }
         DebugView.CONTEXT -> {

@@ -110,72 +110,82 @@ private const val READ_DEFAULT_LIMIT = 20
 private const val READ_MAX_LIMIT = 40
 private const val READ_MESSAGE_LENGTH = 12_000
 
-/**
- * 给后台记忆整理用的对话查询工具，只能看到 [assistantIds] 这些助手的对话：
- * 独立记忆库的助手不该读到别的助手的对话内容。
- */
-fun createMemoryConversationTools(
-    conversationRepo: ConversationRepository,
-    assistantIds: Set<Uuid>,
-): List<Tool> = listOf(
-    conversationSearchTool { query -> conversationRepo.searchMessagesForModel(query, assistantIds) },
-    Tool(
-        name = "conversation_read",
-        description = """
-            Read the messages of one conversation in full, by position.
-            Use it when a message you were given was cut off, or a search snippet needs its surrounding context.
-            Positions are the #numbers shown next to each message.
-        """.trimIndent(),
-        parameters = {
-            InputSchema.Obj(
-                properties = buildJsonObject {
-                    put("conversation_id", buildJsonObject {
-                        put("type", "string")
-                        put("description", "Id of the conversation")
-                    })
-                    put("offset", buildJsonObject {
-                        put("type", "integer")
-                        put("description", "Position of the first message to return (default: 0)")
-                    })
-                    put("limit", buildJsonObject {
-                        put("type", "integer")
-                        put(
-                            "description",
-                            "Maximum number of messages to return (default: $READ_DEFAULT_LIMIT, max: $READ_MAX_LIMIT)"
-                        )
-                    })
-                },
-                required = listOf("conversation_id")
-            )
-        },
-        execute = {
-            val args = it.jsonObject
-            val conversation = args["conversation_id"]?.jsonPrimitive?.contentOrNull
-                ?.let { id -> runCatching { Uuid.parse(id) }.getOrNull() }
-                ?.let { id -> conversationRepo.getConversationById(id) }
-                ?.takeIf { conversation -> conversation.dataScopeId == conversation.assistantId && conversation.dataScopeId in assistantIds }
-                ?: error("conversation not found")
-            val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
-            val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: READ_DEFAULT_LIMIT).coerceIn(1, READ_MAX_LIMIT)
-            val messages = conversation.dialogueMessages()
-            val payload = buildJsonObject {
-                put("title", conversation.title.ifBlank { "Untitled" })
-                put("total", messages.size)
-                put("messages", buildJsonArray {
-                    messages.drop(offset).take(limit).forEachIndexed { index, message ->
-                        add(buildJsonObject {
-                            put("position", offset + index)
-                            put("role", message.role.name)
-                            put("date", message.createdAt.date.toString())
-                            put("text", message.toText().take(READ_MESSAGE_LENGTH))
-                        })
-                    }
-                })
+/** Preserve the positions printed in the transcript; a later, unfinished turn is NOT in this batch. */
+internal class MemoryMaterial(val chat: Conversation, val messages: List<IndexedValue<UIMessage>>)
+
+/** Only the batch admitted by the scheduler AND the transcript budget. Do not query the store
+ * again by role, even for a manual run. The transcript is already loaded and branch-filtered. */
+internal fun createMemoryConversationTools(
+    sources: List<MemoryMaterial>,
+    search: suspend (String, Set<Uuid>, Set<Uuid>) -> List<MessageSearchResult>,
+): List<Tool> {
+    val approved = sources.filter { it.chat.assistantId == it.chat.dataScopeId }.associateBy { it.chat.id }
+    if (approved.isEmpty()) return emptyList()
+    val roles = approved.values.mapTo(mutableSetOf()) { it.chat.assistantId }
+    return listOf(
+        conversationSearchTool { query ->
+            search(query, roles, approved.keys).filter { hit ->
+                val source = Uuid.parseOrNull(hit.conversationId)?.let(approved::get)
+                source != null && source.messages.any { it.value.id.toString() == hit.messageId }
             }
-            listOf(UIMessagePart.Text(payload.toString()))
-        }
-    ),
-)
+        },
+        Tool(
+            name = "conversation_read",
+            description = """
+                Read the messages of one conversation in full, by position.
+                Use it when a message you were given was cut off, or a search snippet needs its surrounding context.
+                Positions are the #numbers shown next to each message.
+            """.trimIndent(),
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("conversation_id", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Id of the conversation")
+                        })
+                        put("offset", buildJsonObject {
+                            put("type", "integer")
+                            put("description", "Position of the first message to return (default: 0)")
+                        })
+                        put("limit", buildJsonObject {
+                            put("type", "integer")
+                            put(
+                                "description",
+                                "Maximum number of messages to return (default: $READ_DEFAULT_LIMIT, max: $READ_MAX_LIMIT)"
+                            )
+                        })
+                    },
+                    required = listOf("conversation_id")
+                )
+            },
+            execute = {
+                val args = it.jsonObject
+                val conversation = args["conversation_id"]?.jsonPrimitive?.contentOrNull
+                    ?.let { id -> runCatching { Uuid.parse(id) }.getOrNull() }
+                    ?.let(approved::get)
+                    ?: error("conversation not found")
+                val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: READ_DEFAULT_LIMIT).coerceIn(1, READ_MAX_LIMIT)
+                val messages = conversation.messages
+                val payload = buildJsonObject {
+                    put("title", conversation.chat.title.ifBlank { "Untitled" })
+                    put("total", messages.size)
+                    put("messages", buildJsonArray {
+                        messages.filter { it.index >= offset }.take(limit).forEach { (position, message) ->
+                            add(buildJsonObject {
+                                put("position", position)
+                                put("role", message.role.name)
+                                put("date", message.createdAt.date.toString())
+                                put("text", message.toText().take(READ_MESSAGE_LENGTH))
+                            })
+                        }
+                    })
+                }
+                listOf(UIMessagePart.Text(payload.toString()))
+            }
+        ),
+    )
+}
 
 /** 当前分支上用户和助手的消息，位置编号以这个列表为准 */
 internal fun Conversation.dialogueMessages(): List<UIMessage> =

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.selectedSource
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -379,7 +380,7 @@ private fun ChatListNormal(
         settings.getAssistantById(conversation.assistantId)?.withConversation(conversation)
     }
     val continuation = remember(conversation, settings, loading, compressing) {
-        if (loading || compressing) ReplyContinuation.NONE else conversation.continuation(settings)
+        if (loading || compressing) ReplyContinuation.NONE else conversation.continuation(settings.selectedSource(conversation))
     }
     val replyId = conversation.replyNode?.currentMessage?.id
     val committed = remember(conversation.messageNodes) { conversation.messageNodes.associateBy { it.id } }

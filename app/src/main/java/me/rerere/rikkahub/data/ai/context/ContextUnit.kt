@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.context
 
-import java.security.MessageDigest
 import java.util.WeakHashMap
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
@@ -53,9 +52,6 @@ internal val UIMessage.hasUncommittedParts: Boolean
 
 // Immutable canonical parts are shared across streaming snapshots. Do not serialize the history per token.
 private val versions = WeakHashMap<UIMessagePart, String>()
-
-internal fun fingerprint(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray()).take(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
 internal fun UIMessagePart.version(): String {
     synchronized(versions) { versions[this]?.let { return it } }

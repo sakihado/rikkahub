@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.choose
 import me.rerere.rikkahub.service.HostAccess
@@ -50,6 +52,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withToolApproval
@@ -287,15 +290,15 @@ class SubagentRuntimeTest {
             providers = listOf(setting.copy(models = listOf(model.copy(searchDefault = me.rerere.ai.provider.SearchDefault.EXTERNAL)))), assistants = listOf(assistant),
             searchServices = listOf(SearchServiceOptions.BingLocalOptions()), searchServiceSelected = 0,
         )
-        val disabled = enabled.copy(assistants = listOf(assistant.copy(localTools = emptyList())))
+        var chat = parent.bindConfig(enabled)
         var latest = enabled
         val names = listOf("workspace_search", "workspace_list_files", "workspace_read_file", "search_web")
         val table = names.map { name -> Tool(name, "parent", isReadOnly = true) { error("must not use parent's file reader") } }
         var requests = 0
         suspend fun bind(tools: List<Tool> = table, entity: WorkspaceEntity = workspace) = bindDelegation(
-            settings = latest, conversation = parent, parentTools = tools,
+            resources = latest.localResources(chat), conversation = chat, parentTools = tools,
             loadWorkspace = { id -> entity.takeIf { it.id == id } },
-            openFiles = { _, _ -> files() }, live = { latest to parent },
+            openFiles = { _, _ -> files() }, live = { latest.liveTurn(chat, checkNotNull(chat.config)) },
         ) { selected ->
             assertEquals(setting.id, selected.id)
             Script { messages, params ->
@@ -327,7 +330,9 @@ class SubagentRuntimeTest {
         latest = enabled.copy(providers = listOf(setting.copy(models = listOf(model), baseUrl = "https://new.invalid")))
         assertTrue(bound.gate(review) is Requirement.Reject)
         assertNotEquals(bound.delegation?.scope, bind()?.delegation?.scope)
-        latest = disabled
+        latest = enabled.copy(assistants = emptyList())
+        assertEquals(Requirement.Confirm, bound.gate(explore))
+        chat = chat.choose(latest, Choice.Local(LocalToolOption.Subagents(), false))
         assertTrue(bound.gate(explore) is Requirement.Reject)
         assertNull(bind())
         assertEquals(2, requests)
@@ -349,9 +354,9 @@ class SubagentRuntimeTest {
         var live = original
         var childRequests = 0
         suspend fun rebuild() = checkNotNull(bindDelegation(
-            settings = settings, conversation = live, parentTools = emptyList(),
+            resources = settings.localResources(live), conversation = live, parentTools = emptyList(),
             loadWorkspace = { error("no file grants") }, openFiles = { _, _ -> error("no file grants") },
-            live = { settings to live },
+            live = { settings.liveTurn(live, checkNotNull(original.config)) },
         ) {
             Script { messages, params ->
                 childRequests++
@@ -437,11 +442,12 @@ class SubagentRuntimeTest {
         val assistant = Assistant(id = parent.assistantId, chatModelId = parentModel.id, localTools = emptyList())
         val childProvider = ProviderSetting.Claude(models = listOf(model))
         val settings = Settings(assistants = listOf(assistant), providers = listOf(setting.copy(models = listOf(parentModel)), childProvider))
-        assertNull(settings.childTarget(parent))
+        fun Settings.child() = localResources(parent.bindConfig(this)).child
+        assertNull(settings.child())
         fun select(id: Uuid?) = settings.copy(assistants = listOf(assistant.copy(localTools = listOf(LocalToolOption.Subagents(id)))))
-        assertEquals(parentModel.id, select(null).childTarget(parent)?.model?.id)
-        assertNull(select(Uuid.random()).childTarget(parent))
-        val explicit = checkNotNull(select(model.id).childTarget(parent))
+        assertEquals(parentModel.id, select(null).child()?.model?.id)
+        assertNull(select(Uuid.random()).child())
+        val explicit = checkNotNull(select(model.id).child())
         assertEquals(childProvider.id, explicit.setting.id)
         assertNotEquals(explicit.bindingId(parent, null, null), target.bindingId(parent, null, null))
     }

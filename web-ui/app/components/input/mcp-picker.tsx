@@ -48,9 +48,9 @@ export function McpPickerButton({
   conversation = null,
 }: McpPickerButtonProps) {
   const { t } = useTranslation("input");
-  const { settings, currentAssistant } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
 
-  const canUse = Boolean(settings && currentAssistant && !disabled);
+  const canUse = Boolean(settings && conversation?.config && !disabled);
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
   const allServers = settings?.mcpServers ?? [];
@@ -95,13 +95,13 @@ export function McpPickerButton({
 
   const handleToggleServer = React.useCallback(
     (serverId: string, enabled: boolean) => {
-      if (!canUse || !currentAssistant) {
+      if (!canUse) {
         return;
       }
 
       updateMcpMutation.mutate({ serverId, enabled });
     },
-    [canUse, currentAssistant, updateMcpMutation],
+    [canUse, updateMcpMutation],
   );
 
   return (

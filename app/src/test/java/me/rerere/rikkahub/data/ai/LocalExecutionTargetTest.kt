@@ -88,16 +88,16 @@ class LocalExecutionTargetTest {
         val restricted = JsonInstant.decodeFromString<ProviderSetting.OpenAI>(
             JsonInstant.encodeToString(saved.copy(restrictedResponses = true)),
         )
-        val original = LocalTurnScope(settings(saved), chat)
+        val original = LocalTurnScope(settings(saved).localResources(chat), chat)
         val active = settings(restricted)
-        assertFalse(original.requestCurrent(active, chat))
-        assertFalse(LocalTurnScope(settings(saved.copy(useResponseApi = true)), chat).requestCurrent(active, chat))
-        assertTrue(LocalTurnScope(settings(saved.copy(useResponseApi = true, clientCompat = me.rerere.ai.provider.ClientCompatProfile.CODEX)), chat).requestCurrent(active, chat))
-        assertFalse(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(responsesPath = "/changed")), chat))
-        assertTrue(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(chatCompletionsPath = "/unused")), chat))
+        assertFalse(original.requestCurrent(active.localResources(chat), chat))
+        assertFalse(LocalTurnScope(settings(saved.copy(useResponseApi = true)).localResources(chat), chat).requestCurrent(active.localResources(chat), chat))
+        assertTrue(LocalTurnScope(settings(saved.copy(useResponseApi = true, clientCompat = me.rerere.ai.provider.ClientCompatProfile.CODEX)).localResources(chat), chat).requestCurrent(active.localResources(chat), chat))
+        assertFalse(LocalTurnScope(active.localResources(chat), chat).requestCurrent(settings(restricted.copy(responsesPath = "/changed")).localResources(chat), chat))
+        assertTrue(LocalTurnScope(active.localResources(chat), chat).requestCurrent(settings(restricted.copy(chatCompletionsPath = "/unused")).localResources(chat), chat))
         assertFalse(restricted.useResponseApi)
         assertEquals("/custom-responses", restricted.requestPath)
-        assertTrue(chat.options(active, true, ToolEnvironment()).supportsBuiltInSearch)
+        assertTrue(chat.options(active.localOptions(chat), true, ToolEnvironment()).supportsBuiltInSearch)
 
         val requests = mutableListOf<Pair<String, String>>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -118,8 +118,8 @@ class LocalExecutionTargetTest {
         val manager = ProviderManager(client, null) { _, _ -> error("API keys never acquire account credentials") }
         suspend fun send(s: Settings) {
             val target = s.requireChatTarget(chat)
-            val turn = ChatTurnContext(s, target, chat, null, LocalTurnScope(s, chat), { true }, emptyList(),
-                chat.options(s, true, ToolEnvironment(), target))
+            val turn = ChatTurnContext(s.retryPolicy(), chat, null, LocalTurnScope(s.localResources(chat), chat), { true }, emptyList(),
+                chat.options(s.localOptions(chat), true, ToolEnvironment()))
             manager.getProviderByType(target.setting).generateText(target.setting, listOf(UIMessage.user("go")), turn.chatParams(turn.tools))
         }
         send(active)
@@ -156,14 +156,14 @@ class LocalExecutionTargetTest {
         }.build())
         suspend fun checkTurn(chat: Conversation, expected: SearchMode) {
             val target = s.requireChatTarget(chat)
-            val options = chat.options(s, true, ToolEnvironment(), target)
+            val options = chat.options(s.localOptions(chat), true, ToolEnvironment())
             assertEquals(expected, options.exposed.search)
             val web = options.webOptions()
             assertEquals(expected == SearchMode.BUILT_IN, web.builtInSearch)
             assertEquals(expected == SearchMode.EXTERNAL, web.externalSearch)
-            val tools = options.searchTools(s).toList()
+            val tools = options.searchTools(s.localResources(chat)).toList()
             assertEquals(web.externalSearch, tools.any { it.name == "search_web" })
-            val turn = ChatTurnContext(s, target, chat, null, LocalTurnScope(s, chat), { true }, tools, options)
+            val turn = ChatTurnContext(s.retryPolicy(), chat, null, LocalTurnScope(s.localResources(chat), chat), { true }, tools, options)
             provider.generateText(target.setting as ProviderSetting.OpenAI, listOf(UIMessage.user("test")), turn.chatParams(tools))
             assertEquals(web.builtInSearch, "\"web_search\"" in body)
             assertEquals(web.externalSearch, "\"search_web\"" in body)
@@ -174,19 +174,19 @@ class LocalExecutionTargetTest {
         checkTurn(manual, SearchMode.EXTERNAL)
         val same = manual.choose(s, ConversationAction.Configure(a.id))
         checkTurn(same, SearchMode.EXTERNAL)
-        val scope = LocalTurnScope(s, same)
+        val scope = LocalTurnScope(s.localResources(same), same)
         val off = same.choose(s, ConversationAction.Configure(b.id))
         checkTurn(off, SearchMode.OFF)
         val back = off.choose(s, Choice.Restore(Choice.Field.MODEL))
         assertEquals(service.id, back.config?.searchService)
         checkTurn(back, SearchMode.BUILT_IN)
-        assertTrue(scope.searchCurrent(s, off) && scope.searchCurrent(s, back))
-        assertTrue(scope.searchCurrent(s, off.choose(s, ConversationAction.Search(true, false))))
+        assertTrue(scope.searchCurrent(s.localResources(chat = same), off) && scope.searchCurrent(s.localResources(chat = same), back))
+        assertTrue(scope.searchCurrent(s.localResources(chat = same), off.choose(s, ConversationAction.Search(true, false))))
         val revoked = off.choose(s, ConversationAction.Search(false, false))
-        assertFalse(scope.searchCurrent(s, revoked))
-        assertFalse(scope.searchCurrent(s, revoked.choose(s, ConversationAction.Configure(a.id))))
-        assertFalse(scope.searchCurrent(s.copy(searchServices = emptyList()), same))
-        assertFalse(LocalTurnScope(s, back).searchCurrent(s, back.choose(s, ConversationAction.Search(null, false))))
+        assertFalse(scope.searchCurrent(s.localResources(chat = same), revoked))
+        assertFalse(scope.searchCurrent(s.localResources(chat = same), revoked.choose(s, ConversationAction.Configure(a.id))))
+        assertFalse(scope.searchCurrent(s.copy(searchServices = emptyList()).localResources(same), same))
+        assertFalse(LocalTurnScope(s.localResources(back), back).searchCurrent(s.localResources(back), back.choose(s, ConversationAction.Search(null, false))))
     }
 
     @Test
@@ -344,7 +344,7 @@ class LocalExecutionTargetTest {
         )
         val settings = Settings(assistantId = assistant.id, assistants = listOf(assistant), chatModelId = modelId, providers = listOf(owner))
         val conversation = settings.newConversation(Uuid.parse("00000000-0000-4000-8000-000000000125"), assistant.id, null)
-        val scope = LocalTurnScope(settings, conversation)
+        val scope = LocalTurnScope(settings.localResources(conversation), conversation)
         val target = checkNotNull(settings.localTarget(conversation, stream = false))
 
         // This encodes the pre-R1 persisted boolean representation independently of routeKey().
@@ -429,7 +429,7 @@ class LocalExecutionTargetTest {
         val changedSetting = (model.providerOverwrite as ProviderSetting.OpenAI).copy(baseUrl = "https://changed.example/v2")
         val changedModel = model.copy(providerOverwrite = changedSetting)
         val changedSettings = settings.copy(providers = listOf(owner.copy(models = listOf(changedModel))))
-        val changedScope = LocalTurnScope(changedSettings, conversation)
+        val changedScope = LocalTurnScope(changedSettings.localResources(conversation), conversation)
         val changedTarget = checkNotNull(changedSettings.localTarget(conversation, stream = false))
         assertFalse(changedTarget.routeKey() == target.routeKey())
         var staleCall: UIMessagePart.Tool? = null

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.choose
 import me.rerere.rikkahub.service.HostAccess
@@ -19,7 +21,6 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.archiveRef
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.localTarget
-import me.rerere.rikkahub.data.ai.subagent.childTarget
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
@@ -68,27 +69,44 @@ class LocalTurnScopeTest {
     )
     private val layout = WorkspaceLayout("/workspace", listOf("/workspace"), unavailableRoots = listOf("/sdcard"))
 
+    @Test fun `loss of a data grant stops an in-flight request but not the next independent turn`() {
+        val shared = preset.copy(enableMemory = true, useGlobalMemory = true, enableRecentChatsReference = true)
+        val start = settings.copy(assistants = listOf(shared))
+        val scope = LocalTurnScope(start.localResources(chat), chat)
+        assertEquals(preset.id, scope.historyScope)
+        val deleted = settings.copy(assistants = listOf(other.copy(enableMemory = true, useGlobalMemory = true,
+            enableRecentChatsReference = true)))
+        val revoked = start.copy(assistants = listOf(shared.copy(enableRecentChatsReference = false)))
+        assertFalse(scope.requestCurrent(revoked.localResources(chat), chat))
+        assertFalse(scope.requestCurrent(deleted.localResources(chat), chat))
+        val fresh = LocalTurnScope(deleted.localResources(chat), chat)
+        assertTrue(fresh.requestCurrent(deleted.localResources(chat), chat))
+        assertNull(fresh.memoryId)
+        assertNull(fresh.historyScope)
+        assertEquals(original.id, deleted.localResources(chat).child?.model?.id)
+    }
+
     @Test
     fun `membership changes and preset edits do not rebind a project conversation or its fork`() = runTest {
-        val scope = LocalTurnScope(settings, chat)
+        val scope = LocalTurnScope(settings.localResources(chat), chat)
         val changed = settings.copy(chatModelId = next.id, assistants = listOf(other, preset.copy(workspaceId = Uuid.random(), chatModelId = next.id)))
         val destination = project.copy(id = Uuid.random(), workspaceId = Uuid.random(), systemPrompt = "other project")
         val moved = chat.copy(folderId = destination.id).bindConfig(changed)
-        assertTrue(scope.isCurrent(changed, moved))
-        assertTrue(scope.isCurrent(changed, moved.copy(folderId = null)))
+        assertTrue(scope.isCurrent(changed.localResources(moved, scope.choices), moved))
+        assertTrue(scope.isCurrent(changed.localResources(moved, scope.choices), moved.copy(folderId = null)))
         val fork = checkNotNull(moved.fork(answer.id, emptySet()) { error("no attachments") })
-        assertFalse(scope.isCurrent(changed, fork))
-        assertEquals(moved.config, fork.config)
+        assertFalse(scope.isCurrent(changed.localResources(fork, scope.choices), fork))
+        assertEquals(moved.config?.copy(pendingFirstSend = false), fork.config)
         assertEquals(destination.id, fork.folderId)
         assertEquals(other.id, changed.assistantId)
-        val forkScope = LocalTurnScope(changed, fork)
-        assertEquals(preset.id, forkScope.assistant.id)
+        val forkScope = LocalTurnScope(changed.localResources(fork), fork)
+        assertEquals(preset.id, fork.assistantId)
         assertEquals(project.workspaceId, forkScope.choices.workspaceId)
         assertEquals(original.id, changed.localTarget(fork, true)?.model?.id)
-        assertEquals(original.id, changed.childTarget(fork)?.model?.id)
+        assertEquals(original.id, changed.localResources(fork).child?.model?.id)
         val variables = SystemPromptVariables("role", "m", "date", "en", "UTC", "phone", "os", "user")
-        assertEquals("custom\n\nprivate rule role", variables.resolve(forkScope.assistant, fork.customSystemPrompt, forkScope.projectPrompt))
-        val snapshot = forkScope.handoff({ changed to fork }, null, { null }) { id, host ->
+        assertEquals("custom\n\nprivate rule role", variables.resolve(forkScope.binding.role, fork.customSystemPrompt, forkScope.projectPrompt))
+        val snapshot = forkScope.handoff({ changed.localResources(fork) to fork }, null, { null }) { id, host ->
             assertEquals(project.workspaceId, id)
             assertFalse(host)
             layout
@@ -109,10 +127,10 @@ class LocalTurnScopeTest {
     fun `history tool consults latest branch after layout lookup without restoring either exclusion`() = runTest {
         val initial = chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(goal.id)))
         var live = initial
-        val scope = LocalTurnScope(settings, initial)
+        val scope = LocalTurnScope(settings.localResources(initial), initial)
         val node = chat.messageNodes[1].id
         var reply: Uuid? = null
-        fun latest() = settings to live
+        fun latest() = settings.liveTurn(live, scope.choices)
         val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), chat.id) {
             scope.history(::latest, node, reply)
         }
@@ -144,9 +162,9 @@ class LocalTurnScopeTest {
         val selected = chat.copy(messageNodes = listOf(chat.messageNodes.first(), node, chat.messageNodes.last()))
         var live = selected
         var replyId: Uuid? = original.id
-        val scope = LocalTurnScope(settings, selected)
+        val scope = LocalTurnScope(settings.localResources(selected), selected)
         val reader = ConversationHistoryReader(store, chat.id) {
-            scope.history({ settings to live }, node.id, replyId)
+            scope.history({ settings.liveTurn(live, scope.choices) }, node.id, replyId)
         }
         val refs = listOf(archiveRef(saved.archiveId), "history://archive/${saved.archiveId}",
             historyRef(original.id, call), historyRef(original.id, call.toolCallId, 0))
@@ -170,7 +188,7 @@ class LocalTurnScopeTest {
     @Test
     fun `changed environment or host revocation during suspended lookup rejects stale access`() = runTest {
         val granted = chat.choose(settings, Choice.Shield(HostAccess.PROBE, project.workspaceId))
-        val scope = LocalTurnScope(settings, granted)
+        val scope = LocalTurnScope(settings.localResources(granted), granted)
         val rebound = granted.choose(settings, Choice.Workspace(Uuid.random()))
         assertNull(rebound.workspaceCwd)
         assertFalse(rebound.workspaceHostAccess)
@@ -181,45 +199,45 @@ class LocalTurnScopeTest {
         )) {
             var live = granted
             val error = runCatching {
-                scope.handoff({ settings to live }, null, { null }) { _, _ -> yield(); live = replacement; layout }
+                scope.handoff({ settings.liveTurn(live, scope.choices) }, null, { null }) { _, _ -> yield(); live = replacement; layout }
             }.exceptionOrNull()
             assertTrue(error is IllegalStateException)
-            assertFalse(scope.isCurrent(settings, replacement))
+            assertFalse(scope.isCurrent(settings.localResources(replacement, scope.choices), replacement))
             // Plain transcript recall needs no workspace, unlike the handoff's layout lookup.
-            assertEquals(scope.requestCurrent(settings, live), runCatching { scope.history({ settings to live }, null, null) }.isSuccess)
+            assertEquals(scope.requestCurrent(settings.localResources(live, scope.choices), live), runCatching { scope.history({ settings.liveTurn(live, scope.choices) }, null, null) }.isSuccess)
         }
     }
 
     @Test
     fun `unavailable and hidden directories are not exported or treated as file access`() = runTest {
-        suspend fun export(source: Conversation, visible: WorkspaceLayout?) = LocalTurnScope(settings, source)
-            .handoff({ settings to source }, null, { null }) { _, _ -> visible }.toString()
+        suspend fun export(source: Conversation, visible: WorkspaceLayout?) = LocalTurnScope(settings.localResources(source), source)
+            .handoff({ settings.localResources(source) to source }, null, { null }) { _, _ -> visible }.toString()
         assertFalse(export(chat, null).contains("/workspace/src"))
         for (path in listOf("/sdcard/private", "/workspace/../sdcard/secret", "relative", "/../escape", "/workspace/a\nb")) {
             assertFalse(export(chat.copy(workspaceCwd = path), layout).contains("\"cwd\""))
         }
         val plain = settings.newConversation(Uuid.random(), null, null)
         assertTrue(plain.config != null)
-        val scope = LocalTurnScope(settings, plain)
-        assertTrue(scope.isCurrent(settings, plain.bindConfig(settings)))
-        assertFalse(scope.handoff({ settings to plain }, null, { null }) { _, _ -> error("no workspace") }
+        val scope = LocalTurnScope(settings.localResources(plain), plain)
+        assertTrue(scope.isCurrent(settings.localResources(plain, scope.choices), plain.bindConfig(settings)))
+        assertFalse(scope.handoff({ settings.localResources(plain) to plain }, null, { null }) { _, _ -> error("no workspace") }
             .toString().contains("\"kind\":\"project\""))
     }
 
     @Test
     fun `ordinary provider edits and parent model changes keep the captured route but a changed endpoint does not`() {
-        val initial = LocalTurnScope(settings, chat)
+        val initial = LocalTurnScope(settings.localResources(chat), chat)
         val changed = chat.choose(settings, ConversationAction.Configure(next.id))
         val captured = checkNotNull(settings.localTarget(chat, stream = false))
         val selectedForNextTurn = checkNotNull(settings.localTarget(changed, stream = false))
         assertEquals(original.id, captured.model.id)
         assertEquals(next.id, selectedForNextTurn.model.id)
-        assertTrue(initial.requestCurrent(settings, changed))
+        assertTrue(initial.requestCurrent(settings.localResources(chat), changed))
         val p = settings.providers.single() as ProviderSetting.OpenAI
         val latest = p.copy(name = "renamed", models = listOf(original.copy(displayName = "new"), next.copy(contextLength = 500)))
-        assertTrue(initial.requestCurrent(settings.copy(providers = listOf(latest)), changed))
-        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(enabled = false))), changed))
-        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(baseUrl = "https://changed.invalid"))), changed))
-        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(models = listOf(next)))), changed))
+        assertTrue(initial.requestCurrent(settings.copy(providers = listOf(latest)).localResources(chat), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(enabled = false))).localResources(chat), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(baseUrl = "https://changed.invalid"))).localResources(chat), changed))
+        assertFalse(initial.requestCurrent(settings.copy(providers = listOf(latest.copy(models = listOf(next)))).localResources(chat), changed))
     }
 }

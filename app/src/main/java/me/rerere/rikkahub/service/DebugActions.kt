@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
@@ -17,9 +18,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
-import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.ai.ui.ExecutionSource
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.utils.JsonInstant
@@ -70,7 +70,7 @@ internal fun JsonObject.maintenanceOptions(): MaintenanceOptions {
 
 internal data class DebugCommand(val action: ConversationAction, val preview: String)
 
-internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: Settings): DebugCommand {
+internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uuid) -> String?): DebugCommand {
     require(args.toString().length <= 32 * 1024)
     val used = mutableSetOf("target", "reason", "action")
     fun string(key: String) = args.stringArg(key.also { used += it })
@@ -128,8 +128,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, settings: S
             require(chat.config != null && ("modelId" in args || "reasoning" in args))
             val modelId = if ("modelId" in args) id("modelId") else null
             if (modelId != null) {
-                val model = settings.selectableModel(modelId)
-                details += model.displayName
+                details += requireNotNull(lookup(modelId)) { "请选择可用的聊天模型" }
             }
             ConversationAction.Configure(modelId, if ("reasoning" in args) ReasoningLevel.valueOf(string("reasoning").uppercase()) else null)
         }
@@ -183,7 +182,7 @@ internal fun ConversationAction.approvalVersion(
     chat: Conversation,
     inbox: InboxState,
     jobToken: Uuid?,
-    settings: Settings,
+    target: LocalExecutionTarget?,
     scope: String,
     preview: String,
 ): String {
@@ -197,18 +196,18 @@ internal fun ConversationAction.approvalVersion(
         is ConversationAction.RemoveQueued -> queued(inbox.items.single { it.id == itemId })
         is ConversationAction.EditQueued -> queued(inbox.messages.single { it.id == itemId && !it.isEditing })
         is ConversationAction.Send -> if (jobToken != null) "queue:$jobToken" else
-            chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
+            chat.debugApprovalKey(target?.model, preview, scope)
         is ConversationAction.SetTitle -> chat.title
         ConversationAction.DumpRequest -> "dump:$scope"
-        else -> chat.debugApprovalKey(settings.getChatModelOf(chat), preview, scope)
+        else -> chat.debugApprovalKey(target?.model, preview, scope)
     }
 }
 
-internal fun ConversationAction.blocked(chat: Conversation, running: Boolean, settings: Settings) = when (this) {
+internal fun ConversationAction.blocked(chat: Conversation, running: Boolean, destination: ExecutionSource?) = when (this) {
     is ConversationAction.Send, ConversationAction.Stop, ConversationAction.ResumeQueue,
     is ConversationAction.EditQueued, is ConversationAction.RemoveQueued,
     ConversationAction.DumpRequest -> false
-    is ConversationAction.Continue -> messageId != chat.continuableId(settings, running)
+    is ConversationAction.Continue -> messageId != chat.continuableId(destination, running)
     is ConversationAction.Regenerate -> running || chat.isAwaitingToolApproval
     else -> running
 }

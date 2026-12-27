@@ -34,6 +34,7 @@ dependencyResolutionManagement {
 rootProject.name = "rikkahub"
 include(":app")
 include(":core:model")
+include(":core:runtime")
 include(":ai")
 include(":ai:engine")
 include(":search")

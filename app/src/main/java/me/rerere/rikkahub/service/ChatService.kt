@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalOptions
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.localOptions
+import me.rerere.rikkahub.data.ai.localProblem
 import android.app.Application
 import me.rerere.rikkahub.data.model.AcpConfig
 import me.rerere.rikkahub.data.model.bindConfig
@@ -14,6 +18,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,7 +37,6 @@ import me.rerere.rikkahub.data.ai.subagent.SourceSelection
 import me.rerere.rikkahub.data.ai.subagent.SourceLine
 import me.rerere.rikkahub.data.ai.subagent.readPreview
 import me.rerere.rikkahub.data.ai.subagent.subagentTask
-import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
@@ -272,7 +276,7 @@ class ChatService(
                 val reply = conversation.messageNodes.lastOrNull { it.currentMessage.id == selection.parent }
                     ?.currentMessage ?: return@current null
                 val task = reply.subagentTask(selection.part) ?: return@current null
-                if (settingsStore.settingsFlow.value.getAssistantById(conversation.assistantId) == null) return@current null
+                if (conversation.config?.let { it.localProblem == null } != true) return@current null
                 task to (conversation.config?.workspaceId ?: return@current null)
             },
             load = repository::getById,
@@ -293,10 +297,11 @@ class ChatService(
         scope = appScope,
         diagnostics = diagnostics,
         host = object : CrossSessionHost {
-            override val settingsFlow get() = settingsStore.settingsFlow
-            override suspend fun awaitSettings() = settingsStore.awaitLoaded()
-            override suspend fun options(chat: Conversation, switchable: Boolean, settings: me.rerere.rikkahub.data.datastore.Settings) =
-                requestFactory.options(settings, chat, switchable)
+            override val resourceChanges = settingsStore.settingsFlow.map { Unit }
+            override fun resources(chat: Conversation) = settingsStore.settingsFlow.value.localResources(chat)
+            override fun picker(chat: Conversation) = settingsStore.settingsFlow.value.localOptions(chat)
+            override suspend fun options(chat: Conversation, switchable: Boolean, inputs: LocalOptions) =
+                requestFactory.options(inputs, chat, switchable)
             override fun getOrCreateSession(conversationId: Uuid) = sessionManager.getOrCreate(conversationId)
             override suspend fun <T> withSession(
                 conversationId: Uuid,
@@ -526,8 +531,8 @@ class ChatService(
             is Choice -> metadataController.configure(id, action)
             ConversationAction.RetainDraft -> withLoadedSession(id, createIfMissing = false) { it.retainDraft() }
             ConversationAction.Options -> return withLoadedSession(id, createIfMissing = false) { session ->
-                ActionResult(options = requestFactory.options(settingsStore.settingsFlow.value,
-                    session.committed.value, session.canSwitchPreset))
+                val chat = session.committed.value
+                ActionResult(options = requestFactory.options(settingsStore.settingsFlow.value.localOptions(chat), chat, session.canSwitchPreset))
             }
             is ConversationAction.PreviewPreset -> return withLoadedSession(id) { session ->
                 synchronized(session) {

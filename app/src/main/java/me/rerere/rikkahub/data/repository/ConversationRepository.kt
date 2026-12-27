@@ -313,9 +313,21 @@ class ConversationRepository(
     }
 
     /** Search tool shared by normal requests and memory consolidation, never the user's search UI. */
-    suspend fun searchMessagesForModel(keyword: String, assistantIds: Set<Uuid>): List<MessageSearchResult> {
+    // Recheck access while a batch is running without reading all message bodies per step.
+    internal suspend fun memorySourceCurrent(source: Conversation): Boolean {
+        val row = conversationDAO.getConversationById(source.id.toString()) ?: return false
+        return row.assistantId == source.assistantId.toString() && row.dataScopeId == row.assistantId &&
+            row.updateAt == source.updateAt.toEpochMilli() &&
+            readContext(row.contextState, emptyList()).excludedMessages == source.contextState.excludedMessages &&
+            storedConfig(row.config, row.originalConfig)?.bindingProblem == null
+    }
+
+    suspend fun searchMessagesForModel(
+        keyword: String, assistantIds: Set<Uuid>, conversationIds: Set<Uuid>? = null,
+    ): List<MessageSearchResult> {
         reconcilePendingIndexes()
-        return messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true)
+        return messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true,
+            conversationIds = conversationIds?.map { it.toString() })
     }
 
     /** Per-conversation failures stay pending. Report them without crashing the search screen. */
@@ -466,7 +478,12 @@ internal fun storedConfig(raw: String, original: String? = null): ConversationCo
     }
     val oldDamage = decoded == damagedPlaceholder && !original.isNullOrEmpty() &&
         storedConfig(original)?.bindingProblem == BindingProblem.DAMAGED_CONFIG
-    if (decoded == null || decoded.bindingProblem == BindingProblem.DAMAGED_CONFIG || oldDamage) {
+    if (decoded?.bindingProblem == BindingProblem.DAMAGED_CONFIG) {
+        // Only a user's explicit model repair can survive this restricted state, never a grant.
+        return damagedPlaceholder.copy(bindingProblem = BindingProblem.DAMAGED_CONFIG,
+            overrides = damagedPlaceholder.overrides.copy(model = decoded.overrides.model, providerId = decoded.overrides.providerId))
+    }
+    if (decoded == null || oldDamage) {
         return damagedPlaceholder.copy(bindingProblem = BindingProblem.DAMAGED_CONFIG)
     }
     return decoded

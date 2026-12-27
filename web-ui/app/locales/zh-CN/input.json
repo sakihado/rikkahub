@@ -82,6 +82,8 @@
     "builtin_notice": "当前已启用模型内置搜索，应用搜索服务设置暂不生效。"
   },
   "chat": {
+    "migrate_parameters": "请在手机上将预设的额外请求参数迁到模型或独立连接，清除后重新应用预设。",
+    "model_unavailable": "当前无法生成，请检查模型、渠道或会话配置。",
     "attachment_image": "图片",
     "attachment_video": "视频",
     "attachment_audio": "音频",

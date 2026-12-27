@@ -17,7 +17,6 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
@@ -27,7 +26,6 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.collectTextGeneration
-import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -53,9 +51,7 @@ import me.rerere.rikkahub.data.ai.transformers.RemoteEnvironmentCache
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
 import me.rerere.rikkahub.data.ai.transformers.renderBook
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -80,13 +76,13 @@ internal fun isIncompleteHandoff(reason: String?): Boolean {
 internal fun compressionBindingCurrent(
     scope: LocalTurnScope,
     snapshot: Conversation,
-    settings: Settings,
+    resources: LocalResources,
     current: Conversation,
-    model: Model,
-): Boolean = scope.requestCurrent(settings, current) &&
+): Boolean = scope.requestCurrent(resources, current) &&
     current.messageNodes == snapshot.messageNodes && current.contextState == snapshot.contextState &&
     current.config?.searchMode == snapshot.config?.searchMode &&
-    settings.localTarget(current, stream = false)?.model == model
+    current.config?.role == snapshot.config?.role && current.config?.modelChoice == snapshot.config?.modelChoice &&
+    resources.target?.model == scope.binding.target.model
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
@@ -95,8 +91,7 @@ internal fun compressionBindingCurrent(
  * 避免普通工具定义和动态输入转换破坏摘要请求的可靠性。
  */
 class ChatTurnContext internal constructor(
-    val settings: Settings,
-    internal val target: LocalExecutionTarget,
+    internal val retry: RetryPolicy,
     internal val inputSource: Conversation,
     internal val compiler: PromptCompiler?,
     internal val scope: LocalTurnScope,
@@ -108,17 +103,31 @@ class ChatTurnContext internal constructor(
     internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
 ) {
     val conversationId get() = inputSource.id
-    val assistant get() = scope.assistant
+    internal val target get() = scope.binding.target
+    val role get() = scope.binding.role
     val model get() = target.model
     val providerSetting get() = target.setting
-    internal val requestHeaders get() = target.requestHeaders(assistant)
 
     internal fun executorTools(excluded: Set<String>) = tools.filterNot {
         it.name in excluded || (it.delegation != null && excluded.isNotEmpty())
     }.sortedBy { it.name }
 
     internal fun resumeTarget(executors: List<Tool>) = ResumeTarget(
-        providerSetting.executionSource(model, requestHeaders), executors,
+        target.source, executors,
+    )
+}
+
+/** No tool discovery, OCR, memory or workspace probing, including for a single-message preview. */
+internal fun TurnInputs.compressionContext(conversation: Conversation, live: LiveTurn): ChatTurnContext {
+    val scope = LocalTurnScope(resources, conversation)
+    return ChatTurnContext(
+        retry, conversation, null, scope,
+        bindingIsCurrent = {
+            val (latest, current) = live()
+            compressionBindingCurrent(scope, conversation, latest, current)
+        },
+        tools = emptyList(), compressionAllowed = { true },
+        strictInputLimit = { live().second.contextState.policy.strictInputTokens },
     )
 }
 
@@ -135,58 +144,56 @@ class ChatRequestFactory(
     private val mediaSaver = GeneratedMediaSaver(filesManager)
     private val remoteEnvironments = RemoteEnvironmentCache()
 
-    internal suspend fun options(settings: Settings, chat: Conversation, switchable: Boolean) =
-        chatToolFactory.options(settings, chat, switchable)
+    internal suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean) =
+        chatToolFactory.options(inputs, chat, switchable)
 
-    /** Resolve the normal table once. Compression never probes workspaces or opens tools. */
-    suspend fun createContext(
-        settings: Settings,
+    /** Resolve the normal table once. Idle compression uses compressionContext instead. */
+    internal suspend fun createContext(
+        inputs: TurnInputs,
         conversation: Conversation,
-        forCompression: Boolean = false,
-        live: () -> Pair<Settings, Conversation> = { settings to conversation },
+        live: LiveTurn,
         regenerateNodeId: Uuid? = null,
         replyId: () -> Uuid? = { null },
         allowDelegation: Boolean = false,
     ): ChatTurnContext {
-        val scope = LocalTurnScope(settings, conversation)
-        val assistant = scope.assistant
-        val target = settings.requireChatTarget(conversation)
+        val resources = inputs.resources
+        val scope = LocalTurnScope(resources, conversation)
+        val role = scope.binding.role
+        val target = scope.binding.target
         val model = target.model
         val capabilities = target.capabilities
-        val options = if (forCompression) null else chatToolFactory.options(
-            settings, conversation, false, executing = true, executionTarget = target,
-        )
+        val options = chatToolFactory.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
         return ChatTurnContext(
-            settings = settings,
+            retry = inputs.retry,
             scope = scope,
             bindingIsCurrent = {
                 val (latest, current) = live()
-                if (options == null) compressionBindingCurrent(scope, conversation, latest, current, model)
-                else scope.requestCurrent(latest, current, checkSearch = options.exposed.search != SearchMode.OFF)
+                scope.requestCurrent(latest, current, checkSearch = options.exposed.search != SearchMode.OFF)
             },
             strictInputLimit = { live().second.contextState.policy.strictInputTokens },
-            // Idle actions have their own snapshot authorization. Running handoffs require live opt-in.
-            compressionAllowed = { forCompression || live().second.contextState.policy.enabled },
+            compressionAllowed = { live().second.contextState.policy.enabled },
             workspaceCurrent = {
-                val expected = options?.environment?.workspaceKey
+                val expected = options.environment.workspaceKey
                 expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&
                     live().let { (s, c) -> scope.isCurrent(s, c) } && (!options.exposed.host || chatToolFactory.hostReady)
             },
-            target = target,
             inputSource = conversation,
-            compiler = if (forCompression) null else PromptCompiler(
-                prompt = SystemPromptVariables.capture(assistant, model, settings.displaySetting.userNickname)
-                    .resolve(assistant, conversation.activeCustomSystemPrompt, scope.projectPrompt),
+            compiler = PromptCompiler(
+                prompt = SystemPromptVariables.capture(role, model, inputs.nickname)
+                    .resolve(role, conversation.activeCustomSystemPrompt, scope.projectPrompt),
                 memory = scope.memoryId?.let { buildMemoryPrompt(memoryRepository.getFiles(it)) },
-                reminderMinutes = assistant.timeReminderIntervalMinutes.takeIf { assistant.enableTimeReminder },
+                reminderMinutes = role.timeReminderIntervalMinutes.takeIf { role.enableTimeReminder },
                 attachments = TurnAttachments(
                     capabilities = capabilities,
                     render = context::renderBook,
-                    ocr = ImageOcr(settings, providerManager, usageRecorder) { live().first }::read,
+                    ocr = ImageOcr(resources.ocr, inputs.ocrPrompt, providerManager, usageRecorder) {
+                        val (latest, current) = live()
+                        latest.ocr.takeIf { scope.requestCurrent(latest, current) }
+                    }::read,
                 ),
             ),
             options = options,
-            tools = if (options == null || !options.exposed.functions) emptyList() else chatToolFactory.createTools(
+            tools = if (!options.exposed.functions) emptyList() else chatToolFactory.createTools(
                 currentHistory = {
                     val id = replyId()
                     scope.currentHistory(live, regenerateNodeId, id) to id
@@ -198,7 +205,7 @@ class ChatRequestFactory(
                             ?.let { workspaceRepository.layoutOf(it, host && options.exposed.host && !it.isSsh()) }
                     }
                 },
-                settings = settings,
+                resources = resources,
                 scope = scope,
                 options = options,
                 conversationId = conversation.id,
@@ -206,14 +213,14 @@ class ChatRequestFactory(
             ).let { tools ->
                 val delegate = if (allowDelegation && options.exposed.local.any { it is LocalToolOption.Subagents }) {
                     bindDelegation(
-                        settings, conversation, tools,
+                        resources, conversation, tools,
                         loadWorkspace = { id -> workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey } },
                         openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
                         live = live, scope = scope,
                     ) { setting ->
                         usageRecorder.wrap(
                             providerManager.getProviderByType(setting),
-                            UsageTag(UsageSource.SUBAGENT, assistant.id, conversation.id),
+                            UsageTag(UsageSource.SUBAGENT, conversation.assistantId, conversation.id),
                         )
                     }
                 } else null
@@ -296,24 +303,11 @@ class ChatRequestFactory(
         compressPrompt: String,
         trace: (String, Int) -> Unit = { _, _ -> },
     ): String {
-        val prepared = buildCompressionStep(turn, messages, compressPrompt)
-        trace("handoff_input", prepared.budget.inputTokens)
-        prepared.budget.requireFits()
-        fun checkBinding() {
-            check(turn.bindingIsCurrent() && turn.compressionAllowed()) { "Compression authorization changed" }
-            requireAvailableInput(prepared.budget.inputTokens, turn.strictInputLimit())
-        }
-        val result = withRetry(
-            policy = turn.settings.retryPolicy(),
-            onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
-        ) {
-            checkBinding()
-            withContext(GenerationBinding(::checkBinding)) {
-                usageRecorder.wrap(
-                    providerManager.getProviderByType(turn.providerSetting),
-                    UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-                ).generateCompression(turn.providerSetting, prepared.step, turn.target.stream)
-            }
+        val result = turn.dispatchCompression(messages, compressPrompt, trace) {
+            usageRecorder.wrap(
+                providerManager.getProviderByType(turn.providerSetting),
+                UsageTag(UsageSource.COMPRESSION, turn.inputSource.assistantId, turn.conversationId),
+            )
         }
         if (isIncompleteHandoff(result.finishReason)) {
             throw me.rerere.rikkahub.data.ai.context.ContextStateException(
@@ -331,22 +325,32 @@ class ChatRequestFactory(
             throw me.rerere.rikkahub.data.ai.context.ContextStateException("EMPTY_HANDOFF", "Failed to generate compressed summary")
         }
     }
+}
 
-    /**
-     * 构造内部压缩请求。
-     *
-     * 这里故意不复用普通聊天编译器：普通请求会注册工具、做工作区提醒、文档解析、OCR，
-     * 这些行为会让摘要请求变得不确定，甚至让模型发起工具调用。压缩只保留安全的历史裁剪、附件省略和最终体积检查。
-     */
-    private suspend fun buildCompressionStep(
-        turn: ChatTurnContext,
-        messages: List<UIMessage>,
-        compressPrompt: String,
-    ): PreparedModelRequest {
-        return prepareCompressionStep(
-            compressionMessages(messages, compressPrompt), turn.assistant, turn.model, turn.providerSetting, turn.conversationId,
-            turn.strictInputLimit(),
-        )
+/** Shared by idle summary previews, confirmed handoffs and automatic maintenance. */
+internal suspend fun ChatTurnContext.dispatchCompression(
+    messages: List<UIMessage>,
+    prompt: String,
+    trace: (String, Int) -> Unit = { _, _ -> },
+    provider: () -> Provider<ProviderSetting>,
+): TextGenerationResult {
+    val prepared = prepareCompressionStep(
+        compressionMessages(messages, prompt), scope.binding.params(), providerSetting, strictInputLimit(),
+    )
+    trace("handoff_input", prepared.budget.inputTokens)
+    prepared.budget.requireFits()
+    fun checkBinding() {
+        check(bindingIsCurrent() && compressionAllowed()) { "Compression authorization changed" }
+        requireAvailableInput(prepared.budget.inputTokens, strictInputLimit())
+    }
+    return withRetry(
+        policy = retry,
+        onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
+    ) {
+        checkBinding()
+        withContext(GenerationBinding(::checkBinding)) {
+            provider().generateCompression(providerSetting, prepared.step, target.stream)
+        }
     }
 }
 
@@ -361,37 +365,21 @@ internal fun ChatTurnContext.agentRequest(
 ) = AgentRequest(
     provider = recorder.wrap(
         manager.getProviderByType(providerSetting),
-        UsageTag(UsageSource.CHAT, assistant.id, conversationId),
+        UsageTag(UsageSource.CHAT, inputSource.assistantId, conversationId),
     ),
     providerSetting = providerSetting,
     messages = messages,
     tools = executors,
     stream = target.stream,
-    retry = settings.retryPolicy(),
+    retry = retry,
     checkBinding = {
         validateInput()
         check(bindingIsCurrent()) { "Conversation environment changed" }
     },
 )
 
-internal fun ChatTurnContext.chatParams(stepTools: List<Tool>): TextGenerationParams {
-    val native = if (options?.exposed?.search == SearchMode.BUILT_IN) model.tools + BuiltInTools.Search else model.tools
-    return TextGenerationParams(
-        model = model,
-        temperature = assistant.temperature,
-        topP = assistant.topP,
-        maxTokens = assistant.maxTokens,
-        tools = stepTools,
-        builtInTools = target.capabilities.allowedBuiltIns(native, stepTools.isNotEmpty()),
-        reasoningLevel = scope.choices.reasoning,
-        customHeaders = requestHeaders,
-        customBody = buildList {
-            addAll(assistant.customBodies)
-            addAll(model.customBodies)
-        },
-        sessionId = conversationId.toString(),
-    )
-}
+internal fun ChatTurnContext.chatParams(stepTools: List<Tool>) =
+    scope.binding.params(stepTools, options?.exposed?.search ?: SearchMode.OFF)
 
 /** Shared by planning and dispatch. No chat tools, OCR, workspace reminders or attachment parsing. */
 internal fun compressionMessages(messages: List<UIMessage>, prompt: String): List<UIMessage> {
@@ -431,27 +419,20 @@ internal fun Model.compressionReserve(): Int = inputCapacity().window
 /** 摘要的本地预留与服务端输出上限分开：部分 OpenAI 兼容网关拒绝聊天请求中本来没有的上限字段。 */
 internal suspend fun prepareCompressionStep(
     messages: List<UIMessage>,
-    assistant: Assistant,
-    model: Model,
-    provider: ProviderSetting,
-    conversationId: Uuid,
+    base: TextGenerationParams,
+    provider: ProviderSetting?,
     strictInputTokens: Int? = null,
 ): PreparedModelRequest {
+    val model = base.model
     val reserve = model.compressionReserve()
-    val params = TextGenerationParams(
-        model = model.copy(tools = emptySet()),
-        temperature = assistant.temperature,
-        topP = assistant.topP,
+    val params = base.copy(
+        model = model.copy(tools = emptySet()), tools = emptyList(), builtInTools = emptySet(),
         maxTokens = if (ProviderCapabilities.resolve(provider, model).openAiHandoff) {
-            assistant.maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
-        } else {
-            reserve
-        },
+            base.maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
+        } else reserve,
         // OFF 会显式发送部分推理模型不支持的 effort=none。
         reasoningLevel = ReasoningLevel.AUTO,
-        customHeaders = assistant.customHeaders + model.customHeaders,
-        customBody = (assistant.customBodies + model.customBodies).filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
-        sessionId = conversationId.toString(),
+        customBody = base.customBody.filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
     )
     return StepRequest(messages, params).measure(provider, outputReserve = reserve, strictInputTokens = strictInputTokens)
 }
@@ -494,6 +475,3 @@ internal fun backgroundTextGenerationParams(
     customBody = model.customBodies,
     sessionId = sessionId.toString(),
 )
-
-internal fun Settings.retryPolicy() =
-    if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE

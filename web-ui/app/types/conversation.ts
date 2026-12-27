@@ -51,6 +51,7 @@ export interface ConversationOptions {
   selected: ConversationConfig;
   manual: string[];
   canGenerate: boolean;
+  requiresMigration: boolean;
   supportsBuiltInSearch: boolean;
   builtInSearch: boolean;
   externalSearch: boolean;

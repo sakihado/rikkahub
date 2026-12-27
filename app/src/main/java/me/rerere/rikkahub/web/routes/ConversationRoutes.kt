@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
+import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.service.Choice
@@ -138,7 +139,7 @@ fun Route.conversationRoutes(
                 ?: throw NotFoundException("Conversation not found")
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating).copy(replyAction = conversation.continuation(settingsStore.settingsFlow.value).name))
+            call.respond(conversation.toDto(isGenerating).copy(replyAction = conversation.continuation(settingsStore.settingsFlow.value.selectedSource(conversation)).name))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -394,7 +395,7 @@ fun Route.conversationRoutes(
 
         conversationStreamRoute(initialize = { id, preset, project ->
             chatService.initialize(id, preset, project)
-        }, observe = chatService::observeStream, replyAction = { it.continuation(settingsStore.settingsFlow.value).name })
+        }, observe = chatService::observeStream, replyAction = { it.continuation(settingsStore.settingsFlow.value.selectedSource(it)).name })
     }
 }
 

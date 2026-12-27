@@ -82,6 +82,8 @@
     "builtin_notice": "Built-in model search is enabled. App search service settings won't take effect."
   },
   "chat": {
+    "migrate_parameters": "On your phone, move extra preset request parameters to a model or dedicated connection, remove them from the preset and reapply it.",
+    "model_unavailable": "Cannot generate. Check the model, connection or conversation configuration.",
     "attachment_image": "Image",
     "attachment_video": "Video",
     "attachment_audio": "Audio",

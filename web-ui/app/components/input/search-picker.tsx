@@ -71,10 +71,10 @@ export function SearchPickerButton({
   conversation = null,
 }: SearchPickerButtonProps) {
   const { t } = useTranslation("input");
-  const { settings, currentAssistant } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
   const config = conversation?.config ?? null;
 
-  const canUse = Boolean(config && settings && currentAssistant && !disabled);
+  const canUse = Boolean(config && settings && !disabled);
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
   const options = useConversationOptions(conversation, canUse);

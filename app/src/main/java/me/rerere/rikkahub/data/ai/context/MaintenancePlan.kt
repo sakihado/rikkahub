@@ -10,16 +10,13 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
-import me.rerere.rikkahub.data.ai.LocalExecutionTarget
-import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
 
 /** Opaque, in-memory binding of a confirmation to its actual inputs. Kept out of context_state. */
-internal fun ContextHistory.maintenanceVersion(model: Model?, provider: ProviderSetting?): String {
-    val route = if (model != null && provider != null) LocalExecutionTarget(model, provider, false).routeKey() else null
+internal fun ContextHistory.maintenanceVersion(model: Model?, requestKey: String?): String {
     return fingerprint(buildString {
-        append(branchVersion).append(':').append(state.policy).append(':').append(route).append(':').append(model?.id)
+        append(branchVersion).append(':').append(state.policy).append(':').append(requestKey).append(':').append(model?.id)
         append(':').append(model?.inputCapacity()).append(':').append(model?.requestSizeLimitMb)
         for (message in branch) {
             append(':').append(message.version()).append(':').append(message.committedPartCount)
@@ -28,8 +25,8 @@ internal fun ContextHistory.maintenanceVersion(model: Model?, provider: Provider
     })
 }
 
-internal fun ContextHistory.requireConfirmed(version: String?, model: Model?, provider: ProviderSetting?) {
-    if (version != null && version != maintenanceVersion(model, provider)) {
+internal fun ContextHistory.requireConfirmed(version: String?, model: Model?, requestKey: String?) {
+    if (version != null && version != maintenanceVersion(model, requestKey)) {
         throw ContextStateException("STALE_MAINTENANCE", "维护范围或模型已变化，请重新确认")
     }
 }

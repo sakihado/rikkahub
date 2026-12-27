@@ -71,7 +71,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                 val config = latest.config ?: reset()
                 if (config.acp !== selected || session.incarnation != incarnation) reset()
                 latest.copy(
-                    config = config.copy(acp = selected.invalidated()),
+                    config = config.copy(acp = selected.invalidated(), pendingFirstSend = false),
                     messageNodes = if (firstSend) latest.messageNodes + input else latest.messageNodes,
                 )
             }

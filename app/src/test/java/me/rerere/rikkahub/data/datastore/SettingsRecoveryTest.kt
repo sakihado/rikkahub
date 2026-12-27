@@ -43,6 +43,39 @@ class SettingsRecoveryTest {
         assertEquals(0, writes)
     }
 
+    @Test fun `independent role with missing source permits isolation on startup and staged restore`() = runBlocking {
+        val missing = "00000000-0000-0000-0000-000000000018"
+        val entries = """[{"id":"$DEFAULT_ASSISTANT_ID"},{"id":"00000000-0000-0000-0000-000000000017","localTools":null}]"""
+        val config = me.rerere.rikkahub.data.model.ConversationConfig(
+            defaults = me.rerere.rikkahub.data.model.PresetDefaults(emptyList()),
+            role = me.rerere.rikkahub.data.model.ConversationRole("kept", "private", null, null, null, false, false, 0),
+        )
+        val references = ConversationReferences { visit -> visit(missing, JsonInstant.encodeToString(config)) }
+        seed(assistants = entries)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = SettingsRecovery(live, root, references).open(restore = {}) {
+                SettingsStore(createSettingsDataStore(live, scope, references), scope, references)
+            }
+            assertEquals(DEFAULT_ASSISTANT_ID, store.awaitLoaded().assistantId)
+            assertEquals("已隔离损坏配置：助手 1 项", store.isolationNotice)
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+        val restore = PendingRestore(root, File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        File(staging, "settings.json").writeText("""{"assistants":$entries}""")
+        BackupManager.stageSettings(staging, JsonInstant, references)
+        restore.publish(staging)
+        assertTrue(restore.apply(references = references) {
+            assertEquals(DEFAULT_ASSISTANT_ID, JsonInstant.decodeFromString<Settings>(it).assistants.single().id)
+        })
+        val legacy = ConversationReferences { visit -> visit(missing, JsonInstant.encodeToString(config.copy(role = null))) }
+        val rejected = restore.createStagingDirectory()
+        File(rejected, "settings.json").writeText("""{"assistants":$entries}""")
+        assertTrue(runCatching { BackupManager.stageSettings(rejected, JsonInstant, legacy) }.isFailure)
+    }
+
     @Test fun `legacy binding conflict blocks migration writes and candidate publication`() = runBlocking {
         val other = "00000000-0000-0000-0000-000000000017"
         val references = ConversationReferences { visit -> visit(other, "") }

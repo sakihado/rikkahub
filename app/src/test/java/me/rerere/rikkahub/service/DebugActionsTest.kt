@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.localOptions
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.web.routes.restoreWebParts
 import me.rerere.rikkahub.web.dto.toDto
 import java.io.File
@@ -60,9 +62,9 @@ class DebugActionsTest {
     private val chat = Conversation(assistantId = assistant.id, messageNodes = listOf(node), config = ConversationConfig(chatModelId = model.id))
 
     private fun args(fields: String) = JsonInstant.parseToJsonElement("""{"target":"d1",$fields}""").jsonObject
-    private fun action(fields: String) = parseDebugCommand(args(fields), chat, settings).action
+    private fun action(fields: String) = parseDebugCommand(args(fields), chat) { settings.selectableModel(it).displayName }.action
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
-        debugReadView(args(fields), value, InboxState(), settings, null) { error("unexpected archive access") }
+        debugReadView(args(fields), value.bindConfig(settings), InboxState(), settings.localOptions(value.bindConfig(settings)), null) { error("unexpected archive access") }
 
     @Test
     fun `diagnostic config and Web use selections only even after the role is frozen`() = runTest {
@@ -87,12 +89,12 @@ class DebugActionsTest {
             executionSegments = listOf(ExecutionSegment(0, 2, target)))
         val waiting = chat.copy(messageNodes = listOf(node, MessageNode.of(message)))
         val command = ConversationAction.Continue(message.id)
-        assertTrue(command.blocked(waiting, false, settings))
+        assertTrue(command.blocked(waiting, false, settings.selectedSource(waiting)))
         val rerouted = settings.copy(providers = listOf((settings.providers.single() as ProviderSetting.OpenAI)
             .copy(baseUrl = "https://different.invalid")))
-        assertFalse(command.blocked(waiting, false, rerouted))
-        assertTrue(command.blocked(waiting, true, rerouted))
-        suspend fun row(source: Conversation) = debugReadView(args("\"view\":\"messages\""), source, InboxState(), rerouted, null) {
+        assertFalse(command.blocked(waiting, false, rerouted.selectedSource(waiting)))
+        assertTrue(command.blocked(waiting, true, rerouted.selectedSource(waiting)))
+        suspend fun row(source: Conversation) = debugReadView(args("\"view\":\"messages\""), source.bindConfig(rerouted), InboxState(), rerouted.localOptions(source.bindConfig(rerouted)), null) {
             error("no tool result requested")
         }.getValue("messages").jsonArray.first().jsonObject
         val exposed = row(waiting)
@@ -106,7 +108,7 @@ class DebugActionsTest {
             assertFalse(secret in web || secret in exposed.toString())
         }
         val excluded = waiting.copy(contextState = ConversationContext(excludedMessages = setOf(message.id)))
-        assertTrue(command.blocked(excluded, false, rerouted))
+        assertTrue(command.blocked(excluded, false, rerouted.selectedSource(excluded)))
         val omitted = row(excluded)
         assertEquals("false", omitted.getValue("canContinue").jsonPrimitive.content)
         assertFalse("parts" in omitted || "sources" in omitted)
@@ -116,13 +118,13 @@ class DebugActionsTest {
     fun `maintenance read is local paged and equivalent to the separately approved command`() = runTest {
         val current = UIMessage.user("next")
         val hidden = UIMessage.user("hidden")
-        val source = chat.copy(messageNodes = listOf(node, MessageNode.of(UIMessage.assistant("old")),
+        val source = chat.bindConfig(settings).copy(messageNodes = listOf(node, MessageNode.of(UIMessage.assistant("old")),
             MessageNode.of(hidden), MessageNode.of(current)), contextState = ConversationContext(excludedMessages = setOf(hidden.id)))
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, focus = "do not publish")
         val fields = """"options":${JsonInstant.encodeToString(options)}"""
         val view = read(""""view":"maintenance","limit":1,$fields""", source)
         val preview = JsonInstant.decodeFromString<MaintenancePreview>(view.toString())
-        val manual = source.manualPlan(settings, options, MaintenanceOrigin.USER).second
+        val manual = source.manualPlan(settings.localTarget(source), options, MaintenanceOrigin.USER).second
         assertEquals(manual.copy(rows = manual.rows.take(1), nextOffset = 1), preview)
         assertTrue(preview.requiresModel)
         assertFalse(manual.rows.any { it.messageId == hidden.id })
@@ -130,9 +132,9 @@ class DebugActionsTest {
             assertFalse(view.toString().contains(it))
         }
         val apply = """"action":"maintain","version":"${preview.version}",$fields"""
-        val action = parseDebugCommand(args(apply), source, settings).action as ConversationAction.Maintain
+        val action = parseDebugCommand(args(apply), source) { settings.selectableModel(it).displayName }.action as ConversationAction.Maintain
         assertTrue(action.requiresModel)
-        assertTrue(action.blocked(source, true, Settings()))
+        assertTrue(action.blocked(source, true, null))
         preview.requireApproval(action.options, action.version, action.confirmModel)
         assertTrue(runCatching { action(""""action":"maintain",$fields""") }.isFailure)
         assertTrue(runCatching { action("""$apply,"confirmModel":true""") }.isFailure)
@@ -195,7 +197,7 @@ class DebugActionsTest {
         assertEquals(listOf(image), send.parts)
         assertFalse(send.answer)
         assertFalse(send.requiresModel)
-        assertFalse(send.blocked(chat, true, Settings()))
+        assertFalse(send.blocked(chat, true, null))
         val inbox = ConversationInbox()
         inbox.enqueue(send.parts, send.answer, debugRequestId = "request")
         val id = inbox.state.value.messages.single().id
@@ -281,12 +283,12 @@ class DebugActionsTest {
         val item = QueuedMessage(parts = message.parts)
         val remove = action(""""action":"remove_queued","itemId":"${item.id}"""")
         fun version(action: ConversationAction, token: Uuid, row: QueuedMessage = item) =
-            action.approvalVersion(chat, InboxState(listOf(row)), token, settings, "scope", "x")
+            action.approvalVersion(chat, InboxState(listOf(row)), token, settings.localTarget(chat), "scope", "x")
         assertNotEquals(version(stop, job), version(stop, Uuid.random()))
         assertEquals(version(remove, job), version(remove, Uuid.random()))
         assertNotEquals(version(remove, job), version(remove, job, item.copy(parts = alternative.parts)))
-        assertTrue(ConversationAction.Delete(message.id).blocked(chat, true, Settings()))
-        assertFalse(remove.blocked(chat, true, Settings()))
+        assertTrue(ConversationAction.Delete(message.id).blocked(chat, true, null))
+        assertFalse(remove.blocked(chat, true, null))
     }
 
     @Test

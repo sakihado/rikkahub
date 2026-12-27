@@ -15,7 +15,6 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.AssistantStopReason
@@ -27,15 +26,14 @@ import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.tools.createMemoryConversationTools
+import me.rerere.rikkahub.data.ai.tools.MemoryMaterial
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.ai.tools.memoryWritePath
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.bindConfig
@@ -80,7 +78,7 @@ class MemoryConsolidator(
     override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? =
         withContext(Dispatchers.IO) {
             if (conversation.dataScopeId != conversation.assistantId) return@withContext null
-            val assistant = settingsStore.awaitLoaded().getAssistantById(conversation.assistantId)
+            val assistant = settingsStore.awaitLoaded().assistants.singleOrNull { it.id == conversation.assistantId }
                 ?.takeIf { it.enableMemory } ?: return@withContext null
             val pending = loadPendingTurns(conversation)
             if (pending.turns.isEmpty()) {
@@ -137,9 +135,10 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        manual: Boolean,
     ): MemoryConsolidationRun? = withContext(Dispatchers.IO) {
         try {
-            consolidateStore(memoryId, conversationIds, fullReview)
+            consolidateStore(memoryId, conversationIds, fullReview, manual)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -152,15 +151,14 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        manual: Boolean,
     ): MemoryConsolidationRun? {
         val settings = settingsStore.awaitLoaded()
-        val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
-        if (assistants.isEmpty()) return null
-        val assistantIds = assistants.map { it.id }.toSet()
-
+        val grants = settings.consolidationGrants(memoryId, manual)
+        if (grants.isEmpty()) return null
         val batches = conversationIds
             .mapNotNull { conversationRepo.getConversationById(it) }
-            .filter { it.dataScopeId == it.assistantId && it.dataScopeId in assistantIds }
+            .filter { it.dataScopeId == it.assistantId && it.assistantId in grants && it.config?.bindingProblem == null }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
                 val pending = loadPendingTurns(conversation)
@@ -171,25 +169,22 @@ class MemoryConsolidator(
         // 没有新的轮次时，只有手动清理且记忆库里有东西才值得调用模型
         if (batches.isEmpty() && (!fullReview || files.isEmpty())) return null
 
-        val (selectedModel, reasoningLevel) = settings.consolidationModel(
-            batches.firstOrNull()?.conversation,
-            assistants.first()
-        )
-            ?: error("No model available")
-        val target = settings.targetFor(selectedModel) ?: error("Provider not available")
-        val model = target.model
+        val sources = batches.map { it.conversation }
+        val (target, reasoningLevel) = settings.consolidationModel(sources.firstOrNull())
+            ?: error("没有可用的整理模型，请检查记忆、快速模型或会话的渠道绑定")
+        val model = target.model.copy(tools = emptySet())
         val providerSetting = target.setting
-        val route = target.routeKey()
-        // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
-        fun checkScope() {
+        val required = sources.mapTo(mutableSetOf()) { it.assistantId }.ifEmpty { grants }
+        suspend fun checkScope() {
+            check(sources.all { conversationRepo.memorySourceCurrent(it) }) { "整理原文范围已变更" }
             val latest = settingsStore.settingsFlow.value
-            check(latest.findModelById(model.id)?.let { latest.targetFor(it) }?.routeKey() == route) { "整理模型授权已变更" }
-            val current = latest.assistants.filter { it.enableMemory && it.memoryId == memoryId }
-            check(current.map { it.id }.toSet().containsAll(assistantIds)) { "记忆授权已变更" }
+            check(latest.resolve(ModelChoice(model.id))?.requestKey == target.requestKey) { "整理模型授权已变更" }
+            check(latest.consolidationGrants(memoryId, manual).containsAll(required)) { "记忆授权已变更" }
         }
+        // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
         val tools = (buildMemoryTools(memoryRepository, memoryId)
             .filter { fullReview || it.name != MemoryToolNames.DELETE } +
-            createMemoryConversationTools(conversationRepo, assistantIds)).map { tool ->
+            createMemoryConversationTools(batches.map { it.material }, conversationRepo::searchMessagesForModel)).map { tool ->
             tool.copy(execute = { args -> checkScope(); tool.execute(args) })
         }
         val systemPrompt = buildMemoryConsolidationPrompt(fullReview)
@@ -277,19 +272,17 @@ class MemoryConsolidator(
 }
 
 private class Batch(val conversation: Conversation, val pending: PendingMemoryTurns) {
+    private val recent by lazy {
+        conversation.dialogueMessages().withIndex().take(pending.turns.first().position).takeLast(RECENT_CONTEXT_MESSAGES)
+    }
+    private val turns by lazy { pending.turns.flatMap { it.messages } }
+    val material get() = MemoryMaterial(conversation, recent + turns)
     val input: MemoryConsolidationConversation by lazy {
-        val messages = conversation.dialogueMessages().withIndex()
-        val firstPosition = pending.turns.first().position
         MemoryConsolidationConversation(
             id = conversation.id.toString(),
             title = conversation.title,
-            recentContext = messages
-                .filter { it.index < firstPosition }
-                .takeLast(RECENT_CONTEXT_MESSAGES)
-                .toMemoryTranscript(RECENT_CONTEXT_MESSAGE_LENGTH, RECENT_CONTEXT_MESSAGE_LENGTH),
-            newTurns = pending.turns
-                .flatMap { it.messages }
-                .toMemoryTranscript(USER_MESSAGE_LENGTH, ASSISTANT_MESSAGE_LENGTH),
+            recentContext = recent.toMemoryTranscript(RECENT_CONTEXT_MESSAGE_LENGTH, RECENT_CONTEXT_MESSAGE_LENGTH),
+            newTurns = turns.toMemoryTranscript(USER_MESSAGE_LENGTH, ASSISTANT_MESSAGE_LENGTH),
         )
     }
 }
@@ -303,20 +296,22 @@ private fun List<Batch>.withinTranscriptBudget(): List<Batch> {
     }
 }
 
-// 依次用记忆整理模型、快速模型，推理强度跟着用上的那个；整理要调用工具，都不支持时退回对话模型
-internal fun Settings.consolidationModel(
-    conversation: Conversation?,
-    assistant: Assistant,
-): Pair<Model, ReasoningLevel>? {
-    fun toolModel(id: Uuid?) = id?.let { findModelById(it) }?.takeIf { ModelAbility.TOOL in it.abilities }
-    val (model, reasoningLevel) = toolModel(memoryModelId)?.let { it to memoryModelReasoningLevel }
+internal fun Settings.consolidationGrants(memoryId: String, manual: Boolean) = assistants
+    .filter { it.enableMemory && it.memoryId == memoryId && (manual || it.autoConsolidateMemory) }
+    .filter { grant -> assistants.count { it.id == grant.id } == 1 }
+    .mapTo(mutableSetOf()) { it.id }
+
+/** Preserve explicit memory/fast selection (including failure on a disabled route). With no
+ * transcript, a manual store review has no conversation and must not borrow a sibling role. */
+internal fun Settings.consolidationModel(conversation: Conversation?): Pair<LocalExecutionTarget, ReasoningLevel>? {
+    fun toolModel(id: Uuid?) = findModelById(id)?.takeIf { ModelAbility.TOOL in it.abilities }
+    val dedicated = toolModel(memoryModelId)?.let { it to memoryModelReasoningLevel }
         ?: toolModel(fastModelId)?.let { it to fastModelReasoningLevel }
-        ?: (if (conversation == null) toolModel(assistant.chatModelId ?: chatModelId)?.let { it to fastModelReasoningLevel }
-        else conversation.bindConfig(this).config?.takeIf { it.acp == null }?.let { choices ->
-            toolModel(choices.modelId)?.let { it to choices.reasoning }
-        })
-        ?: return null
-    return model.copy(tools = emptySet()) to reasoningLevel
+    if (dedicated != null) return targetFor(dedicated.first)?.let { it to dedicated.second }
+    if (conversation == null) return toolModel(chatModelId)?.let { targetFor(it) }?.let { it to fastModelReasoningLevel }
+    val bound = conversation.bindConfig(this)
+    val target = localTarget(bound, stream = false)?.takeIf { it.capabilities.supportsFunctions } ?: return null
+    return target to checkNotNull(bound.config).reasoning
 }
 
 /**

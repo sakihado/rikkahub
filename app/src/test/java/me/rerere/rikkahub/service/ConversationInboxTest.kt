@@ -1,7 +1,18 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.chatInputs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.FirstChatModel
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +30,49 @@ class ConversationInboxTest {
     private fun text(value: String) = listOf(UIMessagePart.Text(value))
 
     private fun notice(name: String) = UIMessagePart.Notice(title = name, text = "<notice>$name</notice>")
+
+    @Test fun `only the first answering queue item consumes the retained draft and records its bound route`() = runTest {
+        val route = ProviderSetting.Claude()
+        val a = Model("same")
+        val b = Model("same", providerOverwrite = route)
+        val role = Assistant(presetMessages = listOf(UIMessage.user("starter")))
+        val other = Assistant()
+        val settings = Settings(assistants = listOf(role, other), chatModelId = a.id,
+            providers = listOf(ProviderSetting.OpenAI(models = listOf(a, b))))
+        val draft = settings.newConversation(Uuid.random(), role.id, null)
+        val store = FakeConversationStore(draft)
+        suspend fun open(): ConversationSession {
+            val row = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(checkNotNull(store.persisted)))
+            return ConversationSession(row.id, row, backgroundScope, store, {}).also { it.initialize(load = { row }) }
+        }
+        var session = open()
+        session.inbox.enqueue(text("note"), answer = false)
+        assertFalse(session.commitQueuedMessage(session.inbox.nextMessage()!!))
+        session = open()
+        session.inbox.post("done", notice("done"))
+        session.inbox.enqueue(text("question"), answer = true)
+        session.update { it.choose(settings, ConversationAction.Configure(b.id)) }
+        val approved = session.committed.value.let { it.debugScopeKey(settings.chatInputs(it).resources) }
+        assertTrue(settings.firstChatModels.isEmpty())
+        assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
+        val first = session.committed.value
+        val resources = settings.chatInputs(first).resources
+        assertEquals(approved, first.debugScopeKey(resources))
+        val bound = resources.bind(first)
+        session.update { it.choose(settings, ConversationAction.Configure(a.id)) }
+        val switched = session.committed.value
+        assertFalse(approved == switched.debugScopeKey(settings.chatInputs(switched).resources))
+        val remembered = settings.rememberFirstSend(first.assistantId, bound.target)
+        assertEquals(mapOf(role.id to FirstChatModel(b.id, route.id)), remembered.firstChatModels)
+        assertEquals(settings.copy(firstChatModels = remembered.firstChatModels), remembered)
+        assertEquals(b.id, remembered.newConversation(Uuid.random(), role.id, null).config?.modelId)
+        assertEquals(a.id, remembered.newConversation(Uuid.random(), other.id, null).config?.modelId)
+        session.flush()
+        session = open()
+        session.inbox.enqueue(text("again"), answer = true)
+        assertFalse(session.commitQueuedMessage(session.inbox.nextMessage()!!))
+        assertEquals(a.id, session.committed.value.config?.modelId)
+    }
 
     @Test
     fun `editing a voice message preserves its reply observer and queue position`() {

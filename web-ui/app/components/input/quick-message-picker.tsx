@@ -15,16 +15,16 @@ import { PickerErrorAlert } from "./picker-error-alert";
 
 export function QuickMessagePicker({ disabled, conversation }: { disabled: boolean; conversation: ConversationDto }) {
   const { t } = useTranslation("input");
-  const { currentAssistant, settings } = useCurrentAssistant();
+  const { settings } = useCurrentAssistant();
   const messages = settings?.quickMessages?.filter((item) => item.content.trim());
-  const { popoverProps, error, setError } = usePickerPopover(!disabled && !!currentAssistant);
+  const { popoverProps, error, setError } = usePickerPopover(!disabled && !!conversation.config);
   const update = useMutation({
     mutationFn: (body: { quickMessageId: string; enabled: boolean }) =>
       api.post(`conversations/${conversation.id}/config`, body),
     onError: (err) => setError(extractErrorMessage(err, t("quick_messages.update_failed"))),
     onSuccess: () => setError(null),
   });
-  if (!currentAssistant || !messages?.length) return null;
+  if (!conversation.config || !messages?.length) return null;
   const selected = new Set(conversation.config?.quickMessageIds);
   const title = t("quick_messages.title");
   return (

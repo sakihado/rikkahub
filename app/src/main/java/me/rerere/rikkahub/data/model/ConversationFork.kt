@@ -71,7 +71,7 @@ internal fun Conversation.fork(
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
-        config = config?.withoutPrivileges(),
+        config = config?.withoutPrivileges()?.copy(pendingFirstSend = false),
         dataScopeId = dataScopeId,
         contextState = contextState.copy(
             checkpoints = retained,

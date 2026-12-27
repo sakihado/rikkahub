@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.modelChoice
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
@@ -29,14 +30,20 @@ internal fun Assistant.conversationRole(): ConversationRole {
 
 internal fun ConversationConfig.withoutPrivileges() = copy(workspaceHostAccess = false, androidShell = false, acp = null)
 
-internal fun ConversationConfig.applyDefaults(preset: Assistant, switch: Boolean, search: SearchDefault) = copy(
-    defaults = preset.defaults().let { if (switch) it else it.copy(quickMessages = defaults?.quickMessages.orEmpty()) },
+internal fun ConversationConfig.applyDefaults(preset: Assistant, settings: Settings, switch: Boolean, search: SearchDefault) = copy(
+    defaults = preset.defaults().let {
+        it.copy(
+            quickMessages = if (switch) it.quickMessages else defaults?.quickMessages.orEmpty(),
+            delegateProviderId = settings.findModelById(it.delegateModel)?.providerOverwrite?.id,
+        )
+    },
     role = if (switch) preset.conversationRole() else role,
     bindingProblem = if (switch) null else bindingProblem,
     mcpServers = preset.mcpServers,
     enabledSkills = preset.enabledSkills,
     overrides = if (switch) overrides else Overrides(
-        systemPrompt = overrides.systemPrompt, model = overrides.model, reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
+        systemPrompt = overrides.systemPrompt, model = overrides.model, providerId = overrides.providerId,
+        reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
     ),
 ).withSearchDefault(search)
 
@@ -57,11 +64,11 @@ internal fun Conversation.rebind(settings: Settings, preset: Assistant): Convers
         dataScopeId = base.dataScopeId.takeIf { preset.id == assistantId },
         modeInjectionIds = preset.modeInjectionIds,
         lorebookIds = preset.lorebookIds,
-        config = config.applyDefaults(preset, switch = true, search = settings.modelSearch(config.modelId)).withoutPrivileges(),
+        config = config.applyDefaults(preset, settings, switch = true, search = settings.modelSearch(config.modelId)).withoutPrivileges(),
     )
 }
 
-/** Display compatibility only; execution uses the original role and the resolved selections separately. */
+/** Display compatibility only. No execution consumer reads this projection. */
 fun Assistant.withConversation(conversation: Conversation): Assistant {
     val config = conversation.config ?: return this
     return copy(
@@ -77,7 +84,7 @@ fun Assistant.withConversation(conversation: Conversation): Assistant {
 
 fun Settings.getStoredAssistantOf(conversation: Conversation): Assistant =
     getAssistantById(conversation.assistantId) ?: Assistant(
-        id = conversation.assistantId, name = "预设已删除，请重新选择", localTools = emptyList(),
+        id = conversation.assistantId, name = conversation.config?.role?.name ?: "原预设已删除", localTools = emptyList(),
     )
 
 fun Settings.getAssistantOf(conversation: Conversation): Assistant {
@@ -100,8 +107,8 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
 private fun Settings.selectedModel(config: ConversationConfig): Model? {
     if (config.bindingProblem != null) return null
     val selected = findModelById(config.modelId) ?: return null
-    val pinned = config.initialProviderId
-    if (pinned != null && config.overrides.model == null && selected.findProvider(providers)?.id != pinned) return null
+    val actual = selected.findProvider(providers)?.id ?: return null
+    if (config.modelChoice?.accepts(selected, actual) != true) return null
     return selected
 }
 
@@ -111,7 +118,7 @@ internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.searchDefault 
 internal fun Conversation.bindNew(settings: Settings, preset: Assistant, explicitModelId: Uuid?): Conversation {
     val recent = settings.firstChatModels[preset.id]
     val model = recent?.modelId ?: settings.chatModelId
-    val config = settings.initialConfig(preset, model, explicitModelId, recent?.providerId)
+    val config = settings.initialConfig(preset, model, explicitModelId, recent?.providerId).copy(pendingFirstSend = true)
     return copy(config = config, modeInjectionIds = preset.modeInjectionIds, lorebookIds = preset.lorebookIds)
 }
 
@@ -124,10 +131,11 @@ private fun Settings.initialConfig(
     val config = ConversationConfig(
         defaultSearchService = searchServices.getOrNull(searchServiceSelected)?.id,
         chatModelId = model, reasoningLevel = preset.reasoningLevel, workspaceId = preset.workspaceId,
-        overrides = Overrides(model = explicitModel), initialProviderId = provider,
+        overrides = Overrides(model = explicitModel, providerId = findModelById(explicitModel)?.providerOverwrite?.id),
+        initialProviderId = provider ?: findModelById(model)?.providerOverwrite?.id,
     )
     val search = selectedModel(config)?.searchDefault ?: SearchDefault.PRESET
-    return config.applyDefaults(preset, switch = true, search = search)
+    return config.applyDefaults(preset, this, switch = true, search = search)
 }
 
 /** Compatibility only. Old roles could specify a fixed model; never infer a first send from history. */

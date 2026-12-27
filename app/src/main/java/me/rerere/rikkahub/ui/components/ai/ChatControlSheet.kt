@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.ai.localProblem
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.rikkahub.service.PresetPreview
 import me.rerere.rikkahub.service.ConversationAction
@@ -59,7 +61,6 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.targetFor
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.SearchMode
@@ -115,7 +116,8 @@ internal fun ChatControlSheet(
     val settings = remember(global, conversation.config?.searchService) {
         global.copy(searchServiceSelected = global.searchServices.indexOfFirst { it.id == conversation.config?.searchService })
     }
-    val provider = chatModel?.findProvider(providers = settings.providers)
+    val target = remember(settings, conversation.config) { settings.localTarget(conversation) }
+    val provider = target?.setting
     val contextControls = LocalContextControls.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
@@ -136,9 +138,9 @@ internal fun ChatControlSheet(
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
-    val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider, chatModel, assistant.customHeaders) {
+    val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider, target) {
         value = withContext(Dispatchers.IO) {
-            val params = chatModel?.let { TextGenerationParams(it, customHeaders = assistant.customHeaders + it.customHeaders) }
+            val params = target?.model?.let { TextGenerationParams(it, customHeaders = it.customHeaders) }
             val history = ContextProjection(ContextHistory(conversation)).render()
             // The wire view contains placeholders instead of omitted attachments. Count
             // user controls on the visible originals, not on their protocol representation.
@@ -198,6 +200,7 @@ internal fun ChatControlSheet(
                 }
                 ControlSheetPage.PRESET -> PresetPickerPage(
                     currentId = conversation.assistantId,
+                    repair = conversation.config?.localProblem != null,
                     presets = settings.assistants,
                     canSwitch = if (busy) false else options?.canSwitch,
                     onPreset = onPreset,
@@ -377,6 +380,7 @@ internal fun ChatControlSheet(
 @Composable
 internal fun PresetPickerPage(
     currentId: Uuid,
+    repair: Boolean = false,
     presets: List<Assistant>,
     canSwitch: Boolean?,
     onPreset: (ConversationAction, (PresetPreview?) -> Unit) -> Unit,
@@ -387,7 +391,7 @@ internal fun PresetPickerPage(
     LaunchedEffect(preview) { if (preview != null) scroll.scrollTo(0) }
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(16.dp)) {
         TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
-        val choices = presets.filterNot { it.id == currentId }
+        val choices = if (repair) presets else presets.filterNot { it.id == currentId }
         when {
             choices.isEmpty() -> Text(stringResource(R.string.chat_page_no_other_presets))
             canSwitch == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -405,7 +409,7 @@ internal fun PresetPickerPage(
                 }
                 choices.forEach { option ->
                     TextButton(onClick = { onPreset(ConversationAction.PreviewPreset(option.id)) { preview = it } }) {
-                        Text(option.name.ifBlank { defaultName })
+                        Text((if (option.id == currentId) "重新应用 · " else "") + option.name.ifBlank { defaultName })
                     }
                 }
             }

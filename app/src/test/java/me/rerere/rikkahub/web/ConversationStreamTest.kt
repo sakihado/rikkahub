@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web
 
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import io.ktor.server.application.install
@@ -103,7 +104,7 @@ class ConversationStreamTest {
         var conversions = 0
         val reader = launch {
             manager.observeStream(source.id, errors, settings) { it.initialize(load = { store.persisted }) }
-                .conversationEvents(replyAction = { it.continuation(settings.value).name }) { current, generating ->
+                .conversationEvents(replyAction = { it.continuation(settings.value.selectedSource(it)).name }) { current, generating ->
                     conversions++
                     current.toDto(generating)
                 }.toList(frames)
@@ -131,7 +132,7 @@ class ConversationStreamTest {
     @Test
     fun `maintenance wire shape contains only the plan and reported counters`() = runTest {
         val options = MaintenanceOptions(focus = "not echoed")
-        val (_, plan) = source.manualPlan(Settings(), options, MaintenanceOrigin.USER)
+        val (_, plan) = source.manualPlan(Settings().localTarget(source), options, MaintenanceOrigin.USER)
         val json = JsonInstant.encodeToString(plan)
         assertFalse(json.contains("old history"))
         assertFalse(json.contains("not echoed"))

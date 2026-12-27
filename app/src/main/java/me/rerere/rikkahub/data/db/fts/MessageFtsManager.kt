@@ -169,15 +169,18 @@ class MessageFtsManager(private val database: AppDatabase) {
         // 只搜这些助手的对话，null 表示不限
         assistantIds: Collection<String>? = null,
         forModel: Boolean = false,
+        conversationIds: Collection<String>? = null,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<MessageSearchResult>()
-        if ((forModel && assistantIds == null) || assistantIds?.isEmpty() == true) return@withContext results
+        if (conversationIds?.isEmpty() == true || (forModel && assistantIds == null) || assistantIds?.isEmpty() == true) return@withContext results
         val matchQuery = buildFtsMatchQuery(keyword, ::simpleQuery) ?: return@withContext results
         val assistantFilter = if (assistantIds != null) {
             "AND conversation.assistant_id IN (${assistantIds.joinToString { "?" }})"
         } else {
             ""
         }
+        val conversationFilter = if (conversationIds == null) "" else
+            "AND conversation.id IN (${conversationIds.joinToString { "?" }})"
         // Keep user search complete. Hide excluded matches before ranking/limiting model results.
         // Empty context_state is the v36 legacy default; fail closed for malformed records.
         val visibility = if (forModel) """
@@ -204,11 +207,12 @@ class MessageFtsManager(private val database: AppDatabase) {
                 SELECT 1 FROM message_fts_pending p WHERE p.conversation_id = conversation.id
             )
             $assistantFilter
+            $conversationFilter
             $visibility
             ORDER BY ${sort.orderBy}
             LIMIT 50
             """.trimIndent(),
-            arrayOf(matchQuery, *assistantIds.orEmpty().toTypedArray())
+            arrayOf(matchQuery, *assistantIds.orEmpty().toTypedArray(), *conversationIds.orEmpty().toTypedArray())
         )
         Log.i(TAG, "search: $keyword")
         cursor.use {

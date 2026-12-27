@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.ai.LocalResources
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,22 +9,23 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.search.SearchService
+import me.rerere.search.SearchCommonOptions
 import me.rerere.search.SearchServiceOptions
 import java.time.LocalDate
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
-internal fun ConversationOptions.searchTools(settings: Settings): Set<Tool> =
-    if (exposed.search == SearchMode.EXTERNAL) createSearchTools(settings, selected.searchService) else emptySet()
+internal fun ConversationOptions.searchTools(resources: LocalResources): Set<Tool> =
+    if (exposed.search == SearchMode.EXTERNAL && resources.search != null) {
+        createSearchTools(resources.search, resources.searchCommon)
+    } else emptySet()
 
-fun createSearchTools(settings: Settings, serviceId: Uuid? = settings.searchServices.getOrNull(settings.searchServiceSelected)?.id): Set<Tool> {
-    val options = settings.searchServices.singleOrNull { it.id == serviceId } ?: return emptySet()
+internal fun createSearchTools(options: SearchServiceOptions, common: SearchCommonOptions = SearchCommonOptions()): Set<Tool> {
     val service = SearchService.getService(options)
     // Only audited request-local implementations. Custom JS and new services stay exclusive.
     val parallel = options is SearchServiceOptions.BingLocalOptions || options is SearchServiceOptions.TavilyOptions
@@ -69,7 +71,7 @@ fun createSearchTools(settings: Settings, serviceId: Uuid? = settings.searchServ
                 execute = {
                     val result = service.search(
                         params = it.jsonObject,
-                        commonOptions = settings.searchCommonOptions,
+                        commonOptions = common,
                         serviceOptions = options,
                     ).getOrThrow().copy(retrievedAt = Clock.System.now().toString())
                     val results =
@@ -107,7 +109,7 @@ fun createSearchTools(settings: Settings, serviceId: Uuid? = settings.searchServ
                     execute = {
                         val result = service.scrape(
                             params = it.jsonObject,
-                            commonOptions = settings.searchCommonOptions,
+                            commonOptions = common,
                             serviceOptions = options,
                         ).getOrThrow().copy(retrievedAt = Clock.System.now().toString())
                         val payload = JsonInstantPretty.encodeToJsonElement(result).jsonObject

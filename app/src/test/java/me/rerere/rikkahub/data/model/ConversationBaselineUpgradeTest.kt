@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.SystemPromptVariables
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.chatParams
+import me.rerere.rikkahub.data.ai.retryPolicy
 import android.database.Cursor
 import androidx.datastore.preferences.core.edit
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -169,9 +175,25 @@ class ConversationBaselineUpgradeTest {
                         assertEquals(raw[index], chat.originalConfigForStorage())
                         assertEquals(source.config!!.copy(role = preset.conversationRole(), overrides = source.config!!.overrides.copy(
                             systemPrompt = false.takeIf { index == 0 },
+                            providerId = b.providerOverwrite!!.id.takeIf { index == 0 },
                         )), chat.config)
                         assertEquals(if (index == 0) b.providerOverwrite!!.id else settings.providers.first().id,
                             deleted.localTarget(chat, false)?.setting?.id)
+                        if (index == 0) {
+                            val owner = deleted.providers.last()
+                            val removed = deleted.copy(providers = listOf(owner.copyProvider(models = listOf(b.copy(providerOverwrite = null)))))
+                            assertNull(removed.localTarget(chat))
+                        }
+                        val scope = LocalTurnScope(deleted.localResources(chat), chat)
+                        val turn = ChatTurnContext(deleted.retryPolicy(), chat, null, scope, { true }, emptyList())
+                        val params = turn.chatParams(emptyList())
+                        assertEquals(0.42f, params.temperature)
+                        assertEquals(0.85f, params.topP)
+                        assertEquals(777, params.maxTokens)
+                        assertFalse(turn.target.stream)
+                        assertNull(params.model.providerOverwrite)
+                        assertEquals("Demo Today Current", SystemPromptVariables(turn.role.name, "Current", "Today", "", "", "", "", "")
+                            .resolve(turn.role, chat.activeCustomSystemPrompt))
                         assertEquals(source.customSystemPrompt, chat.customSystemPrompt)
                         assertNull(chat.activeCustomSystemPrompt)
                         assertEquals(1, chat.currentMessages.count { message -> message.toText() == "starter" })
@@ -227,6 +249,7 @@ class ConversationBaselineUpgradeTest {
             drafts.migrateLegacy { id, _ ->
                 val chat = db.read(id)
                 assertEquals(a.id, chat.config?.modelId)
+                assertTrue(chat.config?.pendingFirstSend == true)
                 assertEquals(preset.systemPrompt, chat.config?.role?.systemPrompt)
                 assertTrue(chat.messageNodes.isEmpty())
                 true

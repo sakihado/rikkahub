@@ -1,5 +1,13 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.LocalTurnBinding
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.compressionContext
+import me.rerere.rikkahub.data.ai.TurnInputs
+import me.rerere.rikkahub.data.ai.compressionInputs
+import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import android.app.Application
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +48,6 @@ import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.maintenanceTarget
 import me.rerere.rikkahub.data.ai.context.preview
 import me.rerere.rikkahub.data.ai.context.requireApproval
-import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.ai.context.observation
 import me.rerere.rikkahub.data.ai.context.planMaintenance
@@ -55,11 +62,8 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.RetainOnce
-import me.rerere.rikkahub.data.model.getAssistantOf
-import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.data.model.restoreAttachment
 import me.rerere.rikkahub.data.model.updateMessageById
@@ -208,41 +212,40 @@ internal class SessionContext(
     }
 }
 
-private fun Settings.replayParams(conversation: Conversation, model: Model) = TextGenerationParams(
-    model, customHeaders = getAssistantOf(conversation).customHeaders + model.customHeaders,
-)
+private fun LocalExecutionTarget?.replayParams(chat: Conversation) = this?.let {
+    LocalTurnBinding(chat, it, DataAccess()).params()
+}
 
 private fun maintenanceOrigin(requestId: String?) =
     if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
 
 /** The read-only debug view and the two clients use the same snapshot and the same projection. */
 internal suspend fun Conversation.manualPlan(
-    settings: Settings,
+    target: LocalExecutionTarget?,
     options: MaintenanceOptions,
     origin: MaintenanceOrigin,
     offset: Int = 0,
     limit: Int = Int.MAX_VALUE,
 ): Pair<MaintenancePlan, MaintenancePreview> {
-    val model = settings.getChatModelOf(this)
-    val provider = model?.findProvider(settings.providers)
-    val plan = ContextHistory(this).planMaintenance(origin, options.intent, provider, instructions = options.focus,
-        model = model ?: Model(), options = options, params = settings.replayParams(this, model ?: Model()))
-    val preview = plan.preview(model, provider, offset, limit)
+    val model = target?.model ?: Model()
+    val plan = ContextHistory(this).planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
+        model = model, options = options, params = target.replayParams(this) ?: TextGenerationParams(model))
+    val preview = plan.preview(target?.model, target?.requestKey, offset, limit)
     return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
 }
 
 internal suspend fun runTrackedCompaction(
     session: ConversationSession,
-    provider: me.rerere.ai.provider.ProviderSetting?,
+    target: LocalExecutionTarget,
     keep: Int,
     instructions: String,
     diagnostics: ChatDiagnostics,
     debugRequestId: String? = null,
     onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
-    model: Model = Model(),
     version: String? = null,
     range: HandoffRange? = null,
     validateTarget: () -> Unit = {},
+    params: TextGenerationParams = TextGenerationParams(target.model, customHeaders = target.model.customHeaders),
     approved: MaintenancePlan? = null,
     start: Long = System.nanoTime(),
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
@@ -260,8 +263,8 @@ internal suspend fun runTrackedCompaction(
     try {
         reportStage("planning")
         val history = approved?.window?.history ?: ContextHistory(session.committed.value)
-        val manager = ContextManager(provider, trace, model, validate = { source ->
-            source.requireConfirmed(version, model, provider)
+        val manager = ContextManager(target.setting, trace, target.model, manualParams = params, validate = { source ->
+            source.requireConfirmed(version, target.model, target.requestKey)
             source.requireCurrent(session.committed.value, fullBranch = true)
             validateTarget()
         }) { projection, prompt ->
@@ -363,7 +366,8 @@ internal class ConversationContextController(
 
     suspend fun preview(session: ConversationSession, options: MaintenanceOptions): MaintenancePreview =
         withContext(Dispatchers.Default) {
-            session.committed.value.manualPlan(settingsStore.awaitLoaded(), options, MaintenanceOrigin.USER).second
+            val chat = session.committed.value
+            chat.manualPlan(settingsStore.awaitLoaded().localTarget(chat), options, MaintenanceOrigin.USER).second
         }
 
     suspend fun maintain(
@@ -375,28 +379,29 @@ internal class ConversationContextController(
         check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
         val settings = settingsStore.awaitLoaded()
         val chat = session.committed.value
-        val (plan, preview) = chat.manualPlan(settings, action.options, maintenanceOrigin(debugRequestId))
+        val inputs = settings.compressionInputs(chat)
+        val (plan, preview) = chat.manualPlan(inputs.resources.target, action.options, maintenanceOrigin(debugRequestId))
         preview.requireApproval(action.options, action.version, action.confirmModel)
         currentCoroutineContext().ensureActive()
         val history = plan.window.history
         if (!preview.canApply) return@withContext preview
         if (plan.requiresModel) {
             synchronized(session) {
-                check(session.getJob() == null && settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+                check(session.getJob() == null && settingsStore.settingsFlow.value.localTarget(chat)?.requestKey == inputs.resources.target?.requestKey) { "维护目标已变化" }
                 history.requireCurrent(session.committed.value, fullBranch = true)
                 launchCompressionJob(
                     session = session,
                     debugRequestId = debugRequestId,
                     plan = plan,
                     start = start,
-                    settings = settings,
+                    inputs = inputs,
                 ) {
                     it.onFailure { error -> onCompressionError(session.id, error) }
                 }
             }
         } else {
             val next = ContextManager(null) { _, _ -> error("Local maintenance cannot call a model") }.applyManual(plan, start)
-            check(settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+            check(settingsStore.settingsFlow.value.localTarget(chat)?.requestKey == inputs.resources.target?.requestKey) { "维护目标已变化" }
             session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
         }
         preview
@@ -414,17 +419,17 @@ internal class ConversationContextController(
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
         val history = ContextHistory(conversation)
-        val model = settings.getChatModelOf(conversation)
-        val provider = model?.findProvider(settings.providers)
-        history.requireConfirmed(version, model, provider)
+        val target = settings.localTarget(conversation)
+        history.requireConfirmed(version, target?.model, target?.requestKey)
+        val model = target?.model ?: Model()
         val plan = history.planMaintenance(maintenanceOrigin(debugRequestId), MaintenanceIntent.TRIM_ONLY,
-            provider, keepRecentMessages, model = model ?: Model(), attachmentsOnly = attachmentsOnly,
-            params = settings.replayParams(conversation, model ?: Model()))
+            target?.setting, keepRecentMessages, model = model, attachmentsOnly = attachmentsOnly,
+            params = target.replayParams(conversation) ?: TextGenerationParams(model))
         check(plan.candidate !== history) {
             context.getString(if (attachmentsOnly) R.string.chat_compact_attachments_nothing else R.string.chat_trim_history_nothing)
         }
-        val next = ContextManager(provider) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
-        check(settingsStore.settingsFlow.value === settings) { "维护目标已变化" }
+        val next = ContextManager(target?.setting) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
+        check(settingsStore.settingsFlow.value.localTarget(conversation)?.requestKey == target?.requestKey) { "维护目标已变化" }
         session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
     }
 
@@ -459,15 +464,14 @@ internal class ConversationContextController(
             val settings = settingsStore.awaitLoaded()
             if (command.action == ContextAction.PREVIEW) {
                 val (messages, prompt) = history.summarySource(command)
-                val turn = requestFactory.createContext(settings, conversation, forCompression = true,
-                    live = { settingsStore.settingsFlow.value to session.committed.value })
+                val turn = settings.compressionInputs(conversation).compressionContext(conversation,
+                    live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(conversation.config), compression = true) })
                 val text = requestFactory.generateCompressionSummary(turn, messages, prompt)
-                check(history.matches(session.committed.value)) { "预览期间会话已变化" }
+                check(turn.bindingIsCurrent() && history.matches(session.committed.value)) { "预览期间会话已变化" }
                 return@withContext ContextResponse(text, estimateText(text).toInt())
             }
-            val model = settings.getChatModelOf(conversation)
-            val provider = model?.findProvider(settings.providers)
-            val next = history.applyCommand(command, provider, model?.let { settings.replayParams(conversation, it) })
+            val target = settings.localTarget(conversation)
+            val next = history.applyCommand(command, target?.setting, target.replayParams(conversation))
             session.commitContext(history, next.state, requireIdle = true)
             ContextResponse()
         }
@@ -503,7 +507,7 @@ internal class ConversationContextController(
         range: HandoffRange? = null,
         plan: MaintenancePlan? = null,
         start: Long = System.nanoTime(),
-        settings: Settings? = null,
+        inputs: TurnInputs? = null,
         onResult: (Result<Unit>) -> Unit,
     ): Job {
         val delivered = AtomicBoolean(false)
@@ -513,13 +517,13 @@ internal class ConversationContextController(
         val job = launchCompressingJob(session.id) {
             session.processingStatus.value = context.getString(R.string.chat_page_compressing)
             try {
-                val turn = requestFactory.createContext(settings ?: settingsStore.awaitLoaded(), approved, forCompression = true,
-                    live = { settingsStore.settingsFlow.value to session.committed.value })
+                val turn = (inputs ?: settingsStore.awaitLoaded().compressionInputs(approved)).compressionContext(approved,
+                    live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(approved.config), compression = true) })
                 tracking = true
                 runTrackedCompaction(
                     session = session,
-                    provider = turn.providerSetting,
-                    model = turn.model,
+                    target = turn.target,
+                    params = turn.scope.binding.params(),
                     keep = keepRecentMessages,
                     instructions = additionalPrompt,
                     diagnostics = diagnostics,

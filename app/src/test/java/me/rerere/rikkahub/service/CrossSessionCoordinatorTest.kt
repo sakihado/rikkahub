@@ -1,10 +1,14 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.localOptions
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -40,6 +44,7 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
@@ -198,13 +203,13 @@ class CrossSessionCoordinatorTest {
             .map { message -> MessageNode.of(message) }) }
         val source = session.committed.value
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, includeAttachments = true)
-        val (approved, display) = source.manualPlan(harness.settingsFlow.value, options, MaintenanceOrigin.DEBUG)
+        val (approved, display) = source.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG)
         display.requireApproval(options, display.version, false)
         assertTrue(display.requiresModel)
         assertEquals(1, display.attachments)
         var calls = 0
-        suspend fun execute() = runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics,
-            model = model, approved = approved) { projection, _, _ ->
+        suspend fun execute() = runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
+            approved = approved) { projection, _, _ ->
             calls++
             assertFalse(projection.messages.any { image in it.parts })
             assertEquals(source, session.committed.value)
@@ -222,7 +227,7 @@ class CrossSessionCoordinatorTest {
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
         val changedDuringSummary = runCatching {
-            runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics, model = model, approved = approved) { _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, approved = approved) { _, _, _ ->
                 session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
                 "obsolete handoff"
             }
@@ -245,12 +250,12 @@ class CrossSessionCoordinatorTest {
         val session = harness.targetSession
         val model = Model()
         session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.assistant("first answer"))) }
-        val approved = ContextHistory(session.committed.value).maintenanceVersion(model, harness.provider)
+        val approved = ContextHistory(session.committed.value).maintenanceVersion(model, LocalExecutionTarget(model, harness.provider, false).requestKey)
         session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.user("new request"))) }
         val latest = session.committed.value
         var calls = 0
         val error = runCatching {
-            runTrackedCompaction(session, harness.provider, 0, "", harness.diagnostics, model = model, version = approved) { _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, version = approved) { _, _, _ ->
                 calls++
                 "unexpected"
             }
@@ -276,7 +281,7 @@ class CrossSessionCoordinatorTest {
         }
         harness.targetSession.flush()
 
-        val scopeKey = harness.targetSession.committed.value.debugScopeKey(harness.settingsFlow.value)
+        val scopeKey = harness.targetSession.committed.value.let { it.debugScopeKey(harness.settingsFlow.value.localResources(it)) }
         val compressAction = ConversationAction.Compress("preserve facts", keep = 1)
         val proposal = harness.diagnostics.ensureProposal(
             observerId = harness.observerId,
@@ -302,7 +307,7 @@ class CrossSessionCoordinatorTest {
         val job = launch {
             runTrackedCompaction(
                 session = harness.targetSession,
-                provider = harness.provider,
+                target = LocalExecutionTarget(model, harness.provider, false),
                 keep = 1,
                 instructions = "preserve facts",
                 diagnostics = harness.diagnostics,
@@ -371,7 +376,7 @@ class CrossSessionCoordinatorTest {
             runCatching {
                 runTrackedCompaction(
                     session = harness.targetSession,
-                    provider = harness.provider,
+                    target = LocalExecutionTarget(model, harness.provider, false),
                     keep = 99,
                     instructions = "",
                     diagnostics = harness.diagnostics,
@@ -537,6 +542,10 @@ class CrossSessionCoordinatorTest {
             ).jsonObject
             assertEquals(false, preRead.getValue("available").jsonPrimitive.boolean)
 
+            // As in production both rows were bound on load. Source deletion grants nothing,
+            // but cannot sever the observer's own workspace or invalidate an unrelated target.
+            harness.settingsFlow.value = harness.settingsFlow.value.copy(assistants = listOf(harness.targetAssistant),
+                assistantId = harness.targetAssistant.id)
             // 5. Manual single-shot local approval (automatic = false, grant = null) -> delivers to /workspace/.debug/!
             assertTrue(
                 harness.coordinator.resolveDebugSend(
@@ -694,13 +703,13 @@ class CrossSessionCoordinatorTest {
                     chatModelId = model.id,
                     workspaceId = observerAssistant.workspaceId,
                 ),
-            )
+            ).bindConfig(settingsFlow.value)
         private val initialTarget = Conversation.ofId(targetId, assistantId = targetAssistant.id)
             .copy(
                 title = "Initial Target",
                 messageNodes = listOf(MessageNode.of(UIMessage.user("hello target"))),
                 config = ConversationConfig(chatModelId = model.id),
-            )
+            ).bindConfig(settingsFlow.value)
 
         val observerStore = FakeConversationStore(initialObserver)
         val targetStore = FakeConversationStore(initialTarget)
@@ -738,8 +747,9 @@ class CrossSessionCoordinatorTest {
             monotonicClock = { 100L },
             watchLeases = false,
             host = object : CrossSessionHost {
-                override val settingsFlow: StateFlow<Settings> get() = this@TestHarness.settingsFlow
-                override suspend fun awaitSettings(): Settings = this@TestHarness.settingsFlow.value
+                override val resourceChanges = settingsFlow.map { Unit }
+                override fun resources(chat: Conversation) = settingsFlow.value.localResources(chat)
+                override fun picker(chat: Conversation) = settingsFlow.value.localOptions(chat)
                 override fun getOrCreateSession(conversationId: Uuid): ConversationSession = sessions.getValue(conversationId)
 
                 override suspend fun <T> withSession(

@@ -1,29 +1,21 @@
 package me.rerere.rikkahub.data.ai
 
-import me.rerere.ai.ui.ExecutionSource
-import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.context.fingerprint
-import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
-import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.getChatModelOf
-import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Resolved for one local execution. Not a serializable conversation setting or a permission grant. */
-internal class LocalExecutionTarget(
+class LocalExecutionTarget(
     model: Model,
     setting: ProviderSetting,
     val stream: Boolean,
@@ -33,6 +25,22 @@ internal class LocalExecutionTarget(
     val model = model.executionSnapshot()
     val setting = setting.executionSnapshot()
     val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(this.setting, this.model)
+
+    val source by lazy { this.setting.executionSource(this.model, this.model.customHeaders) }
+
+    // Route identity is intentionally narrower (persisted approvals). A retry must also stop
+    // on capability loss, changed custom payload or a change in what history may be replayed.
+    val requestKey by lazy {
+        val p = this.setting
+        val m = this.model
+        fingerprint(JsonInstant.encodeToString(listOf(
+            routeKey(), source.continuationKey,
+            JsonInstant.encodeToString(m.copy(displayName = "", searchDefault = SearchDefault.PRESET)),
+            capabilities.book.toString(), capabilities.pdf.name, capabilities.toolCompat.name, capabilities.thoughtPolicy.name,
+            (p as? ProviderSetting.OpenAI)?.includeHistoryReasoning?.toString(),
+            (p as? ProviderSetting.Google)?.let { "${it.useNativeFileUpload}:${it.useInlineFileUpload}" },
+        )))
+    }
 
     fun copy(
         model: Model = this.model,
@@ -62,41 +70,20 @@ private fun ProviderSetting.executionSnapshot(): ProviderSetting {
     }
 }
 
-/** A missing or disabled selection never redirects history to another provider. */
-internal fun Settings.localTarget(
-    conversation: Conversation,
-    stream: Boolean,
-    explicitModelId: Uuid? = null,
-): LocalExecutionTarget? {
-    if (conversation.config?.acp != null || conversation.config?.bindingProblem != null) return null
-    val model = if (explicitModelId == null) getChatModelOf(conversation) else findModelById(explicitModelId)
-    return model?.let { targetFor(it, stream) }
-}
-
-internal fun Settings.targetFor(model: Model, stream: Boolean = false): LocalExecutionTarget? {
-    val owner = model.findProvider(providers, checkOverwrite = false) ?: return null
-    return model.targetOn(owner, stream)
-}
-
-internal fun Model.targetOn(owner: ProviderSetting, stream: Boolean = false): LocalExecutionTarget? {
+fun Model.targetOn(owner: ProviderSetting, stream: Boolean = false): LocalExecutionTarget? {
     if (!availableOn(owner)) return null
     return LocalExecutionTarget(this, providerOverwrite ?: owner, stream)
 }
 
-internal fun Model.availableOn(owner: ProviderSetting): Boolean {
+fun Model.availableOn(owner: ProviderSetting): Boolean {
     if (type != me.rerere.ai.provider.ModelType.CHAT || modelId.isBlank() || !owner.enabled) return false
     val setting = providerOverwrite ?: owner
     return setting.enabled && (setting !is ProviderSetting.Account || setting.credential != null)
 }
 
-internal fun Settings.requireChatTarget(chat: Conversation): LocalExecutionTarget {
-    val role = checkNotNull(assistants.firstOrNull { it.id == chat.assistantId }) { "预设已删除，请重新选择预设" }
-    return checkNotNull(localTarget(chat, role.streamOutput)) { "当前模型或供应商不可用，请重新选择聊天模型" }
-}
-
 /** Only the selected route/identity, never sibling models, display names or sampling defaults.
  * Compare in memory; persist only an opaque digest for pending approvals. */
-internal fun LocalExecutionTarget.routeKey(): String {
+fun LocalExecutionTarget.routeKey(): String {
     val endpoint = setting as? ProviderSetting.ApiKey
     val fields = listOf(
         setting.id.toString(), model.id.toString(), model.modelId, endpoint?.baseUrl, endpoint?.apiKey,
@@ -116,12 +103,3 @@ internal fun LocalExecutionTarget.routeKey(): String {
     } else emptyList()
     return fingerprint(JsonInstant.encodeToString(fields))
 }
-
-/** Same override, assistant headers and model headers as ChatTurnContext. No tool discovery or I/O. */
-internal fun Settings.selectedSource(chat: Conversation): ExecutionSource? {
-    val assistant = getAssistantById(chat.assistantId) ?: return null
-    val target = localTarget(chat, assistant.streamOutput) ?: return null
-    return target.setting.executionSource(target.model, target.requestHeaders(assistant))
-}
-
-internal fun LocalExecutionTarget.requestHeaders(assistant: Assistant) = assistant.customHeaders + model.customHeaders
