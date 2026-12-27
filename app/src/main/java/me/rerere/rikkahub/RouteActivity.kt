@@ -128,6 +128,7 @@ import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesGeneralPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesNetworkPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesUIPage
 import me.rerere.rikkahub.ui.pages.setting.SettingThemePage
+import me.rerere.rikkahub.ui.pages.setting.ArchivedConversationsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingFilesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpPage
@@ -576,6 +577,9 @@ class RouteActivity : ComponentActivity() {
                                 QuickStartPage()
                             }
 
+                            entry<Screen.ArchivedConversations> {
+                                ArchivedConversationsPage()
+                            }
                             entry<Screen.SettingFiles> {
                                 SettingFilesPage()
                             }
@@ -829,6 +833,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object QuickStart : Screen
+
+    @Serializable
+    data object ArchivedConversations : Screen
 
     @Serializable
     data object SettingFiles : Screen

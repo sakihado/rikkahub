@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -506,6 +508,9 @@ class ChatService(
         }
     }
 
+    // Serialize restore with the archive-only delete check, before any draft or task is discarded.
+    private val archiveMutex = Mutex()
+
     override suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
         when (action) {
             is ConversationAction.Immediate -> submit(id, action, requestId)
@@ -522,6 +527,12 @@ class ChatService(
                 ),
             )
             is ConversationAction.SetTitle -> metadataController.updateTitle(id, action.title)
+            is ConversationAction.SetArchived -> archiveMutex.withLock {
+                conversationRepo.setArchived(id, action.archived)
+            }
+            ConversationAction.DeleteArchived -> archiveMutex.withLock {
+                if (conversationRepo.isArchived(id)) deleteConversation(id)
+            }
             is ConversationAction.SetPrompt -> metadataController.updateConversationSystemPrompt(id, action.text)
             is Choice -> metadataController.configure(id, action)
             ConversationAction.RetainDraft -> withLoadedSession(id, createIfMissing = false) { it.retainDraft() }

@@ -11,12 +11,6 @@
 
 - [需求] [用少量连接模板取代预装供应商](todo-initial-configuration.md)。新装不预建连接，保留旧连接和协议兼容。模板名单与其他开箱策略的未决项见专项。
 
-### [需求] 侧栏会话由「删除」改为「归档」，可从设置恢复
-
-归档当前或其他会话后，侧栏不再显示该会话，置顶、切换项目或助手、重启应用后也不例外。侧栏不增设归档分组。设置 →「已归档会话」提供「恢复」和「永久删除」：恢复后原会话回到对应列表，保留消息、分支、附件和草稿；永久删除前提示不可恢复，用户确认后才执行实际删除。
-
-`eff97f87` 的 `ChatDrawer.kt` 对当前和其他会话分开处理，最终都走 `DatabaseConversationStore.deleteConversation`，会丢弃草稿、删除记录并触发引用清理。归档只改变可见性，不能复用删除流程。核对 `ConversationRepository.directoryPaging` 的筛选和 `ConversationList.kt` 的 `ConversationDirectory`；首页也复用该目录，是否同步调整首页及其他删除入口另定。
-
 ### [改进] 在「发起询问」卡片里自由选取和复制文字
 
 用户反馈 `ask_user` 中的信息不能自由复制。`7cf189cf` 的 `ChatMessageTools.kt` → `AskUserToolStep` 用 `Text` 展示题干和已提交答案，选项是可点击的 `FilterChip`。待答时能长按选取题干、选项中的任意片段，提交后展开也能复制题干和答案。选字、拖动和复制不应触发选项切换、折叠或提交，也不丢失已填草稿。

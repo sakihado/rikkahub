@@ -105,6 +105,8 @@
 
 以现有 `submit/perform`、观察流和查询为主。将聊天页仍需具体 Service 的子任务、诊断、远端权限等按实际操作收窄；同时处理 `ChatVM` 经仓库和会话服务两边写收藏的路径，别只把构造参数换成接口。保留立即操作返回前占队列/任务槽、审批回执与生成完成的区别。`ConversationAction` 与 `Choice` 等直接子类型一起处理；同一实例提供各入口。消费者观察忙闲、按目标发停止意图，不持有可写 Session 或直接取消运行时的 Job。以实际业务状态替代对外暴露的任务句柄，区分下一轮选择、本轮执行及历史来源。订阅与取消订阅只管理观察关系，不接管主执行。
 
+[会话归档](mechanisms/conversation.md#会话归档只影响目录)按目录操作保留：归档与恢复不替换活跃会话。迁移 `ConversationFacade` 时保留永久删除前的归档状态复核及与恢复的互斥，复核通过才进入 K11 的删除流程。
+
 上下文沿用专项已验证的操作、范围和呈现结果；本批收拢消费者访问方式，不再让页面或诊断从设置和历史重建维护计划。跨端可改的同一业务参数共用有效范围和合并规则，入口只额外处理格式和各自权限。以 `ConversationAction.Policy` 为例，省略字段保留当前值，不拿构造默认值覆盖。
 
 **验收**：聊天页不再注入具体 `ChatService`。模拟旧观察者离开、新观察者接手，能取回当前进度、队列和待决操作，不凭事件重放再次发送。连发、停止、恢复队列不重复派发。看 `ConversationInboxTest`、`ChatSendControllerTest`、`ConversationSessionManagerTest`。
@@ -151,7 +153,7 @@
 
 建立 `:core:storage`，搬迁数据库定义、DAO、迁移及必要值类型。先解开 DAO 对 `LightConversationEntity` 所在仓库文件、`ConversationReferences` 对设置定义的反向引用。核对 `WorkspaceEntity` 等记录携带的目录、挂载和 SSH 转换行为，按实际依赖拆出实现侧行为，别让数据库迁移把具体工作环境带回 Runtime。保留同一个数据库、工厂和备份校验路径。把 KSP、历史 schema、迁移测试资源和 Gradle 输入指向同一份权威目录；不要因换模块重建 schema 或重置旧检查。
 
-**验收**：基线数据库名 `rikka_hub`、版本 40；以开工时实际版本为准。版本与所有既有 schema 内容不因搬迁变化。`ArchitectureBoundaryTest` 基线只冻结 1–39，另核对其后已有文件；保留 `Migration_38_39_Test` 及现有后续迁移链。
+**验收**：基线数据库名 `rikka_hub`、版本 41（含会话归档表）；以开工时实际版本为准。版本与所有既有 schema 内容不因搬迁变化。`ArchitectureBoundaryTest` 基线只冻结 1–39，另核对其后已有文件；保留 `Migration_38_39_Test` 及现有后续迁移链。
 
 ## K13 接入核心持久化实现，保留可替换的设置来源
 

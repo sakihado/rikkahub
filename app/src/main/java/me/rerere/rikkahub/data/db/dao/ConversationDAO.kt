@@ -15,8 +15,17 @@ data class DiagnosticCandidateRow(val id: String, val assistantId: String, val t
 private const val DIRECTORY_COLUMNS = """SELECT id, assistant_id AS assistantId, title, is_pinned AS isPinned,
     create_at AS createAt, update_at AS updateAt, folder_id AS folderId, preview FROM ConversationEntity"""
 
-internal const val DIRECTORY_QUERY = DIRECTORY_COLUMNS + """
-    WHERE (:folderId IS NULL OR folder_id = :folderId)
+private const val VISIBLE_DIRECTORY = DIRECTORY_COLUMNS +
+    " WHERE id NOT IN (SELECT conversation_id FROM conversation_archive)"
+
+internal const val ARCHIVED_DIRECTORY = DIRECTORY_COLUMNS +
+    " JOIN conversation_archive ON conversation_id = id ORDER BY archived_at DESC, id"
+internal const val ARCHIVE_CONVERSATION =
+    "INSERT OR IGNORE INTO conversation_archive(conversation_id, archived_at) VALUES (:id, :archivedAt)"
+internal const val RESTORE_CONVERSATION = "DELETE FROM conversation_archive WHERE conversation_id = :id"
+
+internal const val DIRECTORY_QUERY = VISIBLE_DIRECTORY + """
+    AND (:folderId IS NULL OR folder_id = :folderId)
       AND (:assistantId IS NULL OR assistant_id = :assistantId)
       AND (:query = '' OR title LIKE '%' || :query || '%')
     ORDER BY is_pinned DESC, CASE WHEN :sortByCreateTime THEN create_at ELSE update_at END DESC, id"""
@@ -26,7 +35,19 @@ interface ConversationDAO {
     @Query("SELECT id, assistant_id AS assistantId, title, config, update_at AS updateAt FROM conversationentity WHERE id != :observer ORDER BY update_at DESC")
     suspend fun diagnosticCandidates(observer: String): List<DiagnosticCandidateRow>
 
-    @Query(DIRECTORY_COLUMNS + " ORDER BY is_pinned DESC, update_at DESC, id")
+    @Query(ARCHIVE_CONVERSATION)
+    suspend fun archive(id: String, archivedAt: Long)
+
+    @Query(RESTORE_CONVERSATION)
+    suspend fun restore(id: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM conversation_archive WHERE conversation_id = :id)")
+    suspend fun isArchived(id: String): Boolean
+
+    @Query(ARCHIVED_DIRECTORY)
+    fun archivedPaging(): PagingSource<Int, LightConversationEntity>
+
+    @Query(VISIBLE_DIRECTORY + " ORDER BY is_pinned DESC, update_at DESC, id")
     fun observeDirectory(): Flow<List<LightConversationEntity>>
 
     @Query(DIRECTORY_QUERY)
