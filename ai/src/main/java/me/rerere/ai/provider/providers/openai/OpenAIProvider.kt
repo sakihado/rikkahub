@@ -197,7 +197,7 @@ class OpenAIProvider(
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
-            .configureReferHeaders(providerSetting.baseUrl)
+            .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
         val items = withContext(Dispatchers.IO) {
@@ -268,7 +268,7 @@ class OpenAIProvider(
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .post(bodyBuilder.build())
-            .configureReferHeaders(providerSetting.baseUrl)
+            .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
         val items = withContext(Dispatchers.IO) {
@@ -323,7 +323,7 @@ class OpenAIProvider(
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
-            .configureReferHeaders(providerSetting.baseUrl)
+            .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
         val response = client.newCall(request).await()

@@ -337,7 +337,7 @@ internal class GoogleFileManager(
             .addHeader("X-Goog-Upload-Header-Content-Length", fileSize.toString())
             .addHeader("X-Goog-Upload-Header-Content-Type", mimeType)
             .post(json.encodeToString(metadataBody).toRequestBody("application/json".toMediaType()))
-            .configureReferHeaders(providerSetting.baseUrl)
+            .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
         val uploadUrl = uploadClient.newCall(initRequest).await().use { response ->
@@ -367,7 +367,7 @@ internal class GoogleFileManager(
             .addHeader("X-Goog-Upload-Offset", "0")
             .addHeader("X-Goog-Upload-Command", "upload, finalize")
             .post(streamRequestBody)
-            .configureReferHeaders(providerSetting.baseUrl)
+            .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
             .build()
 
         var fileName: String
@@ -406,7 +406,7 @@ internal class GoogleFileManager(
                 .headers(providerSetting.mergeCustomHeaders(customHeaders))
                 .addHeader("x-goog-api-key", apiKey)
                 .get()
-                .configureReferHeaders(providerSetting.baseUrl)
+                .configureReferHeaders(providerSetting.baseUrl, providerSetting.effectiveClientCompat)
                 .build()
 
             uploadClient.newCall(checkRequest).await().use { response ->

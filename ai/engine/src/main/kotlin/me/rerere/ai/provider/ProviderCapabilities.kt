@@ -93,7 +93,7 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
 
 // Resolve protocol once from the effective connection settings. A new account type need not use Responses.
 fun ProviderSetting.requestProtocol(): ProviderProtocol = when (this) {
-    is ProviderSetting.OpenAI -> if (restrictedResponses || useResponseApi) ProviderProtocol.OPENAI_RESPONSES
+    is ProviderSetting.OpenAI -> if (codexCompatActive || useResponseApi) ProviderProtocol.OPENAI_RESPONSES
         else ProviderProtocol.OPENAI_CHAT_COMPLETIONS
     is ProviderSetting.ChatGPT, is ProviderSetting.Grok -> ProviderProtocol.OPENAI_RESPONSES
     is ProviderSetting.Google -> if (useInteractionsApi && !gatewayActive &&
@@ -112,7 +112,8 @@ fun ProviderSetting.Google.usesInteractionsApi() = requestProtocol() == Provider
 val ProviderSetting.OpenAI.requestPath: String
     get() = if (usesResponsesApi()) responsesPath else chatCompletionsPath
 
-val ProviderSetting.Google.gatewayActive: Boolean get() = !vertexAI && gatewayCompatibility
+val ProviderSetting.Google.gatewayActive: Boolean
+    get() = !vertexAI && (effectiveClientCompat != ClientCompatProfile.NONE || gatewayCompatibility)
 
 // Gemini generateContent: gateways without server-side invocation replay cannot mix native
 // and function declarations. Interactions and Vertex retain their own protocol rules.

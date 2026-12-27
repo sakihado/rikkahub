@@ -91,7 +91,8 @@ class LocalExecutionTargetTest {
         val original = LocalTurnScope(settings(saved), chat)
         val active = settings(restricted)
         assertFalse(original.requestCurrent(active, chat))
-        assertTrue(LocalTurnScope(settings(saved.copy(useResponseApi = true)), chat).requestCurrent(active, chat))
+        assertFalse(LocalTurnScope(settings(saved.copy(useResponseApi = true)), chat).requestCurrent(active, chat))
+        assertTrue(LocalTurnScope(settings(saved.copy(useResponseApi = true, clientCompat = me.rerere.ai.provider.ClientCompatProfile.CODEX)), chat).requestCurrent(active, chat))
         assertFalse(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(responsesPath = "/changed")), chat))
         assertTrue(LocalTurnScope(active, chat).requestCurrent(settings(restricted.copy(chatCompletionsPath = "/unused")), chat))
         assertFalse(restricted.useResponseApi)
@@ -102,7 +103,11 @@ class LocalExecutionTargetTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
             assertEquals("Bearer sample-key", req.header("Authorization"))
-            assertNull(req.header("originator"))
+            if (req.url.encodedPath.endsWith("classic")) {
+                assertNull(req.header("originator"))
+            } else {
+                assertEquals("codex_cli_rs", req.header("originator"))
+            }
             requests += req.url.toString() to Buffer().also { req.body!!.writeTo(it) }.readUtf8()
             val response = if (req.url.encodedPath.endsWith("classic")) {
                 """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""

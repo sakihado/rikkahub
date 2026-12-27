@@ -2046,4 +2046,17 @@
   <string name="chat_subagent_preview_title">Current file · Contents may have changed</string>
   <string name="chat_subagent_preview_unavailable">Cannot open this location. Check the workspace, file and read permissions.</string>
   <string name="chat_subagent_no_location">No matching workspace record. You can still copy the path.</string>
+  <string name="setting_provider_client_compat_title">Client Compatibility</string>
+  <string name="setting_provider_client_compat_off">Off</string>
+  <string name="setting_provider_client_compat_codex">Codex</string>
+  <string name="setting_provider_client_compat_claude_code">Claude Code</string>
+  <string name="setting_provider_client_compat_antigravity">Antigravity</string>
+  <string name="setting_provider_client_compat_dsh">DSH</string>
+  <string name="setting_provider_client_compat_off_desc">Use default client identity and keep full protocol and parameter control.</string>
+  <string name="setting_provider_client_compat_codex_desc">Emulate Codex CLI headers and Responses contract: use the configured Responses path with developer system role, omitting temperature, Top P and output limits. Restores prior settings when turned off.</string>
+  <string name="setting_provider_client_compat_openai_dsh_desc">Emulate DeepSeek Harness client attribution without altering request bodies; works with both Chat Completions and Responses API.</string>
+  <string name="setting_provider_client_compat_claude_code_desc">Emulate Claude Code CLI headers, session metadata and identity system prompt preamble; use explicit cache breakpoints only without top-level automatic cache parameters.</string>
+  <string name="setting_provider_client_compat_claude_dsh_desc">Emulate DeepSeek Harness client attribution; use explicit cache breakpoints only without top-level automatic cache parameters.</string>
+  <string name="setting_provider_client_compat_antigravity_desc">Emulate Google Antigravity Hub client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
+  <string name="setting_provider_client_compat_google_dsh_desc">Emulate DeepSeek Harness client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
 </resources>

@@ -62,10 +62,14 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: Measure
     val protocol = fingerprint(buildString {
         appendLine(LocalExecutionTarget(model, provider, false).routeKey())
         appendLine(when (provider) {
-            is ProviderSetting.OpenAI -> if (provider.usesResponsesApi()) provider.restrictedResponses else provider.includeHistoryReasoning
+            is ProviderSetting.OpenAI -> listOf(
+                provider.effectiveClientCompat,
+                if (provider.usesResponsesApi()) provider.codexCompatActive else provider.includeHistoryReasoning,
+            )
             is ProviderSetting.Google -> listOf(provider.useNativeFileUpload, provider.useInlineFileUpload,
-                provider.crossChannelThoughtPolicy, provider.effectiveToolCompat, provider.gatewayActive)
-            is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl, provider.messagesCompatibility)
+                provider.crossChannelThoughtPolicy, provider.effectiveToolCompat, provider.gatewayActive, provider.effectiveClientCompat)
+            is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl,
+                provider.messagesCompatActive, provider.effectiveClientCompat)
             is ProviderSetting.Account -> Unit
         })
         appendLine(listOf(model.abilities, model.inputModalities, model.outputModalities, params.reasoningLevel))

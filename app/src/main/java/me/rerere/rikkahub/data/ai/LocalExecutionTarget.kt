@@ -3,9 +3,11 @@ package me.rerere.rikkahub.data.ai
 import me.rerere.ai.ui.ExecutionSource
 import kotlin.uuid.Uuid
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.usesInteractionsApi
 import me.rerere.ai.provider.usesResponsesApi
@@ -109,7 +111,9 @@ internal fun LocalExecutionTarget.routeKey(): String {
         is ProviderSetting.Claude -> listOf("claude")
         is ProviderSetting.Account -> listOf(if (p is ProviderSetting.ChatGPT) "chatgpt" else "grok",
             p.credential?.let { it.accountId ?: it.email ?: it.accessToken })
-    }
+    } + if (setting.activeClientCompat != ClientCompatProfile.NONE) {
+        listOf("compat:${setting.activeClientCompat.name}")
+    } else emptyList()
     return fingerprint(JsonInstant.encodeToString(fields))
 }
 

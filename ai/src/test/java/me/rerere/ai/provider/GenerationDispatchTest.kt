@@ -114,7 +114,9 @@ class GenerationDispatchTest {
             assertEquals(JsonPrimitive(true), body["stream"])
             assertEquals(JsonPrimitive(false), body["store"])
             assertFalse("temperature" in body)
-            assertEquals(request.url.host == "gateway.example", "instructions" in body)
+            assertFalse("instructions" in body)
+            assertEquals("developer", body.getValue("input").jsonArray.first().jsonObject["role"]?.let { (it as JsonPrimitive).content })
+            assertEquals(ClientCompatRegistry.CODEX_ORIGINATOR, request.header("originator"))
         }
         var refreshes = 0
         val manager = ProviderManager(io, null) { _, _ -> OAuthCredential(accessToken = "account-${++refreshes}") }
@@ -162,5 +164,100 @@ class GenerationDispatchTest {
         manager.getProviderByType(route).generateText(route, input, params.copy(
             customBody = listOf(CustomBody("toolConfig", JsonPrimitive("wrong"))),
         ))
+    }
+
+    @Test
+    fun `client compatibility profiles apply across generation and model discovery for OpenAI Claude Google and DSH`() = runTest {
+        val capturedHeaders = mutableListOf<okhttp3.Headers>()
+        val capturedBodies = mutableListOf<JsonObject?>()
+        val io = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            capturedHeaders += req.headers
+            val rawBody = req.body?.let { Buffer().also { buf -> it.writeTo(buf) }.readUtf8() }
+            capturedBodies += rawBody?.takeIf { it.isNotBlank() }?.let { Json.parseToJsonElement(it).jsonObject }
+            val jsonResp = when {
+                req.url.encodedPath.endsWith("/models") && req.url.encodedPath.contains("v1beta") ->
+                    """{"models":[{"name":"models/demo","supportedGenerationMethods":["generateContent"]}]}"""
+                req.url.encodedPath.endsWith("/models") ->
+                    """{"data":[{"id":"demo"}]}"""
+                req.url.encodedPath.endsWith("/responses") ->
+                    """{"id":"r1","model":"demo","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}"""
+                req.url.encodedPath.endsWith("/chat/completions") ->
+                    """{"id":"c1","model":"demo","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+                req.url.encodedPath.endsWith("/messages") ->
+                    """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"""
+                else ->
+                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"""
+            }
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(jsonResp.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
+        val sessionParams = params.copy(sessionId = "sess-12345678")
+
+        // 1. OpenAI + Codex
+        val openAiCodex = ProviderSetting.OpenAI(
+            baseUrl = "https://openrouter.ai/api/v1",
+            apiKey = "k1",
+            useResponseApi = false,
+            clientCompat = ClientCompatProfile.CODEX,
+        )
+        manager.getProviderByType(openAiCodex).listModels(openAiCodex)
+        assertTrue(capturedHeaders.last()["User-Agent"]!!.startsWith("codex_cli_rs/${ClientCompatVersions.CODEX_CLI}"))
+        assertEquals("codex_cli_rs", capturedHeaders.last()["originator"])
+        manager.getProviderByType(openAiCodex).generateText(openAiCodex, input, sessionParams)
+        assertEquals("sess-12345678", capturedHeaders.last()["session-id"])
+        assertEquals(null, capturedHeaders.last()["X-Session-ID"])
+        assertEquals(null, capturedHeaders.last()["X-Title"])
+
+        // 2. OpenAI + DSH (keeps Chat Completions when useResponseApi = false)
+        val openAiDsh = ProviderSetting.OpenAI(
+            baseUrl = "https://gateway.example/v1",
+            apiKey = "k1",
+            useResponseApi = false,
+            clientCompat = ClientCompatProfile.DSH,
+        )
+        manager.getProviderByType(openAiDsh).generateText(openAiDsh, input, sessionParams)
+        assertEquals(ClientCompatRegistry.userAgentFor(ClientCompatProfile.DSH), capturedHeaders.last()["User-Agent"])
+        assertTrue("messages" in checkNotNull(capturedBodies.last()))
+
+        // 3. Claude + Claude Code
+        val claudeCode = ProviderSetting.Claude(
+            baseUrl = "https://relay.example/v1",
+            apiKey = "k2",
+            promptCaching = true,
+            clientCompat = ClientCompatProfile.CLAUDE_CODE,
+        )
+        manager.getProviderByType(claudeCode).listModels(claudeCode)
+        assertEquals(ClientCompatRegistry.userAgentFor(ClientCompatProfile.CLAUDE_CODE), capturedHeaders.last()["User-Agent"])
+        assertEquals("cli", capturedHeaders.last()["x-app"])
+        manager.getProviderByType(claudeCode).generateText(claudeCode, input, sessionParams)
+        assertEquals("sess-12345678", capturedHeaders.last()["x-claude-code-session-id"])
+        val claudeBody = checkNotNull(capturedBodies.last())
+        assertFalse("cache_control" in claudeBody)
+        val sysBlocks = claudeBody.getValue("system").jsonArray
+        assertEquals(
+            ClientCompatRegistry.CLAUDE_CODE_SYSTEM_PROMPT,
+            sysBlocks[0].jsonObject.getValue("text").let { (it as JsonPrimitive).content },
+        )
+        assertEquals("be brief", sysBlocks[1].jsonObject.getValue("text").let { (it as JsonPrimitive).content })
+        assertTrue("cache_control" in sysBlocks[1].jsonObject)
+        val userId = claudeBody.getValue("metadata").jsonObject.getValue("user_id").let { (it as JsonPrimitive).content }
+        assertTrue(userId.endsWith("_session_sess-12345678"))
+
+        // 4. Google + Antigravity and Google + DSH
+        for (profile in listOf(ClientCompatProfile.ANTIGRAVITY, ClientCompatProfile.DSH)) {
+            val googleCompat = ProviderSetting.Google(
+                baseUrl = "https://relay.example/v1beta",
+                apiKey = "k3",
+                useInteractionsApi = true,
+                clientCompat = profile,
+            )
+            manager.getProviderByType(googleCompat).listModels(googleCompat)
+            assertEquals(ClientCompatRegistry.userAgentFor(profile), capturedHeaders.last()["User-Agent"])
+            manager.getProviderByType(googleCompat).generateText(googleCompat, input, sessionParams)
+            assertEquals(ClientCompatRegistry.userAgentFor(profile), capturedHeaders.last()["User-Agent"])
+            assertTrue("contents" in checkNotNull(capturedBodies.last()))
+        }
     }
 }

@@ -5,10 +5,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.ClientCompatRegistry
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.provider.effectiveHeaders
 import me.rerere.ai.provider.providers.chatgpt.CODEX_CAPABILITIES
 import me.rerere.ai.provider.providers.claude.messagesReservedFields
@@ -34,7 +37,11 @@ fun List<CustomHeader>.toHeaders(): Headers {
 fun ProviderSetting.mergeCustomHeaders(headers: List<CustomHeader> = emptyList()): Headers =
     effectiveHeaders(headers).toHeaders()
 
-fun Request.Builder.configureReferHeaders(url: String): Request.Builder {
+fun Request.Builder.configureReferHeaders(
+    url: String,
+    clientCompat: ClientCompatProfile = ClientCompatProfile.NONE,
+): Request.Builder {
+    if (clientCompat != ClientCompatProfile.NONE) return this
     val httpUrl = url.toHttpUrl()
     return when (httpUrl.host) {
         "aihubmix.com" -> {
@@ -51,7 +58,22 @@ fun Request.Builder.configureReferHeaders(url: String): Request.Builder {
     }
 }
 
-fun Request.Builder.configureSessionHeaders(url: String, sessionId: String?): Request.Builder = apply {
+fun Request.Builder.configureSessionHeaders(
+    url: String,
+    sessionId: String?,
+    setting: ProviderSetting? = null,
+    explicitHeaders: List<CustomHeader> = emptyList(),
+): Request.Builder = apply {
+    val compat = setting?.activeClientCompat ?: ClientCompatProfile.NONE
+    if (compat != ClientCompatProfile.NONE && setting != null) {
+        val userDefined = setting.customHeaders + explicitHeaders
+        ClientCompatRegistry.sessionHeadersFor(setting, sessionId).forEach { sessionHeader ->
+            if (userDefined.none { it.name.equals(sessionHeader.name, ignoreCase = true) }) {
+                header(sessionHeader.name, sessionHeader.value)
+            }
+        }
+        return@apply
+    }
     if (sessionId != null) {
         header("X-Session-ID", sessionId)
         if (url.toHttpUrl().host == "opencode.ai") {

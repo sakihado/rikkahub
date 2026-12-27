@@ -32,6 +32,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.ClientCompatRegistry
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.GoogleVisualBookMode
@@ -41,6 +43,7 @@ import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.UsageWindow
 import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.VisualBookMode
+import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.provider.supportsQuota
 import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.requestPath
@@ -157,22 +160,27 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
     }
     val convertedBaseUrl = source?.baseUrl?.convertToTargetBaseUrl(targetDefaultBaseUrl) ?: targetDefaultBaseUrl
 
+    val preservedCompat = source?.activeClientCompat?.takeIf { it == ClientCompatProfile.DSH }
+
     // This editor configures one model's independent connection, not another provider model list.
     val converted: ProviderSetting.ApiKey = when (type) {
         ProviderSetting.OpenAI::class -> ProviderSetting.OpenAI(
             id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl,
+            clientCompat = preservedCompat,
         )
         ProviderSetting.Google::class -> ProviderSetting.Google(
             id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl,
+            clientCompat = preservedCompat,
         )
         ProviderSetting.Claude::class -> ProviderSetting.Claude(
             id = this.id, enabled = this.enabled, name = this.name, models = emptyList(),
             customHeaders = this.customHeaders, builtIn = this.builtIn,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl,
+            clientCompat = preservedCompat,
         )
         else -> error("Unsupported provider type: $type")
     }
@@ -343,20 +351,30 @@ private fun ProviderConfigureOpenAI(
                     }
                 )
             },
-            enabled = !provider.builtIn && !provider.restrictedResponses,
+            enabled = !provider.builtIn && !provider.codexCompatActive,
         )
     }
 
     CardGroup {
-        switchItem(
-            checked = provider.restrictedResponses,
-            onCheckedChange = { onEdit(provider.copy(restrictedResponses = it)) },
-            headlineContent = { Text("受限 Responses 兼容") },
-            supportingContent = {
-                Text("使用已配置的 Responses 路径，不存储响应，不发送温度、Top P 或输出上限。冲突的自定义参数不生效，关闭后恢复原设置。")
+        val compat = provider.effectiveClientCompat
+        clientCompatChoiceItem(
+            options = ClientCompatRegistry.openAiOptions,
+            selected = compat,
+            descriptionRes = when (compat) {
+                ClientCompatProfile.CODEX -> R.string.setting_provider_client_compat_codex_desc
+                ClientCompatProfile.DSH -> R.string.setting_provider_client_compat_openai_dsh_desc
+                else -> R.string.setting_provider_client_compat_off_desc
+            },
+            onSelect = { next ->
+                onEdit(
+                    provider.copy(
+                        clientCompat = next.takeIf { it != ClientCompatProfile.NONE },
+                        restrictedResponses = false,
+                    )
+                )
             },
         )
-        if (!provider.restrictedResponses) {
+        if (!provider.codexCompatActive) {
             switchItem(
                 checked = provider.useResponseApi,
                 onCheckedChange = {
@@ -577,11 +595,23 @@ private fun ProviderConfigureClaude(
     }
 
     CardGroup {
-        switchItem(
-            checked = provider.messagesCompatibility,
-            onCheckedChange = { onEdit(provider.copy(messagesCompatibility = it)) },
-            headlineContent = { Text("Messages 网关兼容") },
-            supportingContent = { Text("按 Messages 声明工具；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。") },
+        val compat = provider.effectiveClientCompat
+        clientCompatChoiceItem(
+            options = ClientCompatRegistry.claudeOptions,
+            selected = compat,
+            descriptionRes = when (compat) {
+                ClientCompatProfile.CLAUDE_CODE -> R.string.setting_provider_client_compat_claude_code_desc
+                ClientCompatProfile.DSH -> R.string.setting_provider_client_compat_claude_dsh_desc
+                else -> R.string.setting_provider_client_compat_off_desc
+            },
+            onSelect = { next ->
+                onEdit(
+                    provider.copy(
+                        clientCompat = next.takeIf { it != ClientCompatProfile.NONE },
+                        messagesCompatibility = false,
+                    )
+                )
+            },
         )
         switchItem(
             checked = provider.promptCaching,
@@ -713,11 +743,23 @@ private fun ProviderConfigureGoogle(
             )
         }
         if (!provider.vertexAI) {
-            switchItem(
-                checked = provider.gatewayCompatibility,
-                onCheckedChange = { onEdit(provider.copy(gatewayCompatibility = it)) },
-                headlineContent = { Text("Google 网关兼容（实验性）") },
-                supportingContent = { Text("使用 generateContent；有函数工具时不混用内置工具。关闭后恢复原协议和工具配置。") },
+            val compat = provider.effectiveClientCompat
+            clientCompatChoiceItem(
+                options = ClientCompatRegistry.googleOptions,
+                selected = compat,
+                descriptionRes = when (compat) {
+                    ClientCompatProfile.ANTIGRAVITY -> R.string.setting_provider_client_compat_antigravity_desc
+                    ClientCompatProfile.DSH -> R.string.setting_provider_client_compat_google_dsh_desc
+                    else -> R.string.setting_provider_client_compat_off_desc
+                },
+                onSelect = { next ->
+                    onEdit(
+                        provider.copy(
+                            clientCompat = next.takeIf { it != ClientCompatProfile.NONE },
+                            gatewayCompatibility = false,
+                        )
+                    )
+                },
             )
         }
         if (!provider.gatewayActive && (!provider.vertexAI || useServiceAccount)) {
@@ -945,6 +987,35 @@ private fun ProviderConfigureGoogle(
                     selected = selected,
                 )
             }
+        }
+    }
+}
+
+private fun CardGroupScope.clientCompatChoiceItem(
+    options: List<ClientCompatProfile>,
+    selected: ClientCompatProfile,
+    @StringRes descriptionRes: Int,
+    onSelect: (ClientCompatProfile) -> Unit,
+) {
+    formItem(
+        headlineContent = { Text(stringResource(R.string.setting_provider_client_compat_title)) },
+        supportingContent = { Text(stringResource(descriptionRes)) },
+    ) {
+        ConnectedChoiceButtons(
+            options = options,
+            selected = selected,
+            onSelect = onSelect,
+        ) { option, isSelected ->
+            ConnectedChoiceLabel(
+                text = when (option) {
+                    ClientCompatProfile.NONE -> stringResource(R.string.setting_provider_client_compat_off)
+                    ClientCompatProfile.CODEX -> stringResource(R.string.setting_provider_client_compat_codex)
+                    ClientCompatProfile.CLAUDE_CODE -> stringResource(R.string.setting_provider_client_compat_claude_code)
+                    ClientCompatProfile.ANTIGRAVITY -> stringResource(R.string.setting_provider_client_compat_antigravity)
+                    ClientCompatProfile.DSH -> stringResource(R.string.setting_provider_client_compat_dsh)
+                },
+                selected = isSelected,
+            )
         }
     }
 }

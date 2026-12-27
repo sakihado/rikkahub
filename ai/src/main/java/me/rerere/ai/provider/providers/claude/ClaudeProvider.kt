@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -31,6 +32,8 @@ import me.rerere.ai.core.merge
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ClaudePromptCacheTtl
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.ClientCompatRegistry
 import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
@@ -81,8 +84,13 @@ private const val TAG = "ClaudeProvider"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val SEARCH_VERSION = "web_search_20250305"
 private val MESSAGES_FIELDS = setOf("cache_control", "system", "tool_choice", "mcp_servers", "thinking", "context_management")
+private val CLAUDE_CODE_FIELDS = MESSAGES_FIELDS + "metadata"
 internal val ProviderSetting.Claude.messagesReservedFields: Set<String>
-    get() = if (messagesCompatibility) MESSAGES_FIELDS else emptySet()
+    get() = when {
+        effectiveClientCompat == ClientCompatProfile.CLAUDE_CODE -> CLAUDE_CODE_FIELDS
+        messagesCompatActive -> MESSAGES_FIELDS
+        else -> emptySet()
+    }
 
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
@@ -262,8 +270,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             val request = Request.Builder()
                 .url("${providerSetting.baseUrl}/models")
                 .headers(providerSetting.mergeCustomHeaders())
-                .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-                .addHeader("anthropic-version", ANTHROPIC_VERSION)
+                .header("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
+                .header("anthropic-version", ANTHROPIC_VERSION)
                 .get()
                 .build()
 
@@ -345,8 +353,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .headers(setting.mergeCustomHeaders(params.customHeaders))
             .header("x-api-key", keyRoulette.next(setting.apiKey, setting.id.toString()))
             .header("anthropic-version", ANTHROPIC_VERSION)
-            .configureReferHeaders(setting.baseUrl)
-            .configureSessionHeaders(setting.baseUrl, params.sessionId)
+            .configureReferHeaders(setting.baseUrl, setting.effectiveClientCompat)
+            .configureSessionHeaders(setting.baseUrl, params.sessionId, setting, params.customHeaders)
             .postJson(TAG, buildMessageRequest(setting, messages, params, stream))
         // pause_turn replays the assistant inside one logical step, outside AgentLoop's retry gate.
         if (continuation) currentCoroutineContext()[GenerationBinding]?.check?.invoke()
@@ -368,7 +376,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             put("max_tokens", params.maxTokens ?: 64_000)
 
             // 顶层 cache_control: 让 Anthropic 自动管理缓存断点
-            if (providerSetting.promptCaching && !providerSetting.messagesCompatibility) {
+            if (providerSetting.promptCaching && !providerSetting.messagesCompatActive) {
                 put("cache_control", cacheControlEphemeral(providerSetting.promptCacheTtl))
             }
 
@@ -382,16 +390,30 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
             put("stream", stream)
 
+            val isClaudeCode = providerSetting.effectiveClientCompat == ClientCompatProfile.CLAUDE_CODE
+            if (isClaudeCode) {
+                putJsonObject("metadata") {
+                    put("user_id", ClientCompatRegistry.claudeCodeMetadataUserId(providerSetting.id, params.sessionId))
+                }
+            }
+
             // system prompt
             val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
-            val systemTextParts = systemMessage?.parts?.filterIsInstance<UIMessagePart.Text>().orEmpty()
-            if (systemTextParts.isNotEmpty()) {
+            val systemTexts = buildList {
+                if (isClaudeCode) {
+                    add(ClientCompatRegistry.CLAUDE_CODE_SYSTEM_PROMPT)
+                }
+                systemMessage?.parts?.filterIsInstance<UIMessagePart.Text>()?.forEach { part ->
+                    add(part.text)
+                }
+            }
+            if (systemTexts.isNotEmpty()) {
                 put("system", buildJsonArray {
-                    systemTextParts.forEachIndexed { index, part ->
+                    systemTexts.forEachIndexed { index, text ->
                         add(buildJsonObject {
                             put("type", "text")
-                            put("text", part.text)
-                            if (providerSetting.promptCaching && index == systemTextParts.lastIndex) {
+                            put("text", text)
+                            if (providerSetting.promptCaching && index == systemTexts.lastIndex) {
                                 put("cache_control", cacheControlEphemeral(providerSetting.promptCacheTtl))
                             }
                         })

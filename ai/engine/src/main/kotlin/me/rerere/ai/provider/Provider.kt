@@ -157,9 +157,17 @@ data class CustomHeader(
     val value: String
 )
 
-/** Request headers override provider defaults. Shared by dispatch and continuation identity. */
-fun ProviderSetting.effectiveHeaders(headers: List<CustomHeader>): List<CustomHeader> =
-    customHeaders.filter { header -> headers.none { it.name.equals(header.name, ignoreCase = true) } } + headers
+/** Request headers override provider defaults, which override client-compatibility profile headers.
+ * Shared by dispatch and continuation identity. */
+fun ProviderSetting.effectiveHeaders(headers: List<CustomHeader>): List<CustomHeader> {
+    val preset = ClientCompatRegistry.staticHeadersFor(activeClientCompat)
+    val withProvider = preset.filter { base ->
+        customHeaders.none { it.name.equals(base.name, ignoreCase = true) }
+    } + customHeaders
+    return withProvider.filter { base ->
+        headers.none { it.name.equals(base.name, ignoreCase = true) }
+    } + headers
+}
 
 @Serializable
 data class CustomBody(

@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import me.rerere.ai.provider.AccountCredentialProvider
+import me.rerere.ai.provider.ClientCompatRegistry
+import me.rerere.ai.provider.ClientCompatVersions
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -39,13 +41,13 @@ import okhttp3.Request
 
 // 参照 openai/codex（codex-rs/model-provider-info、codex-rs/login）
 internal const val CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
-private const val CODEX_ORIGINATOR = "codex_cli_rs"
+private const val CODEX_ORIGINATOR = ClientCompatRegistry.CODEX_ORIGINATOR
 
 // 订阅用量，参照 codex-rs/backend-client 的 rate_limit_status_url
 private const val CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 
 // 模型列表按客户端版本过滤，太旧会拿不到新模型
-private const val CODEX_CLIENT_VERSION = "0.174.0"
+private const val CODEX_CLIENT_VERSION = ClientCompatVersions.CODEX_CLI
 
 /**
  * Codex 后端对请求体的要求，Codex CLI 也是这样发的：

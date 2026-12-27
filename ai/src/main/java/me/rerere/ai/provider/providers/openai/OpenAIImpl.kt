@@ -33,5 +33,5 @@ internal fun Request.Builder.openAIHeaders(
     keys: KeyRoulette,
 ): Request.Builder = headers(setting.mergeCustomHeaders(params.customHeaders))
     .header("Authorization", "Bearer ${keys.next(setting.apiKey, setting.id.toString())}")
-    .configureReferHeaders(setting.baseUrl)
-    .configureSessionHeaders(setting.baseUrl, params.sessionId)
+    .configureReferHeaders(setting.baseUrl, setting.effectiveClientCompat)
+    .configureSessionHeaders(setting.baseUrl, params.sessionId, setting, params.customHeaders)

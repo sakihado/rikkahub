@@ -704,9 +704,17 @@ internal val STATELESS_RESPONSES_FIELDS = setOf(
 )
 
 internal fun ProviderSetting.OpenAI.responseCapabilities() =
-    resolveResponseProviderCapabilities(baseUrl.toHttpUrlOrNull()?.host.orEmpty(), restrictedResponses)
+    resolveResponseProviderCapabilities(
+        host = baseUrl.toHttpUrlOrNull()?.host.orEmpty(),
+        restricted = codexCompatActive,
+        codexSystemRole = effectiveClientCompat == me.rerere.ai.provider.ClientCompatProfile.CODEX,
+    )
 
-internal fun resolveResponseProviderCapabilities(host: String, restricted: Boolean = false): ResponseProviderCapabilities {
+internal fun resolveResponseProviderCapabilities(
+    host: String,
+    restricted: Boolean = false,
+    codexSystemRole: Boolean = false,
+): ResponseProviderCapabilities {
     val normal = when (host) {
         "ark.cn-beijing.volces.com" -> ResponseProviderCapabilities(
             supportsReasoningSummary = false,
@@ -716,6 +724,7 @@ internal fun resolveResponseProviderCapabilities(host: String, restricted: Boole
         else -> ResponseProviderCapabilities()
     }
     return if (!restricted) normal else normal.copy(
+        systemMessageRole = if (codexSystemRole) "developer" else null,
         supportsSamplingParams = false,
         alwaysIncludeEncryptedContent = true,
         reserved = STATELESS_RESPONSES_FIELDS,

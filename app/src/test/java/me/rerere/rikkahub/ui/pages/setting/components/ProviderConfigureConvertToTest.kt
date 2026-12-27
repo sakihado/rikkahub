@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting.components
 
+import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.OAuthCredential
@@ -125,5 +126,16 @@ class ProviderConfigureConvertToTest {
         assertEquals("", converted.apiKey)
         assertEquals("https://api.openai.com/v1", converted.baseUrl)
         assertEquals(ProviderSetting.OpenAI().quotaQuery, converted.quotaQuery)
+    }
+
+    @Test
+    fun `convertTo preserves universal DSH profile and resets protocol-specific profiles`() {
+        val dshOpenAi = ProviderSetting.OpenAI(clientCompat = ClientCompatProfile.DSH)
+        val convertedDsh = dshOpenAi.convertTo(ProviderSetting.Claude::class) as ProviderSetting.Claude
+        assertEquals(ClientCompatProfile.DSH, convertedDsh.effectiveClientCompat)
+
+        val codexOpenAi = ProviderSetting.OpenAI(clientCompat = ClientCompatProfile.CODEX)
+        val convertedCodex = codexOpenAi.convertTo(ProviderSetting.Google::class) as ProviderSetting.Google
+        assertEquals(ClientCompatProfile.NONE, convertedCodex.effectiveClientCompat)
     }
 }

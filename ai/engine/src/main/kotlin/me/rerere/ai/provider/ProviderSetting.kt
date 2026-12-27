@@ -182,10 +182,21 @@ sealed class ProviderSetting {
         var useResponseApi: Boolean = false,
         var includeHistoryReasoning: Boolean = true,
         var responsesPath: String = "/responses",
+        var clientCompat: ClientCompatProfile? = null,
+        // 旧版布尔字段仅保留用于历史配置反序列化迁移，新逻辑统一读 effectiveClientCompat
         val restrictedResponses: Boolean = false,
         var visualBookMode: VisualBookMode = VisualBookMode.OFF,
         var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
     ) : ApiKey() {
+        val effectiveClientCompat: ClientCompatProfile
+            get() = when (clientCompat) {
+                ClientCompatProfile.CODEX, ClientCompatProfile.DSH, ClientCompatProfile.NONE -> clientCompat!!
+                ClientCompatProfile.CLAUDE_CODE, ClientCompatProfile.ANTIGRAVITY -> ClientCompatProfile.NONE
+                null -> if (restrictedResponses) ClientCompatProfile.CODEX else ClientCompatProfile.NONE
+            }
+
+        val codexCompatActive: Boolean
+            get() = effectiveClientCompat == ClientCompatProfile.CODEX
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
         override fun copyProvider(
@@ -227,6 +238,8 @@ sealed class ProviderSetting {
         var location: String = "us-central1", // only for vertex AI service account
         var projectId: String = "", // only for vertex AI service account
         var useInteractionsApi: Boolean = false, // vertex AI: service account + global/us/eu location only
+        var clientCompat: ClientCompatProfile? = null,
+        // 旧版布尔字段仅保留用于历史配置反序列化迁移，新逻辑统一读 effectiveClientCompat / gatewayActive
         val gatewayCompatibility: Boolean = false,
         // 附件（PDF/视频/音频）通过 Gemini Files API 上传，以 fileData 引用发送
         var useNativeFileUpload: Boolean = true,
@@ -243,6 +256,13 @@ sealed class ProviderSetting {
         var crossChannelThoughtPolicy: GoogleCrossChannelThoughtPolicy =
             GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS,
     ) : ApiKey() {
+        val effectiveClientCompat: ClientCompatProfile
+            get() = if (vertexAI) ClientCompatProfile.NONE else when (clientCompat) {
+                ClientCompatProfile.ANTIGRAVITY, ClientCompatProfile.DSH, ClientCompatProfile.NONE -> clientCompat!!
+                ClientCompatProfile.CODEX, ClientCompatProfile.CLAUDE_CODE -> ClientCompatProfile.NONE
+                null -> if (gatewayCompatibility) ClientCompatProfile.ANTIGRAVITY else ClientCompatProfile.NONE
+            }
+
         val effectiveVisualBookMode: GoogleVisualBookMode
             get() = visualBookMode ?: if (compressLongTextAsVisualPdf) {
                 GoogleVisualBookMode.VECTOR_PDF
@@ -282,12 +302,23 @@ sealed class ProviderSetting {
         @Transient override val builtIn: Boolean = false,
         override var apiKey: String = "",
         override var baseUrl: String = "https://api.anthropic.com/v1",
+        var clientCompat: ClientCompatProfile? = null,
+        // 旧版布尔字段仅保留用于历史配置反序列化迁移，新逻辑统一读 effectiveClientCompat / messagesCompatActive
         val messagesCompatibility: Boolean = false,
         var promptCaching: Boolean = false,
         var promptCacheTtl: ClaudePromptCacheTtl = ClaudePromptCacheTtl.FIVE_MINUTES,
         var visualBookMode: VisualBookMode = VisualBookMode.OFF,
         var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
     ) : ApiKey() {
+        val effectiveClientCompat: ClientCompatProfile
+            get() = when (clientCompat) {
+                ClientCompatProfile.CLAUDE_CODE, ClientCompatProfile.DSH, ClientCompatProfile.NONE -> clientCompat!!
+                ClientCompatProfile.CODEX, ClientCompatProfile.ANTIGRAVITY -> ClientCompatProfile.NONE
+                null -> if (messagesCompatibility) ClientCompatProfile.CLAUDE_CODE else ClientCompatProfile.NONE
+            }
+
+        val messagesCompatActive: Boolean
+            get() = effectiveClientCompat != ClientCompatProfile.NONE || messagesCompatibility
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
         override fun copyProvider(
@@ -412,3 +443,11 @@ sealed class ProviderSetting {
 
 /** Runtime connection settings for a model must not recursively carry the provider's model list. */
 fun ProviderSetting.withoutModels(): ProviderSetting = copyProvider(models = emptyList())
+
+val ProviderSetting.activeClientCompat: ClientCompatProfile
+    get() = when (this) {
+        is ProviderSetting.OpenAI -> effectiveClientCompat
+        is ProviderSetting.Google -> effectiveClientCompat
+        is ProviderSetting.Claude -> effectiveClientCompat
+        is ProviderSetting.Account -> ClientCompatProfile.NONE
+    }

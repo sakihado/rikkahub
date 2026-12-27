@@ -2048,4 +2048,17 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_subagent_preview_title">当前文件 · 内容可能已变化</string>
   <string name="chat_subagent_preview_unavailable">无法打开此位置，请检查工作区、文件和读取权限。</string>
   <string name="chat_subagent_no_location">没有可核对的工作区记录，仍可复制路径。</string>
+  <string name="setting_provider_client_compat_title">客户端兼容模式</string>
+  <string name="setting_provider_client_compat_off">关闭</string>
+  <string name="setting_provider_client_compat_codex">Codex</string>
+  <string name="setting_provider_client_compat_claude_code">Claude Code</string>
+  <string name="setting_provider_client_compat_antigravity">Antigravity</string>
+  <string name="setting_provider_client_compat_dsh">DSH</string>
+  <string name="setting_provider_client_compat_off_desc">使用默认客户端标识，保留完整协议与参数控制。</string>
+  <string name="setting_provider_client_compat_codex_desc">模拟 Codex CLI 请求头与协议特征：固定走 Responses 路径、以 developer 角色发送系统提示词，不发送温度、Top P 或输出上限。关闭后恢复原设置。</string>
+  <string name="setting_provider_client_compat_openai_dsh_desc">模拟 DeepSeek Harness 客户端标识，不改变协议请求体，可自由切换 Chat Completions 或 Responses API。</string>
+  <string name="setting_provider_client_compat_claude_code_desc">模拟 Claude Code CLI 请求头、会话元数据与身份提示词前缀；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。</string>
+  <string name="setting_provider_client_compat_claude_dsh_desc">模拟 DeepSeek Harness 客户端标识；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。</string>
+  <string name="setting_provider_client_compat_antigravity_desc">模拟 Google Antigravity Hub 客户端标识；固定使用 generateContent，有函数工具时不混用内置工具。关闭后恢复原协议与工具配置。</string>
+  <string name="setting_provider_client_compat_google_dsh_desc">模拟 DeepSeek Harness 客户端标识；固定使用 generateContent，有函数工具时不混用内置工具。关闭后恢复原协议与工具配置。</string>
 </resources>

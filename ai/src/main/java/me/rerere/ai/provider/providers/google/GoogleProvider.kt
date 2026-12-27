@@ -136,8 +136,8 @@ internal fun ProviderSetting.Google.generationRequest(
     body: RequestBody,
 ): Request = Request.Builder().url(url)
     .headers(mergeCustomHeaders(params.customHeaders))
-    .configureSessionHeaders(url, params.sessionId)
-    .configureReferHeaders(baseUrl)
+    .configureSessionHeaders(url, params.sessionId, this, params.customHeaders)
+    .configureReferHeaders(baseUrl, effectiveClientCompat)
     .post(body)
     .build()
 

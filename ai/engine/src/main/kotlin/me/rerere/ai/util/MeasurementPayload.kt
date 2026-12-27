@@ -2,9 +2,13 @@ package me.rerere.ai.util
 
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.ClientCompatRegistry
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
@@ -22,7 +26,14 @@ private fun List<UIMessage>.measurementPayload(
     params: TextGenerationParams?,
 ): MeasurementPayload {
     var opaqueBytes = 0L
-    val visible = target.project(this).map { message ->
+    val projected = target.project(this).let { base ->
+        if (target.provider?.activeClientCompat == ClientCompatProfile.CLAUDE_CODE) {
+            base.withClaudeCodeSystemPreamble(target.provider.id, params?.sessionId) { opaqueBytes += it }
+        } else {
+            base
+        }
+    }
+    val visible = projected.map { message ->
         val counted = message.countedHistory(target) { opaqueBytes += it }
         fun native(part: UIMessagePart) = part !is UIMessagePart.Document ||
             target.provider.mediaProjection(message.role, part) == MediaProjection.NATIVE
@@ -68,6 +79,26 @@ private fun TextGenerationParams.measurementSchema(provider: ProviderSetting?): 
             append(JsonPrimitive(tool.name)).append(' ').append(JsonPrimitive(tool.description)).append(' ')
             appendLine(JsonInstant.encodeToString(tool.parameters()))
         }
-        capabilities.allowedBuiltIns(builtInTools, functions.isNotEmpty()).forEach { appendLine(it) }
+    capabilities.allowedBuiltIns(builtInTools, functions.isNotEmpty()).forEach { appendLine(it) }
+    }
+}
+
+private fun List<UIMessage>.withClaudeCodeSystemPreamble(
+    providerId: kotlin.uuid.Uuid,
+    sessionId: String?,
+    addOpaqueBytes: (Long) -> Unit,
+): List<UIMessage> {
+    val metadataBytes = """"metadata":{"user_id":"${ClientCompatRegistry.claudeCodeMetadataUserId(providerId, sessionId)}"},"""
+        .toByteArray().size.toLong()
+    addOpaqueBytes(metadataBytes)
+    val preamble = UIMessagePart.Text(ClientCompatRegistry.CLAUDE_CODE_SYSTEM_PROMPT)
+    val sysIdx = indexOfFirst { it.role == MessageRole.SYSTEM }
+    return if (sysIdx >= 0) {
+        toMutableList().apply {
+            val sys = this[sysIdx]
+            this[sysIdx] = sys.copy(parts = listOf(preamble) + sys.parts)
+        }
+    } else {
+        listOf(UIMessage(id = kotlin.uuid.Uuid.NIL, role = MessageRole.SYSTEM, parts = listOf(preamble))) + this
     }
 }
