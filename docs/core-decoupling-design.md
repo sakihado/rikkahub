@@ -117,6 +117,10 @@
 
 上下文沿用专项已验证的操作、范围和呈现结果；本批收拢消费者访问方式，不再让页面或诊断从设置和历史重建维护计划。跨端可改的同一业务参数共用有效范围和合并规则，入口只额外处理格式和各自权限。以 `ConversationAction.Policy` 为例，省略字段保留当前值，不拿构造默认值覆盖。
 
+**生成参数先以推理强度走通。** 沿 `LocalExecutionTarget`、`ProviderCapabilities`、`ConversationOptions` 与 `LocalTurnBinding.params`，分开[会话选择、目标能力和本次请求](mechanisms/provider-rationale.md#为什么换模型保留会话的推理选择)。Runtime 取实际连接、有效协议和本次选择；适配器提供协议限制和映射，能力查询与发送共用同一判断。覆盖独立连接、客户端兼容模式和允许的自定义字段合并。界面不拼报文，Runtime 不依赖具体 Provider 实现。查询不发模型请求。
+
+保留 ChatGPT、Grok 账号目录已返回的档位，不能只剩「支持推理」一个布尔值。未知与明确不支持分开；缺少目录信息时保留兼容路径，不按同名模型猜测或改写用户选择。`ModelsDevCatalog` 精确档位补全和更多厂商适配可独立增强，不作为本批前置，不建通用表单框架。对照同名不同渠道、仅开关、按预算、无档位声明和自定义覆盖，从真实会话入口比对查询结果与最终模拟出站参数，含字段被省略或保留字段阻止覆盖的情况。
+
 **验收**：聊天页不再注入具体 `ChatService`。模拟旧观察者离开、新观察者接手，能取回当前进度、队列和待决操作，不凭事件重放再次发送。连发、停止、恢复队列不重复派发。看 `ConversationInboxTest`、`ChatSendControllerTest`、`ConversationSessionManagerTest`。
 
 ## K07.1 普通排队输入的可靠保存与恢复
@@ -139,6 +143,8 @@
 
 **验收**：以页面重建或替换观察者为例：A 生成中选 B，重连后仍能分别展示本轮 A 与下轮 B，停止针对 A；不再依赖旧组件持有的对象。对照进程重启后的暂停队列与同一进程切页，补充的派发状态、原位编辑和恢复操作均以会话结果为准。聊天和导出对已提交记录的来源、工具标记一致，预览不污染原件，切分支后旧确认失效。看 `ConversationPreviewTest`、`TimelineProjectionTest` 和现行维护测试。不要求做第二套前端。
 
+聊天页的 `ChatComposerBar`、`ReasoningPicker` 从 K07 的结果展示统一推理入口、实际可调项及差异原因，不从模型名或枚举全集推断。在 A 选「最大」，切到「最大」与「超高」发出相同参数的 B，打开面板再切回 A，选择仍为「最大」；若在 B 主动改为「高」，切回 A 仍是「高」。另验「关闭」只能请求最低档、未指定与显式自动不同、渠道档位未知。核对页面所示与模拟出站一致，正式呈现见[前端专项](todo-frontend.md#思考强度的选择和实际请求)。
+
 控件档位是输入建议，不是业务上限。例如另一端设为保留最近 60 个工具批次，`ContextPolicyPicker` 最大档位只有 40 时仍应显示真实值；仅打开页面或修改别的选项不能把 60 写成 40。
 
 ## K09 拆开 Web、诊断和会话业务
@@ -146,6 +152,8 @@
 **入口**：`ConversationStream`、`ConversationRoutes`、`DebugRead`、`CrossSessionCoordinator`、`DebugApproval`、`ChatService` 的 Web 异常。
 
 把 HTTP 异常、DTO 和 SSE 编码留在外侧。`DebugRead` 用到的 `webConfig/webOptions` 如有共同语义，只共享已筛选的值，保留各入口各自的授权和脱敏。Web、悬浮窗、语音、调试复用内核动作，不让开放给一个入口的能力自动开放给其他入口。保持 SSE 确认修订与采样预览分开。复用 K06–K08 的决定，不透传完整会话配置或按旧模板重算能力。统一的是同一操作的业务结果，不是各端功能、布局或权限完全对等。核对 `ConversationRoutes` 与 `DebugActions` 对上下文策略的范围检查，复用 K07 的规则，不因共享校验扩大可写字段。
+
+从 `ConversationStreamRoute` 的选项刷新、Web 配置投影与诊断入口核对 K07 的推理结果。只投影各端获准的选项、拟发参数和原因，不透传连接、自定义请求体或凭据。只改同名模型的实际连接或兼容模式，验证刷新后结果与 Android 一致；查看当前执行时不拿下轮选择替代本轮参数。
 
 沿诊断代发、审批续行与回执，核对哪些是通用执行归属，哪些只属于诊断。普通会话不靠诊断服务决定能否执行。先守住现有代发的限制；[会话协作](session-collaboration-design.md)作为第二个使用者接入时再提取共同机制，K09 不提前建委派框架。
 
@@ -218,6 +226,8 @@ K10–K13 沿用 H05 的响应、补充、调用结果和关联，复验 K07.1 �
 **入口**：`ChatRequestFactory`、`PromptCompiler`、`TurnAttachments`、`SessionContext`、`UsageRecorder`、`SubagentRuntime`、`LocalModelBackendAdapter`。
 
 沿本轮准备和 `prepareStep` 收拢提示词、上下文、工具与子任务编排。注入选定的模型调用、媒体转换、环境读取、用量落盘等真实外部能力；不把 ProviderManager、Android PDF 渲染或 Usage DAO 搬入内核。沿用 K06B 的有效输入、Provider 投影和 C 系列已验收的上下文选择与复测；只接通剩余宿主能力，不另算一次维护收益。提示变量展开与维护时机是业务判断，设备信息和文件转换由宿主提供。不改上下文算法、预算或工具循环，不为 Harness 另设一套调度。保留单收集器，逐工具确认不等于整批执行完成，下一步维护不另起生成。
+
+迁移后复跑 K07 的推理对照。主聊天按本轮绑定，重试不重新套用下轮选择；无工具摘要沿用其独立参数与计量口径。只刷新参考目录不能改变已绑定的请求或使 `requestKey` 无故失效；真实连接和权限变化仍按原规则复核。
 
 **验收**：一次多工具回复经历交接后仍在同一轮继续；带补充重试时，维持 H02 的步骤输入边界，不让摘要或子任务消费主会话补充。独立子任务沿用自己的授权、预算和证据范围。看 `AgentCompactionTest`、`TurnEngineTest`、`UsageRecorderTest` 及开工时的子任务预算回归。
 
