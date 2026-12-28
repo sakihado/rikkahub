@@ -46,3 +46,23 @@ data class TokenDetails(
         op(cacheWrite, other.cacheWrite), op(output, other.output), op(thinking, other.thinking),
     )
 }
+
+/**
+ * 累加多次请求的 usage，每次请求都会按完整上下文计费，因此 prompt 也直接相加。
+ */
+fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
+    if (this == null) return other
+    if (other == null) return this
+    val left = details
+    val right = other.details
+    return TokenUsage(
+        promptTokens = promptTokens + other.promptTokens,
+        completionTokens = completionTokens + other.completionTokens,
+        cachedTokens = cachedTokens + other.cachedTokens,
+        totalTokens = totalTokens + other.totalTokens,
+        partial = partial || other.partial,
+        details = if (left != null && right != null) left.combine(right) { a, b ->
+            if (a == null || b == null) null else a + b
+        } else null,
+    )
+}

@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
+import me.rerere.ai.agent.StepInput
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
@@ -58,6 +59,9 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.ConversationOptions
 
 private const val TAG = "ChatRequestFactory"
+
+internal fun ContextProjection.forStep(input: StepInput?): ContextProjection =
+    if (input == null) this else copy(messages = input.project(messages))
 
 internal fun isIncompleteHandoff(reason: String?): Boolean {
     val stop = reason?.lowercase() ?: return false
@@ -250,7 +254,9 @@ class ChatRequestFactory(
         }
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
-        val hooks = ChatStepHooks(mediaSaver, takePendingParts) { history, rejected ->
+        suspend fun prepare(
+            history: List<UIMessage>, rejected: StepRequest?, input: StepInput? = null,
+        ): StepRequest {
             Log.i(TAG, "prepareStep: ${turn.model.id}")
             val snapshot = turn.scope.choices.workspaceId?.takeIf {
                 turn.options?.environment?.workspaceReady == true && turn.workspaceCurrent()
@@ -263,7 +269,11 @@ class ChatRequestFactory(
                 val project = compiler.preparation(turn.providerSetting, params, snapshot, turn.meter) {
                     processingStatus.value = it
                 }
-                prepareContext(history, rejected, project).also {
+                // Supplement text and attachments participate in every main projection and measurement,
+                // but never in the separate summary/recall source or durable maintenance state.
+                return prepareContext(history, rejected) { projection ->
+                    project(projection.forStep(input))
+                }.also {
                     // Attachment processing and context maintenance can suspend after the snapshot was read.
                     check(turn.bindingIsCurrent() && (snapshot == null || turn.workspaceCurrent())) { "Conversation environment changed" }
                 }
@@ -271,6 +281,9 @@ class ChatRequestFactory(
                 processingStatus.value = null
             }
         }
+        val hooks = ChatStepHooks(mediaSaver, takePendingParts, prepareOriginal = { input, rejected ->
+            prepare(input.history, rejected, input)
+        }) { history, rejected -> prepare(history, rejected) }
         return request to hooks
     }
 

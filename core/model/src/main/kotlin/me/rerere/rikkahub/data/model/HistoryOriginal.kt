@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -63,6 +64,13 @@ sealed interface ResponseBlock {
         }
     }
 
+    /** Provider-produced evidence cannot join the local call table. */
+    @Serializable
+    @SerialName("external")
+    data class External(val part: UIMessagePart.Tool) : ResponseBlock {
+        init { require(!part.isLocallyOwned || part.isExecuted) }
+    }
+
     /** No result or executable handle. The locally assigned ID, not protocolId, pairs receipts. */
     @Serializable
     @SerialName("call")
@@ -73,6 +81,9 @@ sealed interface ResponseBlock {
         val requiresDecision: Boolean,
         val metadata: JsonObject? = null,
         val id: Uuid = Uuid.random(),
+        val executionScope: String? = null,
+        val materialSource: String? = null,
+        val delegation: DelegationStamp? = null,
     ) : ResponseBlock
 }
 
@@ -84,6 +95,11 @@ data class ModelResponse(
     val usage: TokenUsage? = null,
     val annotations: List<UIMessageAnnotation> = emptyList(),
     val protocolId: String? = null,
+    val attemptId: Uuid? = null,
+    val lastUsage: TokenUsage? = usage,
+    val windowKey: String? = null,
+    val estimatedInput: Int? = null,
+    val newInputMedia: Boolean = false,
     override val id: Uuid = Uuid.random(),
     override val at: Instant = Clock.System.now(),
 ) : HistoryOriginal

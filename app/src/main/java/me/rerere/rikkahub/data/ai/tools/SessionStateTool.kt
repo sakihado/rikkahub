@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.currentCoroutineContext
+import me.rerere.ai.agent.LocalInvocation
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -62,7 +64,10 @@ internal fun UIMessagePart.sessionReceipt(): UIMessagePart {
 }
 
 /** The exclusive executor's start barrier identifies the exact call, even with duplicate provider IDs. */
-internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: String, binding: String, input: JsonElement) {
+internal class SessionCall(
+    val history: ContextHistory, replyId: Uuid?, name: String, binding: String, input: JsonElement,
+    private val invocation: LocalInvocation?,
+) {
     private val reply = history.committedReply
     val index: Int
 
@@ -70,7 +75,9 @@ internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: St
         check(reply.id == replyId && reply.role == MessageRole.ASSISTANT)
         index = reply.parts.indices.single { i ->
             val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
-            call.needsLocalHandling && call.toolName == name && call.executionScope == binding &&
+            val owned = if (invocation == null) call.needsLocalHandling else
+                invocation.replyId == reply.id && call.isLocallyOwned && call.interactionId == invocation.callId.toString()
+            owned && call.toolName == name && call.executionScope == binding &&
                 call.startedAt != null && call.outcomeUnknown && !call.isInterrupted &&
                 (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
                 call.inputAsJson() == input
@@ -84,7 +91,8 @@ internal class SessionCall(val history: ContextHistory, replyId: Uuid?, name: St
             live.original.last().parts == message.parts && live.original.dropLast(1) == history.original.dropLast(1) &&
             live.state.copy(policy = history.state.policy) == history.state &&
             message.parts.size == message.committedPartCount && result.finishedAt != null &&
-            result == call.copy(output = receipt, outcomeUnknown = false, finishedAt = result.finishedAt) &&
+            result == call.copy(output = receipt, outcomeUnknown = false, finishedAt = result.finishedAt,
+                retired = invocation == null && call.retired) &&
             message.parts.take(index) == reply.parts.take(index)
     }
 }
@@ -133,7 +141,7 @@ internal class SessionStateTool {
         },
         execute = { input ->
             val (history, replyId) = current()
-            val call = SessionCall(history, replyId, SESSION_STATE, binding, input)
+            val call = SessionCall(history, replyId, SESSION_STATE, binding, input, currentCoroutineContext()[LocalInvocation])
             val patch = history.patch(input.jsonObject)
             if (patch == null) {
                 // The actual view is supplied once by the next measured request, never duplicated into history.

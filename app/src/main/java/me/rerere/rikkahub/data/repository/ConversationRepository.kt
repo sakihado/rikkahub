@@ -54,6 +54,8 @@ class ConversationRepository internal constructor(
     private val toolOutputStore: ToolOutputStore,
     private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
 ) {
+    internal val usesOriginals get() = originals != null
+
     constructor(
         conversationDAO: ConversationDAO,
         messageNodeDAO: MessageNodeDAO,

@@ -1,5 +1,12 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.PendingSupplement
+import me.rerere.rikkahub.data.model.addCandidate
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.chatInputs
@@ -79,6 +86,19 @@ internal class ConversationTurnCoordinator(
     ) -> Unit,
     private val clearResumeErrors: (conversationId: Uuid, resumeMessageId: Uuid) -> Unit,
 ) {
+    /** Local user only. No conversion from queued, delegated or approval commands. */
+    suspend fun supplement(
+        target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+    ): PendingSupplement? {
+        val session = sessionManager.get(target.run.conversationId) ?: return null
+        val chat = session.committed.value
+        if (chat.isAwaitingToolApproval && parts != null) {
+            val destination = settingsStore.settingsFlow.value.selectedSource(chat) ?: return null
+            if (!target.run.source.sameTarget(destination)) return null
+        }
+        return session.commitSupplement(target, parts, previous)
+    }
+
     fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
         val conversationId = session.id
         diagnostics.record(
@@ -192,7 +212,7 @@ internal class ConversationTurnCoordinator(
                 val notices = session.inbox.takeNotices()
                 if (notices.isEmpty()) return@launchGenerationJob
                 // 存成 user 节点：重新生成和分支都和普通消息一样
-                session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
+                session.update { it.appendNotices(notices, session.usesOriginals) }
                 session.flush()
                 // A background notice must never start a CLI or be forwarded as a user prompt.
                 if (session.committed.value.config?.acp == null) runTurn(session)
@@ -563,8 +583,27 @@ internal class ConversationTurnCoordinator(
     }
 }
 
-private fun List<UIMessagePart.Notice>.toNoticeNode() =
-    UIMessage(role = MessageRole.USER, parts = this).toMessageNode()
+private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>, originals: Boolean): Conversation = when {
+    notices.isEmpty() -> this
+    originals -> addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.Runtime, notices)))
+    else -> copy(messageNodes = messageNodes + UIMessage(role = MessageRole.USER, parts = notices).toMessageNode())
+}
+
+/** The returned revision (or the withdrawn entry) acknowledges storage, not sending. */
+internal suspend fun ConversationSession.commitSupplement(
+    target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+): PendingSupplement? {
+    if (!usesOriginals) return null
+    val saved = tryUpdate { inbox.supplement(it, target, previous, parts) } ?: return null
+    val pending = checkNotNull(saved.replyNode?.selectedCandidate).pending
+    val receipt = when {
+        previous == null -> pending.last()
+        parts == null -> previous
+        else -> pending.single { it.input.id == previous.input.id }
+    }
+    flush(ConversationWriteReason.CHECKPOINT)
+    return receipt
+}
 
 /** Initial local send shares the same persistence barrier for immediate and queued turns. */
 internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessage): Boolean {
@@ -574,11 +613,9 @@ internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessa
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
     val submitted = update {
-        it.copy(
-            messageNodes = it.messageNodes +
-                listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                queued.asUserMessage().toMessageNode(),
-        )
+        val base = it.appendNotices(notices, usesOriginals)
+        if (usesOriginals) base.addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput()))
+        else base.copy(messageNodes = base.messageNodes + queued.asUserMessage().toMessageNode())
     }
     flush()
     return queued.answer && submitted.config?.pendingFirstSend == true

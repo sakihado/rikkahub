@@ -1,6 +1,13 @@
 package me.rerere.ai.agent
 
 import kotlin.time.Clock
+import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.model.CallDispatch
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.tool
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -46,6 +53,8 @@ internal class AgentLoop(
     private val hooks: AgentHooks,
     private val events: FlowCollector<AgentEvent>,
 ) {
+    private val execution = request.execution
+    private var originalStep: OriginalStep? = null
     private val binding = GenerationBinding(request.checkBinding)
     private val history: List<UIMessage>
 
@@ -54,7 +63,10 @@ internal class AgentLoop(
 
     init {
         val last = request.messages.lastOrNull()
-        if (last?.role == MessageRole.ASSISTANT) {
+        if (execution != null) {
+            history = request.messages
+            message = execution.display()
+        } else if (last?.role == MessageRole.ASSISTANT) {
             require(last.committedPartCount == null || last.committedPartCount == last.parts.size) {
                 "Discard the uncommitted preview before continuing this reply"
             }
@@ -71,13 +83,15 @@ internal class AgentLoop(
         while (true) {
             val current = message
             var toolsExecuted = false
-            if (current != null && current.parts.any { it.needsLocalHandling() }) {
-                val batch = planTools(current)
+            val pendingBatch = if (execution == null) current?.parts?.any { it.needsLocalHandling() } == true
+                else execution.candidate().calls.values.any { it.open }
+            if (pendingBatch) {
+                val batch = if (execution == null) planTools(checkNotNull(current)) else originalBatch(execution)
                 val pending = batch.mapNotNullTo(LinkedHashSet()) { (_, plan) ->
                     plan.call.takeIf { it.isPending }?.approvalId
                 }
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
-                executeTools(batch)
+                if (execution == null) executeTools(batch) else executeOriginals(execution, batch)
                 toolsExecuted = true
             } else if (current != null && steps > 0) {
                 return finish(AgentFinishReason.Completed)
@@ -128,10 +142,26 @@ internal class AgentLoop(
 
     private suspend fun generateStep() {
         appendPendingParts()
-        val current = message
+        val selected = execution?.let { OriginalStep(it, it.selectInput(), request, hooks) }
+        originalStep = selected
+        try {
+            generateStep(selected)
+        } catch (failure: Throwable) {
+            selected?.failed(failure)
+            throw failure
+        } finally {
+            originalStep = null
+        }
+    }
+
+    private suspend fun generateStep(selected: OriginalStep?) {
+        // A v2 stream assembles a single response. Never copy the already committed answer into it.
+        val current = if (execution == null) message else UIMessage(
+            id = execution.replyId, role = MessageRole.ASSISTANT, parts = emptyList(), committedPartCount = 0,
+        )
         hooks.onProgress(AgentProgress.PREPARING_INPUT)
-        val messages = if (current == null) history else history + current
-        var step = hooks.prepareStep(messages)
+        val messages = if (selected != null) selected.input.history else if (current == null) history else history + current
+        var step = if (selected != null) checkNotNull(hooks.prepareStep(selected.input, null)) else hooks.prepareStep(messages)
         val base = current ?: UIMessage(
             role = MessageRole.ASSISTANT,
             parts = emptyList(),
@@ -157,7 +187,9 @@ internal class AgentLoop(
             if (received || !error.isInputRejection()) throw error
             // Stay inside this step. No second pending-parts drain, tool planning or checkpoint.
             hooks.onProgress(AgentProgress.PREPARING_INPUT)
-            val replacement = hooks.prepareStep(messages, step) ?: throw error
+            if (selected != null) selected.failed(error)
+            val replacement = (if (selected != null) hooks.prepareStep(selected.input, step)
+                else hooks.prepareStep(messages, step)) ?: throw error
             if (replacement.params.model != step.params.model ||
                 replacement.messages.withoutToolMirrors() == step.messages.withoutToolMirrors()) throw error
             step = replacement
@@ -168,6 +200,7 @@ internal class AgentLoop(
             base.parts.indices.all { finished.parts[it] == base.parts[it] }) { "Step changed the committed prefix" }
         val parts = finished.parts.mapIndexed { index, part ->
             if (index < base.parts.size || part !is UIMessagePart.Tool) part else {
+                if (execution != null && (!part.isLocallyOwned || part.isExecuted)) return@mapIndexed part
                 if (part.isLocallyOwned) {
                     require(part.hasCompleteCall()) { "Invalid tool arguments JSON for ${part.toolName}" }
                 }
@@ -205,7 +238,7 @@ internal class AgentLoop(
                 }
             }
         }
-        checkpoint(finished.copy(
+        val accepted = finished.copy(
             parts = parts, annotations = links, committedPartCount = parts.size, finishedAt = now(),
             executionSegments = if (hasOutput) base.segmentsThrough(parts.size, source, step) else base.executionSegments,
             outputStart = base.parts.size,
@@ -217,22 +250,32 @@ internal class AgentLoop(
             estimatedInput = generated.estimatedInput.takeIf { hasOutput },
             newInputMedia = hasOutput && generated.newInputMedia,
             stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
-        ))
+        )
+        if (selected == null) checkpoint(accepted) else {
+            selected.accept(accepted)
+            message = checkNotNull(execution).display()
+        }
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮
     private suspend fun appendPendingParts() {
         val current = message
-        if (current != null && !current.parts.lastOrNull().isModelsTurn()) return
+        if (execution == null && current != null && !current.parts.lastOrNull().isModelsTurn()) return
         val parts = hooks.pendingParts()
         if (parts.isEmpty()) return
+        if (execution != null) {
+            hooks.onCheckpoint(OriginalCheckpoint(listOf(HistoryInput(InputOrigin.Runtime, parts))))
+            message = execution.display()
+            return
+        }
         val base = current ?: UIMessage(role = MessageRole.ASSISTANT, parts = emptyList())
         checkpoint(base.copy(parts = base.parts + parts, committedPartCount = base.parts.size + parts.size,
             stopReason = AssistantStopReason.RUNNING))
     }
 
     private suspend fun retryNetwork(attempt: RetryAttempt) {
-        if (attempt.cause.isInputRejection()) throw attempt.cause
+        if (attempt.cause is BarrierFailure || attempt.cause.isInputRejection()) throw attempt.cause
+        originalStep?.failed(attempt.cause)
         events.emit(AgentEvent.Retrying(attempt))
     }
 
@@ -259,15 +302,17 @@ internal class AgentLoop(
                     usage = attempt.usage, finishedAt = attempt.finishedAt, stopReason = AssistantStopReason.RUNNING,
                 )
                 var firstChunk: TimeMark? = null
-                request.checkBinding()
-                hooks.onProgress(AgentProgress.PROVIDER_CALL)
-                request.provider.streamText(request.providerSetting, step.messages, step.params).flowOn(binding).collect { chunk ->
+                val attemptBinding = beforeDispatch(source)
+                withContext(attemptBinding) {
+                    request.provider.streamText(request.providerSetting, step.messages, step.params)
+                }.flowOn(attemptBinding).collect { chunk ->
                     try {
                         if (firstChunk == null) {
                             received()
                             hooks.onProgress(AgentProgress.FIRST_CHUNK)
                         }
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                        originalStep?.output((chunk as? StreamChunk.Finish)?.responseId)
                         if (chunk is StreamChunk.Finish) finish = chunk
                         attempt = handler.handle(listOf(attempt), chunk).single()
                         preview(combined().withStepStats(base, mark.elapsedNow()), base, source)
@@ -299,9 +344,9 @@ internal class AgentLoop(
         var requestMark = TimeSource.Monotonic.markNow()
         val result = withRetry(retry, onRetry = ::retryNetwork) {
             requestMark = TimeSource.Monotonic.markNow()
-            request.checkBinding()
-            hooks.onProgress(AgentProgress.PROVIDER_CALL)
-            withContext(binding) { request.provider.generateText(request.providerSetting, step.messages, step.params) }
+            val attemptBinding = beforeDispatch(source)
+            withContext(attemptBinding) { request.provider.generateText(request.providerSetting, step.messages, step.params) }
+                .also { originalStep?.output(it.id) }
         }
         received()
         val requestTime = requestMark.elapsedNow()
@@ -317,6 +362,15 @@ internal class AgentLoop(
         return generated
     }
 
+    private suspend fun beforeDispatch(source: ExecutionSource): GenerationBinding {
+        val attempt = originalStep
+        val checked = if (attempt == null) binding.also { request.checkBinding() } else attempt.begin(source)
+        hooks.onProgress(AgentProgress.PROVIDER_CALL)
+        currentCoroutineContext().ensureActive()
+        attempt?.dispatch()
+        return checked
+    }
+
     private fun checkToolTermination(result: UIMessage, base: UIMessage, reason: String?) {
         if (result.parts.drop(base.parts.size).none { it.needsLocalHandling() }) return
         val stop = reason?.lowercase()
@@ -325,6 +379,50 @@ internal class AgentLoop(
                 parts = result.parts, finishedAt = result.finishedAt,
                 committedPartCount = base.parts.size,
             ))
+    }
+
+    /** Batch slots are transient. All durable joins, including reverse-order receipts, use local IDs. */
+    private suspend fun originalBatch(run: AgentExecution): List<Pair<Int, ApprovalGate.LocalCall>> {
+        val candidate = run.candidate()
+        val budget = DelegationBudget(candidate, currentCoroutineContext()[DelegatedRun] != null)
+        val ordinal = candidate.originals.count { it is ModelResponse }
+        return candidate.calls.values.filter { it.open }.mapIndexedNotNull { index, call ->
+            val plan = budget.check(checkNotNull(ApprovalGate.planLocal(call.tool(ordinal)) { name ->
+                request.tools.find { it.name == name }
+            }))
+            val denied = plan.rejection
+            if (denied != null) {
+                hooks.onCheckpoint(OriginalCheckpoint(listOf(LocalResult(call.declaration.id, LocalResult.Outcome.DENIED,
+                    denied.output ?: errorOutput(denied.reason)))))
+                null
+            } else {
+                check(!plan.call.isPending || call.isPending) { "Approval requirements changed" }
+                index to plan
+            }
+        }
+    }
+
+    private suspend fun executeOriginals(run: AgentExecution, batch: List<Pair<Int, ApprovalGate.LocalCall>>) {
+        val plans = batch.toMap()
+        fun id(index: Int) = Uuid.parse(plans.getValue(index).call.approvalId)
+        ToolBatchExecutor(run.replyId, originals = true,
+            onStart = { index, _, delegate ->
+                val callId = id(index)
+                hooks.onCheckpoint(OriginalCheckpoint(listOf(CallDispatch(run.start.id, callId, delegate))))
+                check(run.candidate().calls.getValue(callId).dispatch?.executionId == run.start.id)
+                hooks.onProgress(AgentProgress.TOOL_STARTED)
+            },
+            onResult = { index, result ->
+                val outcome = when (result.progress) {
+                    AgentProgress.TOOL_DENIED -> LocalResult.Outcome.DENIED
+                    AgentProgress.TOOL_FAILED -> LocalResult.Outcome.FAILED
+                    else -> LocalResult.Outcome.SUCCESS
+                }
+                hooks.onCheckpoint(OriginalCheckpoint(listOf(LocalResult(id(index), outcome, result.output))))
+                hooks.onProgress(result.progress)
+            },
+        ).execute(batch)
+        message = run.display()
     }
 
     private suspend fun executeTools(batch: List<Pair<Int, ApprovalGate.LocalCall>>) {

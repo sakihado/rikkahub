@@ -6,6 +6,7 @@ import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -33,13 +34,17 @@ internal class LocalModelBackendAdapter(
                 sink.onProgress(progress)
             }
 
+            override suspend fun onCheckpoint(checkpoint: OriginalCheckpoint) {
+                sink.onEvent(TurnEvent.StepCheckpointed(checkpoint))
+            }
+
             override suspend fun onCheckpoint(message: UIMessage) {
                 hooks.onCheckpoint(message)
                 sink.onEvent(TurnEvent.StepCheckpointed(message))
             }
         }
         withContext(executionContext) {
-            runAgent(request, durableHooks).collect { event ->
+            runAgent(request.copy(execution = sink.execution), durableHooks).collect { event ->
                 when (event) {
                     is AgentEvent.MessageUpdated -> sink.onEvent(TurnEvent.PreviewUpdated(event.message))
                     is AgentEvent.Retrying -> sink.onEvent(TurnEvent.Retrying(event.attempt))

@@ -8,13 +8,21 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.ApprovalGate.LocalCall
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.json
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
+
+/** Only present inside the executor after the synchronous dispatch checkpoint. Never supplied by a provider. */
+class LocalInvocation internal constructor(val replyId: Uuid, val callId: Uuid) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<LocalInvocation>
+}
 
 private enum class Lane(val slots: Int) { EXCLUSIVE(1), READ(3), DELEGATE(2) }
 
@@ -29,6 +37,7 @@ private fun LocalCall.lane(): Lane = when {
 /** Only the caller emits events and commits results; workers never own a message or a FlowCollector. */
 internal class ToolBatchExecutor(
     private val parentId: Uuid,
+    private val originals: Boolean = false,
     private val onStart: suspend (index: Int, sideEffect: Boolean, runId: Uuid?) -> Unit,
     private val onResult: suspend (index: Int, result: Result) -> Unit,
 ) {
@@ -71,8 +80,17 @@ internal class ToolBatchExecutor(
                     val runId = if (plan.definition?.delegation != null) Uuid.random() else null
                     onStart(index, runId != null || plan.definition?.isReadOnly != true, runId)
                     currentCoroutineContext().ensureActive()
-                    suspend fun invoke() = if (runId == null) runTool(plan) else {
-                        withContext(DelegatedRun(parentId, runId)) { runTool(plan) }
+                    suspend fun invoke(): Result {
+                        // SQL and earlier siblings can suspend. A previously allowed operation may now be blocked.
+                        if (originals) {
+                            val latest = ApprovalGate.planLocal(call) { plan.definition }
+                            if (latest == null || latest.rejection != null || latest.call.isPending || latest.definition == null) {
+                                return Result(errorOutput("Tool unavailable or authorization changed"), AgentProgress.TOOL_DENIED)
+                            }
+                        }
+                        return if (runId == null) runTool(plan) else {
+                            withContext(DelegatedRun(parentId, runId)) { runTool(plan) }
+                        }
                     }
                     if (lane == Lane.EXCLUSIVE) onResult(index, invoke())
                     else active[index] = async { invoke() }
@@ -85,14 +103,20 @@ internal class ToolBatchExecutor(
     private suspend fun runTool(plan: LocalCall): Result = try {
         val definition = checkNotNull(plan.definition) { "Tool ${plan.call.toolName} not found" }
         val args = json.parseToJsonElement(plan.call.input.ifBlank { "{}" })
-        // An empty output would look unexecuted on the next step.
-        val output = definition.execute(args).ifEmpty { listOf(UIMessagePart.Text("(no output)")) }
+        val raw = if (originals) {
+            withContext(LocalInvocation(parentId, Uuid.parse(plan.call.approvalId))) { definition.execute(args) }
+        } else definition.execute(args)
+        val output = raw.let {
+            if (originals || it.isNotEmpty()) it else listOf(UIMessagePart.Text("(no output)"))
+        }
         Result(output, AgentProgress.TOOL_RETURNED, Clock.System.now())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         currentCoroutineContext().ensureActive()
-        Result(errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}"),
+        // A lost reply after a possible write is not a negative receipt. Keep its fence open.
+        if (originals && plan.definition?.isReadOnly == false) throw e
+        Result(errorOutput(if (originals) "Tool execution failed" else "[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}"),
             AgentProgress.TOOL_FAILED, Clock.System.now())
     }
 }

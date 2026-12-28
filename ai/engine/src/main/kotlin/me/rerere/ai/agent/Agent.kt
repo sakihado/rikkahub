@@ -24,6 +24,7 @@ data class AgentRequest(
     /** 最多请求模型的次数 */
     val maxSteps: Int = 256,
     val retry: RetryPolicy = RetryPolicy.NONE,
+    val execution: AgentExecution? = null,
     val checkBinding: suspend () -> Unit = {},
 )
 
@@ -39,6 +40,12 @@ interface AgentHooks {
      * 返回的 [StepRequest.params] 里的 tools 会被换成 [AgentRequest.tools]，声明给模型的工具和能执行的工具始终是同一份。
      */
     suspend fun prepareStep(messages: List<UIMessage>): StepRequest
+
+    /** Only the main step sees these inputs. A retry reuses the same frozen selection. */
+    suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest? {
+        val messages = input.project(input.history)
+        return if (rejected == null) prepareStep(messages) else prepareStep(messages, rejected)
+    }
 
     /** One optional re-projection of the same committed step after an explicit input rejection, before any output. */
     suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest): StepRequest? = null
@@ -66,6 +73,8 @@ interface AgentHooks {
 
     /** Synchronous persistence barrier, never called for streaming previews. Failure stops the loop. */
     suspend fun onCheckpoint(message: UIMessage) {}
+
+    suspend fun onCheckpoint(checkpoint: OriginalCheckpoint): Unit = error("Missing original persistence barrier")
 
     /**
      * 一批工具执行完、再次请求模型之前调用，返回 true 时以 [AgentFinishReason.Paused] 结束这次运行。

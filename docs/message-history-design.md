@@ -27,7 +27,7 @@
 
 | 顺序 | 交付与独立审阅停点 |
 | --- | --- |
-| H01 已实施（隔离库） → H02 | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
+| H01、H02 已实施（隔离库） | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
 | H03 → H04 | **H04 停**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
 | H05 | **H05 停**：完成旧样本迁移、恢复演练和整体验收；通过后回 C02。真机切换由维护者另定。 |
 
@@ -47,7 +47,7 @@
 
 **H01 实现入口。** [v1 库和配套备份](../app/src/test/resources/history-v1/README.md)冻结于 `cf990ebd`，`FrozenHistoryTest` 核对原始行和坏行负例。`HistoryCandidate` 按候选持有 `HistoryOriginal`，`message_node` 在隔离库只保存位置、选择和候选 ID；`OriginalHistory` 与会话头同事务写入候选关系和新增原件。`OriginalHistoryTest` 用文件 SQLite 验证 `commitConversation`、重开和实际写集。[设备组 `room`](../tools/FAST_CHECK.md#业务验收选择) 中的 `OriginalHistoryRoomTest` 验隔离 v2 原件读写、重开和正常工厂拒收，另一个事务测试类仍走现行库。两者都不替代 v2 真实生成或旧备份恢复。`HistoryDisplay` 只供过渡展示，不是可派发或可回写的历史。
 
-正式新装和已有库仍经 `AppDatabaseFactory` 打开 Room 41，`BackupManager.stageRestore` 也用该工厂校验暂存库后才交 `PendingRestore` 发布。三者均不安装原件表，拒绝接收带隔离表的库。只有临时测试库显式建表并装配原件读写。H02 再接实际生成、审批恢复和补充派发；H05 前没有日用切换入口。
+正式新装和已有库仍经 `AppDatabaseFactory` 打开 Room 41，`BackupManager.stageRestore` 也用该工厂校验暂存库后才交 `PendingRestore` 发布。三者均不安装原件表，拒绝接收带隔离表的库。只有临时测试库显式建表并装配原件读写。H02 沿用该装配接入实际生成、审批恢复和补充派发；H05 前没有日用切换入口。
 
 ## H02 让执行与恢复直接使用响应和调用事实
 
@@ -67,6 +67,10 @@
 **补充验收**：本批走真实会话接收和执行入口，H03 再验跨协议的最终报文，H04 接上页面。用同一段并行读取对照无补充与两条补充。让下一步重试，核对两次请求各带这两条补充，顺序一致，每条在历史中只记录一次；重试前新到的第三条不混入。另验审批续行、准备中停止、最后一步补充及回执丢失，核对重开后的归属。无下一步时新增请求为零。
 
 **验收与审阅**：重放开头的调查场景，核对三个采纳响应、四次模型请求尝试（含一次失败）、两批调用、三份本地结果、一次实际写入，重开后来源和配对不变。对照写前提交失败、已派发但结果未知、结果已提交但索引失败：分别应为零次派发、保留未知待核对、已完成不重派。核对 H01 的问答与待批样本、早期节点重新生成后审批、撤权、停止与迟到回执，A → B → 重开 → A 不改绑旧决定。不能借迁移放宽[同步屏障](architecture.md#7-提交恢复与数据兼容)。参考 `AgentLoopTest`、`TurnEngineTest`、`ConversationCheckpointPersistenceTest`、`UsageRecorderTest`。
+
+**H02 实现入口（停审）。** 只在存储显式装配 `OriginalHistory` 时，`TurnEngine` 为本地回答保留候选和执行身份。Runtime 的 `OriginalTurn.kt` 校验分支、接手与收尾；Engine 的 `OriginalStep` 在同一 `AgentLoop` 内固定本步输入、逐次确认尝试，`ToolBatchExecutor` 只执行按本地调用 ID 关联的计划。`onCheckpoint → StepCheckpointed → ConversationSession.checkpoint/flush` 同步提交增量。派发屏障后没有回执不能当作失败重做。`GenerationBinding` 只把尝试的负数行键带给现有异步用量流水，不以有无流水判定执行。
+
+`ConversationTurnCoordinator` 的 `commitSupplement` 用 `ConversationInbox` 在会话最新状态上受理、编辑和撤回。候选的 `pending` 单独保管待发与退回内容；确认时同事务移出待发、追加用户原件并关联模型步。`selectStep` 与 `ContextProjection.forStep` 只为主请求接入补充，仍由 `PromptCompiler` 做附件处理和计量。`OriginalTurnTest` 从实际会话发送到可控模型、实际工具批次、文件 SQLite 提交与重开；另测真实笔记、交接请求和计量。这里不以聚合视图认领执行；现有上下文投影和跨协议回读留给 H03，页面入口和完整隔离设备链留给 H04。
 
 ## H03 从同一批原件生成模型输入和可回读证据
 

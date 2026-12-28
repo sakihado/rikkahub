@@ -50,6 +50,7 @@ me.rerere.rikkahub.service.FolderMembershipConsistencyTest
 me.rerere.rikkahub.service.ConversationPreviewTest
 me.rerere.rikkahub.service.ArchitectureBoundaryTest
 me.rerere.rikkahub.service.TurnEngineTest
+me.rerere.rikkahub.service.OriginalTurnTest
 me.rerere.rikkahub.service.ConversationCheckpointPersistenceTest
 me.rerere.rikkahub.service.ConversationReferenceCleanupTest
 me.rerere.rikkahub.service.ConversationSessionManagerTest

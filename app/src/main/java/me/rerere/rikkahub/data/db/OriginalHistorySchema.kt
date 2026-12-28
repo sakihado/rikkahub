@@ -19,6 +19,7 @@ internal fun SupportSQLiteDatabase.createOriginalHistoryTables() {
     execSQL(
         """CREATE TABLE history_candidate (
             conversation_id TEXT NOT NULL, id TEXT NOT NULL, node_id TEXT NOT NULL, question_id TEXT,
+            pending TEXT NOT NULL,
             original_count INTEGER NOT NULL CHECK(original_count >= 0),
             PRIMARY KEY(conversation_id, id),
             FOREIGN KEY(conversation_id, node_id) REFERENCES message_node(conversation_id, id) ON DELETE CASCADE

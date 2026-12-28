@@ -32,7 +32,11 @@ internal fun Conversation.fork(
     if (nodeIndex == -1) return null
     val source = messageNodes.take(nodeIndex + 1)
     val nodes = source.map { node ->
-        node.copy(id = Uuid.random(), messages = node.messages.map { message ->
+        val candidates = node.candidates
+        if (candidates != null) node.copy(id = Uuid.random(), candidates = candidates.map { candidate ->
+            // Copy evidence, never the original session's inbox or authority to run a call.
+            candidate.copy(pending = emptyList(), originals = candidate.originals.map { it.forkFiles(copyFile) })
+        }) else node.copy(id = Uuid.random(), messages = node.messages.map { message ->
             message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
         })
     }
@@ -89,4 +93,17 @@ internal fun Conversation.fork(
         workspaceCwd = workspaceCwd,
         folderId = folderId,
     )
+}
+
+private fun HistoryOriginal.forkFiles(copy: (String) -> String): HistoryOriginal = when (this) {
+    is HistoryInput -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
+    is LocalResult -> copy(output = output.map { it.mapLocalFileUrls(copy) })
+    is ModelResponse -> copy(blocks = blocks.map { block ->
+        when (block) {
+            is ResponseBlock.Content -> block.copy(part = block.part.mapLocalFileUrls(copy))
+            is ResponseBlock.External -> block.copy(part = block.part.copy(output = block.part.output.map { it.mapLocalFileUrls(copy) }))
+            is ResponseBlock.Call -> block
+        }
+    })
+    else -> this
 }

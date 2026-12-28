@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.ai.owns
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -57,7 +59,16 @@ internal fun Conversation.commitExecution(nodeId: Uuid, message: UIMessage, term
 
 internal val Conversation.pendingToolCalls: List<UIMessagePart.Tool>
     get() {
-        val reply = replyNode?.currentMessage ?: return emptyList()
+        val node = replyNode ?: return emptyList()
+        val candidate = node.selectedCandidate
+        if (candidate != null) {
+            val owner = candidate.execution ?: return emptyList()
+            if (!owns(SupplementTarget(node.id, candidate.id, owner)) ||
+                candidate.settlement?.reason != AssistantStopReason.AWAITING_APPROVAL) return emptyList()
+            val ordinal = candidate.originals.count { it is ModelResponse }
+            return candidate.calls.values.filter { it.isPending }.map { it.tool(ordinal) }
+        }
+        val reply = node.currentMessage
         if (reply.id in contextState.excludedMessages || config?.acp != null) return emptyList()
         // A new-format edited candidate has no committed boundary. A real legacy card can
         // lack both fields; it still has to pass the existing per-capability binding.

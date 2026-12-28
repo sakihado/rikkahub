@@ -18,7 +18,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.ExecutionSource
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.confirm
+import me.rerere.rikkahub.data.ai.detachOriginal
+import me.rerere.rikkahub.data.ai.canResumeOriginal
+import me.rerere.rikkahub.data.ai.owns
+import me.rerere.rikkahub.data.ai.settle
+import me.rerere.rikkahub.data.ai.startOriginalTurn
+import me.rerere.rikkahub.data.model.AttemptFailure
+import me.rerere.rikkahub.data.model.CallDispatch
+import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.finishReasoning
@@ -70,6 +85,9 @@ internal suspend fun maintainCommittedConversation(
 
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
+    /** Explicit store assembly, including for a new empty session. Never infer a format from data. */
+    val usesOriginals: Boolean get() = false
+
     /**
      * 落库前对会话的补全（例如绑定配置），结果同样写回内存。
      * 返回的变换在最新状态上原子执行，不能挂起。
@@ -192,6 +210,7 @@ class ConversationSession(
         private set
 
     val inbox = ConversationInbox()
+    internal val usesOriginals get() = store.usesOriginals
 
     /**
      * 页面切换和 SSE 重连只加载一次。[load] 返回 null 表示数据库里没有这个会话，改用 [create] 新建。
@@ -253,13 +272,16 @@ class ConversationSession(
         val updated = if (changed && nextAcp != null) {
             next.copy(config = config.copy(acp = nextAcp.invalidated()))
         } else next
-        val invalidated = activeReply?.settled == false && (changed || !before.sameReplyBase(updated, replyMessageId.value))
+        val target = activeReply?.target
+        val invalidated = activeReply?.settled == false && (changed || !before.sameReplyBase(updated, replyMessageId.value) ||
+            target != null && !updated.owns(target))
         if (invalidated) {
             if (acp != null) getJob()?.cancel()
             remotePermission.value = null
             activeReply = null
         }
-        return publishCommitted(updated, clearPreview = invalidated || switched)
+        val nextState = if (invalidated && target != null) updated.detachOriginal(target) else updated
+        return publishCommitted(nextState, clearPreview = invalidated || switched)
     }
 
     private fun publishCommitted(updated: Conversation, clearPreview: Boolean): Conversation {
@@ -335,8 +357,84 @@ class ConversationSession(
     internal fun commitReply(turn: ReplyTurn, message: UIMessage) = publishReply(turn, message, terminal = true)
 
     @Synchronized
+    internal fun reserveOriginal(
+        turn: ReplyTurn, continuedId: Uuid?, source: ExecutionSource, approval: Boolean, breakpoint: Boolean,
+    ): SupplementTarget {
+        requireActiveReply(turn)
+        check(usesOriginals && turn.target == null)
+        val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint)
+        turn.target = target
+        _replyMessageId.value = target.replyId
+        publishCommitted(next, clearPreview = true)
+        return target
+    }
+
+    @Synchronized
+    internal fun currentOriginal(turn: ReplyTurn): Conversation {
+        requireActiveReply(turn)
+        val chat = committed.value
+        check(chat.owns(checkNotNull(turn.target))) { "Execution lost its branch" }
+        return chat
+    }
+
+    /** Never reduce the display message back into history. Only deltas cross the write barrier. */
+    internal suspend fun checkpoint(
+        turn: ReplyTurn,
+        checkpoint: OriginalCheckpoint,
+        onDurableStep: suspend (UIMessage) -> Unit,
+    ) {
+        currentCoroutineContext().ensureActive()
+        val target = checkNotNull(turn.target)
+        val facts = checkpoint.originals
+        val confirmed = synchronized(this) {
+            val latest = currentOriginal(turn)
+            val next = latest.changeCandidate(turn.nodeId) { it.confirm(checkpoint) }
+            // Failure evidence must not erase the visible text before terminal settlement.
+            publishCommitted(next, clearPreview = facts.last() !is AttemptFailure)
+            next.messageNodes[target.run.position]
+        }
+        fun validate() {
+            val current = currentOriginal(turn).messageNodes[target.run.position]
+            check(current.selectedCandidate?.originals == confirmed.selectedCandidate?.originals)
+        }
+        try {
+            flush(ConversationWriteReason.CHECKPOINT, { validate() })
+        } catch (failure: Throwable) {
+            // A failed write-ahead fence cannot become an unknown operation on terminal flush.
+            val dispatch = facts.singleOrNull() as? CallDispatch
+            if (dispatch != null) synchronized(this) {
+                val saved = lastWritten.getMessageNodeByMessageId(target.replyId)?.selectedCandidate
+                if (activeReply === turn && saved?.originals?.contains(dispatch) != true) {
+                    publishCommitted(committed.value.changeCandidate(turn.nodeId) {
+                        check(it.originals.last() == dispatch)
+                        it.copy(originals = it.originals.dropLast(1))
+                    }, clearPreview = true)
+                }
+            }
+            throw failure
+        }
+        if (facts.any { it is LocalResult || it is ModelResponse }) onDurableStep(confirmed.currentMessage)
+        currentCoroutineContext().ensureActive()
+        validate()
+    }
+
+    @Synchronized
+    internal fun settleOriginal(turn: ReplyTurn, reason: AssistantStopReason) {
+        requireActiveReply(turn)
+        val target = checkNotNull(turn.target)
+        val next = committed.value.changeCandidate(turn.nodeId) {
+            check(it.id == target.replyId)
+            it.settle(reason, preview.value?.message)
+        }
+        turn.settled = true
+        val closed = !checkNotNull(next.messageNodes[target.run.position].selectedCandidate).canResumeOriginal()
+        publishCommitted(if (closed) next.withRegeneration(null) else next, clearPreview = true)
+    }
+
+    @Synchronized
     private fun publishReply(turn: ReplyTurn, message: UIMessage, terminal: Boolean) {
         requireReply(turn, message)
+        check(!usesOriginals)
         if (!terminal) {
             check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
         }
@@ -351,6 +449,10 @@ class ConversationSession(
     internal fun interruptReply(turn: ReplyTurn, reason: AssistantStopReason): Boolean {
         if (activeReply !== turn || turn.settled) return false
         require(reason == AssistantStopReason.ERROR || reason == AssistantStopReason.CANCELLED)
+        if (usesOriginals) {
+            if (turn.target != null) settleOriginal(turn, reason) else turn.settled = true
+            return true
+        }
         val current = committed.value.messageNodes.lastOrNull { it.id == turn.nodeId }?.currentMessage
             ?.takeIf { it.id == replyMessageId.value }
         val visible = preview.value?.message ?: current
@@ -689,7 +791,7 @@ class ConversationSession(
             // An unscoped finalization reconciles all open reasoning. A real collector
             // owns only its reply, never other candidates or the suffix of a regeneration.
             val finished = when {
-                current.config?.acp != null -> current
+                usesOriginals || current.config?.acp != null -> current
                 turn == null -> current.copy(messageNodes = current.messageNodes.map { node ->
                     node.copy(messages = node.messages.map { it.finishReasoning() })
                 })

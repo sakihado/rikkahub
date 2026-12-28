@@ -3,7 +3,12 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import me.rerere.ai.agent.AgentExecution
+import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.rikkahub.data.ai.selectStep
+import me.rerere.rikkahub.data.ai.canResumeOriginal
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.core.MessageRole
@@ -26,7 +31,13 @@ sealed interface TurnEvent {
     data class PreviewUpdated(val message: UIMessage) : TurnEvent
 
     /** Synchronous write-ahead persistence barrier; must commit before returning to the backend. */
-    data class StepCheckpointed(val message: UIMessage) : TurnEvent
+    class StepCheckpointed private constructor(
+        private val aggregate: UIMessage?, val originals: OriginalCheckpoint?,
+    ) : TurnEvent {
+        constructor(message: UIMessage) : this(message, null)
+        constructor(facts: OriginalCheckpoint) : this(null, facts)
+        val message get() = checkNotNull(aggregate)
+    }
 
     data class RemotePermission(val request: AcpPermission?) : TurnEvent
 
@@ -41,6 +52,7 @@ sealed interface TurnEvent {
 }
 
 interface TurnEventSink {
+    val execution: AgentExecution? get() = null
     fun onProgress(progress: AgentProgress) {}
     suspend fun onEvent(event: TurnEvent)
 }
@@ -187,7 +199,7 @@ internal class TurnEngine {
                         ?.takeIf { it != -1 }
                         ?: latest.messageNodes.size
                     val base = latest.copy(chatSuggestions = emptyList())
-                    if (base.config?.acp != null || regenerateNodeId == null && base.replyNode != null) base
+                    if (session.usesOriginals || base.config?.acp != null || regenerateNodeId == null && base.replyNode != null) base
                     else base.closeAbandonedCalls(untilNode)
                 }
             } else {
@@ -200,19 +212,22 @@ internal class TurnEngine {
                 start.requireIncludedReply(breakpoint.id)
                 continuation = prepare(start)
                 val owner = checkNotNull(continuation.resumeTarget)
-                conversation = session.update { latest ->
+                conversation = if (session.usesOriginals) {
+                    check(binding.current(session)) { "Resume target changed" }
+                    session.committed.value
+                } else session.update { latest ->
                     check(binding.current(session)) { "Resume target changed" }
                     val node = binding.node
                     val prefix = checkNotNull(node.currentMessage.prepareForResume(owner))
                     latest.upsertMessage(node.id, prefix).copy(chatSuggestions = emptyList())
                 }
-                resuming = checkNotNull(conversation.replyNode).currentMessage
+                if (!session.usesOriginals) resuming = checkNotNull(conversation.replyNode).currentMessage
                 session.flush()
                 check(session.baseVersion == binding.version && conversation.sameReplyBase(session.committed.value, breakpoint.id)) {
                     "Resume target changed during write"
                 }
                 session.committed.value.requireIncludedReply(breakpoint.id)
-                val pending = resuming.getTools().filter { it.isPending }
+                val pending = resuming?.getTools().orEmpty().filter { it.isPending }
                 if (pending.isNotEmpty()) {
                     val outcome = TurnOutcome.AwaitingApproval(pending.mapTo(linkedSetOf()) { it.approvalId })
                     callbacks.onOutcome(turnId, outcome, breakpoint.id)
@@ -234,7 +249,21 @@ internal class TurnEngine {
                     val reply = checkNotNull(active)
                     val replyNodeId = reply.nodeId
                     var answeredAutomatically = false
+                    val original = if (session.usesOriginals) {
+                        val site = session.reserveOriginal(reply, target.continuedMessageId,
+                            checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null)
+                        session.flush(ConversationWriteReason.CHECKPOINT, { session.currentOriginal(reply) })
+                        object : AgentExecution {
+                            override val start = site.run
+                            override val replyId = site.replyId
+                            private fun node() = session.currentOriginal(reply).messageNodes[start.position]
+                            override fun candidate() = checkNotNull(node().selectedCandidate)
+                            override fun selectInput() = session.currentOriginal(reply).selectStep(site)
+                            override fun display() = node().currentMessage
+                        }
+                    } else null
                     val sink = object : TurnEventSink {
+                        override val execution = original
                         override fun onProgress(progress: AgentProgress) {
                             stage = progress.name.lowercase()
                             callbacks.onProgress(turnId, progress, stage)
@@ -249,7 +278,9 @@ internal class TurnEngine {
                                 }
 
                                 is TurnEvent.StepCheckpointed -> {
-                                    session.checkpoint(reply, event.message, prepared.onDurableStep)
+                                    if (original != null) {
+                                        session.checkpoint(reply, checkNotNull(event.originals), prepared.onDurableStep)
+                                    } else session.checkpoint(reply, event.message, prepared.onDurableStep)
                                 }
 
                                 is TurnEvent.RemotePermission -> session.offerPermission(reply, event.request)
@@ -262,6 +293,11 @@ internal class TurnEngine {
                                     callbacks.onBackendReturned(turnId, event.reason)
                                     generatedReplyId = event.message.id
                                     finishReason = event.reason
+                                    if (original != null) {
+                                        check(event.message.id == original.replyId)
+                                        session.settleOriginal(reply, checkNotNull(event.message.stopReason))
+                                        return
+                                    }
                                     val intercept = approvalHandler.shouldIntercept(event.reason, event.availableToolNames)
                                     val visibleMessage = if (intercept) {
                                         approvalHandler.preparePendingMessage(event.message, event.existingParts)
@@ -282,7 +318,7 @@ internal class TurnEngine {
                     session.requireActiveReply(reply)
                     // Only an explicit breakpoint can retire foreign calls. Approval callbacks
                     // (including an automatic decision) must never redirect an old execution.
-                    if (target.continuedMessageId != null) prepared.resumeTarget?.requireOwnership(target.history.last())
+                    if (original == null && target.continuedMessageId != null) prepared.resumeTarget?.requireOwnership(target.history.last())
                     prepared.backend.run(target.history, sink)
                     if (answeredAutomatically && !session.committed.value.isAwaitingToolApproval) {
                         val latest = session.committed.value
@@ -344,7 +380,7 @@ internal class TurnEngine {
             val resumeId = if (e is Exception && latest.config?.acp == null) {
                 tail?.takeIf {
                     it.id == session.replyMessageId.value && it.id !in latest.contextState.excludedMessages &&
-                        it.canContinueFromBreakpoint(includePending = true)
+                        (latest.replyNode?.selectedCandidate?.canResumeOriginal() ?: it.canContinueFromBreakpoint(includePending = true))
                 }?.id
             } else {
                 null

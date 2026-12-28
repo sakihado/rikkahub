@@ -6,6 +6,7 @@ import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.HistoryCandidate
 import java.security.MessageDigest
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -40,11 +41,12 @@ class DelegatedRun internal constructor(val parentId: Uuid, val runId: Uuid) : A
 }
 
 /** Reconstructed from the active reply after every approval; reservations do not persist until start. */
-internal class DelegationBudget(message: UIMessage, private val nested: Boolean) {
-    private val parent = message.id
-    private var starts = message.parts.filterIsInstance<UIMessagePart.Tool>().sumOf {
-        it.delegation?.starts?.coerceAtLeast(0)?.toLong() ?: 0L
-    }
+internal class DelegationBudget private constructor(private val parent: Uuid, private var starts: Long, private val nested: Boolean) {
+    constructor(message: UIMessage, nested: Boolean) : this(message.id,
+        message.parts.filterIsInstance<UIMessagePart.Tool>().sumOf { it.delegation?.starts?.coerceAtLeast(0)?.toLong() ?: 0L }, nested)
+
+    constructor(answer: HistoryCandidate, nested: Boolean) : this(answer.id,
+        answer.calls.values.count { it.dispatch?.delegateRun != null }.toLong(), nested)
 
     fun check(plan: LocalCall): LocalCall {
         val call = plan.call

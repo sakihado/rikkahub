@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryOriginal
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.uuid.Uuid
 
 /** Same SQLite connection and transaction as the header and node DAOs. There is no format auto-detection. */
@@ -18,9 +19,11 @@ internal class OriginalHistory(
 
     fun contains(value: String, conversationId: String? = null): Boolean {
         val filter = if (conversationId == null) "" else " AND conversation_id = ?"
+        val args = listOfNotNull(JsonInstant.encodeToString(value), conversationId).toTypedArray()
         return transaction().query(
-            "SELECT 1 FROM history_original WHERE instr(payload, ?) > 0$filter LIMIT 1",
-            listOfNotNull(JsonInstant.encodeToString(value), conversationId).toTypedArray(),
+            "SELECT 1 FROM history_original WHERE instr(payload, ?) > 0$filter LIMIT 1", args,
+        ).use { it.moveToFirst() } || transaction().query(
+            "SELECT 1 FROM history_candidate WHERE instr(pending, ?) > 0$filter LIMIT 1", args,
         ).use { it.moveToFirst() }
     }
 
@@ -44,7 +47,7 @@ internal class OriginalHistory(
         }
         val nodes = mutableMapOf<Uuid, MutableMap<Uuid, HistoryCandidate>>()
         db.query(
-            "SELECT node_id, id, question_id, original_count FROM history_candidate WHERE conversation_id = ?",
+            "SELECT node_id, id, question_id, original_count, pending FROM history_candidate WHERE conversation_id = ?",
             arrayOf(id),
         ).use { rows ->
             while (rows.moveToNext()) {
@@ -52,7 +55,10 @@ internal class OriginalHistory(
                 val candidate = rows.getString(1)
                 val items = originals.remove(candidate).orEmpty()
                 check(items.size == rows.getInt(3)) { "Incomplete candidate" }
-                val record = HistoryCandidate(Uuid.parse(candidate), rows.getString(2)?.let(Uuid::parse), items)
+                val record = HistoryCandidate(
+                    Uuid.parse(candidate), rows.getString(2)?.let(Uuid::parse), items,
+                    JsonInstant.decodeFromString(rows.getString(4)),
+                )
                 check(nodes.getOrPut(node) { mutableMapOf() }.put(record.id, record) == null)
             }
         }
@@ -95,8 +101,8 @@ internal class OriginalHistory(
         for ((nodeId, candidate) in removed) {
             db.execSQL(
                 """DELETE FROM history_candidate
-                   WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ?""",
-                arrayOf<Any>(previous.id.toString(), candidate.id.toString(), nodeId.toString(), candidate.originals.size),
+                   WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ? AND pending = ?""",
+                arrayOf<Any>(previous.id.toString(), candidate.id.toString(), nodeId.toString(), candidate.originals.size, candidate.inbox()),
             )
             db.checkSingleChange()
         }
@@ -139,20 +145,20 @@ internal class OriginalHistory(
                 val start = baseline?.originals?.size ?: 0
                 if (baseline == null) {
                     db.execSQL(
-                        """INSERT INTO history_candidate(conversation_id, id, node_id, question_id, original_count)
-                           VALUES(?, ?, ?, ?, ?)""",
-                        arrayOf<Any?>(id, key, node.id.toString(), candidate.questionId?.toString(), size),
+                        """INSERT INTO history_candidate(conversation_id, id, node_id, question_id, original_count, pending)
+                           VALUES(?, ?, ?, ?, ?, ?)""",
+                        arrayOf<Any?>(id, key, node.id.toString(), candidate.questionId?.toString(), size, candidate.inbox()),
                     )
                 } else {
                     require(candidate.questionId == baseline.questionId && size >= start &&
                         baseline.originals.indices.all { candidate.originals[it] == baseline.originals[it] }) {
                         "An original cannot be replaced or reparented; create another candidate"
                     }
-                    if (start == size) continue
+                    if (start == size && baseline.pending == candidate.pending) continue
                     db.execSQL(
-                        """UPDATE history_candidate SET original_count = ?
-                           WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ?""",
-                        arrayOf<Any>(size, id, key, node.id.toString(), start),
+                        """UPDATE history_candidate SET original_count = ?, pending = ?
+                           WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ? AND pending = ?""",
+                        arrayOf<Any>(size, candidate.inbox(), id, key, node.id.toString(), start, baseline.inbox()),
                     )
                     db.checkSingleChange()
                 }
@@ -170,6 +176,8 @@ internal class OriginalHistory(
         }
         return changed
     }
+
+    private fun HistoryCandidate.inbox() = JsonInstant.encodeToString(pending).replaceLoneSurrogates()
 
     private fun SupportSQLiteDatabase.checkSingleChange() {
         check(query("SELECT changes()").use { it.moveToFirst() && it.getInt(0) == 1 }) { "Stale candidate baseline" }

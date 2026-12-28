@@ -3,7 +3,16 @@ package me.rerere.rikkahub.service
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.owns
+import me.rerere.rikkahub.data.model.PendingSupplement
+import me.rerere.rikkahub.data.model.execution
+import me.rerere.rikkahub.data.model.replyNode
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.settlement
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.HistoryInput
@@ -82,6 +91,29 @@ class MessageQueuePausedException : IllegalStateException()
  */
 class ConversationInbox {
     private val mutableState = MutableStateFlow(InboxState())
+
+    /** Unlike a notice or queued turn this is never removed by takeNext/takeNotices. The durable
+     * inbox is part of the session snapshot, not a second queue with a separate persistence race. */
+    internal fun supplement(
+        chat: Conversation, target: SupplementTarget, previous: PendingSupplement?, parts: List<UIMessagePart>?,
+    ): Conversation? {
+        if (chat.supplementTarget() != target || parts?.isEmptyInputMessage() == true) return null
+        val pending = checkNotNull(chat.replyNode?.selectedCandidate).pending
+        val next = when {
+            previous == null -> pending + PendingSupplement(
+                HistoryInput(InputOrigin.User, parts?.toList() ?: return null), target.run.id,
+            )
+            previous.executionId != target.run.id || previous.returned || previous !in pending -> return null
+            parts == null -> pending - previous
+            else -> pending.map { entry ->
+                if (entry != previous) entry else entry.copy(
+                    input = entry.input.copy(parts = parts.toList()), revision = entry.revision + 1,
+                )
+            }
+        }
+        return chat.changeCandidate(target.nodeId) { it.copy(pending = next) }
+    }
+
     val state = mutableState.asStateFlow()
 
     @Synchronized
@@ -210,4 +242,13 @@ class ConversationInbox {
     fun resume() {
         mutableState.value = state.value.copy(paused = false)
     }
+}
+
+internal fun Conversation.supplementTarget(): SupplementTarget? {
+    val node = replyNode ?: return null
+    val answer = node.selectedCandidate ?: return null
+    val run = answer.execution ?: return null
+    if (answer.settlement != null && (answer.settlement?.reason != AssistantStopReason.AWAITING_APPROVAL ||
+        answer.calls.values.none { it.isPending })) return null
+    return SupplementTarget(node.id, answer.id, run).takeIf(::owns)
 }

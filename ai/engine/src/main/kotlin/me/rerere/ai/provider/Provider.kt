@@ -19,7 +19,8 @@ import me.rerere.ai.ui.UIMessage
 
 /** Dispatch-scoped authority for providers that may start another generation within one
  * call. Not part of the measured/serializable parameters or a shared provider instance. */
-class GenerationBinding(val check: suspend () -> Unit) : AbstractCoroutineContextElement(Key) {
+class GenerationBinding(val check: suspend () -> Unit, val usageRecordId: Long?) : AbstractCoroutineContextElement(Key) {
+    constructor(check: suspend () -> Unit) : this(check, null)
     companion object Key : CoroutineContext.Key<GenerationBinding>
 }
 

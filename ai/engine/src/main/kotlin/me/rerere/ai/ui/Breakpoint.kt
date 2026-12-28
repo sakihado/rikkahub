@@ -8,7 +8,7 @@ import me.rerere.ai.util.json
 
 /** The resolved local run, not a new selection or an authorization. Legacy rows without
  * segments can only prove continuity through the existing per-capability binding. */
-class ResumeTarget(private val source: ExecutionSource, private val tools: List<Tool>) {
+class ResumeTarget(val source: ExecutionSource, private val tools: List<Tool>) {
     /** An approval (or an automatic continuation) must never start a different execution. */
     fun requireOwnership(message: UIMessage) {
         for ((index, part) in message.parts.withIndex()) {

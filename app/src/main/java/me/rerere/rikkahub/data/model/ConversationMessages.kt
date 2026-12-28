@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.core.ApprovalGate
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.settle
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
@@ -101,8 +103,8 @@ internal fun Conversation.approvalTarget(
     val node = replyNode ?: return null
     val message = node.currentMessage
     val tool = pendingToolCalls.singleOrNull { it.approvalId == toolCallId } ?: return null
-    if (node.messages.count { it.id == message.id } != 1 ||
-        message.getTools().count { it.approvalId == toolCallId && !it.retired && !it.isExecuted } != 1) return null
+    if (node.candidates == null && (node.messages.count { it.id == message.id } != 1 ||
+        message.getTools().count { it.approvalId == toolCallId && !it.retired && !it.isExecuted } != 1)) return null
     val target = message.id to tool
     val interaction = when (tool.toolName) {
         in debugExecutionTools -> ApprovalGate.Interaction.LOCAL_PROPOSAL
@@ -120,6 +122,9 @@ internal fun Conversation.withToolApproval(
 ): Conversation? {
     val (messageId, tool) = approvalTarget(toolCallId, approvalState, source) ?: return null
     val node = replyNode?.takeIf { it.currentMessage.id == messageId } ?: return null
+    if (node.candidates != null) return changeCandidate(node.id) { candidate ->
+        candidate.append(CallDecision(Uuid.parse(tool.approvalId), approvalState))
+    }
     val message = node.currentMessage
     return upsertMessage(node.id, message.copy(parts = message.parts.map { part ->
         if (part === tool) tool.copy(approvalState = approvalState, outcomeUnknown = false) else part
@@ -134,6 +139,7 @@ internal fun UIMessage.withInterruptedTools() = finishPendingTools(::cancelToolB
 
 internal fun Conversation.cancelInterruptedTools(): Conversation? {
     val lastNode = messageNodes.lastOrNull() ?: return null
+    if (lastNode.candidates != null) return null
     val updatedMessage = lastNode.currentMessage.withInterruptedTools()
     if (updatedMessage === lastNode.currentMessage) return null
     return upsertMessage(lastNode.id, updatedMessage)
@@ -153,6 +159,23 @@ private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool = too
 /** Only a new-format, in-flight checkpoint is evidence of an interrupted run. Normal pending
  * approvals survive a restart. Loading history never starts a job. */
 internal fun Conversation.recoverInterruptedTurn(): Conversation {
+    val node = replyNode
+    val candidate = node?.selectedCandidate
+    if (candidate != null) {
+        val run = candidate.execution ?: return this
+        if (run.conversationId != id) return this
+        val reason = candidate.settlement?.reason
+        if (reason == null) return changeCandidate(node.id) {
+            it.settle(if (it.calls.values.any { call -> call.isPending }) AssistantStopReason.AWAITING_APPROVAL
+                else AssistantStopReason.ERROR)
+        }
+        if (reason == AssistantStopReason.AWAITING_APPROVAL && candidate.calls.values.none { it.isPending }) {
+            // All decisions committed, but no successor took ownership. Do not auto-run on reopen.
+            if (candidate.pending.all { it.returned }) return this
+            return changeCandidate(node.id) { it.copy(pending = it.pending.map { entry -> entry.copy(returned = true) }) }
+        }
+        return this
+    }
     val message = replyNode?.currentMessage ?: return this
     val orphan = message.stopReason == AssistantStopReason.RUNNING ||
         (message.stopReason == AssistantStopReason.AWAITING_APPROVAL && message.getTools().none { it.isPending })

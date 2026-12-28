@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai
 
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import me.rerere.ai.provider.GenerationBinding
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -51,9 +53,11 @@ class UsageRecorder(
     fun <T : ProviderSetting> wrap(provider: Provider<T>, tag: UsageTag): Provider<T> =
         UsageRecordingProvider(provider, tag)
 
-    private fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
+    private suspend fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
         if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
+        val attemptKey = currentCoroutineContext()[GenerationBinding]?.usageRecordId.takeIf { tag.source == UsageSource.CHAT }
         val record = UsageRecordEntity(
+            id = attemptKey ?: 0,
             createdAt = System.currentTimeMillis(),
             source = tag.source.name,
             providerId = providerSetting.id.toString(),

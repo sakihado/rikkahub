@@ -9,6 +9,11 @@ import me.rerere.ai.ui.requiresHandover
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.replyNode
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.execution
+import me.rerere.rikkahub.data.ai.canResumeOriginal
+import me.rerere.rikkahub.data.ai.owns
+import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import kotlin.uuid.Uuid
 
@@ -23,7 +28,16 @@ internal enum class ReplyContinuation {
 
 internal fun Conversation.continuation(destination: ExecutionSource?): ReplyContinuation {
     if (config?.acp != null) return ReplyContinuation.NONE
-    val tail = replyNode?.currentMessage ?: return ReplyContinuation.NONE
+    val node = replyNode ?: return ReplyContinuation.NONE
+    node.selectedCandidate?.let { candidate ->
+        val run = candidate.execution ?: return ReplyContinuation.NONE
+        if (!candidate.canResumeOriginal()) return ReplyContinuation.NONE
+        if (!owns(SupplementTarget(node.id, candidate.id, run))) return ReplyContinuation.EXCLUDED
+        if (destination == null) return ReplyContinuation.SELECT_MODEL
+        if (!isAwaitingToolApproval) return ReplyContinuation.CONTINUE
+        return if (run.source.sameTarget(destination)) ReplyContinuation.APPROVAL else ReplyContinuation.HANDOVER
+    }
+    val tail = node.currentMessage
     if (!tail.canContinueFromBreakpoint(includePending = true)) {
         return if (isAwaitingToolApproval) ReplyContinuation.APPROVAL else ReplyContinuation.NONE
     }

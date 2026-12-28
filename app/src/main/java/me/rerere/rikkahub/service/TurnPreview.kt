@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -26,12 +28,23 @@ data class TurnPreview(
 internal class ReplyTurn(val conversationId: Uuid, val incarnation: Int, val turnId: String, val nodeId: Uuid) {
     // Guarded by the owning session. A terminal event can precede automatic approval and final flush.
     var settled = false
+    var target: SupplementTarget? = null
 }
 
 /** Only presentation consumers get this pair. Never store a second tree in the session. */
 data class ConversationDisplay(val committed: Conversation, val preview: TurnPreview?) {
     val nodes: List<MessageNode>
-        get() = preview?.let { committed.upsertMessage(it.nodeId, it.message).messageNodes } ?: committed.messageNodes
+        get() {
+            val overlay = preview ?: return committed.messageNodes
+            val index = committed.messageNodes.indexOfFirst { it.id == overlay.nodeId }
+            val node = committed.messageNodes.getOrNull(index)
+            if (node?.candidates == null) return committed.upsertMessage(overlay.nodeId, overlay.message).messageNodes
+            // A presentation-only node, never written back to the session.
+            val projected = node.messages.toMutableList().also { it[node.selectIndex] = overlay.message }
+            return committed.messageNodes.toMutableList().also {
+                it[index] = MessageNode(node.id, projected, node.selectIndex, node.isFavorite)
+            }
+        }
 }
 
 /** Compare coordinates only. Approval and checkpoint validation also compare the actual input. */
@@ -51,6 +64,11 @@ internal fun Conversation.sameReplyBase(other: Conversation, replyId: Uuid?): Bo
         val b = other.messageNodes[index]
         if (a === b) return@all true
         if (a.id != b.id || a.selectIndex != b.selectIndex) return@all false
+        if (a.candidates != null) {
+            val old = a.selectedCandidate
+            val new = b.selectedCandidate
+            return@all old?.id == new?.id && old?.originals == new?.originals
+        }
         val old = a.currentMessage
         val new = b.currentMessage
         old === new || old.copy(

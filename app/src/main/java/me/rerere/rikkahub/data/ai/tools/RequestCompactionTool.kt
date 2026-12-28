@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.currentCoroutineContext
+import me.rerere.ai.agent.LocalInvocation
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -58,7 +60,7 @@ internal class RequestCompactionTool {
         },
         execute = { input ->
             val (history, replyId) = current()
-            val call = SessionCall(history, replyId, REQUEST_COMPACTION, binding, input)
+            val call = SessionCall(history, replyId, REQUEST_COMPACTION, binding, input, currentCoroutineContext()[LocalInvocation])
             val args = input.jsonObject
             fun text(key: String, max: Int) = (args[key] as? JsonPrimitive)?.takeIf { it.isString }
                 ?.content?.takeIf { it.isNotBlank() && it.length <= max }?.trim()

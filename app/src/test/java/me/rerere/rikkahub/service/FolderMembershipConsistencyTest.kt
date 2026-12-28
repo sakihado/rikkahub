@@ -503,6 +503,8 @@ class FolderMembershipConsistencyTest {
         )
 
         val store = object : ConversationStore {
+            override val usesOriginals get() = originals != null
+
             override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
 
             override suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =

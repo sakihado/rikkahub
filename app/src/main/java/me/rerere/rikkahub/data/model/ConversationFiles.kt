@@ -11,12 +11,15 @@ internal inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) 
         for (message in messages) visit(message.parts)
         return
     }
+    for (candidate in history) for (entry in candidate.pending) visit(entry.input.parts)
     for (candidate in history) for (item in candidate.originals) {
         when (item) {
             is HistoryInput -> visit(item.parts)
-            is ModelResponse -> visit(item.blocks.mapNotNull { (it as? ResponseBlock.Content)?.part })
+            is ModelResponse -> visit(item.blocks.mapNotNull {
+                (it as? ResponseBlock.Content)?.part ?: (it as? ResponseBlock.External)?.part
+            })
             is LocalResult -> visit(item.output)
-            is ModelStep, is CallDecision -> Unit
+            else -> Unit
         }
     }
 }

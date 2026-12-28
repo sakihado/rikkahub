@@ -171,6 +171,8 @@ internal class DatabaseConversationStore(
         }
     }
 
+    override val usesOriginals get() = conversationRepo.usesOriginals
+
     override suspend fun prepareWrite(): (Conversation) -> Conversation {
         val settings = settingsStore.awaitLoaded()
         return { it.bindConfig(settings) }
