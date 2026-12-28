@@ -31,7 +31,7 @@ collect() {
     fi
     exit "$status"
 }
-trap collect EXIT
+if [[ ${1:-} != prepare-live ]]; then trap collect EXIT; fi
 # Let AGP resolve splits and injected-build output paths for the disposable device.
 ./gradlew :app:installGithubDebug :app:installGithubDebugAndroidTest \
     --build-cache --no-daemon --console=plain -Pandroid.injected.build.abi=x86_64
@@ -45,6 +45,10 @@ adb shell pm list instrumentation "$app" | tr -d '\r' | tee "$out/runner.txt" \
 phase=configure
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 adb shell settings put secure show_ime_with_hard_keyboard 0
+if [[ ${1:-} == prepare-live ]]; then
+    mkdir -p build/live
+    exit 0
+fi
 for phase in chat restart; do
     if [[ $phase == restart ]]; then
         adb shell am force-stop "$app"

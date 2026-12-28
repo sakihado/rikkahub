@@ -55,7 +55,7 @@ class ChatSmokeTest {
         device.dumpWindowHierarchy(File(evidence, "$name.xml"))
     }
 
-    private fun node(selector: BySelector) = checkNotNull(device.wait(Until.findObject(selector), 20_000)) {
+    private fun node(selector: BySelector, timeout: Long = 20_000) = checkNotNull(device.wait(Until.findObject(selector), timeout)) {
         "Missing UI: $selector"
     }
 
@@ -100,16 +100,18 @@ class ChatSmokeTest {
         }
     }
 
-    private fun seed() = runBlocking {
-        val model = Model(modelId = "mock-model", displayName = "SmokeModel")
+    private fun seed(live: Boolean = false) = runBlocking {
+        val model = if (live) Model(modelId = "deepseek-flash", displayName = "LiveFlash")
+            else Model(modelId = "mock-model", displayName = "SmokeModel")
         val provider = ProviderSetting.OpenAI(
-            name = "Smoke", apiKey = "mock", models = listOf(model),
+            name = if (live) "Live" else "Smoke", apiKey = "mock", models = listOf(model),
             baseUrl = "http://127.0.0.1:${MockOpenAIServer.PORT}/v1",
         )
         GlobalContext.get().get<SettingsStore>().update { settings ->
             settings.copy(
                 providers = listOf(provider), chatModelId = model.id, fastModelId = model.id,
                 firstChatModels = emptyMap(), enableAutoTitle = false, enableSuggestion = false,
+                networkSetting = if (live) settings.networkSetting.copy(enableAutoRetry = false) else settings.networkSetting,
             )
         }
         context.writeBooleanPreference("create_new_conversation_on_start", false)
@@ -167,29 +169,52 @@ class ChatSmokeTest {
         synchronized(this) { check(requests.isEmpty()) { "Unexpected replay after restart" } }
     }
 
+    // adb reverse connects the existing loopback endpoint to the runner, not to a device-side mock.
+    private fun online() {
+        val prompt = "What is 314 plus 271? Reply with just the three digits."
+        node(By.textContains("LiveFlash"))
+        send(prompt)
+        node(By.textContains("585"), 90_000)
+        node(By.res("chat_send_button").enabled(false))
+        val id = Uuid.parse(checkNotNull(context.readStringPreference("lastConversationId")))
+        val history = runBlocking {
+            checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(id)).currentMessages
+        }
+        assertEquals(listOf(MessageRole.USER, MessageRole.ASSISTANT), history.map { it.role })
+        assertEquals(prompt, history.first().toText())
+        assertEquals("585", history.last().toText().trim())
+        val usage = checkNotNull(history.last().lastRequestUsage()) { "Missing final request usage" }
+        step("usage ${usage.promptTokens} ${usage.completionTokens}")
+    }
+
     @Test
     fun smoke() {
         val phase = InstrumentationRegistry.getArguments().getString("smokePhase")
-        assumeTrue(phase == "chat" || phase == "restart")
+        val live = phase == "live"
+        assumeTrue(live || phase == "chat" || phase == "restart")
         check(Build.HARDWARE.startsWith("ranchu") && context.packageName == "me.rerere.rikkahub.debug")
-        if (phase == "chat") check(evidence.mkdir()) else check(evidence.isDirectory)
-        val server = MockOpenAIServer(script = ::reply)
-        server.start()
+        if (phase == "restart") check(evidence.isDirectory) else check(evidence.mkdir())
+        val server = if (live) null else MockOpenAIServer(script = ::reply)
+        server?.start()
         try {
             step("start $phase")
-            if (phase == "chat") seed()
+            if (phase != "restart") seed(live)
             ActivityScenario.launch(RouteActivity::class.java).use {
                 try {
-                    if (phase == "chat") chat() else verifyHistory()
-                    snapshot("$phase")
+                    when (phase) {
+                        "chat" -> chat()
+                        "restart" -> verifyHistory()
+                        "live" -> online()
+                    }
+                    if (!live) snapshot("$phase")
                     step("passed $phase")
                 } catch (failure: Throwable) {
-                    runCatching { snapshot("failure") }
+                    if (!live) runCatching { snapshot("failure") }.onFailure(failure::addSuppressed)
                     throw failure
                 }
             }
         } finally {
-            server.stop()
+            server?.stop()
         }
     }
 }
