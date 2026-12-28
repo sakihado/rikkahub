@@ -24,6 +24,16 @@ import androidx.compose.ui.util.fastForEach
 val DiffAddedColor = Color(0xFF4CAF50)
 val DiffRemovedColor = Color(0xFFEF5350)
 
+/** 展示用单行上限；不会修改 diff 原文或统计输入。 */
+internal const val DIFF_LINE_MAX_UTF16_UNITS = 1000
+
+internal fun truncateDiffLine(line: String, maxUnits: Int = DIFF_LINE_MAX_UTF16_UNITS): String {
+    require(maxUnits > 0)
+    if (line.length <= maxUnits) return line
+    val end = if (line[maxUnits - 1].isHighSurrogate()) maxUnits - 1 else maxUnits
+    return "${line.substring(0, end)}… +${line.length - end} chars"
+}
+
 /** unified diff 的增删行数统计 */
 data class DiffStats(val additions: Int, val deletions: Int)
 
@@ -109,7 +119,7 @@ private fun DiffLine(line: String) {
             MaterialTheme.colorScheme.onSurface to Color.Transparent
     }
     Text(
-        text = line.ifEmpty { " " },
+        text = remember(line) { truncateDiffLine(line).ifEmpty { " " } },
         color = textColor,
         fontFamily = FontFamily.Monospace,
         fontSize = 11.sp,

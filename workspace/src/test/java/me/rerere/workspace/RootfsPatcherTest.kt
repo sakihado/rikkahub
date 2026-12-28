@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class RootfsPatcherTest {
 
@@ -45,6 +46,48 @@ class RootfsPatcherTest {
         // 不再包含 -r/--root 特权参数
         assertFalse(script.contains("X-As-Root"))
         assertTrue(File(rootfs, "etc/resolv.conf").readText().contains("nameserver 1.1.1.1"))
+    }
+
+    @Test
+    fun `patch preserves sticky mode and files for newly created repaired and repeated temp dirs`() {
+        val rootfs = tempFolder.newFolder("temp-rootfs")
+        File(rootfs, "bin/sh").apply { parentFile!!.mkdirs(); writeText("#!/bin/sh\n") }
+        val varTmp = File(rootfs, "var/tmp").apply { mkdirs() }
+        val preserved = File(varTmp, "keep-me").apply { writeText("untouched") }
+        Files.setAttribute(varTmp.toPath(), "unix:mode", 0x1FF)
+        assertEquals(0x1FF, Files.getAttribute(varTmp.toPath(), "unix:mode") as Int and 0xFFF)
+
+        RootfsPatcher().patch(rootfs)
+        assertTempMode(File(rootfs, "tmp"))
+        assertTempMode(varTmp)
+        assertEquals("untouched", preserved.readText())
+
+        File(rootfs, "tmp").deleteRecursively()
+        RootfsPatcher().patch(rootfs)
+        RootfsPatcher().patch(rootfs)
+        assertTempMode(File(rootfs, "tmp"))
+        assertTempMode(varTmp)
+        assertEquals("untouched", preserved.readText())
+    }
+
+    @Test
+    fun `temp symlink to external directory is never chmodded`() {
+        val rootfs = tempFolder.newFolder("linked-rootfs")
+        File(rootfs, "bin/sh").apply { parentFile!!.mkdirs(); writeText("#!/bin/sh\n") }
+        val external = tempFolder.newFolder("outside-temp")
+        val link = File(rootfs, "tmp")
+        Files.createSymbolicLink(link.toPath(), external.toPath())
+        val before = Files.getAttribute(external.toPath(), "unix:mode") as Int
+
+        RootfsPatcher().patch(rootfs)
+
+        assertTrue(Files.isSymbolicLink(link.toPath()))
+        assertEquals(before, Files.getAttribute(external.toPath(), "unix:mode") as Int)
+    }
+
+    private fun assertTempMode(dir: File) {
+        val mode = Files.getAttribute(dir.toPath(), "unix:mode") as Int
+        assertEquals(0x3FF, mode and 0xFFF)
     }
 
     @Test
