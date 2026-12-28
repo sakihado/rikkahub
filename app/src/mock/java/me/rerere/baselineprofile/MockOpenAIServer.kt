@@ -89,7 +89,9 @@ class MockOpenAIServer(
                 is Stream -> {
                     streamReply(output, replyCount.incrementAndGet(), response.text, partial = response.onDisconnect != null)
                     response.onDisconnect?.let { disconnected ->
-                        socket.soTimeout = 90_000
+                        // Hold through the whole instrumentation deadline. A server-side timeout
+                        // must never end the stream before the test can tap Stop or count as cancellation.
+                        socket.soTimeout = 240_000
                         try {
                             if (input.read() == -1) disconnected()
                         } catch (_: java.net.SocketException) {
