@@ -23,10 +23,13 @@ import kotlin.concurrent.thread
  */
 class MockOpenAIServer(
     private val port: Int = PORT,
-    private val script: ((JSONObject) -> Stream)? = null,
+    private val script: ((JSONObject) -> Reply)? = null,
 ) {
-    // Leave the connection open after the first delta until the consumer cancels it.
-    data class Stream(val text: String, val onDisconnect: (() -> Unit)? = null)
+    sealed interface Reply
+    // Hold an unfinished stream until the client cancels, or reset it after the UI sees the delta.
+    data class Stream(val text: String, val onDisconnect: (() -> Unit)? = null) : Reply
+    data class Reset(val text: String, val awaitVisible: () -> Unit) : Reply
+    data object BadGateway : Reply
 
     private val serverSocket = ServerSocket()
     private val replyCount = AtomicInteger(0)
@@ -72,14 +75,27 @@ class MockOpenAIServer(
         }
         val request = JSONObject(body)
         if (script != null) {
-            val response = script.invoke(request)
-            streamReply(output, replyCount.incrementAndGet(), response)
-            response.onDisconnect?.let { disconnected ->
-                socket.soTimeout = 90_000
-                try {
-                    if (input.read() == -1) disconnected()
-                } catch (_: java.net.SocketException) {
-                    disconnected()
+            when (val response = script.invoke(request)) {
+                BadGateway -> output.writeResponse(
+                    502, "application/json",
+                    """{"error":{"message":"Gateway: prompt is too long","code":"context_length_exceeded"}}""",
+                )
+                is Reset -> {
+                    streamReply(output, replyCount.incrementAndGet(), response.text, partial = true)
+                    response.awaitVisible()
+                    // socket.use closes with TCP RST, not a normal SSE EOF or a synthetic error event.
+                    socket.setSoLinger(true, 0)
+                }
+                is Stream -> {
+                    streamReply(output, replyCount.incrementAndGet(), response.text, partial = response.onDisconnect != null)
+                    response.onDisconnect?.let { disconnected ->
+                        socket.soTimeout = 90_000
+                        try {
+                            if (input.read() == -1) disconnected()
+                        } catch (_: java.net.SocketException) {
+                            disconnected()
+                        }
+                    }
                 }
             }
         } else if (request.optBoolean("stream")) {
@@ -90,7 +106,7 @@ class MockOpenAIServer(
         }
     }
 
-    private fun streamReply(output: OutputStream, index: Int, response: Stream? = null) {
+    private fun streamReply(output: OutputStream, index: Int, text: String? = null, partial: Boolean = false) {
         output.write(
             ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" +
                 "Connection: close\r\n\r\n").toByteArray()
@@ -110,15 +126,15 @@ class MockOpenAIServer(
                 )
             output.write("data: $chunk\n\n".toByteArray())
             output.flush()
-            Thread.sleep(CHUNK_DELAY_MS)
+            if (text == null) Thread.sleep(CHUNK_DELAY_MS)
         }
 
-        if (response == null) {
+        if (text == null) {
             REASONING.chunked(CHUNK_SIZE).forEach { send(JSONObject().put("reasoning_content", it)) }
             "$REPLY\n\n$REPLY_MARKER $index".chunked(CHUNK_SIZE).forEach { send(JSONObject().put("content", it)) }
         } else {
-            send(JSONObject().put("content", response.text))
-            if (response.onDisconnect != null) return
+            send(JSONObject().put("content", text))
+            if (partial) return
         }
         send(JSONObject(), finishReason = "stop")
         val usage = JSONObject()
@@ -146,8 +162,13 @@ class MockOpenAIServer(
 
     private fun OutputStream.writeResponse(code: Int, contentType: String, body: String) {
         val bytes = body.toByteArray()
+        val reason = when (code) {
+            200 -> "OK"
+            502 -> "Bad Gateway"
+            else -> "Not Found"
+        }
         write(
-            ("HTTP/1.1 $code ${if (code == 200) "OK" else "Not Found"}\r\nContent-Type: $contentType\r\n" +
+            ("HTTP/1.1 $code $reason\r\nContent-Type: $contentType\r\n" +
                 "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray()
         )
         write(bytes)

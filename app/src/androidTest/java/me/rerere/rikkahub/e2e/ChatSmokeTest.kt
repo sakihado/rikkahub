@@ -10,19 +10,28 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.util.HttpException
 import me.rerere.baselineprofile.MockOpenAIServer
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.ConversationFacade
 import me.rerere.rikkahub.ui.hooks.readStringPreference
 import me.rerere.rikkahub.ui.hooks.writeBooleanPreference
 import org.json.JSONArray
@@ -49,6 +58,11 @@ class ChatSmokeTest {
     private val history = turns.flatMap { (question, answer) ->
         listOf("user:$question", "assistant:$answer")
     }
+    private val interrupted = history + listOf("user:Drop505", "assistant:Broken505")
+    private val rejected = interrupted + "user:Gateway502"
+    private val phase = InstrumentationRegistry.getArguments().getString("smokePhase")
+    private val seenErrors = CopyOnWriteArrayList<ChatError>()
+    private val partialVisible = CountDownLatch(1)
     private val original = "Draft303"
     private val disconnected = CountDownLatch(1)
     private var requestCount = 0
@@ -95,20 +109,30 @@ class ChatSmokeTest {
             }
             else -> "unexpected"
         }
-        return "$role:$text".takeIf { it in history || it == "user:$original" } ?: "unexpected"
+        return "$role:$text".takeIf { it in rejected || it == "user:$original" } ?: "unexpected"
     }
 
     @Synchronized
-    private fun reply(request: JSONObject): MockOpenAIServer.Stream {
+    private fun reply(request: JSONObject): MockOpenAIServer.Reply {
+        val turn = requestCount++
         val messages = request.getJSONArray("messages")
         val actual = (0 until messages.length()).mapNotNull { marker(messages.getJSONObject(it)) }
-        val turn = requestCount++
+        val expected = when {
+            phase == "chat" && turn in turns.indices -> history.take(2 * turn + 1)
+            phase == "disconnect" && turn == 0 -> interrupted.dropLast(1)
+            phase == "gateway" && turn == 0 -> rejected
+            else -> null
+        }
         val valid = request.optBoolean("stream") && request.optString("model") == "mock-model" &&
-            turn in turns.indices && actual == history.take(2 * turn + 1)
+            !request.has("tools") && actual == expected
         File(evidence, "requests.jsonl").appendText(
-            JSONObject().put("history", JSONArray(actual)).put("valid", valid).toString() + "\n"
+            JSONObject().put("phase", phase).put("history", JSONArray(actual)).put("valid", valid).toString() + "\n"
         )
         if (!valid) return MockOpenAIServer.Stream("UnexpectedRequest")
+        if (phase == "gateway") return MockOpenAIServer.BadGateway
+        if (phase == "disconnect") return MockOpenAIServer.Reset("Broken505") {
+            check(partialVisible.await(45, TimeUnit.SECONDS))
+        }
         val (question, answer) = turns[turn]
         return if (question == "Hold202") MockOpenAIServer.Stream(answer) { disconnected.countDown() }
             else MockOpenAIServer.Stream(answer)
@@ -117,12 +141,17 @@ class ChatSmokeTest {
     private fun seed(live: Boolean = false) = runBlocking {
         val model = if (live) Model(modelId = "deepseek-flash", displayName = "LiveFlash")
             else Model(modelId = "mock-model", displayName = "SmokeModel")
+        val assistant = Assistant(
+            name = "TextOnly", localTools = emptyList(), mcpServers = emptySet(),
+            enabledSkills = emptySet(), enableWebSearch = false, enableMemory = false,
+        )
         val provider = ProviderSetting.OpenAI(
             name = if (live) "Live" else "Smoke", apiKey = "mock", models = listOf(model),
             baseUrl = "http://127.0.0.1:${MockOpenAIServer.PORT}/v1",
         )
         GlobalContext.get().get<SettingsStore>().update { settings ->
             settings.copy(
+                assistants = listOf(assistant), assistantId = assistant.id,
                 providers = listOf(provider), chatModelId = model.id, fastModelId = model.id,
                 firstChatModels = emptyMap(), enableAutoTitle = false, enableSuggestion = false,
                 networkSetting = if (live) settings.networkSetting.copy(enableAutoRetry = false) else settings.networkSetting,
@@ -148,6 +177,7 @@ class ChatSmokeTest {
         check(disconnected.await(15, TimeUnit.SECONDS)) { "Stream was not cancelled" }
         val resume = By.text(context.getString(R.string.chat_page_queue_resume))
         node(resume)
+        node(By.text(context.getString(R.string.agent_draft)))
         snapshot("paused")
         step("edit")
         val queue = node(By.res("chat_message_queue"))
@@ -167,16 +197,46 @@ class ChatSmokeTest {
         File(evidence, "conversation").writeText(checkNotNull(context.readStringPreference("lastConversationId")))
     }
 
-    private fun verifyHistory() {
-        node(By.textContains("ReplyLast404"))
+    private fun verifyHistory(expected: List<String>) {
         val id = File(evidence, "conversation").readText()
         assertEquals(id, context.readStringPreference("lastConversationId"))
         val messages = runBlocking {
             checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(Uuid.parse(id))).currentMessages
         }
-        assertEquals(history, messages.map { "${it.role.name.lowercase()}:${it.toText()}" })
-        assertEquals(AssistantStopReason.CANCELLED, messages[3].stopReason)
-        synchronized(this) { check(requestCount == 0) { "Unexpected replay after restart" } }
+        assertEquals(expected, messages.map { "${it.role.name.lowercase()}:${it.toText()}" })
+        assertEquals(AssistantStopReason.CANCELLED, messages.single { it.toText() == "Partial202" }.stopReason)
+        if ("assistant:Broken505" in expected) {
+            assertEquals(AssistantStopReason.ERROR, messages.single { it.toText() == "Broken505" }.stopReason)
+        }
+    }
+
+    private fun fault(reset: Boolean) {
+        // Use real prior history, including the interrupted response on the next cold start.
+        node(By.textContains(if (reset) "ReplyLast404" else "Broken505"))
+        verifyHistory(if (reset) history else interrupted)
+        synchronized(this) { assertEquals(0, requestCount) }
+        send(if (reset) "Drop505" else "Gateway502")
+        if (reset) {
+            node(By.textContains("Broken505"))
+            node(By.res("chat_send_button").hasDescendant(By.desc(context.getString(R.string.stop))))
+            partialVisible.countDown()
+        }
+        val origin = if (reset) R.string.error_origin_network else R.string.error_origin_server
+        node(By.text("${context.getString(origin)} · ${context.getString(R.string.error_title_generation)}"))
+        snapshot(checkNotNull(phase))
+        node(By.res("chat_send_button").enabled(false))
+        val error = seenErrors.single().error
+        if (reset) {
+            check(error is IOException)
+            node(By.textContains("Broken505"))
+            node(By.text(context.getString(R.string.agent_draft)))
+        } else {
+            check(error is HttpException)
+            assertEquals(502, error.rawHttpStatus)
+            assertEquals("context_length_exceeded", error.code)
+        }
+        synchronized(this) { assertEquals(1, requestCount) }
+        verifyHistory(if (reset) interrupted else rejected)
     }
 
     // adb reverse connects the existing loopback endpoint to the runner, not to a device-side mock.
@@ -199,28 +259,49 @@ class ChatSmokeTest {
 
     @Test
     fun smoke() {
-        val phase = InstrumentationRegistry.getArguments().getString("smokePhase")
         val live = phase == "live"
-        assumeTrue(live || phase == "chat" || phase == "restart")
+        assumeTrue(phase in listOf("chat", "restart", "disconnect", "gateway", "reopen", "live"))
         check(Build.HARDWARE.startsWith("ranchu") && context.packageName == "me.rerere.rikkahub.debug")
-        if (phase == "restart") check(evidence.isDirectory) else check(evidence.mkdir())
+        if (phase == "chat" || live) check(evidence.mkdir()) else check(evidence.isDirectory)
         val server = if (live) null else MockOpenAIServer(script = ::reply)
         server?.start()
         try {
             step("start $phase")
-            if (phase != "restart") seed(live)
+            if (phase == "chat" || live) seed(live)
+            if (phase == "disconnect" || phase == "gateway") runBlocking {
+                // Disable transport retries only for RST. A 502 must stand on its own with retries enabled.
+                GlobalContext.get().get<SettingsStore>().update {
+                    it.copy(networkSetting = it.networkSetting.copy(enableAutoRetry = phase != "disconnect"))
+                }
+            }
             ActivityScenario.launch(RouteActivity::class.java).use {
+                // The UI dismisses cards after five seconds. Observe errors before sending input.
+                val errors = GlobalContext.get().get<ConversationFacade>().errors
+                val observer = CoroutineScope(Dispatchers.Unconfined).launch {
+                    errors.collect { seenErrors.addAllAbsent(it) }
+                }
                 try {
                     when (phase) {
                         "chat" -> chat()
-                        "restart" -> verifyHistory()
+                        "restart", "reopen" -> {
+                            node(By.textContains(if (phase == "restart") "ReplyLast404" else "Gateway502"))
+                            verifyHistory(if (phase == "restart") history else rejected)
+                            synchronized(this) { assertEquals(0, requestCount) }
+                        }
+                        "disconnect", "gateway" -> fault(reset = phase == "disconnect")
                         "live" -> online()
                     }
-                    if (!live) snapshot("$phase")
+                    if (!live && phase != "disconnect" && phase != "gateway") {
+                        check(!device.hasObject(By.desc(context.getString(R.string.chat_page_dismiss_error))))
+                        snapshot(checkNotNull(phase))
+                        check(seenErrors.isEmpty()) { "Unexpected errors: ${seenErrors.map { it.title }}" }
+                    }
                     step("passed $phase")
                 } catch (failure: Throwable) {
                     if (!live) runCatching { snapshot("failure") }.onFailure(failure::addSuppressed)
                     throw failure
+                } finally {
+                    observer.cancel()
                 }
             }
         } finally {

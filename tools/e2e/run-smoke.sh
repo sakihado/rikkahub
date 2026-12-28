@@ -14,7 +14,7 @@ collect() {
     adb logcat -d -t 250 -s ChatSmoke:I MockOpenAI:W AndroidRuntime:E > "$out/logcat.txt"
     local files
     files=$(adb shell run-as "$app" ls -1 files/smoke | tr -d '\r')
-    for file in steps.txt requests.jsonl {paused,chat,restart,failure}.{png,xml}; do
+    for file in steps.txt requests.jsonl {paused,chat,restart,disconnect,gateway,reopen,failure}.{png,xml}; do
         grep -Fxq "$file" <<< "$files" || continue
         if adb exec-out run-as "$app" cat "files/smoke/$file" > "$out/$file" && [[ -s $out/$file ]]; then
             continue
@@ -49,8 +49,8 @@ if [[ ${1:-} == prepare-live ]]; then
     mkdir -p build/live
     exit 0
 fi
-for phase in chat restart; do
-    if [[ $phase == restart ]]; then
+for phase in chat restart disconnect gateway reopen; do
+    if [[ $phase != chat ]]; then
         adb shell am force-stop "$app"
         [[ -z $(adb shell pidof "$app") ]]
     fi

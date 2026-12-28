@@ -15,14 +15,20 @@ class SmokeReportTest(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        (self.root / 'result.txt').write_text('sha=abc\nphase=restart\nstatus=0\n')
-        (self.root / 'steps.txt').write_text('passed chat\npassed restart\n')
+        (self.root / 'result.txt').write_text('sha=abc\nphase=reopen\nstatus=0\n')
+        (self.root / 'steps.txt').write_text(
+            'passed chat\npassed restart\npassed disconnect\npassed gateway\npassed reopen\n'
+        )
         self.requests = self.root / 'requests.jsonl'
         history = ['user:First101', 'assistant:ReplyFirst101', 'user:Hold202', 'assistant:Partial202',
                    'user:Edited303', 'assistant:ReplyEdited303', 'user:Last404']
-        self.requests.write_text(''.join(json.dumps({'valid': True, 'history': history[:n]}) + '\n'
-                                         for n in (1, 3, 5, 7)))
-        for phase in ('paused', 'chat', 'restart'):
+        history += ['assistant:ReplyLast404', 'user:Drop505', 'assistant:Broken505', 'user:Gateway502']
+        phases = ['chat'] * 4 + ['disconnect', 'gateway']
+        self.requests.write_text(''.join(
+            json.dumps({'phase': phase, 'valid': True, 'history': history[:2 * n + 1]}) + '\n'
+            for n, phase in enumerate(phases)
+        ))
+        for phase in ('paused', 'chat', 'restart', 'disconnect', 'gateway', 'reopen'):
             (self.root / f'{phase}.xml').write_text('<hierarchy><node/></hierarchy>')
             (self.root / f'{phase}.png').write_bytes(b'\x89PNG\r\n\x1a\n')
 
@@ -51,6 +57,25 @@ class SmokeReportTest(unittest.TestCase):
                 history[3] = 'user:Partial202'
             self.requests.write_text('\n'.join(original[:-1] + [json.dumps(last)]))
             with self.assertRaises(ValueError):
+                check(self.root, 'abc')
+
+    def test_unexpected_card_fails_but_stopped_draft_is_normal(self):
+        xml = self.root / 'chat.xml'
+        xml.write_text('<hierarchy><node text="Incomplete output"/></hierarchy>')
+        check(self.root, 'abc')
+        xml.write_text('<hierarchy><node text="Unknown source · Tool unavailable"/>'
+                       '<node content-desc="Dismiss error"/></hierarchy>')
+        with self.assertRaisesRegex(ValueError, 'Unexpected error card'):
+            check(self.root, 'abc')
+
+    def test_faults_cannot_retry_or_lose_preceding_history(self):
+        lines = self.requests.read_text().splitlines()
+        shortened = json.loads(lines[-1])
+        shortened['history'] = shortened['history'][-1:]
+        for bad in (lines[:-1] + [lines[-2], lines[-1]], lines[:-1] + [json.dumps(shortened)],
+                    lines[:-1], lines + [json.dumps(shortened)]):
+            self.requests.write_text('\n'.join(bad))
+            with self.assertRaisesRegex(ValueError, 'Unexpected request history'):
                 check(self.root, 'abc')
 
     def test_missing_restart(self):
