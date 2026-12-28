@@ -6,20 +6,27 @@ import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 import kotlin.io.path.name
 
 class WorkspaceFileSystem(
     private val config: WorkspaceConfig = WorkspaceConfig(),
 ) {
+    private val pendingImports = ConcurrentHashMap.newKeySet<File>()
+
     fun list(root: File, path: String = ""): List<WorkspaceFileEntry> {
         val dir = resolvePath(root, path)
         require(dir.exists()) { "Path does not exist: $path" }
         require(dir.isDirectory) { "Path is not a directory: $path" }
         return dir.listFiles()
             .orEmpty()
-            .filter { !it.name.startsWith(".l2s.") && !it.name.startsWith(".workspace-import-") }
+            .filter { !it.name.startsWith(".l2s.") && it !in pendingImports }
             .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
             .take(config.maxListEntries)
             .map { it.toEntry(root) }
@@ -55,26 +62,39 @@ class WorkspaceFileSystem(
     }
 
     fun importBytes(root: File, path: String, inputStream: InputStream): WorkspaceFileEntry {
-        val file = resolvePath(root, path)
+        requireWorkspaceEntryPath(path)
+        val file = File(root.canonicalFile, path)
         val parent = requireNotNull(file.parentFile)
-        require(parent.isDirectory) { "Import destination does not exist: ${parent.path}" }
-        val target = if (!file.exists()) file else resolveConflict(file)
-        // 在目标同目录写入唯一临时文件；失败时只删除本次创建的部分文件。
-        val temp = File(target.parentFile, ".workspace-import-${UUID.randomUUID()}.tmp")
+        require(parent.isDirectory && parent.canonicalFile == parent) { "Import destination unavailable: ${parent.path}" }
+        val temp = File(parent, ".workspace-import-${UUID.randomUUID()}.tmp")
+        val staging = temp.toPath()
+        fun identity() = Files.readAttributes(staging, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey()
+        var owner: Any? = null
+        pendingImports.add(temp)
         try {
-            inputStream.use { input -> temp.outputStream().use { input.copyTo(it) } }
-            // move 默认不允许覆盖竞态中出现的同名文件。
-            Files.move(temp.toPath(), target.toPath())
+            Files.newOutputStream(staging, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { output ->
+                owner = checkNotNull(identity())
+                inputStream.use { it.copyTo(output) }
+            }
+            check(parent.canonicalFile == parent && identity() == owner) { "Import destination changed" }
+            val target = if (Files.exists(file.toPath(), NOFOLLOW_LINKS)) resolveConflict(file) else file
+            publishNewFile(staging, target.toPath())
             return target.toEntry(root)
         } finally {
-            if (temp.exists()) temp.delete()
+            if (owner != null) runCatching { if (identity() == owner) Files.delete(staging) }.getOrNull()
+            pendingImports.remove(temp)
         }
     }
 
     fun createDirectory(root: File, path: String): WorkspaceFileEntry {
-        val dir = resolvePath(root, path)
-        if (dir.exists()) throw WorkspacePathExistsException(path)
-        require(dir.mkdir()) { "Failed to create directory: $path" }
+        requireWorkspaceEntryPath(path)
+        val dir = File(root.canonicalFile, path)
+        val parent = requireNotNull(dir.parentFile)
+        require(parent.isDirectory && parent.canonicalFile == parent) { "Directory unavailable: ${parent.path}" }
+        if (!dir.mkdir()) {
+            if (Files.exists(dir.toPath(), NOFOLLOW_LINKS)) throw WorkspacePathExistsException(path)
+            throw java.io.IOException("Failed to create directory: $path")
+        }
         return dir.toEntry(root)
     }
 
@@ -86,7 +106,7 @@ class WorkspaceFileSystem(
         do {
             candidate = File(file.parentFile, "$stem ($n)$ext")
             n++
-        } while (candidate.exists())
+        } while (Files.exists(candidate.toPath(), NOFOLLOW_LINKS))
         return candidate
     }
 

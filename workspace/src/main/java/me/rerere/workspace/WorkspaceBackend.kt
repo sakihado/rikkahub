@@ -70,6 +70,23 @@ interface WorkspaceBackend {
         throw UnsupportedOperationException("Background commands are not supported in this workspace")
 }
 
+/** A picker supplies a display name, never a relative path or another destination. */
+fun isWorkspaceFileName(name: String): Boolean =
+    name.isNotBlank() && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it == '\u0000' }
+
+internal fun workspaceChildPath(parent: String, name: String): String {
+    require(isWorkspaceFileName(name)) { "Invalid file name: $name" }
+    if (parent.isEmpty()) return name
+    requireWorkspaceEntryPath(parent)
+    return "$parent/$name"
+}
+
+internal fun requireWorkspaceEntryPath(path: String) {
+    require(path.split('/').all(::isWorkspaceFileName)) { "Invalid workspace path: $path" }
+}
+
+class WorkspaceReadOnlyException(path: String) : IllegalArgumentException("Read-only or unavailable location: $path")
+
 /** 工作区在执行环境内的目录约定 */
 data class WorkspaceLayout(
     /** 文件区在环境内的绝对路径, 也是 shell 的默认工作目录 */

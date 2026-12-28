@@ -24,6 +24,7 @@ import me.rerere.workspace.DiscoveryPage
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceBackend
+import me.rerere.workspace.isWorkspaceFileName
 import me.rerere.workspace.WorkspaceBackgroundCommand
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceDiscovery
@@ -345,19 +346,24 @@ class WorkspaceRepository(
         }
     }
 
-    suspend fun importFile(
-        id: String,
-        area: WorkspaceStorageArea,
-        destinationPath: String,
+    internal suspend fun importFile(
+        target: WorkspaceFileTarget,
         fileName: String,
         inputStream: InputStream,
-    ): WorkspaceFileEntry = withBackend(id) { it.importFile(area, destinationPath, fileName, inputStream) }
+    ): WorkspaceFileEntry = withFileTarget(target) { it.importFile(target.area, target.path, fileName, inputStream) }
 
-    suspend fun createDirectory(
-        id: String,
-        area: WorkspaceStorageArea,
-        path: String,
-    ): WorkspaceFileEntry = withBackend(id) { it.createDirectory(area, path) }
+    internal suspend fun createDirectory(target: WorkspaceFileTarget, name: String): WorkspaceFileEntry =
+        withFileTarget(target) { backend ->
+            require(isWorkspaceFileName(name))
+            backend.createDirectory(target.area, if (target.path.isEmpty()) name else "${target.path}/$name")
+        }
+
+    private suspend fun <T> withFileTarget(target: WorkspaceFileTarget, block: (WorkspaceBackend) -> T): T =
+        withContext(Dispatchers.IO) {
+            val current = target.requireCurrent(dao.getById(target.id))
+            currentCoroutineContext().ensureActive()
+            block(backendOf(current))
+        }
 
     /** 宿主机上可直接访问的文件; 没有本地落点的工作区返回 null */
     suspend fun resolveFile(
@@ -698,6 +704,25 @@ class WorkspaceRepository(
         private const val MAX_PREVIEW_BYTES = 512L * 1024
     }
 }
+
+/** Editing an SSH host or changing mounts can redirect a write without changing the workspace ID. */
+internal class WorkspaceFileTarget(
+    private val expected: WorkspaceEntity,
+    val area: WorkspaceStorageArea,
+    val path: String,
+) {
+    val id get() = expected.id
+
+    fun requireCurrent(current: WorkspaceEntity?): WorkspaceEntity {
+        if (current == null || current.id != id || current.createdAt != expected.createdAt ||
+            current.type != expected.type || current.root != expected.root ||
+            current.sshConfig != expected.sshConfig || current.storageMounts != expected.storageMounts
+        ) throw WorkspaceTargetChangedException()
+        return current
+    }
+}
+
+internal class WorkspaceTargetChangedException : IOException("Workspace destination changed")
 
 internal fun writeLocalWorkspaceDebugFile(
     workspace: WorkspaceEntity,

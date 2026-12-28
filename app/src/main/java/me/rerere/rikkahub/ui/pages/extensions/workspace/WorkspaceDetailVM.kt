@@ -21,7 +21,9 @@ import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
+import me.rerere.rikkahub.data.repository.WorkspaceFileTarget
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.repository.WorkspaceTargetChangedException
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstallStage
@@ -29,7 +31,9 @@ import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspacePathExistsException
+import me.rerere.workspace.WorkspaceReadOnlyException
 import me.rerere.workspace.WorkspaceStorageArea
+import me.rerere.workspace.isWorkspaceFileName
 import java.io.File
 
 class WorkspaceDetailVM(
@@ -213,18 +217,16 @@ class WorkspaceDetailVM(
         }
     }
 
-    fun createDirectory(name: String) {
+    private fun fileTarget(): WorkspaceFileTarget? {
         val current = state.value
-        val area = current.area
-        val parent = current.path
-        val path = if (parent.isBlank()) name else "$parent/$name"
+        return current.workspace?.let { WorkspaceFileTarget(it, current.area, current.path) }
+    }
+
+    fun createDirectory(name: String) {
+        val target = fileTarget() ?: return
         viewModelScope.launch {
             try {
-                val layout = current.layout ?: throw WorkspaceUiException(R.string.workspace_detail_create_folder_failed)
-                require(layout.isWritable(layout.absolutePath(area, path))) {
-                    throw WorkspaceUiException(R.string.workspace_detail_read_only)
-                }
-                repository.createDirectory(id = id, area = area, path = path)
+                repository.createDirectory(target, name)
                 refresh()
             } catch (error: CancellationException) {
                 throw error
@@ -242,21 +244,32 @@ class WorkspaceDetailVM(
         _state.update { it.copy(importResult = null) }
     }
 
-    /** 逐个导入到当前目录, 单个文件失败不影响其余文件; 有失败时才弹出结果 */
-    fun importFiles(
-        uris: List<Uri>,
-        resolver: ContentResolver,
-        area: WorkspaceStorageArea,
-        destinationPath: String,
-    ) {
+    // Keep the launch destination in this page's VM, not in the composable or the moving file list.
+    private var pendingImport: WorkspaceFileTarget? = null
+
+    fun prepareImport(): Boolean {
+        if (state.value.importing || pendingImport != null) return false
+        pendingImport = fileTarget() ?: return false
+        return true
+    }
+
+    fun stopImport() {
+        _state.update { if (it.importing) it.copy(stoppingImport = true) else it }
+    }
+
+    fun importFiles(uris: List<Uri>, resolver: ContentResolver) {
+        val target = pendingImport.also { pendingImport = null }
         if (uris.isEmpty() || state.value.importing) return
-        // 存储区和目标目录由打开系统选择器时捕获, 不受期间界面导航影响。
+        if (target == null) {
+            _state.update { it.copy(error = WorkspaceError(R.string.workspace_detail_target_changed)) }
+            return
+        }
         _state.update {
             it.copy(
                 importing = true,
                 importCompleted = 0,
                 importTotal = uris.size,
-                importSucceeded = 0,
+                stoppingImport = false,
                 importResult = null,
             )
         }
@@ -264,15 +277,20 @@ class WorkspaceDetailVM(
             val failures = mutableListOf<WorkspaceTransferFailure>()
             var succeeded = 0
             try {
-                uris.forEachIndexed { index, uri ->
+                for ((index, uri) in uris.withIndex()) {
                     ensureActive()
-                    var fileName = uri.lastPathSegment ?: "imported_file"
+                    // A dispatched write is allowed to finish. Do not open or send the next item.
+                    if (state.value.stoppingImport) break
+                    var fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "imported_file"
                     try {
                         withContext(Dispatchers.IO) {
                             resolver.queryDisplayName(uri)?.let { fileName = it }
+                            if (!isWorkspaceFileName(fileName)) {
+                                throw WorkspaceUiException(R.string.workspace_detail_invalid_name)
+                            }
                             val input = resolver.openInputStream(uri)
                                 ?: throw WorkspaceUiException(R.string.workspace_detail_open_source_failed)
-                            input.use { repository.importFile(id, area, destinationPath, fileName, it) }
+                            input.use { repository.importFile(target, fileName, it) }
                         }
                         succeeded++
                     } catch (error: CancellationException) {
@@ -283,7 +301,7 @@ class WorkspaceDetailVM(
                             error = error.toWorkspaceError(R.string.workspace_detail_import_failed),
                         )
                     }
-                    _state.update { it.copy(importCompleted = index + 1, importSucceeded = succeeded) }
+                    _state.update { it.copy(importCompleted = index + 1) }
                 }
                 _state.update {
                     it.copy(
@@ -295,7 +313,7 @@ class WorkspaceDetailVM(
                     )
                 }
             } finally {
-                _state.update { it.copy(importing = false) }
+                _state.update { it.copy(importing = false, stoppingImport = false) }
                 refresh()
             }
         }
@@ -371,8 +389,7 @@ class WorkspaceDetailVM(
         viewModelScope.launch {
             try {
                 repository.setStorageMounts(id, mounts)
-                val workspace = repository.getById(id)
-                _state.update { it.copy(workspace = workspace) }
+                loadWorkspace()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -464,7 +481,7 @@ class WorkspaceDetailVM(
     private fun loadWorkspace() {
         viewModelScope.launch {
             val workspace = repository.getById(id)
-            val layout = repository.layout(id)
+            val layout = workspace?.let { repository.layoutOf(it, hostAccess = false) }
             _state.update { it.copy(workspace = workspace, layout = layout) }
         }
     }
@@ -485,7 +502,7 @@ data class WorkspaceDetailState(
     val importing: Boolean = false,
     val importCompleted: Int = 0,
     val importTotal: Int = 0,
-    val importSucceeded: Int = 0,
+    val stoppingImport: Boolean = false,
     val importResult: WorkspaceTransferResult? = null,
 )
 
@@ -512,6 +529,8 @@ private class WorkspaceUiException(@param:StringRes val messageRes: Int) : Excep
 
 private fun Throwable.toWorkspaceError(@StringRes fallback: Int): WorkspaceError = when (this) {
     is WorkspaceUiException -> WorkspaceError(messageRes)
+    is WorkspaceReadOnlyException -> WorkspaceError(R.string.workspace_detail_read_only)
+    is WorkspaceTargetChangedException -> WorkspaceError(R.string.workspace_detail_target_changed)
     is WorkspacePathExistsException -> WorkspaceError(R.string.workspace_detail_name_exists)
     else -> WorkspaceError(fallback, message)
 }

@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
 import android.content.Intent
-import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,7 +55,7 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.workspace.WorkspaceFileEntry
-import me.rerere.workspace.WorkspaceStorageArea
+import me.rerere.workspace.isWorkspaceFileName
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -85,12 +84,10 @@ fun WorkspaceDetailPage(id: String) {
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    var importTarget by remember { mutableStateOf<Pair<WorkspaceStorageArea, String>?>(null) }
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
-        val target = importTarget.also { importTarget = null } ?: return@rememberLauncherForActivityResult
-        if (uris.isNotEmpty()) vm.importFiles(uris, context.contentResolver, target.first, target.second)
+        vm.importFiles(uris, context.contentResolver)
     }
     var exportTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -127,10 +124,9 @@ fun WorkspaceDetailPage(id: String) {
                     if (onFilesTab) {
                         IconButton(
                             onClick = {
-                                importTarget = state.area to state.path
-                                filePicker.launch(arrayOf("*/*"))
+                                if (vm.prepareImport()) filePicker.launch(arrayOf("*/*"))
                             },
-                            enabled = !state.importing,
+                            enabled = state.workspace != null && !state.importing,
                         ) {
                             Icon(
                                 HugeIcons.FileImport,
@@ -187,6 +183,7 @@ fun WorkspaceDetailPage(id: String) {
                         isActive = onFilesTab,
                         onSelectArea = vm::selectArea,
                         onGoUp = vm::goUp,
+                        onStopImport = vm::stopImport,
                         onCreateFolder = { showCreateFolderDialog = true },
                         onResolveImage = { entry, area -> vm.resolveImageFile(entry, area) },
                         onOpen = { entry ->
@@ -261,7 +258,7 @@ fun WorkspaceDetailPage(id: String) {
     if (showCreateFolderDialog) {
         var folderName by rememberSaveable { mutableStateOf("") }
         val name = folderName.trim()
-        val invalid = name == "." || name == ".." || name.any { it == '/' || it == '\\' }
+        val invalid = name.isNotEmpty() && !isWorkspaceFileName(name)
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
             title = { Text(stringResource(R.string.workspace_detail_create_folder)) },
@@ -299,6 +296,9 @@ fun WorkspaceDetailPage(id: String) {
         ) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.workspace_detail_imported_count, result.succeeded, result.total))
+                if (result.succeeded + result.failures.size < result.total) {
+                    Text(stringResource(R.string.workspace_detail_import_stopped))
+                }
                 result.failures.forEach { failure ->
                     Text("${failure.name}: " + (failure.error.detail ?: stringResource(failure.error.messageRes)))
                 }

@@ -49,15 +49,10 @@ class LocalWorkspaceBackend(
         destinationPath: String,
         fileName: String,
         inputStream: InputStream,
-    ): WorkspaceFileEntry {
-        manager.ensureWorkspace(root)
-        return manager.importFile(root, destinationPath, area, fileName, inputStream)
-    }
+    ): WorkspaceFileEntry = manager.importFile(root, destinationPath, area, fileName, inputStream, hostAccess, extraMounts)
 
-    override fun createDirectory(area: WorkspaceStorageArea, path: String): WorkspaceFileEntry {
-        manager.ensureWorkspace(root)
-        return manager.createDirectory(root, path, area)
-    }
+    override fun createDirectory(area: WorkspaceStorageArea, path: String): WorkspaceFileEntry =
+        manager.createDirectory(root, path, area, hostAccess, extraMounts)
 
     override fun fileSize(area: WorkspaceStorageArea, path: String): Long =
         manager.fileSize(root, path, area)
@@ -152,31 +147,14 @@ class LocalWorkspaceBackend(
             val modified = attributes.readAttributes().lastModifiedTime().toMillis()
             if (overwrite) {
                 Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
-            } else if (Build.VERSION.SDK_INT >= 30) {
-                // Android can deny hard links even in app-private storage. Never replace a racing creator.
-                val error = WorkspaceRename.publish(temp.toString().encodeToByteArray(), target.toString().encodeToByteArray())
-                if (error != 0) throw IOException("Cannot create $path without replacing it (errno $error)")
             } else {
-                // Older Android and host JVM: hard linking also fails if the destination exists.
-                Files.createLink(target, temp)
+                publishNewFile(temp, target)
             }
             return WorkspaceFileEntry(path, target.fileName.toString(), false, bytes.size.toLong(), modified)
         } finally {
             // Cleanup failure after publication must not turn a successful write into a retry.
             temp.toFile().delete()
         }
-    }
-
-    private fun Path.hasSymbolicLinkFrom(boundary: Path): Boolean {
-        require(startsWith(boundary)) { "Path $this is outside $boundary" }
-        if (Files.isSymbolicLink(boundary)) return true
-        if (this == boundary) return false
-        var current = boundary
-        for (segment in boundary.relativize(this)) {
-            current = current.resolve(segment)
-            if (Files.isSymbolicLink(current)) return true
-        }
-        return false
     }
 
     override fun localFile(area: WorkspaceStorageArea, path: String): File {
@@ -246,6 +224,29 @@ class LocalWorkspaceBackend(
             updatedAt = (mtime.toLongOrNull() ?: error("Invalid file mtime: $mtime")) * 1_000L,
         )
     }
+}
+
+/** The final operation, not an earlier existence check, must reject an occupied name. */
+internal fun publishNewFile(temp: Path, target: Path) {
+    if (Build.VERSION.SDK_INT >= 30) {
+        // Android can deny hard links even in app-private storage. Use RENAME_NOREPLACE.
+        val error = WorkspaceRename.publish(temp.toString().encodeToByteArray(), target.toString().encodeToByteArray())
+        if (error != 0) throw IOException("Cannot publish ${target.fileName} without replacing it (errno $error)")
+    } else {
+        Files.createLink(target, temp)
+    }
+}
+
+internal fun Path.hasSymbolicLinkFrom(boundary: Path): Boolean {
+    require(startsWith(boundary)) { "Path $this is outside $boundary" }
+    if (Files.isSymbolicLink(boundary)) return true
+    if (this == boundary) return false
+    var current = boundary
+    for (segment in boundary.relativize(this)) {
+        current = current.resolve(segment)
+        if (Files.isSymbolicLink(current)) return true
+    }
+    return false
 }
 
 @Keep

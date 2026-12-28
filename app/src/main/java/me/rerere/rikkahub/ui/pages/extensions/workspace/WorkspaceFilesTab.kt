@@ -40,6 +40,7 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +98,7 @@ internal fun WorkspaceFilesPage(
     onSelectArea: (WorkspaceStorageArea) -> Unit,
     onGoUp: () -> Unit,
     onCreateFolder: () -> Unit,
+    onStopImport: () -> Unit,
     onResolveImage: suspend (WorkspaceFileEntry, WorkspaceStorageArea) -> File?,
     onOpen: (WorkspaceFileEntry) -> Unit,
     onDelete: (WorkspaceFileEntry) -> Unit,
@@ -148,7 +150,7 @@ internal fun WorkspaceFilesPage(
                             onGoUp = onGoUp,
                             modifier = Modifier.weight(1f),
                         )
-                        FilledTonalIconButton(onClick = onCreateFolder) {
+                        FilledTonalIconButton(onClick = onCreateFolder, enabled = state.workspace != null) {
                             Icon(HugeIcons.FolderAdd, contentDescription = stringResource(R.string.workspace_detail_create_folder))
                         }
                     }
@@ -157,7 +159,8 @@ internal fun WorkspaceFilesPage(
                         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     if (state.exporting) {
-                        ExportProgressCard(
+                        TransferProgressCard(
+                            label = stringResource(R.string.workspace_detail_exporting, state.exportCompleted, state.exportTotal),
                             completed = state.exportCompleted,
                             total = state.exportTotal,
                         )
@@ -171,6 +174,7 @@ internal fun WorkspaceFilesPage(
                             ),
                             completed = state.importCompleted,
                             total = state.importTotal,
+                            onStop = if (state.stoppingImport) null else onStopImport,
                         )
                     }
                     state.error?.let { ErrorCard(it.detail ?: stringResource(it.messageRes)) }
@@ -334,12 +338,12 @@ private fun WorkspacePathBar(
     }
 }
 
-
 @Composable
 private fun TransferProgressCard(
     label: String,
     completed: Int,
     total: Int,
+    onStop: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -350,33 +354,12 @@ private fun TransferProgressCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            LinearWavyProgressIndicator(
-                progress = { if (total > 0) completed.toFloat() / total else 0f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExportProgressCard(
-    completed: Int,
-    total: Int,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = CustomColors.listItemColors.containerColor,
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "正在导出 $completed/$total",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                if (onStop != null && completed + 1 < total) {
+                    TextButton(onClick = onStop) { Text(stringResource(R.string.workspace_detail_stop_import)) }
+                }
+            }
             LinearWavyProgressIndicator(
                 progress = { if (total > 0) completed.toFloat() / total else 0f },
                 modifier = Modifier.fillMaxWidth(),

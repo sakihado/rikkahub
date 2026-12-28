@@ -207,6 +207,7 @@ class LocalWorkspaceBackendTest {
     @Test
     fun createDirectoryRejectsExistingAndEscapingPaths() {
         val (manager, _) = createManager()
+        manager.ensureWorkspace(root)
         val backend = manager.backend(root)
 
         val entry = backend.createDirectory(WorkspaceStorageArea.FILES, "data")
@@ -342,8 +343,67 @@ class LocalWorkspaceBackendTest {
     }
 
     @Test
+    fun filePageUsesPhysicalWritableDirectoriesNotAgentApprovalRootsOrMountPlaceholders() {
+        val (manager, skills) = createManager()
+        manager.ensureWorkspace(root)
+        val backend = manager.backend(root)
+        val linux = manager.linuxDir(root)
+        val area = WorkspaceStorageArea.LINUX
+        File(linux, "root").mkdir()
+        assertFalse(backend.layout.isWritable("/root"))
+        backend.createDirectory(area, "root/notes")
+        backend.importFile(area, "root/notes", "data", "text".byteInputStream())
+        assertEquals("text", File(linux, "root/notes/data").readText())
+
+        for (path in listOf("upload", "skills", "workspace", "proc")) {
+            val placeholder = File(linux, path).apply { mkdir() }
+            assertThrows(WorkspaceReadOnlyException::class.java) { backend.createDirectory(area, "$path/notes") }
+            assertThrows(WorkspaceReadOnlyException::class.java) {
+                backend.importFile(area, path, "data", "text".byteInputStream())
+            }
+            assertTrue(placeholder.list()!!.isEmpty())
+        }
+        assertTrue(skills.list()!!.isEmpty())
+        Files.createSymbolicLink(File(linux, "alias").toPath(), File(linux, "upload").toPath())
+        assertThrows(WorkspaceReadOnlyException::class.java) {
+            backend.importFile(area, "alias", "copy", "text".byteInputStream())
+        }
+    }
+
+    @Test
+    fun importConfinesDisplayNameAndDoesNotHideUserFilesOrReplaceConcurrentEdits() {
+        val (manager, _) = createManager()
+        val backend = manager.backend(root)
+        val area = WorkspaceStorageArea.FILES
+        val inbox = File(manager.filesDir(root), "inbox")
+        File(inbox, "old").mkdirs()
+        for (name in listOf("", " ", ".", "..", "old/a", "old\\a", "../a", "/a", "a\u0000b")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                backend.importFile(area, "inbox", name, "text".byteInputStream())
+            }
+        }
+        val userFile = File(inbox, ".workspace-import-notes.txt").apply { writeText("mine") }
+        val existing = File(inbox, "notes.txt")
+        val input = object : java.io.ByteArrayInputStream("copy".toByteArray()) {
+            override fun close() {
+                existing.writeText("concurrent")
+                assertEquals(setOf("old", userFile.name, existing.name), backend.listFiles(area, "inbox").map { it.name }.toSet())
+                super.close()
+            }
+        }
+        val entry = backend.importFile(area, "inbox", existing.name, input)
+        assertEquals("inbox/notes (1).txt", entry.path)
+        assertEquals("concurrent", existing.readText())
+        assertEquals("mine", userFile.readText())
+        val output = ByteArrayOutputStream()
+        backend.exportFile(area, entry.path, output)
+        assertEquals("copy", output.toString())
+    }
+
+    @Test
     fun interruptedImportDoesNotPublishPartialFileOrLeaveTemporaryFile() {
         val (manager, _) = createManager()
+        manager.ensureWorkspace(root)
         val backend = manager.backend(root)
         val brokenInput = object : java.io.InputStream() {
             private var readOnce = false
@@ -363,6 +423,11 @@ class LocalWorkspaceBackendTest {
             backend.importFile(WorkspaceStorageArea.FILES, "removed-dir", "file.txt", "data".byteInputStream())
         }
         assertFalse(File(files, "removed-dir").exists())
+        assertTrue(files.delete())
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.importFile(WorkspaceStorageArea.FILES, "", "file.txt", "data".byteInputStream())
+        }
+        assertFalse(files.exists())
     }
 
 }

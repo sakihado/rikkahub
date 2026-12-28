@@ -10,7 +10,9 @@ import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspacePathExistsException
 import me.rerere.workspace.WorkspaceStorageArea
+import me.rerere.workspace.requireWorkspaceEntryPath
 import me.rerere.workspace.shellQuote
+import me.rerere.workspace.workspaceChildPath
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -83,36 +85,52 @@ class SshWorkspaceBackend(
         fileName: String,
         inputStream: InputStream,
     ): WorkspaceFileEntry {
-        val targetPath = if (destinationPath.isBlank()) fileName else "$destinationPath/$fileName"
-        val file = resolve(area, targetPath)
-        // JSch may swallow exceptions thrown while its transport thread reads an InputStream.
-        // Fully stage the user stream first so a read failure can never be reported as success.
+        val targetPath = workspaceChildPath(destinationPath, fileName)
+        val file = areaRoot(area).child(targetPath)
+        // Capture read failures before starting SFTP. Never retry a partially dispatched upload.
         val staged = File.createTempFile("rikkahub-import-", ".tmp")
         try {
             inputStream.use { input -> staged.outputStream().use { input.copyTo(it) } }
-            return withSftp(area, retry = false) { sftp ->
+            return pool.use(id, config, retry = false) { connection ->
                 val parent = file.parentPath()
-                require(sftp.statOrNull(parent)?.isDir == true) {
-                    "Import destination does not exist: $destinationPath"
-                }
-                val target = if (sftp.statOrNull(file) == null) file else sftp.resolveConflict(file)
-                val remoteTemp = file.parentPath().child(".rikkahub-import-${UUID.randomUUID()}.tmp")
+                // Exclusive mkdir establishes ownership. Never rm an arbitrary file after a failed put.
+                val stagingDir = parent.child(".rikkahub-import-${UUID.randomUUID()}")
+                val part = stagingDir.child("payload").sftpQuote()
+                var created = false
                 try {
-                    sftp.put(staged.absolutePath, remoteTemp.sftpQuote(), ChannelSftp.OVERWRITE)
-                    val attrs = sftp.requireStat(remoteTemp, targetPath)
-                    check(attrs.size == staged.length()) {
-                        "Incomplete remote upload for $targetPath (${attrs.size}/${staged.length()} bytes)"
-                    }
-                    sftp.rename(remoteTemp.sftpQuote(), target.sftpQuote())
-                    sftp.requireStat(target, targetPath).toEntry(relativePath(area, target), target.fileName())
-                } finally {
-                    if (sftp.statOrNull(remoteTemp) != null) {
-                        try {
-                            sftp.rm(remoteTemp.sftpQuote())
-                        } catch (_: Exception) {
-                            // Preserve the transfer error; the UUID temporary name is never a completed file.
+                    connection.sftp { sftp ->
+                        require(sftp.statOrNull(parent)?.isDir == true) {
+                            "Import destination does not exist: $destinationPath"
                         }
+                        sftp.mkdir(stagingDir)
+                        created = true
+                        try {
+                            sftp.put(staged.absolutePath, part, ChannelSftp.OVERWRITE)
+                        } catch (failure: Exception) {
+                            // Outstanding write replies can desynchronize stat/rm and the next file.
+                            // Discard this channel before cleanup, keeping the SSH connection itself.
+                            sftp.disconnect()
+                            throw failure
+                        }
+                        val attrs = sftp.requireFile(stagingDir.child("payload"), targetPath)
+                        check(attrs.size == staged.length()) { "Incomplete remote upload for $targetPath" }
+                        val target = if (sftp.entryExists(file)) sftp.resolveConflict(file) else file
+                        // JSch silently upgrades rename to POSIX rename, which can replace a file
+                        // created after the conflict check. Link exclusively, or use plain SFTP v3 rename.
+                        if (sftp.getExtension("posix-rename@openssh.com") == "1") {
+                            sftp.hardlink(part, target.sftpQuote())
+                        } else {
+                            sftp.rename(part, target.sftpQuote())
+                        }
+                        attrs.toEntry(relativePath(area, target), target.fileName())
                     }
+                } finally {
+                    if (created) runCatching {
+                        connection.sftp { clean ->
+                            if (clean.entryExists(stagingDir.child("payload"))) clean.rm(part)
+                            clean.rmdir(stagingDir.sftpQuote())
+                        }
+                    }.getOrNull()
                 }
             }
         } finally {
@@ -121,17 +139,26 @@ class SshWorkspaceBackend(
     }
 
     override fun createDirectory(area: WorkspaceStorageArea, path: String): WorkspaceFileEntry {
-        val dir = resolve(area, path)
-        return withSftp(area, retry = false) { sftp ->
-            try {
-                if (sftp.statOrNull(dir) != null) throw WorkspacePathExistsException(path)
-                // mkdir 不做通配符展开, 传原始路径
-                sftp.mkdir(dir)
-            } catch (e: SftpException) {
-                throw e.wrap(path)
+        requireWorkspaceEntryPath(path)
+        val dir = areaRoot(area).child(path)
+        return pool.use(id, config, retry = false) { connection ->
+            connection.sftp { sftp ->
+                try {
+                    if (sftp.entryExists(dir)) throw WorkspacePathExistsException(path)
+                    sftp.mkdir(dir)
+                } catch (e: SftpException) {
+                    throw e.wrap(path)
+                }
+                sftp.requireStat(dir, path).toEntry(relativePath(area, dir), dir.fileName())
             }
-            sftp.requireStat(dir, path).toEntry(relativePath(area, dir), dir.fileName())
         }
+    }
+
+    private fun ChannelSftp.entryExists(path: String): Boolean = try {
+        lstat(path.sftpQuote())
+        true
+    } catch (e: SftpException) {
+        if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
     }
 
     override fun fileSize(area: WorkspaceStorageArea, path: String): Long {
@@ -319,7 +346,7 @@ class SshWorkspaceBackend(
         do {
             candidate = parent.child("$stem ($n)$ext")
             n++
-        } while (statOrNull(candidate) != null)
+        } while (entryExists(candidate))
         return candidate
     }
 

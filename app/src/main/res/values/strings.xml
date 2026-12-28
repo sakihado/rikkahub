@@ -2079,8 +2079,6 @@
   <string name="workspace_detail_import_result">Import result</string>
   <string name="workspace_detail_imported_count">Imported %1$d of %2$d files</string>
   <string name="workspace_detail_import_failed">Import failed</string>
-  <string name="workspace_detail_force_http1">Force HTTP/1.1</string>
-  <string name="workspace_detail_force_http1_desc">Use HTTP/1.1 for shared network requests. Restart the app for changes to take effect.</string>
   <string name="setting_page_preferences_network_force_http1">Force HTTP/1.1</string>
   <string name="setting_page_preferences_network_force_http1_desc">Use HTTP/1.1 for shared network requests. Restart the app for changes to take effect.</string>
   <string name="workspace_detail_importing">Importing %1$d/%2$d files</string>
@@ -2094,5 +2092,10 @@
   <string name="workspace_detail_open_target_failed">Cannot open the target file</string>
   <string name="workspace_detail_create_target_failed">Cannot create the target file</string>
   <string name="workspace_detail_name_exists">A file or folder with this name already exists</string>
-  <string name="workspace_detail_read_only">This location is read-only</string>
+  <string name="workspace_detail_exporting">Exporting %1$d/%2$d files</string>
+  <string name="workspace_detail_stop_import">Stop after this file</string>
+  <string name="workspace_detail_import_stopped">Import stopped. Completed files were kept.</string>
+  <string name="workspace_detail_target_changed">The destination changed. Reopen the workspace and try again.</string>
+  <string name="workspace_detail_invalid_name">Invalid file name</string>
+  <string name="workspace_detail_read_only">This location is read-only or unavailable in the file browser</string>
 </resources>

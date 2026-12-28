@@ -12,6 +12,7 @@ import org.apache.sshd.server.command.CommandFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.server.session.ServerSession
 import org.apache.sshd.server.shell.ProcessShellFactory
+import org.apache.sshd.sftp.SftpModuleProperties
 import org.apache.sshd.sftp.server.FileHandle
 import org.apache.sshd.sftp.server.SftpEventListener
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
@@ -28,6 +29,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -64,6 +66,9 @@ class SshWorkspaceBackendTest {
     private val stalledSftpOpenEntered = CountDownLatch(1)
     private val stalledSftpOpenRelease = CountDownLatch(1)
 
+    @Volatile private var onWrite: ((Long) -> Unit)? = null
+    @Volatile private var beforePublish: (() -> Unit)? = null
+
     @Before
     fun setUp() {
         remoteDir = tempFolder.newFolder("remote").canonicalFile
@@ -99,6 +104,26 @@ class SshWorkspaceBackendTest {
                     }
                 }.apply {
                     addSftpEventListener(object : SftpEventListener {
+                        override fun writing(
+                            session: ServerSession, remoteHandle: String, localHandle: FileHandle,
+                            offset: Long, data: ByteArray, dataOffset: Int, dataLen: Int,
+                        ) {
+                            onWrite?.invoke(offset)
+                        }
+
+                        override fun linking(
+                            session: ServerSession, source: java.nio.file.Path, target: java.nio.file.Path, symLink: Boolean,
+                        ) {
+                            beforePublish?.invoke()
+                        }
+
+                        override fun moving(
+                            session: ServerSession, source: java.nio.file.Path, target: java.nio.file.Path,
+                            opts: Collection<java.nio.file.CopyOption>,
+                        ) {
+                            beforePublish?.invoke()
+                        }
+
                         override fun reading(
                             session: ServerSession,
                             remoteHandle: String,
@@ -259,6 +284,98 @@ class SshWorkspaceBackendTest {
         assertTrue(backend.deleteFile(WorkspaceStorageArea.FILES, "notes", recursive = true))
         assertFalse(File(remoteDir, "notes").exists())
         assertFalse(backend.deleteFile(WorkspaceStorageArea.FILES, "notes", recursive = true))
+    }
+
+    @Test
+    fun uploadNeverReplacesFilesCreatedDuringTransferOrAtPublication() = checkConcurrentUploads()
+
+    private fun checkConcurrentUploads() {
+        val backend = backend()
+        val area = WorkspaceStorageArea.FILES
+        val target = File(remoteDir, "notes.txt")
+        onWrite = { target.writeText("concurrent") }
+        val entry = backend.importFile(area, "", target.name, "copy".byteInputStream())
+        onWrite = null
+        assertEquals("notes (1).txt", entry.name)
+        assertEquals("concurrent", target.readText())
+        assertEquals("copy", File(remoteDir, entry.name).readText())
+
+        val late = File(remoteDir, "last.txt")
+        beforePublish = { late.writeText("arrived after name check") }
+        assertThrows(Exception::class.java) { backend.importFile(area, "", late.name, "no".byteInputStream()) }
+        assertEquals("arrived after name check", late.readText())
+        assertPublishedFiles(backend, setOf(target.name, entry.name, late.name))
+    }
+
+    @Test
+    fun plainSftpAlsoRejectsLateCollisionsWithoutAnyLinkExtension() {
+        SftpModuleProperties.OPENSSH_EXTENSIONS.set(server, "fsync@openssh.com=1")
+        checkConcurrentUploads()
+    }
+
+    @Test
+    fun noUnsafeFallbackWhenPosixRenameIsTheOnlyPublicationExtension() {
+        SftpModuleProperties.OPENSSH_EXTENSIONS.set(server, "posix-rename@openssh.com=1")
+        val b = backend()
+        val previous = File(remoteDir, "notes.txt").apply { writeText("original") }
+        assertThrows(com.jcraft.jsch.SftpException::class.java) {
+            b.importFile(WorkspaceStorageArea.FILES, "", previous.name, "copy".byteInputStream())
+        }
+        assertEquals("original", previous.readText())
+        assertEquals(listOf(previous.name), remoteDir.list()!!.toList())
+    }
+
+    @Test
+    fun remoteWriteErrorDiscardsPendingRepliesCleansOwnedFilesAndAllowsNextUpload() {
+        val backend = backend()
+        val area = WorkspaceStorageArea.FILES
+        val keep = File(remoteDir, ".rikkahub-import-keep.tmp").apply { writeText("original") }
+        backend.importFile(area, "", "first", "one".byteInputStream())
+        onWrite = { offset -> if (offset > 0) throw IOException("remote write failed") }
+        assertThrows(Exception::class.java) {
+            backend.importFile(area, "", "second", ByteArray(262144) { 42 }.inputStream())
+        }
+        onWrite = null
+        backend.importFile(area, "", "third", "three".byteInputStream())
+        assertEquals("original", keep.readText())
+        assertEquals("one", File(remoteDir, "first").readText())
+        assertEquals("three", File(remoteDir, "third").readText())
+        val expected = setOf(keep.name, "first", "third")
+        assertPublishedFiles(backend, expected)
+    }
+
+    private fun assertPublishedFiles(backend: SshWorkspaceBackend, expected: Set<String>) {
+        // PRoot emulates a hard link with .l2s files in the source directory. They are the
+        // published file, not disposable staging data. Never ignore an empty dir or an unrelated byte.
+        val backingDirs = remoteDir.listFiles()!!.filter { dir ->
+            val children = dir.listFiles().orEmpty()
+            dir.name.startsWith(".rikkahub-import-") && children.isNotEmpty() && children.all { child ->
+                child.name.startsWith(".l2s.") && expected.any { name ->
+                    Files.isSameFile(child.toPath(), File(remoteDir, name).toPath())
+                }
+            }
+        }.map { it.name }.toSet()
+        assertEquals(expected + backingDirs, remoteDir.list()!!.toSet())
+        assertEquals(expected + backingDirs, backend.listFiles(WorkspaceStorageArea.FILES, "").map { it.name }.toSet())
+    }
+
+    @Test
+    fun importCannotRedirectThroughTheDisplayNameOrRecreateAnInvalidDestination() {
+        val b = backend()
+        val area = WorkspaceStorageArea.FILES
+        File(remoteDir, "inbox/old").mkdirs()
+        for (name in listOf("", "..", "old/data", "old\\data", "../data", "/data")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                b.importFile(area, "inbox", name, "x".byteInputStream())
+            }
+        }
+        val bad = object : java.io.InputStream() {
+            override fun read(): Int = throw IOException("bad source")
+        }
+        assertThrows(IOException::class.java) { b.importFile(area, "inbox", "second", bad) }
+        b.importFile(area, "inbox", "next", "ok".byteInputStream())
+        assertEquals("ok", File(remoteDir, "inbox/next").readText())
+        assertTrue(File(remoteDir, "inbox/old").list()!!.isEmpty())
     }
 
     @Test

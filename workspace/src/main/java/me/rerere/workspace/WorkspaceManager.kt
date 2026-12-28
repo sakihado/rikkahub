@@ -135,17 +135,44 @@ class WorkspaceManager(
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
         fileName: String,
         inputStream: InputStream,
+        hostAccess: Boolean = false,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
     ): WorkspaceFileEntry {
-        val areaRoot = areaDir(root, area)
-        val targetPath = if (destinationPath.isBlank()) fileName else "$destinationPath/$fileName"
-        return fileSystem.importBytes(areaRoot, targetPath, inputStream)
+        val path = workspaceChildPath(destinationPath, fileName)
+        val areaRoot = filePageRoot(root, area, path, hostAccess, extraMounts)
+        return fileSystem.importBytes(areaRoot, path, inputStream)
     }
 
     fun createDirectory(
         root: String,
         path: String,
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
-    ): WorkspaceFileEntry = fileSystem.createDirectory(areaDir(root, area), path)
+        hostAccess: Boolean = false,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): WorkspaceFileEntry {
+        requireWorkspaceEntryPath(path)
+        val areaRoot = filePageRoot(root, area, path, hostAccess, extraMounts)
+        return fileSystem.createDirectory(areaRoot, path)
+    }
+
+    private fun filePageRoot(
+        root: String,
+        area: WorkspaceStorageArea,
+        path: String,
+        hostAccess: Boolean,
+        extraMounts: List<WorkspaceBindMount>,
+    ): File {
+        // The browser lists the physical area, not PRoot's overlay. Neither write a hidden
+        // placeholder nor redirect a user action to the host. AI approval roots do not govern the user.
+        val layout = layout(hostAccess, extraMounts)
+        val absolute = layout.absolutePath(area, path)
+        val base = areaDir(root, area)
+        if (layout.isReadOnly(absolute) || layout.normalizeToolPath(absolute) == null ||
+            resolveRootfsPath(root, absolute, hostAccess, extraMounts).rootDir != base ||
+            File(base, path).parentFile!!.toPath().hasSymbolicLinkFrom(workspaceDir(root).toPath())
+        ) throw WorkspaceReadOnlyException(absolute)
+        return base
+    }
 
     fun fileSize(
         root: String,
