@@ -2,6 +2,8 @@ package me.rerere.workspace
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
 
 class RootfsPatcher {
     fun patch(
@@ -148,39 +150,16 @@ class RootfsPatcher {
     }
 
     private fun ensureTempDirs(linuxDir: File) {
-        listOf("tmp", "var/tmp", "root").forEach { path ->
-            File(linuxDir, path).mkdirs()
+        // Prepare each component before creating its child. A linked var must never redirect mkdir or chmod.
+        val dirs = RootfsDirectories.open(linuxDir) ?: return
+        for (dir in dirs.tempDirs(create = true)) {
+            runCatching { Files.setAttribute(dir, "unix:mode", TEMP_DIR_MODE, NOFOLLOW_LINKS) }
         }
-        listOf(File(linuxDir, "tmp"), File(linuxDir, "var/tmp")).forEach { dir ->
-            val path = dir.toPath()
-            if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
-                !Files.isSymbolicLink(path) &&
-                dir.canonicalFile.toPath().startsWith(linuxDir.canonicalFile.toPath()) &&
-                !isMountPoint(dir.canonicalFile)
-            ) {
-                runCatching { Files.setAttribute(path, "unix:mode", TEMP_DIR_MODE) }.getOrNull()
-            }
-        }
-        File(linuxDir, "root").apply {
+        dirs.directory("root", create = true)?.toFile()?.apply {
             setReadable(true, true)
             setWritable(true, true)
             setExecutable(true, true)
         }
-    }
-
-    private fun isMountPoint(directory: File): Boolean {
-        val mountInfo = File("/proc/self/mountinfo")
-        if (!mountInfo.isFile) return false
-        val target = directory.path
-        return runCatching {
-            mountInfo.useLines { lines ->
-                lines.any { line ->
-                    val fields = line.split(' ')
-                    fields.getOrNull(4)?.replace("\\040", " ")?.replace("\\011", "\t")
-                        ?.replace("\\012", "\n")?.replace("\\134", "\\") == target
-                }
-            }
-        }.getOrDefault(false)
     }
 
     private fun ensureAndroidProfile(linuxDir: File) {
@@ -422,3 +401,36 @@ data class RootfsPatchOptions(
     val locale: String = "C.UTF-8",
     val groupIds: List<Long> = emptyList(),
 )
+
+/** Only direct, unmounted directories below the local rootfs, both on startup and on shell preparation. */
+internal class RootfsDirectories private constructor(private val root: Path, private val mounts: Set<Path>) {
+    fun tempDirs(create: Boolean): List<Path> = listOfNotNull(
+        directory("tmp", create),
+        directory("var", create)?.let { directory("tmp", create, it) },
+    ).filter { dir -> mounts.none { it.startsWith(dir) } }
+
+    fun directory(name: String, create: Boolean, parent: Path = root): Path? {
+        val path = parent.resolve(name)
+        if (path in mounts || !Files.isDirectory(parent, NOFOLLOW_LINKS)) return null
+        if (create && Files.notExists(path, NOFOLLOW_LINKS)) path.toFile().mkdir()
+        return path.takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) }
+    }
+
+    companion object {
+        fun open(linuxDir: File): RootfsDirectories? {
+            if (!Files.isDirectory(linuxDir.toPath(), NOFOLLOW_LINKS)) return null
+            // Resolve Android's app-data alias above the workspace once. Unknown mount state is not writable.
+            return runCatching {
+                val root = linuxDir.canonicalFile.toPath()
+                val mounts = File("/proc/self/mountinfo").useLines { lines ->
+                    lines.mapNotNull { line ->
+                        val name = line.split(' ', limit = 6)[4].replace("\\040", " ").replace("\\011", "\t")
+                            .replace("\\012", "\n").replace("\\134", "\\")
+                        if (name.startsWith(root.toString())) File(name).toPath() else null
+                    }.toSet()
+                }
+                if (root in mounts) null else RootfsDirectories(root, mounts)
+            }.getOrNull()
+        }
+    }
+}

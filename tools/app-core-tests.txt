@@ -35,6 +35,7 @@ me.rerere.rikkahub.data.datastore.SettingsFieldsTest
 me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.ui.pages.setting.components.ProviderConfigureConvertToTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
+me.rerere.rikkahub.data.db.SQLiteConfigurationTest
 me.rerere.rikkahub.data.sync.PendingRestoreTest
 me.rerere.rikkahub.data.ai.history.*Test
 me.rerere.rikkahub.data.ai.tools.TextReplacersTest

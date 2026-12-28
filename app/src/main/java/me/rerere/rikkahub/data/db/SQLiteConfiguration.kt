@@ -31,19 +31,15 @@ internal object SQLiteConfiguration {
         }
     }
 
-    fun openHelperFactory(context: Context): SupportSQLiteOpenHelper.Factory = keepFilesOnCorruption(
+    fun openHelperFactory(context: Context): SupportSQLiteOpenHelper.Factory = KeepFilesOnCorruptionFactory(
         RequerySQLiteOpenHelperFactory(
             listOf(RequerySQLiteOpenHelperFactory.ConfigurationOptions { configure(context, it) })
         )
     )
 }
 
-/** Decorate the factory used by Room without changing its normal callback flow. */
-internal fun keepFilesOnCorruption(delegate: SupportSQLiteOpenHelper.Factory): SupportSQLiteOpenHelper.Factory =
-    KeepFilesOnCorruptionFactory(delegate)
-
 /** Protect the live database and its sidecars from SupportSQLiteOpenHelper's default deletion callback. */
-internal class KeepFilesOnCorruptionFactory(
+private class KeepFilesOnCorruptionFactory(
     private val delegate: SupportSQLiteOpenHelper.Factory,
 ) : SupportSQLiteOpenHelper.Factory {
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper =
@@ -58,7 +54,7 @@ internal class KeepFilesOnCorruptionFactory(
         )
 }
 
-internal class KeepFilesOnCorruptionCallback(
+private class KeepFilesOnCorruptionCallback(
     private val delegate: SupportSQLiteOpenHelper.Callback,
 ) : SupportSQLiteOpenHelper.Callback(delegate.version) {
     override fun onConfigure(db: SupportSQLiteDatabase) = delegate.onConfigure(db)

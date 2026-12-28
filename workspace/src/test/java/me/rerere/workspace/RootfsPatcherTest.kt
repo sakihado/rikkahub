@@ -85,6 +85,35 @@ class RootfsPatcherTest {
         assertEquals(before, Files.getAttribute(external.toPath(), "unix:mode") as Int)
     }
 
+    @Test
+    fun `linked var cannot redirect creation permission repair or startup cleanup`() {
+        val manager = WorkspaceManager(tempFolder.newFolder("workspaces"))
+        manager.ensureWorkspace("test")
+        val rootfs = manager.linuxDir("test")
+        File(rootfs, "etc").mkdir()
+        val link = File(rootfs, "var").toPath()
+        for (target in listOf(tempFolder.newFolder("outside"), File(rootfs, "other").apply { mkdir() })) {
+            Files.createSymbolicLink(link, target.toPath())
+            try {
+                val otherTmp = File(target, "tmp")
+                RootfsPatcher().patch(rootfs)
+                assertFalse(otherTmp.exists())
+                otherTmp.mkdir()
+                Files.setAttribute(otherTmp.toPath(), "unix:mode", 0x1C0)
+                val saved = File(otherTmp, "saved").apply { writeText("keep") }
+                RootfsPatcher().patch(rootfs)
+                assertEquals(0x1C0, Files.getAttribute(otherTmp.toPath(), "unix:mode") as Int and 0xFFF)
+                assertTempMode(File(rootfs, "tmp"))
+                manager.cleanupAllTempDirs()
+                assertEquals("keep", saved.readText())
+                assertTrue(Files.isSymbolicLink(link))
+                assertFalse(File(rootfs, "tmp").exists())
+            } finally {
+                Files.delete(link)
+            }
+        }
+    }
+
     private fun assertTempMode(dir: File) {
         val mode = Files.getAttribute(dir.toPath(), "unix:mode") as Int
         assertEquals(0x3FF, mode and 0xFFF)
