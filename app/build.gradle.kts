@@ -126,6 +126,7 @@ android {
         buildConfig = true
     }
     sourceSets {
+        getByName("androidTest").kotlin.srcDir("src/mock/java")
         getByName("androidTest").assets.srcDirs("$projectDir/schemas")
     }
     androidResources {
@@ -560,6 +561,7 @@ dependencies {
     testRuntimeOnly(libs.sqlite.jdbc)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.uiautomator)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)

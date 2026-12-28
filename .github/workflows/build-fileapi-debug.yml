@@ -3,7 +3,7 @@ name: Build APKs
 # One decision for the run title, cancellation group and packaging gate.
 # Manual input wins; pushes build a release APK unless marked [verify] or [no-apk].
 run-name: &lane >-
-  RikkaHub / ${{ github.ref_name }} / ${{ inputs.mode ||
+  RikkaHub / ${{ github.ref_name }} / ${{ inputs.mode == 'smoke' && format('smoke-{0}', inputs.smoke_id) || inputs.mode ||
   contains(github.event.head_commit.message, '[both]') && 'both' ||
   contains(github.event.head_commit.message, '[apk]') && 'release' ||
   (contains(github.event.head_commit.message, '[verify]') || contains(github.event.head_commit.message, '[no-apk]')) && 'verify' ||
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Package after tests pass, verify only, or exercise the timeline on an emulator
+        description: Package after tests pass, verify only, or run compose or chat smoke on an emulator
         type: choice
         required: true
         default: release
@@ -21,7 +21,12 @@ on:
           - release
           - verify
           - compose
+          - smoke
           - both
+      smoke_id:
+        description: Optional smoke run correlation ID
+        required: false
+        type: string
   push:
     branches: [main]
     # Keep Markdown packaged under src/ (e.g. built-in skills) in CI.
@@ -48,7 +53,7 @@ jobs:
     outputs:
       lane: *lane
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.mode == 'compose' && 55 || 30 }}
+    timeout-minutes: ${{ (inputs.mode == 'compose' || inputs.mode == 'smoke') && 55 || 30 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -122,6 +127,7 @@ jobs:
           JSON
 
       - name: Run unit tests
+        if: inputs.mode != 'smoke'
         run: |
           chmod +x gradlew
           args=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
@@ -135,8 +141,8 @@ jobs:
           ./gradlew "${args[@]}" --build-cache --no-daemon --console=plain
 
       # Optional manual run. This never targets a developer device or produces a release artifact.
-      - name: Exercise production ChatList on a disposable Android emulator
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'compose'
+      - name: Exercise Compose or full chat on a disposable Android emulator
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'compose' || inputs.mode == 'smoke')
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -179,6 +185,10 @@ jobs:
             sleep 2
           done
           adb shell input keyevent KEYCODE_MENU
+          if [[ "${{ inputs.mode == 'smoke' }}" == true ]]; then
+            tools/e2e/run-smoke.sh
+            exit 0
+          fi
           ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
             -Pandroid.injected.build.abi=x86_64 \
             -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.ui.pages.chat.TimelineComposeTest
@@ -202,6 +212,15 @@ jobs:
           ):
               raise SystemExit('Missing, skipped or failed timeline instrumentation')
           PY
+
+      - name: Upload isolated chat evidence
+        if: always() && inputs.mode == 'smoke'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-smoke
+          path: build/smoke/
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Upload Compose reports
         if: always() && inputs.mode == 'compose'
@@ -230,7 +249,7 @@ jobs:
   build:
     name: Build APKs (arm64)
     needs: test
-    if: endsWith(needs.test.outputs.lane, ' / release') || endsWith(needs.test.outputs.lane, ' / both')
+    if: inputs.mode != 'smoke' && (endsWith(needs.test.outputs.lane, ' / release') || endsWith(needs.test.outputs.lane, ' / both'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

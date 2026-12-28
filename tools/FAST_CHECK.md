@@ -38,6 +38,14 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 [工作流](../.github/workflows/build-fileapi-debug.yml)按 `main` 推送的路径过滤，命中忽略规则的纯文档不触发。对会触发的推送，在末次提交显式选一个标记；无标记仍默认 Release，只作兜底。测试通过后才打 ARM64 Release 包，需要同时构建 Debug 时改标 `[both]`。手动运行以指定模式为准，`compose` 含模拟器验证，不产出交付包。构建模式不能代替交付目的：有 APK 不等于要导出。
 
+### 云端聊天 E2E
+
+在已推送且干净的分支运行 `./tools/e2e.sh smoke`（依赖已登录的 `gh`、`jq`、Python 3）。一次手动 Actions，不触发交付，不代替 `pre-push`、`compose` 或真机验收。长任务放后台。命令打印运行 ID，断开后在同一提交用 `./tools/e2e.sh collect <运行 ID>` 接续，不重发。分支、提交和唯一运行标题用于定位，不取「最近一次」。
+
+- **为什么提前做**：在内核重构中，以用户实际操作和真实出站请求约束行为，不把测试绑在某版会话内部结构上。`ChatSmokeTest` 启动完整 GitHub Debug，在一次性模拟器中通过 UI Automator 操作；仅在首阶段写入合成配置，复用 `app/src/mock` 下的本机模型服务，不读账号或模型密钥。不要把 `tools/e2e/run-smoke.sh` 指向开发设备。
+- **怎样判定**：第一轮正常完成，第二轮收到片段后由服务器保持连接，不靠延时猜测排队窗口。连续排两条，点停止后必须观察到断连、队列暂停；改第一条再恢复。按每次请求的用户历史核对顺序、旧稿未发和新稿只开一轮。全部发完后强停再启动，核对原会话界面和 Room 历史；不验证未发送队列的跨进程恢复。
+- **失败怎么查**：本地 `build/e2e/smoke-<运行 ID>-*/`，云端 `chat-smoke` 保留三天。先看 `result.txt`、`steps.txt` 和只记录合成标识的 `requests.jsonl`，再看相应截图、界面树、测试输出和过滤日志。启动前失败可能只有 Actions 日志。只分析授权范围内的证据，修复后在新提交重跑；不在 CI 内循环改代码、推送或调用付费模型。
+
 ### 后台交付不占用施工回复
 
 1. 完成必要的本地检查。推送时记下实际推送的完整 SHA。只在装机交付时用 `workspace_shell(run_in_background=true)` 启动一次 `python3 /workspace/watch_ci_download.py --sha <完整提交SHA>`，让脚本自己查找对应的 push 运行。手动运行则先核对提交和模式，传入对应的 `run_id` 与 `--sha <完整提交SHA>`。
