@@ -1,13 +1,12 @@
 package me.rerere.rikkahub.data.model
 
-import java.io.File
-import java.net.URI
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.AttachmentSize
+import me.rerere.ai.util.RequestFiles
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 
@@ -15,7 +14,7 @@ private const val OMITTED_KEY = "omitted"
 private const val OMITTED_BYTES_KEY = "omitted_bytes"
 
 /** Never drop an external link, an unavailable local original or a signed media part. */
-internal fun UIMessagePart.canOmitAttachment(): Boolean {
+internal fun UIMessagePart.canOmitAttachment(files: RequestFiles): Boolean {
     val uri = when (this) {
         is UIMessagePart.Image -> url
         is UIMessagePart.Video -> url
@@ -24,7 +23,7 @@ internal fun UIMessagePart.canOmitAttachment(): Boolean {
         else -> return false
     }
     if (!metadata.isNullOrEmpty()) return false
-    return uri.startsWith("data:") || uri.startsWith("file:") && runCatching { File(URI(uri)).isFile }.getOrDefault(false)
+    return uri.startsWith("data:") || uri.startsWith("file:") && files.isRegularFile(uri) == true
 }
 
 fun UIMessage.hasOmittedAttachments(): Boolean =

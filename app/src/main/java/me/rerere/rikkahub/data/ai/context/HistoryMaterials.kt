@@ -140,7 +140,7 @@ internal suspend fun ProtectionWindow.attachmentTargets(
         allows(unit) && id !in protected && !unit.covered && !message.hasUncommittedParts &&
             (manual == null || history.modelPositions.getValue(id) < current) &&
             message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) && !message.isSynthetic &&
-            unit.part.canOmitAttachment()
+            unit.part.canOmitAttachment(meter.files)
     }.map { item ->
         val part = history.units(item.messageId)[item.partIndex].part
         // Do not substitute file length for OCR, extracted text or visual book cost in an idle preview.

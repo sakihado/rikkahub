@@ -27,6 +27,9 @@ interface RequestFiles {
     /** Content/stat revision of a local file URI, used to invalidate turn caches and input prefix anchors. */
     fun mediaRevision(url: String): String? = null
 
+    /** Only true confirms an existing regular local file. A size or revision is not proof. */
+    fun isRegularFile(url: String): Boolean? = null
+
     companion object {
         val NONE: RequestFiles = object : RequestFiles {
             override fun length(url: String): Long = 0L

@@ -79,6 +79,9 @@ object AndroidRequestFiles : RequestFiles {
         return estimateImageBase64Bytes(source, mime, exact, passthroughLossless)
     }
 
+    override fun isRegularFile(url: String): Boolean? =
+        runCatching { File(URI(url)).isFile }.getOrNull()
+
     override fun mediaRevision(url: String): String? {
         if (!url.startsWith("file:")) return null
         return (runCatching { File(URI(url)) }.getOrNull()

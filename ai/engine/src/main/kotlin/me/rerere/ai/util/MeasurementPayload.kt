@@ -13,8 +13,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 
-// A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
-// and visual books add another payload. Use the same view for transport and token estimates.
+/** History or a removable slice: retain replay-specific content, never request-wide overhead. */
 fun List<UIMessage>.measurementPayload(target: ReplayTarget): MeasurementPayload =
     measurementPayload(target, null)
 
@@ -27,12 +26,16 @@ private fun List<UIMessage>.measurementPayload(
 ): MeasurementPayload {
     var opaqueBytes = 0L
     val projected = target.project(this).let { base ->
-        if (target.provider?.activeClientCompat == ClientCompatProfile.CLAUDE_CODE) {
-            base.withClaudeCodeSystemPreamble(target.provider.id, params?.sessionId) { opaqueBytes += it }
+        // Only a full StepRequest (including a separate summary) pays this once. The replay
+        // target alone also exists for individual slices, where none of it can be released.
+        if (params != null && target.provider?.activeClientCompat == ClientCompatProfile.CLAUDE_CODE) {
+            base.withClaudeCodeSystemPreamble(target.provider.id, params.sessionId) { opaqueBytes += it }
         } else {
             base
         }
     }
+    // A parsed Document remains beside its extracted text for the provider adapter. Only native PDFs
+    // and visual books add another payload. Use the same view for transport and token estimates.
     val visible = projected.map { message ->
         val counted = message.countedHistory(target) { opaqueBytes += it }
         fun native(part: UIMessagePart) = part !is UIMessagePart.Document ||

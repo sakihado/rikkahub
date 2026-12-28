@@ -10,6 +10,7 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.RequestFiles
+import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.PromptCompiler
@@ -72,6 +73,76 @@ class RequestPreparationTest {
         assertTrue(beforeDisplay > 0)
         assertEquals(8123, chat.displayUsage(settings, null, meter).estimatedNext)
         assertEquals(beforeDisplay + 1, calls)
+    }
+
+    @Test
+    fun `manual attachment selection follows injected recoverability not the physical file or its size`() = runTest {
+        val file = File(root.root, "local.png")
+        val uri = file.toPath().toUri().toString()
+        val image = UIMessagePart.Image(uri)
+        val first = UIMessage.user("first").copy(parts = listOf(UIMessagePart.Text("look"), image))
+        val messages = listOf(first, UIMessage.assistant("done"), UIMessage.user("next"))
+        val chat = Conversation(assistantId = role.id, messageNodes = messages.map { it.toMessageNode() }).bindConfig(settings)
+        val target = checkNotNull(settings.localTarget(chat))
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX, includeAttachments = true)
+        var regular: Boolean? = true
+        val files = object : RequestFiles {
+            override fun length(url: String) = 0L
+            override fun mediaRevision(url: String) = "unchanged"
+            override fun isRegularFile(url: String): Boolean? {
+                assertEquals(uri, url)
+                return regular
+            }
+            override fun imageBase64Bytes(url: String, exact: Boolean, passthroughLossless: Boolean) = 8000L
+        }
+        val meter = RequestMeter.create({ route, params -> route.replayTarget(params) }, files)
+        suspend fun preview(selection: MaintenanceOptions = options): MaintenancePreview {
+            val (plan, preview) = chat.manualPlan(target, selection, MaintenanceOrigin.USER, meter = meter)
+            assertEquals(plan.attachments.size, preview.attachments)
+            assertEquals(preview.attachments == 1, plan.candidate.branch.first().parts[1].isOmitted())
+            if (preview.attachments == 1) {
+                val item = plan.attachments.single()
+                assertEquals(first.id, item.messageId)
+                assertEquals(1, item.partIndex)
+                assertEquals(8000L, item.bytes)
+            }
+            return preview
+        }
+        val absent = preview()
+        file.writeText("physical contents are not authoritative")
+        val present = preview()
+        regular = false
+        assertEquals(0, preview().attachments)
+        regular = null
+        assertEquals(0, preview().attachments)
+        regular = true
+        assertTrue(file.delete())
+        val removed = preview()
+        assertEquals(listOf(1, 1, 1), listOf(absent, present, removed).map { it.attachments })
+        assertEquals(absent.version, present.version)
+        assertEquals(absent.version, removed.version)
+        assertEquals(0, preview(options.copy(protect = listOf(first.id))).attachments)
+        assertEquals(0, preview(options.copy(includeAttachments = false)).attachments)
+        assertFalse(image.isOmitted())
+    }
+
+    @Test
+    fun `host facts allow an empty regular file but not a missing original or directory`() = runTest {
+        val file = root.newFile("empty.txt")
+        val originals = listOf(file, File(root.root, "missing.txt"), root.newFolder("directory"))
+        val first = UIMessage.user("first").copy(parts = originals.map {
+            UIMessagePart.Document(it.toPath().toUri().toString(), it.name)
+        })
+        val messages = listOf(first, UIMessage.assistant("done"), UIMessage.user("next"))
+        val chat = Conversation(assistantId = role.id, messageNodes = messages.map { it.toMessageNode() }).bindConfig(settings)
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX, includeAttachments = true)
+        val (plan, preview) = chat.manualPlan(checkNotNull(settings.localTarget(chat)), options, MaintenanceOrigin.USER)
+        assertEquals(1, preview.attachments)
+        assertEquals(0, plan.attachments.single().partIndex)
+        assertEquals(0L, plan.attachments.single().bytes)
+        assertEquals(listOf(true, false, false), plan.candidate.branch.first().parts.map { it.isOmitted() })
     }
 
     @Test
