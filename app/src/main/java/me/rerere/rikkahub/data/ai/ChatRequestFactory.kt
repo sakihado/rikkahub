@@ -35,10 +35,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
-import me.rerere.rikkahub.data.ai.context.inputCapacity
-import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.context.projectTools
-import me.rerere.rikkahub.data.ai.context.requireAvailableInput
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
@@ -60,12 +58,6 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.ConversationOptions
 
 private const val TAG = "ChatRequestFactory"
-private const val COMPRESSION_MAX_TOKENS = 4096
-private val HANDOFF_RESERVED_KEYS = setOf(
-    "tools", "tool_choice", "toolchoice", "toolconfig", "functions", "function_call", "parallel_tool_calls",
-    "max_tokens", "max_completion_tokens", "max_output_tokens", "messages", "input", "contents",
-    "stream", "stream_options",
-)
 
 internal fun isIncompleteHandoff(reason: String?): Boolean {
     val stop = reason?.lowercase() ?: return false
@@ -102,6 +94,7 @@ class ChatTurnContext internal constructor(
     internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent() },
     internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
     internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
+    internal val meter: RequestMeter = AppRequestMeter,
 ) {
     val conversationId get() = inputSource.id
     internal val target get() = scope.binding.target
@@ -119,7 +112,11 @@ class ChatTurnContext internal constructor(
 }
 
 /** No tool discovery, OCR, memory or workspace probing, including for a single-message preview. */
-internal fun TurnInputs.compressionContext(conversation: Conversation, live: LiveTurn): ChatTurnContext {
+internal fun TurnInputs.compressionContext(
+    conversation: Conversation,
+    meter: RequestMeter = AppRequestMeter,
+    live: LiveTurn,
+): ChatTurnContext {
     val scope = LocalTurnScope(resources, conversation)
     return ChatTurnContext(
         retry, conversation, null, scope,
@@ -129,6 +126,7 @@ internal fun TurnInputs.compressionContext(conversation: Conversation, live: Liv
         },
         tools = emptyList(), compressionAllowed = { true },
         strictInputLimit = { live().second.contextState.policy.strictInputTokens },
+        meter = meter,
     )
 }
 
@@ -141,6 +139,7 @@ class ChatRequestFactory(
     private val memoryRepository: MemoryRepository,
     filesManager: FilesManager,
     private val workspaceRepository: WorkspaceRepository,
+    internal val requestMeter: RequestMeter = AppRequestMeter,
 ) {
     private val mediaSaver = GeneratedMediaSaver(filesManager)
     private val remoteEnvironments = RemoteEnvironmentCache()
@@ -188,9 +187,11 @@ class ChatRequestFactory(
                         val (latest, current) = live()
                         latest.ocr.takeIf { scope.requestCurrent(latest, current) }
                     }::read,
+                    mediaRevision = requestMeter.files::mediaRevision,
                 ),
             ),
             options = options,
+            meter = requestMeter,
             tools = if (!options.exposed.functions) emptyList() else chatToolFactory.createTools(
                 currentHistory = {
                     val id = replyId()
@@ -215,6 +216,7 @@ class ChatRequestFactory(
                         loadWorkspace = { id -> workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey } },
                         openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
                         live = live, scope = scope,
+                        requestMeter = requestMeter,
                     ) { setting ->
                         usageRecorder.wrap(
                             providerManager.getProviderByType(setting),
@@ -238,12 +240,12 @@ class ChatRequestFactory(
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         prepareContext: suspend (List<UIMessage>, StepRequest?, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         executorTools: List<Tool>,
+        validateBudget: () -> Unit,
     ): Pair<AgentRequest, AgentHooks> {
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
-        var estimatedInput: Int? = null
         val request = turn.agentRequest(providerManager, usageRecorder, messages, executorTools) {
-            estimatedInput?.let { requireAvailableInput(it, turn.strictInputLimit()) }
+            validateBudget()
             check(!includesWorkspace || turn.workspaceCurrent()) { "Conversation environment changed" }
         }
         val params = turn.chatParams(executorTools)
@@ -258,11 +260,10 @@ class ChatRequestFactory(
             includesWorkspace = snapshot != null
             check(turn.bindingIsCurrent()) { "Conversation environment changed" }
             try {
-                prepareContext(history, rejected) { projection ->
-                    compiler.compile(projection, params, snapshot) { processingStatus.value = it }
-                        .measure(turn.providerSetting, trackPrefix = true)
-                }.also {
-                    estimatedInput = it.estimatedInput
+                val project = compiler.preparation(turn.providerSetting, params, snapshot, turn.meter) {
+                    processingStatus.value = it
+                }
+                prepareContext(history, rejected, project).also {
                     // Attachment processing and context maintenance can suspend after the snapshot was read.
                     check(turn.bindingIsCurrent() && (snapshot == null || turn.workspaceCurrent())) { "Conversation environment changed" }
                 }
@@ -334,14 +335,14 @@ internal suspend fun ChatTurnContext.dispatchCompression(
 ): TextGenerationResult {
     // A caller may supply committed parts directly, without a ContextHistory projection.
     val allowed = messages.map(scope.binding.access::projectTools)
-    val prepared = prepareCompressionStep(
+    val prepared = meter.prepareCompressionStep(
         compressionMessages(allowed, prompt), scope.binding.params(), providerSetting, strictInputLimit(),
     )
     trace("handoff_input", prepared.budget.inputTokens)
     prepared.budget.requireFits()
     fun checkBinding() {
         check(bindingIsCurrent() && compressionAllowed()) { "Compression authorization changed" }
-        requireAvailableInput(prepared.budget.inputTokens, strictInputLimit())
+        prepared.budget.requireDispatch(meter.files, strictInputLimit())
     }
     return withRetry(
         policy = retry,
@@ -411,30 +412,6 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
             refs.joinToString("\n") + "\n\n"
         add(UIMessage.user(legend + prompt))
     }.requestHistory().expandNotices()
-}
-
-internal fun Model.compressionReserve(): Int = inputCapacity().window
-    ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
-
-/** 摘要的本地预留与服务端输出上限分开：部分 OpenAI 兼容网关拒绝聊天请求中本来没有的上限字段。 */
-internal suspend fun prepareCompressionStep(
-    messages: List<UIMessage>,
-    base: TextGenerationParams,
-    provider: ProviderSetting?,
-    strictInputTokens: Int? = null,
-): PreparedModelRequest {
-    val model = base.model
-    val reserve = model.compressionReserve()
-    val params = base.copy(
-        model = model.copy(tools = emptySet()), tools = emptyList(), builtInTools = emptySet(),
-        maxTokens = if (ProviderCapabilities.resolve(provider, model).openAiHandoff) {
-            base.maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
-        } else reserve,
-        // OFF 会显式发送部分推理模型不支持的 effort=none。
-        reasoningLevel = ReasoningLevel.AUTO,
-        customBody = base.customBody.filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },
-    )
-    return StepRequest(messages, params).measure(provider, outputReserve = reserve, strictInputTokens = strictInputTokens)
 }
 
 /** 兼容只支持流式的 OpenAI 网关；预览仍只交付完整结果，不向会话写入增量。 */

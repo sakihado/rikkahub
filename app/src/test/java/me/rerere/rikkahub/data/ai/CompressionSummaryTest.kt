@@ -79,7 +79,7 @@ class CompressionSummaryTest {
             val (source, prompt) = history.summarySource(ContextCommand(target.id, version, ContextAction.PREVIEW))
             for (responses in listOf(true, false)) {
                 val setting = ProviderSetting.OpenAI(useResponseApi = responses)
-                val request = prepareCompressionStep(source + UIMessage.user(prompt), TextGenerationParams(model, customBody = assistant.customBodies + model.customBodies), setting)
+                val request = AppRequestMeter.prepareCompressionStep(source + UIMessage.user(prompt), TextGenerationParams(model, customBody = assistant.customBodies + model.customBodies), setting)
                 request.budget.requireFits()
                 assertEquals(32_768 - 4096, request.budget.inputLimit)
                 val params = request.step.params
@@ -99,7 +99,7 @@ class CompressionSummaryTest {
 
     @Test
     fun `small windows still reserve one quarter and explicit or required caps stay bounded`() = runTest {
-        suspend fun prepare(provider: ProviderSetting, limit: Int?) = prepareCompressionStep(
+        suspend fun prepare(provider: ProviderSetting, limit: Int?) = AppRequestMeter.prepareCompressionStep(
             listOf(UIMessage.user("x")), TextGenerationParams(Model(contextLength = 2048), maxTokens = limit), provider,
         )
         val openAI = ProviderSetting.OpenAI()

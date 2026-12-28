@@ -11,6 +11,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Modality
+import me.rerere.ai.ui.AttachmentBudgetMetadata
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -41,6 +44,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayTarget
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -75,7 +79,7 @@ class ProtocolReplayBudgetTest {
         suspend fun compare(route: ProviderSetting, key: String, sent: Boolean = false) {
             suspend fun sample(value: String): RequestBudget {
                 val step = StepRequest(messages, params.copy(customBody = listOf(CustomBody(key, JsonPrimitive(value)))))
-                val budget = step.measure(route, trackPrefix = true).budget
+                val budget = step.measure(route, trackPrefix = true, meter = AppRequestMeter).budget
                 val failure = runCatching {
                     manager.getProviderByType(route).generateText(route, messages, step.params)
                 }.exceptionOrNull()
@@ -133,7 +137,9 @@ class ProtocolReplayBudgetTest {
         suspend fun sample(value: String): Pair<Long, RequestBudget> {
             val step = StepRequest(listOf(sourced(origin, parts(value))), params)
             val original = JsonInstant.encodeToString(step.messages)
-            val measured = step.measure(route)
+            val project = ContextBaselineWorkloads.offlineCompiler(route, params.model)
+                .preparation(route, params, null, AppRequestMeter)
+            val measured = project(ContextProjection(null, step.messages))
             val budget = measured.budget
             // The real Google file resolver refuses even synthetic over-limit bodies.
             // Relax only the transport cap for observation, not for the budget assertion.
@@ -154,6 +160,42 @@ class ProtocolReplayBudgetTest {
     }
 
     @Test
+    fun `actual preparation tracks tool schema and omitted attachment independently through wire encoding`() = runTest {
+        val model = params.model.copy(inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
+        val user = UIMessage.user("inspect")
+        val bytes = "YWJj".repeat(800)
+        val image = UIMessagePart.Image("data:image/png;base64,$bytes")
+        for (route in listOf(ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true), ProviderSetting.Claude(apiKey = "test"))) {
+            val compiler = ContextBaselineWorkloads.offlineCompiler(route, model)
+            val manager = ContextManager(route, meter = AppRequestMeter) { _, _ -> error("no handoff") }
+            suspend fun sample(description: String, omitted: Boolean): Pair<String, RequestBudget> {
+                val attachment = if (omitted) image.copy(metadata = AttachmentBudgetMetadata(omitted = true).toMetadata()) else image
+                val source = user.copy(parts = user.parts + attachment)
+                val tool = Tool("inspect", description) { error("not executed") }
+                val active = params.copy(model = model, tools = listOf(tool))
+                val prepared = manager.prepare(
+                    ContextHistory(listOf(source), ConversationContext()), { throw it },
+                    project = compiler.preparation(route, active, null, AppRequestMeter),
+                )
+                prepared.budget.requireDispatch(AppRequestMeter.files, null)
+                val body = wire(route, prepared.request)
+                assertTrue(description in body)
+                assertEquals(!omitted, bytes in body)
+                return body to prepared.budget
+            }
+            val (smallWire, small) = sample("read", false)
+            val (largeWire, big) = sample("read".repeat(400), false)
+            assertEquals((largeWire.length - smallWire.length).toLong(), big.bodyBytes - small.bodyBytes)
+            assertTrue(big.inputTokens > small.inputTokens && big.prefix != small.prefix)
+            val (omittedWire, omitted) = sample("read", true)
+            assertTrue(omittedWire.length < smallWire.length && omitted.bodyBytes < small.bodyBytes)
+            assertTrue(checkNotNull(small.prefix).media.isNotEmpty())
+            assertTrue(checkNotNull(omitted.prefix).media.isEmpty())
+            assertEquals(small.costs?.toolDefinitions, omitted.costs?.toolDefinitions)
+        }
+    }
+
+    @Test
     fun `unencodable historical media cannot grow the body tokens or prefix but native video still does`() = runTest {
         val open = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
         val original = UIMessage.user("look")
@@ -163,7 +205,7 @@ class ProtocolReplayBudgetTest {
                 UIMessagePart.Audio("data:audio/wav;base64,$data"), UIMessagePart.Video("data:video/mp4;base64,$data"),
             ))
             val step = StepRequest(listOf(message) + later, params)
-            val prepared = step.measure(route, trackPrefix = true)
+            val prepared = step.measure(route, trackPrefix = true, meter = AppRequestMeter)
             val body = wire(route, prepared.step)
             assertEquals(body, wire(route, step))
             return body to prepared.budget
@@ -237,10 +279,10 @@ class ProtocolReplayBudgetTest {
             val server = item(large)
             val message = sourced(route, listOf(server))
             val history = ContextHistory(listOf(message), ConversationContext())
-            val trim = history.trimStats(route, params = params).steps.single()
-            val before = StepRequest(history.active.requestHistory(), params).measure(route).budget
-            val trimmed = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, route, model = params.model).candidate
-            val after = StepRequest(trimmed.active.requestHistory(), params).measure(route).budget
+            val trim = history.trimStats(route, params = params, meter = AppRequestMeter).steps.single()
+            val before = StepRequest(history.active.requestHistory(), params).measure(route, meter = AppRequestMeter).budget
+            val trimmed = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, route, model = params.model, meter = AppRequestMeter).candidate
+            val after = StepRequest(trimmed.active.requestHistory(), params).measure(route, meter = AppRequestMeter).budget
             assertTrue(!before.fits && after.fits)
             assertEquals(trim.savedBytes, before.bodyBytes - after.bodyBytes)
             assertEquals(trim.savedTokens, (before.inputTokens - after.inputTokens).toLong())
@@ -301,7 +343,7 @@ class ProtocolReplayBudgetTest {
         val history = ContextHistory(original, ConversationContext())
         val compiled = StepRequest(ContextProjection(history).render().requestHistory(), params)
         for (route in listOf(a, b, b, a)) {
-            val measured = compiled.measure(route, trackPrefix = true)
+            val measured = compiled.measure(route, trackPrefix = true, meter = AppRequestMeter)
             val body = wire(route, measured.step)
             assertEquals(body, wire(route, compiled)) // direct unmeasured dispatch must make the same decision
             assertEquals(route == a, "sealed-A" in body)
@@ -317,7 +359,7 @@ class ProtocolReplayBudgetTest {
             assertEquals(saved, JsonInstant.encodeToString(original))
         }
         val limited = params.copy(model = params.model.copy(abilities = emptyList(), providerInputLimit = 64))
-        val fallback = compiled.copy(params = limited).measure(b)
+        val fallback = compiled.copy(params = limited).measure(b, meter = AppRequestMeter)
         assertFalse(fallback.budget.fits)
         val evidence = wire(b, fallback.step)
         assertTrue("work-1" in evidence && "work-3" in evidence && "ref=history://" in evidence)
@@ -440,7 +482,7 @@ class ProtocolReplayBudgetTest {
         val mixed = sourced(a, listOf(call("first").copy(followingPartCount = 2), hosted, placeholder, call("second")))
         for (target in listOf(b, ProviderSetting.Claude(apiKey = "fixture"))) {
             val request = StepRequest(listOf(mixed), params)
-            val measured = request.measure(target).step
+            val measured = request.measure(target, meter = AppRequestMeter).step
             val projected = measured.messages.single()
             assertEquals(1, projected.getTools().first().followingPartCount)
             assertEquals(null, projected.executionSourceAt(1))
@@ -455,9 +497,9 @@ class ProtocolReplayBudgetTest {
             UIMessage.user("more"))
         val history = ContextHistory(original, ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1)))
         val model = params.model.copy(abilities = emptyList())
-        val plan = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, b, model = model)
+        val plan = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, b, model = model, meter = AppRequestMeter)
         val trim = plan.targets.single()
-        suspend fun prepare(h: ContextHistory) = StepRequest(h.active.requestHistory(), params.copy(model = model)).measure(b)
+        suspend fun prepare(h: ContextHistory) = StepRequest(h.active.requestHistory(), params.copy(model = model)).measure(b, meter = AppRequestMeter)
         val before = prepare(history)
         val after = prepare(plan.candidate)
         assertEquals(trim.savedBytes, before.budget.bodyBytes - after.budget.bodyBytes)

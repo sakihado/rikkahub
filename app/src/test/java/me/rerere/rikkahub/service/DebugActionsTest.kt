@@ -319,7 +319,7 @@ class DebugActionsTest {
         assertEquals("500", shape.getValue("estimatedInputTokens").jsonPrimitive.content)
         val measured = StepRequest(listOf(UIMessage.user("private-message")),
             TextGenerationParams(model.copy(providerContextLength = 8192)))
-            .measure(settings.providers.first(), strictInputTokens = 2000, trackPrefix = true)
+            .measure(settings.providers.first(), strictInputTokens = 2000, trackPrefix = true, meter = me.rerere.rikkahub.data.ai.AppRequestMeter)
         val budget = measured.step.debugShape("turn", measured.budget)
         assertEquals("PROVIDER", budget.getValue("windowSource").jsonPrimitive.content)
         assertEquals("2000", budget.getValue("inputLimit").jsonPrimitive.content)

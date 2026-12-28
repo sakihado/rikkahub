@@ -3,8 +3,8 @@ package me.rerere.rikkahub.ui.pages.chat
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.localProblem
 import me.rerere.rikkahub.data.ai.context.inputCapacity
-import me.rerere.rikkahub.data.ai.context.usageSummary
-import me.rerere.rikkahub.data.ai.selectedSource
+import me.rerere.rikkahub.data.ai.context.RequestMeter
+import me.rerere.rikkahub.data.ai.displayUsage
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
@@ -516,9 +516,10 @@ private fun ChatPageContent(
 
 @Composable
 private fun ConversationUsageDialog(chat: Conversation, settings: Settings, limit: Int?, dismiss: () -> Unit) {
+    val meter: RequestMeter = koinInject()
     val stats = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, chat, settings, limit,
-    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.usageSummary(limit, settings.selectedSource(chat)) } }.value
+        null, chat, settings, limit, meter,
+    ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { chat.displayUsage(settings, limit, meter) } }.value
     fun describe(usage: me.rerere.ai.core.TokenUsage?): String {
         if (usage == null) return "未上报"
         val d = usage.details

@@ -23,6 +23,7 @@ import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.prepareForResume
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.requestHistory
@@ -63,7 +64,7 @@ class ReplayContinuityTest {
 
     private suspend fun wire(route: ProviderSetting, messages: List<UIMessage>): String {
         response = """{"id":"last","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","status":"completed","output":[]}"""
-        val step = StepRequest(messages.requestHistory(), params).measure(route).step
+        val step = StepRequest(messages.requestHistory(), params).measure(route, meter = AppRequestMeter).step
         manager.getProviderByType(route).generateText(route, step.messages, step.params)
         return sent.last()
     }
@@ -81,21 +82,21 @@ class ReplayContinuityTest {
                 .map { it.jsonObject.getValue("role").jsonPrimitive.content }
         }
         val request = StepRequest(listOf(question, resumed), target)
-        val measured = request.measure(claude)
+        val measured = request.measure(claude, meter = AppRequestMeter)
         val note = measured.step.messages.last()
         assertTrue(note.isSynthetic && note.role == MessageRole.USER)
         assertEquals(listOf("user", "assistant", "user"), send(measured.step))
         assertTrue(note.toText() in sent.last() && "Outcome unknown" in sent.last() && "tool_result" !in sent.last())
         val withoutNote = request.copy(messages = listOf(question, resumed.copy(stopReason = AssistantStopReason.COMPLETED)))
-            .measure(claude)
+            .measure(claude, meter = AppRequestMeter)
         assertTrue(measured.budget.inputTokens > withoutNote.budget.inputTokens)
         assertTrue(measured.budget.bodyBytes > withoutNote.budget.bodyBytes)
-        assertEquals(2, request.measure(responses).step.messages.size)
+        assertEquals(2, request.measure(responses, meter = AppRequestMeter).step.messages.size)
 
         val native = UIMessagePart.Tool("fresh", "lookup", "{}", stepIndex = 2, followingPartCount = 1,
             output = listOf(UIMessagePart.Text("found")))
         val next = resumed.copy(parts = listOf(unknown, native, UIMessagePart.Text("trailing")), committedPartCount = 3)
-        val second = request.copy(messages = listOf(question, next)).measure(claude)
+        val second = request.copy(messages = listOf(question, next)).measure(claude, meter = AppRequestMeter)
         assertEquals(listOf("user", "assistant", "user"), send(second.step))
         assertTrue("tool_result" in sent.last() && "found" in sent.last() && note.toText() !in sent.last())
     }
@@ -112,7 +113,7 @@ class ReplayContinuityTest {
             val result = runAgent(req, object : AgentHooks {
                 override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                     val active = ContextHistory(messages, ConversationContext(excludedMessages = excluded)).active
-                    return StepRequest(active, params.copy(tools = tools)).measure(claude).step
+                    return StepRequest(active, params.copy(tools = tools)).measure(claude, meter = AppRequestMeter).step
                 }
             }).last() as AgentEvent.Finished
             return reload(result.message)
@@ -149,7 +150,7 @@ class ReplayContinuityTest {
                         else """{"text":"preview-only"}"""
                     val finish = if (first) ", \"finishReason\":\"STOP\"" else ""
                     response = """data: {"candidates":[{"content":{"role":"model","parts":[$parts]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://$name.invalid/","title":"$name-title"}}]}$finish}]}""" + "\n\n"
-                    return StepRequest(messages, params.copy(tools = tools)).measure(google).step
+                    return StepRequest(messages, params.copy(tools = tools)).measure(google, meter = AppRequestMeter).step
                 }
             }).collect { if (it is AgentEvent.MessageUpdated) preview = it.message }
         }.exceptionOrNull()

@@ -210,7 +210,7 @@ class TurnEngineTest {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, providerSetting, history, tools, maxSteps = maxSteps) to object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
-                        StepRequest(projection.render(), TextGenerationParams(model, tools = tools)).measure(providerSetting)
+                        StepRequest(projection.render(), TextGenerationParams(model, tools = tools)).measure(providerSetting, meter = me.rerere.rikkahub.data.ai.AppRequestMeter)
                     }.also { requests += it.messages }
                 }
             }, onDurableStep = maintenance::onDurableStep)
@@ -384,7 +384,7 @@ class TurnEngineTest {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(next, other, history, listOf(replaySafeTool)) to object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>) =
-                        StepRequest(messages, TextGenerationParams(model, tools = listOf(replaySafeTool))).measure(other).step
+                        StepRequest(messages, TextGenerationParams(model, tools = listOf(replaySafeTool))).measure(other, meter = me.rerere.rikkahub.data.ai.AppRequestMeter).step
                 }
             }, resumeTarget = ResumeTarget(other.executionSource(model), listOf(replaySafeTool)))
         }
@@ -725,7 +725,7 @@ class TurnEngineTest {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, channel, history, tools) to object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
-                        StepRequest(projection.render(), TextGenerationParams(route, tools = tools)).measure(channel, trackPrefix = true)
+                        StepRequest(projection.render(), TextGenerationParams(route, tools = tools)).measure(channel, trackPrefix = true, meter = me.rerere.rikkahub.data.ai.AppRequestMeter)
                     }.also { requests += it }
                 }
             }, onDurableStep = maintenance::onDurableStep)
@@ -1814,7 +1814,7 @@ class TurnEngineTest {
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
                 override suspend fun prepareStep(messages: List<UIMessage>) = context.prepare(messages, null) { projection ->
-                    compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true)
+                    compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true, meter = turn.meter)
                 }
             }
         }, resumeTarget = turn.resumeTarget(executors), onDurableStep = context::onDurableStep)
@@ -1842,7 +1842,7 @@ class TurnEngineTest {
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             AgentRequest(provider, turn.providerSetting, history, tools) to object : AgentHooks {
                 override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
-                    StepRequest(projection.render(), turn.chatParams(tools)).measure(turn.providerSetting, trackPrefix = true)
+                    StepRequest(projection.render(), turn.chatParams(tools)).measure(turn.providerSetting, trackPrefix = true, meter = turn.meter)
                 }
             }
         }, resumeTarget = turn.resumeTarget(tools), onDurableStep = maintenance::onDurableStep)

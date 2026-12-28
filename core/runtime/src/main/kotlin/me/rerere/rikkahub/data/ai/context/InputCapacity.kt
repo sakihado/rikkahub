@@ -3,10 +3,12 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.provider.Model
 import me.rerere.ai.registry.ModelRegistry
 
-internal enum class WindowSource { USER, PROVIDER, CATALOG, UNKNOWN }
+private const val COMPRESSION_MAX_TOKENS = 4096
+
+enum class WindowSource { USER, PROVIDER, CATALOG, UNKNOWN }
 
 /** Only a shared window has to make room for output. An input-only cap already excludes it. */
-internal data class InputCapacity(
+data class InputCapacity(
     val window: Int?,
     val source: WindowSource,
     val providerInputLimit: Int?,
@@ -24,11 +26,11 @@ internal data class InputCapacity(
 }
 
 // Legacy non-default values remain effective. Old 1M values are ambiguous, not provider reports.
-internal val Model.configuredWindow: Int? get() = contextLength.takeIf {
+val Model.configuredWindow: Int? get() = contextLength.takeIf {
     it > 0 && (contextLengthExplicit || it != Model.DEFAULT_CONTEXT_LENGTH && it != providerContextLength)
 }
 
-internal fun Model.inputCapacity(reserve: Int? = null, strict: Int? = null): InputCapacity {
+fun Model.inputCapacity(reserve: Int? = null, strict: Int? = null): InputCapacity {
     val user = configuredWindow
     val channel = providerContextLength?.takeIf { it > 0 }
     val input = providerInputLimit?.takeIf { it > 0 }
@@ -46,3 +48,6 @@ internal fun Model.inputCapacity(reserve: Int? = null, strict: Int? = null): Inp
         strict?.takeIf { it > 0 }, providerWindow = channel,
     )
 }
+
+fun Model.compressionReserve(): Int = inputCapacity().window
+    ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS

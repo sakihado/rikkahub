@@ -20,6 +20,7 @@ import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.replayTarget
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -97,14 +98,14 @@ class HistoryMaterialsTest {
             UIMessage.assistant("").copy(parts = parts.toList()), UIMessage.user("next"),
         ), state)
         val plain = source(thought, write, read(2))
-        val trimmed = plain.manualTrim(provider, 0)
+        val trimmed = plain.manualTrim(provider, 0, meter = AppRequestMeter)
         val sent = trimmed.active.requestHistory().first()
         assertEquals(thought, sent.parts.first())
         assertTrue(sent.bodyText.contains(historyRef(sent.id, write)))
-        assertEquals(source(write, read(2)).trimPreview(provider).steps.single().savedTokens,
-            plain.trimPreview(provider).steps.single().savedTokens)
-        assertTrue(source(signed, write, read(2)).trimPreview(provider).steps.isEmpty())
-        assertTrue(source(write, signed, read(2)).trimPreview(provider).steps.isEmpty())
+        assertEquals(source(write, read(2)).trimPreview(provider, meter = AppRequestMeter).steps.single().savedTokens,
+            plain.trimPreview(provider, meter = AppRequestMeter).steps.single().savedTokens)
+        assertTrue(source(signed, write, read(2)).trimPreview(provider, meter = AppRequestMeter).steps.isEmpty())
+        assertTrue(source(write, signed, read(2)).trimPreview(provider, meter = AppRequestMeter).steps.isEmpty())
     }
 
     @Test
@@ -177,7 +178,7 @@ class HistoryMaterialsTest {
         assertEquals(MaterialUse.ACTIVE, handoff.window.material(h.units(old.id)[1]))
         assertFalse(handoff.handoff?.slices.orEmpty().any { it.messageId == old.id && 1 in it.parts })
         val plan = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY,
-            ProviderSetting.OpenAI(), keep = 1, attachmentsOnly = true)
+            ProviderSetting.OpenAI(), keep = 1, attachmentsOnly = true, meter = AppRequestMeter)
         assertFalse(plan.requiresModel)
         val target = plan.attachments.single()
         assertEquals(old.id, target.messageId)

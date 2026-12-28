@@ -5,10 +5,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.projectParts
-import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.isAttachmentPart
-import me.rerere.ai.util.measurementPayload
-import me.rerere.ai.util.project
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.rikkahub.data.model.CoveredSlice
@@ -123,12 +120,10 @@ internal suspend fun ContextHistory.handoffPlan(
         // message's envelope or the interruption note added specifically for the summarizer.
         val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
         val slice = listOf(counted).requestHistory().expandNotices()
-        val payload = budget.replay.project(slice, preceding[message.id]).measurementPayload(budget.replay)
-        val visible = payload.messages
-        if (visible.isEmpty()) return
         val partial = selected.size < units(message.id).count { !it.covered }
-        tokens += visible.messageTokens() - if (partial) 6L else 0L
-        if (budget.needBytes > 0) bytes += payload.bodyBytes(AndroidRequestFiles, exact = true) - if (partial) 32L else 0L
+        val measured = budget.meter.measureSlice(slice, budget.replay, preceding[message.id], partial, budget.needBytes > 0) ?: return
+        tokens += measured.tokens
+        bytes += measured.bytes
         source += if (part.stopReason in TERMINAL_INTERRUPTED_STOPS) {
             part.projectParts(part.parts + UIMessagePart.Text(
                 "[Note: Assistant response ended early (${part.stopReason}); do not treat unfinished statements as completed.]",

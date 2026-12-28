@@ -67,7 +67,12 @@ internal fun ContextHistory.summarySource(command: ContextCommand): Pair<List<UI
 }
 
 /** Pure snapshot mutation. A preview has no write path. Commit summary + optional trim as one change. */
-internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provider: ProviderSetting?, params: TextGenerationParams? = null): ContextHistory {
+internal suspend fun ContextHistory.applyCommand(
+    command: ContextCommand,
+    provider: ProviderSetting?,
+    params: TextGenerationParams? = null,
+    meter: RequestMeter = RequestMeter.PROVIDERLESS,
+): ContextHistory {
     val message = target(command)
     val status = requireNotNull(statusFor(message.id))
     val body = message.bodySource()
@@ -88,7 +93,7 @@ internal suspend fun ContextHistory.applyCommand(command: ContextCommand, provid
             })
     }
     suspend fun trim(owner: Uuid?) {
-        val targets = trimCandidates(trimStats(provider, command.index.takeIf { it >= 0 }, params)).filter {
+        val targets = trimCandidates(trimStats(provider, command.index.takeIf { it >= 0 }, params, meter)).filter {
             it.messageId == message.id && (command.index < 0 || it.partIndex == command.index)
         }
         if (owner == null && targets.isEmpty()) {

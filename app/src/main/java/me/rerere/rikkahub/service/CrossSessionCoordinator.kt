@@ -31,8 +31,10 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
@@ -49,6 +51,7 @@ private val prettyDumpJson = Json {
 
 internal interface CrossSessionHost {
     val resourceChanges: Flow<Unit>
+    val requestMeter: RequestMeter get() = AppRequestMeter
     fun resources(chat: Conversation): LocalResources
     fun picker(chat: Conversation): LocalOptions
     suspend fun options(chat: Conversation, switchable: Boolean, inputs: LocalOptions): ConversationOptions =
@@ -187,6 +190,7 @@ internal class CrossSessionCoordinator(
                 request = diagnostics.shapeFor(observer, target),
                 running = session.getJob() != null,
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
+                meter = host.requestMeter,
             ) {
                 host.createHistoryReader(id) { chat.messageNodes.flatMap { it.messages } }
             }

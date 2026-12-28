@@ -117,7 +117,7 @@ class ChatRequestFactoryBindingTest {
             manager.getProviderByType(turn.providerSetting)
         }.message.toText()
         val history = ContextHistory(chat)
-        ContextManager(turn.providerSetting, manualModel = turn.model, manualParams = turn.scope.binding.params()) { projection, prompt ->
+        ContextManager(turn.providerSetting, manualModel = turn.model, manualParams = turn.scope.binding.params(), meter = AppRequestMeter) { projection, prompt ->
             send(projection.render(), buildCompressPrompt(prompt))
         }.applyManual(plan, System.nanoTime())
         val (single, prompt) = history.summarySource(ContextCommand(answer.id,

@@ -169,6 +169,10 @@ val appModule = module {
         )
     }
 
+    single<me.rerere.rikkahub.data.ai.context.RequestMeter> {
+        me.rerere.rikkahub.data.ai.AppRequestMeter
+    }
+
     single {
         ChatRequestFactory(
             context = get(),
@@ -178,6 +182,7 @@ val appModule = module {
             memoryRepository = get(),
             filesManager = get(),
             workspaceRepository = get(),
+            requestMeter = get(),
         )
     }
 

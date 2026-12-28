@@ -1,0 +1,58 @@
+# C01 Main-Session Context Baseline — synthetic workloads, not real sessions
+
+Recorded on pre-C01 main (`e225a746`) before changing measurement or context algorithms.
+All workloads live in `ContextBaselineWorkloads.kt` and are replayed by `ContextBaselineTest.kt`
+using deterministic IDs, timestamps, and offline wire capture (zero live API calls, zero paid OCR).
+
+- `longLoopBacklog` (C06/C08/C10): starts ~268K with 22 old trimmable tool batches already outside
+  `keepRecentAgentSteps = 8`, 24 consecutive steps of ~4K each, preference 272K. Replays
+  `unmanaged_400k`, `unmanaged_300k_hard_cap` (aborts on hard cap, never counts skipped steps as
+  savings), `current_auto`, and test-only `simple_fixed_watermark`.
+- `longLoopSliding` (C06/C08/C10): starts ~268K with 0 initially trimmable batches; each of the 24
+  steps slides one ~4K batch out of recent protection while adding ~4K.
+- `compositeSession` (C03.1/C10): combines early server-search + local mixed turns, 40 mid-session
+  already-referenced (`foldCall = false`) calls still carrying ~50.6K chars of inline script args,
+  and late concentrated reads. Keeps idle history preview (`55,679`) separate from full compiled
+  API input (`55,891`).
+- `c031MixedServerAndThought` (C03.1): 10 old local steps under pure local (`10`), server search
+  after step 4 (`3`), server search at start (`0`), and server search after step 4 + non-replayed
+  plain thought (byte-identical pre-trim wire digest `249495b4842acf20`, drops from `3` to `0`).
+- `c031StagedParallelTrim` (C03.1): parallel pair of large-script calls — direct max trim (`302`
+  tokens) vs single-item `TRIM` then max trim (stuck at `4,409` tokens).
+- `c031AppendRestoresFolded` (C03.1): 2 folded batches followed by small local append (`2,358`
+  tokens) vs small local + server search (markers stay in `state.trimmed`, old payloads re-enter at
+  `10,524` tokens).
+- `perItemReferenceScaling` (C03.1/C10): design discussion (no summary, fixed prose + write +
+  failed shell + `ask_user` decision) with 10 / 50 / 200 routine reads comparing full replay,
+  output-only trim, and per-item fold (`330` -> `1,650` -> `6,600` reference tokens).
+- `investigationHandoff` (C04/C10): read-only investigation with mid-task constraint, `session_state`
+  hypothesis disproved in the same step, interrupted before next inference, and resumed on a foreign
+  model (Claude) that cannot replay Model A's Responses encrypted reasoning (`with_working_notes` vs
+  `without_working_notes`).
+- `endToEndParity` (C01/C03): real `TurnEngine` + `ConversationSession` + `SessionContext` +
+  rejection retry + idle `manualPlan` + `ContextCommands.TRIM` + toolless `dispatchCompression`.
+
+Re-run via `./tools/fast-check.sh app --tests '*ContextBaselineTest'`.
+Synthetic token estimates and local timings are comparative offline baselines, not live bills.
+
+## Independent pre-C01 replay
+
+Replayed both fixture files against the unchanged production tree at `e225a746` (before C01,
+without the new meter arguments). The same `baseline.json` matched byte for byte. Do not update
+that file to make a later strategy pass. Record its trajectory against these fixed workloads instead.
+
+One ARM64 PRoot / Java 21 unit-test run on the phone. Each cell is **full prompt compilations /
+elapsed ms / observed heap delta KiB**. Elapsed time covers the loop, not Gradle. Heap delta is
+`max(0, usedAfter - usedBefore)`; GC can mask allocations. A zero is not zero allocation or a
+peak-memory measurement. Timings and memory are diagnostic samples, not regression thresholds.
+
+| Original comparison | Backlog | Sliding |
+| --- | ---: | ---: |
+| Unmanaged, 400K | 24 / 1307 / 27555 | 24 / 242 / 36516 |
+| Unmanaged, 300K hard cap | 8 / 79 / 11553 | 9 / 49 / 11279 |
+| Pre-C01 automatic | 25 / 2426 / 0 | 43 / 557 / 0 |
+| Simple fixed watermark | 25 / 250 / 0 | 43 / 450 / 0 |
+
+The 300K runs stop **before dispatch** on steps 8 and 9, respectively. Their failed final
+compilations count; unfinished work is not savings. All other runs complete 24 steps without
+a summary. JVM warm-up and run order differ; do not infer a speedup from a single replay.

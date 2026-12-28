@@ -1,26 +1,26 @@
 package me.rerere.rikkahub.data.ai.context
 
-import java.io.File
-import java.net.URI
 import me.rerere.ai.agent.StepRequest
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.effectiveToolCompat
-import me.rerere.ai.provider.executionSource
 import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.MeasurementPayload
-import me.rerere.ai.util.mediaRevision
+import me.rerere.ai.util.RequestFiles
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
-import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Session-local only. One boundary per message and per part, including a growing assistant reply.
  * Do not retain the request, credentials, tool closures, message bodies or file contents. */
-internal data class InputPrefix(val protocol: String, val boundaries: List<String>, val notes: List<String>, val media: List<String> = emptyList()) {
+data class InputPrefix(
+    val protocol: String,
+    val boundaries: List<String>,
+    val notes: List<String>,
+    val media: List<String> = emptyList(),
+) {
     // Store only a digest and a count of cached part versions, never bodies or credentials.
     fun digest(count: Int): String = fingerprint("$protocol:$notes:${boundaries.subList(0, count)}")
 
@@ -30,34 +30,49 @@ internal data class InputPrefix(val protocol: String, val boundaries: List<Strin
         }
 }
 
-private fun List<UIMessagePart>.mediaVersions(out: MutableList<String>): Boolean {
-    for (part in this) {
-        val url = when (part) {
-            is UIMessagePart.Image -> part.url
-            is UIMessagePart.Audio -> part.url
-            is UIMessagePart.Video -> part.url
-            is UIMessagePart.Document -> part.url
-            is UIMessagePart.Tool -> {
-                if (!part.output.mediaVersions(out)) return false
-                continue
+/** Capture the local sources actually present on the wire, including nested tool output.
+ * Unknown/remote media cannot establish a usage anchor. Do not fetch it to compare projections. */
+internal fun MeasurementPayload.mediaSnapshot(files: RequestFiles): MediaSnapshot {
+    val local = mutableMapOf<String, String?>()
+    val versions = mutableListOf<String>()
+    var known = true
+    fun visit(parts: List<UIMessagePart>) {
+        for (part in parts) {
+            val url = when (part) {
+                is UIMessagePart.Image -> part.url
+                is UIMessagePart.Audio -> part.url
+                is UIMessagePart.Video -> part.url
+                is UIMessagePart.Document -> part.url
+                is UIMessagePart.Tool -> {
+                    visit(part.output)
+                    continue
+                }
+                else -> continue
             }
-            else -> continue
+            val revision = when {
+                url.startsWith("data:") -> "inline"
+                url.startsWith("file:") -> {
+                    if (url !in local) local[url] = files.mediaRevision(url)
+                    local[url]
+                }
+                else -> null
+            }
+            if (revision == null) known = false
+            else versions += fingerprint("${part.version()}:$revision")
         }
-        // Part version includes inline bytes, page, MIME and conversion metadata.
-        val revision = when {
-            url.startsWith("data:") -> "inline"
-            url.startsWith("file:") -> runCatching { File(URI(url)).mediaRevision() }.getOrNull() ?: return false
-            else -> return false
-        }
-        out += fingerprint("${part.version()}:$revision")
     }
-    return true
+    messages.forEach { visit(it.parts) }
+    return MediaSnapshot(local, versions.takeIf { known })
 }
 
-internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: MeasurementPayload): InputPrefix? {
+internal data class MediaSnapshot(val local: Map<String, String?>, val versions: List<String>?)
+
+internal fun StepRequest.inputPrefix(
+    provider: ProviderSetting,
+    payload: MeasurementPayload,
+    media: List<String>,
+): InputPrefix {
     val visible = payload.messages
-    val media = mutableListOf<String>()
-    if (!visible.all { it.parts.mediaVersions(media) }) return null
     val model = params.model
     val protocol = fingerprint(buildString {
         appendLine(LocalExecutionTarget(model, provider, false).routeKey())
@@ -98,44 +113,16 @@ internal fun StepRequest.inputPrefix(provider: ProviderSetting, payload: Measure
 
 /** Keep the existing display key. A channel match or a transcript key alone says nothing
  * about the system prompt, schema, effective overrides or projected parts of a growing reply. */
-internal fun RequestBudget.bindUsage(window: String): String {
+fun RequestBudget.bindUsage(window: String): String {
     val input = prefix?.takeIf { it.media.isEmpty() } ?: return window
     val count = input.boundaries.size
     return "$window:$count:${input.digest(count)}:${costs?.total ?: return window}"
 }
 
-/** A restored size observation is never a cache hit, nor a waiver of a local hard limit.
- * Legacy reports remain available to the UI but cannot certify a replay prefix. */
-internal fun PreparedModelRequest.restoreUsage(
-    history: ContextHistory,
-    chat: Conversation,
-    provider: ProviderSetting,
-): RequestBudget {
-    val prefix = budget.prefix ?: return budget
-    if (prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
-    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
-    val reply = history.branch.getOrNull(index) ?: return budget
-    val source = reply.lastRequestSource ?: return budget
-    if (reply.id in history.state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
-        reply.stopReason in TERMINAL_INTERRUPTED_STOPS ||
-        !source.sameTarget(provider.executionSource(step.params.model, step.params.customHeaders))) return budget
-    val input = reply.lastUsage?.reportedInput ?: return budget
-    val keys = reply.windowKey?.split(':', limit = 4) ?: return budget
-    if (keys.size != 4 || keys[0] != history.windowKey(chat, index + 1)) return budget
-    val count = keys[1].toIntOrNull()?.takeIf { it in 1..prefix.boundaries.size } ?: return budget
-    if (prefix.digest(count) != keys[2]) return budget
-    val previous = keys[3].toLongOrNull()?.takeIf { it in 0..budget.localTokens.toLong() } ?: return budget
-    // Compare like with like: a large suffix added after this step must not hide an aggregate bill.
-    if (input.looksAggregated(reply.estimatedInput ?: previous.toInt())) return budget.copy(ignoredInput = input)
-    val next = (input + budget.localTokens.toLong() - previous).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    if (!budget.fits && next < budget.inputTokens) return budget
-    return budget.copy(inputTokens = next, reportedBase = input, restored = true)
-}
-
 /** A maintenance rewrite breaks exact-prefix calibration. Within this preparation only, carry a
  * proportional margin for an observed underestimate. Never discount a different projection or
  * carry the entire error of a huge transcript into a small summary. The next report starts fresh. */
-internal fun RequestBudget.forRewriteOf(initial: RequestBudget): RequestBudget {
+fun RequestBudget.forRewriteOf(initial: RequestBudget): RequestBudget {
     if (initial.reportedBase == null || reportedBase != null || prefix == null ||
         prefix.protocol != initial.prefix?.protocol) return this
     val local = initial.localTokens.toLong()
@@ -146,7 +133,7 @@ internal fun RequestBudget.forRewriteOf(initial: RequestBudget): RequestBudget {
 }
 
 /** Hints for the next step, never discounts against a provider or user limit. */
-internal data class InputTrend(
+data class InputTrend(
     val growth: Int = 0,
     val error: Int = 0,
     val cacheRead: Int = 0,
@@ -156,10 +143,10 @@ internal data class InputTrend(
 /** A single HTTP response may bill multiple internal passes. Compare to the estimate for that
  * same request (including tools and any known growth), not to the previous bill. Require both a
  * large absolute discrepancy and a doubling; small framing differences aren't useful evidence. */
-internal fun Int.looksAggregated(expected: Int, newMedia: Boolean = false): Boolean =
+fun Int.looksAggregated(expected: Int, newMedia: Boolean = false): Boolean =
     !newMedia && toLong() - expected >= maxOf(8192, expected)
 
-internal data class InputObservation(
+data class InputObservation(
     val prefix: InputPrefix,
     val local: Long,
     val reported: Int,
@@ -168,7 +155,7 @@ internal data class InputObservation(
 )
 
 /** Call only for the chosen request after its provider step is committed. Missing input clears the anchor. */
-internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
+fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val input = usage?.reportedInput ?: return null
     val key = prefix ?: return null
     val local = costs?.total ?: return null
@@ -184,7 +171,7 @@ internal fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     ))
 }
 
-internal fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBudget {
+fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBudget {
     val limits = capacity?.copy(strictInputLimit = strict?.takeIf { it > 0 } ?: capacity.strictInputLimit)
     val limit = limits?.available ?: minOf(inputLimit, strict?.takeIf { it > 0 } ?: Int.MAX_VALUE)
     // Always subtract the uncorrected estimate. The delta already contains all replayed output,

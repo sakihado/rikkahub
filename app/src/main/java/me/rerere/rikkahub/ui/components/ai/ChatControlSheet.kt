@@ -43,21 +43,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.util.AndroidRequestFiles
+import me.rerere.rikkahub.data.ai.dataAccess
+import me.rerere.rikkahub.data.ai.replayParams
+import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.ai.util.RequestSizeEstimate
-import me.rerere.ai.util.estimateRequestBytes
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
-import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.targetFor
@@ -117,10 +117,11 @@ internal fun ChatControlSheet(
     val settings = remember(global, conversation.config?.searchService) {
         global.copy(searchServiceSelected = global.searchServices.indexOfFirst { it.id == conversation.config?.searchService })
     }
-    val target = remember(settings, conversation.config) { settings.localTarget(conversation) }
+    val target = remember(settings, conversation.id, conversation.assistantId, conversation.config) { settings.localTarget(conversation) }
     val provider = target?.setting
     val contextControls = LocalContextControls.current
     val workspaceRepository: WorkspaceRepository = koinInject()
+    val requestMeter: RequestMeter = koinInject()
     val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
 
     val backend by koinInject<me.rerere.rikkahub.hostshell.HostPrivilegeManager>().backendState.collectAsState()
@@ -139,10 +140,10 @@ internal fun ChatControlSheet(
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
-    val estimate by produceState<RequestSizeEstimate?>(null, conversation.messageNodes, conversation.contextState, provider, target) {
+    val estimate by produceState<RequestSizeEstimate?>(null, conversation, settings, target, requestMeter) {
         value = withContext(Dispatchers.IO) {
-            val params = target?.model?.let { TextGenerationParams(it, customHeaders = it.customHeaders) }
-            val history = ContextProjection(ContextHistory(conversation)).render()
+            val params = target.replayParams(conversation.bindConfig(settings))
+            val history = ContextProjection(ContextHistory(conversation, settings.dataAccess(conversation))).render()
             // The wire view contains placeholders instead of omitted attachments. Count
             // user controls on the visible originals, not on their protocol representation.
             var count = 0
@@ -156,7 +157,7 @@ internal fun ChatControlSheet(
                 if (part is UIMessagePart.Tool && part.isLocallyOwned) part.output.forEach(::countAttachment)
                 else countAttachment(part)
             }
-            history.requestHistory().expandNotices().estimateRequestBytes(provider.replayTarget(params), AndroidRequestFiles)
+            requestMeter.estimateHistoryBytes(history.requestHistory().expandNotices(), provider, params)
                 .copy(attachmentCount = count, omittedCount = omitted)
         }
     }

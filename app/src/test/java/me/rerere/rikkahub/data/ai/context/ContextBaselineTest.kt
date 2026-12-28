@@ -1,0 +1,954 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.HttpException
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.LocalTurnBinding
+import me.rerere.rikkahub.data.ai.compressionContext
+import me.rerere.rikkahub.data.ai.compressionInputs
+import me.rerere.rikkahub.data.ai.dispatchCompression
+import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.requestHistory
+import me.rerere.rikkahub.data.ai.retryPolicy
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationContext
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.TrimmedOutput
+import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.service.ConversationSession
+import me.rerere.rikkahub.service.FakeConversationStore
+import me.rerere.rikkahub.service.LocalModelBackendAdapter
+import me.rerere.rikkahub.service.PreparedTurn
+import me.rerere.rikkahub.service.SessionContext
+import me.rerere.rikkahub.service.TurnEngine
+import me.rerere.rikkahub.service.TurnOutcome
+import me.rerere.rikkahub.service.manualPlan
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.coroutines.EmptyCoroutineContext
+
+/**
+ * C01 offline baseline suite.
+ *
+ * Establishes reproducible pre-refactor behavior and deterministic metrics across:
+ * - Two 24-step long loops (backlog vs sliding-one-batch-per-step) under unmanaged, current auto,
+ *   and test-only fixed-watermark comparators.
+ * - Composite long session mixing server search + local calls, already-referenced large-arg scripts,
+ *   and recent investigation (idle preview vs full compiled API request).
+ * - C03.1 anti-examples (mixed server/local + non-replayed thought, staged parallel trim, append
+ *   causing folded batches to re-enter).
+ * - Per-item reference cost scaling in a design discussion (N = 10, 50, 200).
+ * - Read-only investigation interrupted before next inference and resumed on a foreign model that
+ *   cannot replay prior thinking (with vs without working-memory notes).
+ * - Real end-to-end pipeline parity (TurnEngine + SessionContext + rejection retry + manual preview +
+ *   ContextCommands + toolless compression).
+ *
+ * Re-run via:
+ * `./tools/fast-check.sh app --tests '*ContextBaselineTest'`
+ */
+class ContextBaselineTest {
+    private val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+
+    @Serializable
+    internal data class BaselineSnapshot(
+        val longLoopBacklog: Map<String, ContextBaselineWorkloads.LongLoopMetrics>,
+        val longLoopSliding: Map<String, ContextBaselineWorkloads.LongLoopMetrics>,
+        val compositeSession: CompositeMetrics,
+        val c031MixedServerAndThought: Map<String, MixedTrimMetrics>,
+        val c031StagedParallelTrim: StagedTrimMetrics,
+        val c031AppendRestoresFolded: AppendFoldMetrics,
+        val perItemReferenceScaling: List<ReferenceScaleMetrics>,
+        val investigationHandoff: Map<String, InvestigationHandoffMetrics>,
+        val endToEndParity: EndToEndParityMetrics,
+    )
+
+    @Serializable
+    data class CompositeMetrics(
+        val idlePreviewBeforeTokens: Int,
+        val idlePreviewEstimatedNetTokens: Long,
+        val idlePreviewRemainingTokens: Long,
+        val idlePreviewTargetCount: Int,
+        val idlePreviewRequiresModel: Boolean,
+        val idleDecisionCounts: Map<String, Int>,
+        val compiledInputTokens: Int,
+        val compiledToolInputTokens: Long,
+        val compiledToolOutputTokens: Long,
+        val compiledReferenceTokens: Long,
+        val compiledBodyTokens: Long,
+        val compiledPromptsAndMemoryTokens: Long,
+        val compiledToolDefinitionsTokens: Long,
+        val compiledBodyBytes: Long,
+        val wireBytes: Int,
+        val alreadyReferencedCount: Int,
+        val stuckArgCharsApprox: Int,
+    )
+
+    @Serializable
+    data class MixedTrimMetrics(
+        val trimCount: Int,
+        val beforeTokens: Int,
+        val afterTokens: Int,
+        val beforeWireBytes: Int,
+        val afterWireBytes: Int,
+        val beforeWireDigest: String,
+    )
+
+    @Serializable
+    data class StagedTrimMetrics(
+        val initialTokens: Int,
+        val initialWireBytes: Int,
+        val directMaxTokens: Int,
+        val directMaxWireBytes: Int,
+        val directFoldedCount: Int,
+        val afterSingleTrimTokens: Int,
+        val afterSingleTrimSiblingUntouched: Boolean,
+        val afterStagedMaxTokens: Int,
+        val afterStagedMaxWireBytes: Int,
+        val afterSecondMaxTokens: Int,
+    )
+
+    @Serializable
+    data class AppendFoldMetrics(
+        val controlMarkersRetained: Int,
+        val treatmentMarkersRetained: Int,
+        val controlTokens: Int,
+        val treatmentTokens: Int,
+        val controlWireBytes: Int,
+        val treatmentWireBytes: Int,
+        val controlOldPayloadInWire: Boolean,
+        val treatmentOldPayloadInWire: Boolean,
+    )
+
+    @Serializable
+    data class ReferenceScaleMetrics(
+        val routineReadCount: Int,
+        val fullReplayTokens: Int,
+        val fullReplayWireBytes: Int,
+        val outputOnlyTrimTokens: Int,
+        val outputOnlyTrimRefTokens: Long,
+        val outputOnlyTrimToolInputTokens: Long,
+        val outputOnlyTrimWireBytes: Int,
+        val perItemFoldTokens: Int,
+        val perItemFoldRefTokens: Long,
+        val perItemFoldToolInputTokens: Long,
+        val perItemFoldWireBytes: Int,
+    )
+
+    @Serializable
+    data class InvestigationHandoffMetrics(
+        val withNotes: Boolean,
+        val resumeProviderCalls: Int,
+        val summaryCalls: Int,
+        val toolDispatchesOnResume: Int,
+        val firstResumedInputTokens: Int,
+        val firstResumedWireBytes: Int,
+        val privateThoughtLeaked: Boolean,
+        val encryptedPayloadLeaked: Boolean,
+        val disprovingEvidencePresent: Boolean,
+        val workingSnapshotPresent: Boolean,
+        val disprovedHypothesisInSnapshot: Boolean,
+        val excludedCauseInSnapshot: Boolean,
+    )
+
+    @Serializable
+    data class EndToEndParityMetrics(
+        val turnProviderCalls: Int,
+        val turnRetries: Int,
+        val turnSummaryCalls: Int,
+        val committedTrimmedCount: Int,
+        val turnWireDigests: List<String>,
+        val idlePreviewBefore: Int,
+        val idlePreviewNet: Long,
+        val singleTrimCommittedCount: Int,
+        val compressionWireDigest: String,
+        val compressionHasChatTools: Boolean,
+    )
+
+    /**
+     * Replay a 24-step long loop under:
+     * - `unmanaged_400k`: maintenance off, 400K hard limit (completes all 24 steps)
+     * - `unmanaged_300k_hard_cap`: maintenance off, 300K hard limit (aborts on hard limit, never claims savings)
+     * - `current_auto`: current production ContextManager.prepare with preference = 272K
+     * - `simple_fixed_watermark`: test-only fixed-watermark comparator (trim eligible batches when > 272K)
+     */
+    private suspend fun runLongLoopComparison(
+        workload: ContextBaselineWorkloads.LongLoopWorkload,
+    ): Pair<Map<String, ContextBaselineWorkloads.LongLoopMetrics>, Map<String, Pair<Long, Long>>> {
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val tools = ContextBaselineWorkloads.baselineTools()
+
+        suspend fun replay(
+            strategy: String,
+            providerInputLimit: Int,
+            enabled: Boolean,
+            fixedWatermarkOnly: Boolean = false,
+        ): Pair<ContextBaselineWorkloads.LongLoopMetrics, Pair<Long, Long>> {
+            val model = ContextBaselineWorkloads.defaultModel(providerInputLimit = providerInputLimit)
+            val params = TextGenerationParams(model, tools = tools, sessionId = "baseline-${workload.name}-$strategy")
+            val compiler = ContextBaselineWorkloads.offlineCompiler(provider, model)
+
+            var state = workload.initialState.copy(
+                policy = workload.initialState.policy.copy(enabled = enabled),
+            )
+            val baseMessages = workload.initialMessages.dropLast(1)
+            var reply = workload.initialMessages.last()
+            var observation: InputObservation? = null
+            var lastPrefix: InputPrefix? = null
+
+            var compileCount = 0
+            var summaryCalls = 0
+            var trimEvents = 0
+            var totalTrimmedItems = 0
+            var prefixRewrites = 0
+            var commitCount = 0
+            var interruptedAt: Int? = null
+            val trajectory = mutableListOf<Int>()
+
+            val manager = ContextManager(provider, manualModel = model, manualParams = params, meter = AppRequestMeter) { _, _ ->
+                summaryCalls++
+                "Synthetic handoff summary #$summaryCalls covering prior completed work."
+            }
+
+            val runtime = Runtime.getRuntime()
+            val memBefore = runtime.totalMemory() - runtime.freeMemory()
+            val startNs = System.nanoTime()
+
+            for ((idx, addition) in workload.stepAdditions.withIndex()) {
+                val stepNum = idx + 1
+                reply = reply.copy(
+                    parts = reply.parts + addition,
+                    committedPartCount = reply.parts.size + 1,
+                    stepCount = (reply.stepCount ?: 0) + 1,
+                )
+                val messages = baseMessages + reply
+                val history = ContextHistory(messages, state)
+
+                val stepResult = runCatching {
+                    if (!fixedWatermarkOnly) {
+                        val prepared = manager.prepare(history, { throw it }, previous = observation) { projection ->
+                            compileCount++
+                            compiler.compile(projection, params, null).measure(provider, trackPrefix = true, meter = AppRequestMeter)
+                        }
+                        if (prepared.state != state) {
+                            commitCount++
+                            val addedTrims = prepared.state.trimmed.size - state.trimmed.size
+                            if (addedTrims > 0) {
+                                trimEvents++
+                                totalTrimmedItems += addedTrims
+                            }
+                            state = prepared.state
+                        }
+                        prepared.budget
+                    } else {
+                        // Test-only simple fixed-watermark comparator using the same real protection & measurement boundary.
+                        compileCount++
+                        var compiled = compiler.compile(ContextProjection(history), params, null)
+                            .measure(provider, trackPrefix = true, meter = AppRequestMeter)
+                        var budget = compiled.budget.forChat(state.policy.strictInputTokens, observation)
+                        if (budget.inputTokens > workload.preferenceTokens) {
+                            val plan = history.planMaintenance(
+                                MaintenanceOrigin.AUTOMATIC,
+                                MaintenanceIntent.TRIM_ONLY,
+                                provider,
+                                model = model,
+                                budget = budget,
+                                params = params,
+                                meter = AppRequestMeter,
+                            )
+                            if (plan.targets.isNotEmpty()) {
+                                val nextHistory = plan.candidate
+                                compileCount++
+                                compiled = compiler.compile(ContextProjection(nextHistory), params, null)
+                                    .measure(provider, trackPrefix = true, meter = AppRequestMeter)
+                                budget = compiled.budget.forChat(state.policy.strictInputTokens, observation)
+                                    .forRewriteOf(budget)
+                                trimEvents++
+                                totalTrimmedItems += plan.targets.size
+                                commitCount++
+                                state = nextHistory.state
+                            }
+                        }
+                        budget.requireChatFits()
+                        budget
+                    }
+                }
+
+                if (stepResult.isFailure) {
+                    val err = stepResult.exceptionOrNull()
+                    assertTrue(
+                        "Unexpected non-budget error in $strategy step $stepNum: $err",
+                        err is ContextStateException && err.budgetExceeded,
+                    )
+                    interruptedAt = stepNum
+                    break
+                }
+
+                val budget = stepResult.getOrThrow()
+                val currentPrefix = budget.prefix
+                if (lastPrefix != null && currentPrefix != null && !currentPrefix.extends(lastPrefix)) {
+                    prefixRewrites++
+                }
+                val cached = if (lastPrefix != null && currentPrefix != null && currentPrefix.extends(lastPrefix)) {
+                    (budget.inputTokens * 85) / 100
+                } else 0
+                observation = budget.observation(
+                    TokenUsage(promptTokens = budget.inputTokens, completionTokens = 128, cachedTokens = cached),
+                )
+                lastPrefix = currentPrefix
+                trajectory += budget.inputTokens
+            }
+
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val memAfter = runtime.totalMemory() - runtime.freeMemory()
+            val heapDeltaKb = ((memAfter - memBefore) / 1024L).coerceAtLeast(0L)
+
+            return ContextBaselineWorkloads.LongLoopMetrics(
+                strategy = strategy,
+                stepsCompleted = trajectory.size,
+                interruptedAtStep = interruptedAt,
+                startTokens = trajectory.firstOrNull() ?: 0,
+                endTokens = trajectory.lastOrNull() ?: 0,
+                minTokens = trajectory.minOrNull() ?: 0,
+                maxTokens = trajectory.maxOrNull() ?: 0,
+                withinPreferenceSteps = trajectory.count { it <= workload.preferenceTokens },
+                trimEvents = trimEvents,
+                totalTrimmedItems = totalTrimmedItems,
+                summaryCalls = summaryCalls,
+                prefixRewrites = prefixRewrites,
+                fullCompileCount = compileCount,
+                commitCount = commitCount,
+                trajectory = trajectory,
+            ) to (elapsedMs to heapDeltaKb)
+        }
+
+        val results = linkedMapOf<String, ContextBaselineWorkloads.LongLoopMetrics>()
+        val perf = linkedMapOf<String, Pair<Long, Long>>()
+        for ((key, triple) in listOf(
+            "unmanaged_400k" to Triple(400_000, false, false),
+            "unmanaged_300k_hard_cap" to Triple(300_000, false, false),
+            "current_auto" to Triple(400_000, true, false),
+            "simple_fixed_watermark" to Triple(400_000, true, true),
+        )) {
+            val (metrics, timing) = replay(key, triple.first, triple.second, triple.third)
+            results[key] = metrics
+            perf[key] = timing
+        }
+        return results to perf
+    }
+
+    private suspend fun runCompositeSessionBaseline(): CompositeMetrics {
+        val fixture = ContextBaselineWorkloads.mixedHistoryCompositeSession()
+        val target = LocalExecutionTarget(fixture.model, fixture.provider, stream = false)
+        val options = MaintenanceOptions(
+            intent = MaintenanceIntent.TRIM_ONLY,
+            scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX,
+        )
+        val (plan, preview) = fixture.conversation.manualPlan(
+            target = target,
+            options = options,
+            origin = MaintenanceOrigin.USER,
+            access = DataAccess(),
+        )
+        assertFalse(preview.requiresModel)
+
+        val params = LocalTurnBinding(fixture.conversation, target, DataAccess())
+            .params(tools = ContextBaselineWorkloads.baselineTools())
+        val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.provider, fixture.model)
+        val history = ContextHistory(fixture.conversation, DataAccess())
+        val compiled = compiler.compile(ContextProjection(history), params, null)
+            .measure(fixture.provider, trackPrefix = true, meter = AppRequestMeter)
+        val costs = checkNotNull(compiled.budget.costs)
+        val wire = ContextBaselineWorkloads.captureWireBody(fixture.provider, compiled.step)
+
+        // Idle preview counts history only; compiled chat request includes system prompt + tool schemas + framing.
+        assertTrue(compiled.budget.inputTokens > preview.before)
+        // Stuck arguments in the 40 already-referenced calls contribute significant toolInput cost.
+        assertTrue(costs.toolInput > 10_000L)
+        assertTrue(costs.references > 0L)
+
+        return CompositeMetrics(
+            idlePreviewBeforeTokens = preview.before,
+            idlePreviewEstimatedNetTokens = preview.estimatedNetTokens,
+            idlePreviewRemainingTokens = preview.before - preview.estimatedNetTokens,
+            idlePreviewTargetCount = plan.targets.size,
+            idlePreviewRequiresModel = preview.requiresModel,
+            idleDecisionCounts = preview.counts.toSortedMap(),
+            compiledInputTokens = compiled.budget.inputTokens,
+            compiledToolInputTokens = costs.toolInput,
+            compiledToolOutputTokens = costs.toolOutput,
+            compiledReferenceTokens = costs.references,
+            compiledBodyTokens = costs.body,
+            compiledPromptsAndMemoryTokens = costs.promptsAndMemory,
+            compiledToolDefinitionsTokens = costs.toolDefinitions,
+            compiledBodyBytes = compiled.budget.bodyBytes,
+            wireBytes = wire.toByteArray().size,
+            alreadyReferencedCount = fixture.alreadyReferencedCount,
+            stuckArgCharsApprox = fixture.stuckArgCharsApprox,
+        )
+    }
+
+    private suspend fun runC031MixedServerAndThoughtBaseline(): Map<String, MixedTrimMetrics> {
+        val provider = ContextBaselineWorkloads.defaultChatProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val options = MaintenanceOptions(
+            intent = MaintenanceIntent.TRIM_ONLY,
+            scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX,
+        )
+
+        val cases = linkedMapOf(
+            "pure_local" to ContextBaselineWorkloads.c031MixedServerAndThought(null, false),
+            "server_after_4" to ContextBaselineWorkloads.c031MixedServerAndThought(4, false),
+            "server_at_start" to ContextBaselineWorkloads.c031MixedServerAndThought(0, false),
+            "server_after_4_with_unreplayed_thought" to ContextBaselineWorkloads.c031MixedServerAndThought(4, true),
+        )
+        val out = linkedMapOf<String, MixedTrimMetrics>()
+        for ((name, history) in cases) {
+            val beforeStep = StepRequest(ContextProjection(history).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val beforeWire = ContextBaselineWorkloads.captureWireBody(provider, beforeStep.step)
+            val plan = history.planMaintenance(
+                MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider,
+                model = model, options = options, params = params, meter = AppRequestMeter,
+            )
+            val afterStep = StepRequest(ContextProjection(plan.candidate).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val afterWire = ContextBaselineWorkloads.captureWireBody(provider, afterStep.step)
+            out[name] = MixedTrimMetrics(
+                trimCount = plan.targets.size,
+                beforeTokens = beforeStep.budget.inputTokens,
+                afterTokens = afterStep.budget.inputTokens,
+                beforeWireBytes = beforeWire.toByteArray().size,
+                afterWireBytes = afterWire.toByteArray().size,
+                beforeWireDigest = fingerprint(beforeWire).take(16),
+            )
+        }
+        // Fix exact pre-C03.1 anti-example behavior:
+        assertEquals(10, out.getValue("pure_local").trimCount)
+        assertEquals(3, out.getValue("server_after_4").trimCount)
+        assertEquals(0, out.getValue("server_at_start").trimCount)
+        assertEquals(0, out.getValue("server_after_4_with_unreplayed_thought").trimCount)
+        // Byte-for-byte identical pre-trim wire payload, yet old localPrefixLimit drops 3 -> 0!
+        assertEquals(
+            out.getValue("server_after_4").beforeWireDigest,
+            out.getValue("server_after_4_with_unreplayed_thought").beforeWireDigest,
+        )
+        return out
+    }
+
+    private suspend fun runC031StagedParallelTrimBaseline(): StagedTrimMetrics {
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair()
+        val reply = base.branch.last()
+        val maxTrim = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+
+        suspend fun measureHistory(h: ContextHistory): Pair<Int, Int> {
+            val step = StepRequest(ContextProjection(h).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val wire = ContextBaselineWorkloads.captureWireBody(provider, step.step)
+            return step.budget.inputTokens to wire.toByteArray().size
+        }
+
+        val (initTokens, initWire) = measureHistory(base)
+
+        // Path A: Direct ALL + TRIM_ONLY + MAX folds whole group (inputs + outputs).
+        val directPlan = base.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, model = model, options = maxTrim, params = params, meter = AppRequestMeter)
+        val (directTokens, directWire) = measureHistory(directPlan.candidate)
+        val directFoldedCount = directPlan.candidate.state.trimmed.count { it.foldCall }
+        assertEquals(2, directFoldedCount)
+
+        // Path B: First single-item TRIM on part 0 (must not touch sibling part 1).
+        val status = checkNotNull(base.statusFor(reply.id))
+        val afterSingle = base.applyCommand(
+            ContextCommand(reply.id, status.version, ContextAction.TRIM, index = 0),
+            provider, params, meter = AppRequestMeter,
+        )
+        val (singleTokens, _) = measureHistory(afterSingle)
+        val siblingUntouched = afterSingle.state.trimmed.map { it.partIndex } == listOf(0)
+        assertTrue(siblingUntouched)
+        assertFalse(afterSingle.state.trimmed.single().foldCall)
+
+        // Then ALL + TRIM_ONLY + MAX on afterSingle: old behavior cannot upgrade to foldCall=true!
+        val stagedPlan = afterSingle.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, model = model, options = maxTrim, params = params, meter = AppRequestMeter)
+        val (stagedTokens, stagedWire) = measureHistory(stagedPlan.candidate)
+
+        // Running max trim a second time stays stuck at the exact same token count.
+        val secondPlan = stagedPlan.candidate.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, model = model, options = maxTrim, params = params, meter = AppRequestMeter)
+        val (secondTokens, _) = measureHistory(secondPlan.candidate)
+
+        assertTrue("Staged trim must remain stuck far above direct max trim in pre-C03.1", stagedTokens > directTokens + 3_000)
+        assertEquals(stagedTokens, secondTokens)
+
+        return StagedTrimMetrics(
+            initialTokens = initTokens,
+            initialWireBytes = initWire,
+            directMaxTokens = directTokens,
+            directMaxWireBytes = directWire,
+            directFoldedCount = directFoldedCount,
+            afterSingleTrimTokens = singleTokens,
+            afterSingleTrimSiblingUntouched = siblingUntouched,
+            afterStagedMaxTokens = stagedTokens,
+            afterStagedMaxWireBytes = stagedWire,
+            afterSecondMaxTokens = secondTokens,
+        )
+    }
+
+    private suspend fun runC031AppendAfterFoldedBaseline(): AppendFoldMetrics {
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+
+        val control = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = false)
+        val treatment = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = true)
+
+        val controlStep = StepRequest(ContextProjection(control).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+        val treatmentStep = StepRequest(ContextProjection(treatment).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+        val controlWire = ContextBaselineWorkloads.captureWireBody(provider, controlStep.step)
+        val treatmentWire = ContextBaselineWorkloads.captureWireBody(provider, treatmentStep.step)
+
+        val controlHasOld = "fold-1-out" in controlWire || "fold-2-out" in controlWire
+        val treatmentHasOld = "fold-1-out" in treatmentWire && "fold-2-out" in treatmentWire
+        // Pre-C03.1 anti-example: markers are still in state.trimmed, yet treatment re-injects both old batches!
+        assertEquals(2, control.state.trimmed.size)
+        assertEquals(2, treatment.state.trimmed.size)
+        assertFalse(controlHasOld)
+        assertTrue(treatmentHasOld)
+        assertTrue(treatmentStep.budget.inputTokens > controlStep.budget.inputTokens + 6_000)
+
+        return AppendFoldMetrics(
+            controlMarkersRetained = control.state.trimmed.size,
+            treatmentMarkersRetained = treatment.state.trimmed.size,
+            controlTokens = controlStep.budget.inputTokens,
+            treatmentTokens = treatmentStep.budget.inputTokens,
+            controlWireBytes = controlWire.toByteArray().size,
+            treatmentWireBytes = treatmentWire.toByteArray().size,
+            controlOldPayloadInWire = controlHasOld,
+            treatmentOldPayloadInWire = treatmentHasOld,
+        )
+    }
+
+    private suspend fun runPerItemReferenceScalingBaseline(): List<ReferenceScaleMetrics> {
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel(providerInputLimit = 500_000)
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+
+        return listOf(10, 50, 200).map { count ->
+            val base = ContextBaselineWorkloads.designDiscussionWithRoutineReads(count)
+            val reply = base.branch[1]
+
+            // 1. Full replay
+            val fullStep = StepRequest(ContextProjection(base).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val fullWire = ContextBaselineWorkloads.captureWireBody(provider, fullStep.step)
+
+            // 2. Output-only trim on routine reads (keep call inputs, replace each output with per-item ref)
+            val outputOnlyRefs = (0 until count).mapTo(mutableSetOf()) { idx ->
+                val call = reply.parts[idx] as UIMessagePart.Tool
+                TrimmedOutput(reply.id, call.toolCallId, idx, 1024L, call.version(), manual = true, foldCall = false)
+            }
+            val outputOnly = base.copy(state = base.state.copy(trimmed = outputOnlyRefs))
+            val outStep = StepRequest(ContextProjection(outputOnly).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val outWire = ContextBaselineWorkloads.captureWireBody(provider, outStep.step)
+            val outCosts = checkNotNull(outStep.budget.costs)
+
+            // 3. Per-item folded short records (foldCall = true on each routine read)
+            val foldedRefs = outputOnlyRefs.mapTo(mutableSetOf()) { it.copy(foldCall = true) }
+            val folded = base.copy(state = base.state.copy(trimmed = foldedRefs))
+            val foldStep = StepRequest(ContextProjection(folded).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            val foldWire = ContextBaselineWorkloads.captureWireBody(provider, foldStep.step)
+            val foldCosts = checkNotNull(foldStep.budget.costs)
+
+            // Necessary facts (write, failed test, ask_user decision) and prose stay intact in all representations.
+            for (wire in listOf(fullWire, outWire, foldWire)) {
+                assertTrue("workspace_write_file" in wire)
+                assertTrue("FAILED: RequestMeterTest" in wire)
+                assertTrue("Yes, idle preview must never run OCR or uploads." in wire)
+                assertTrue("Design rationale:" in wire)
+            }
+
+            ReferenceScaleMetrics(
+                routineReadCount = count,
+                fullReplayTokens = fullStep.budget.inputTokens,
+                fullReplayWireBytes = fullWire.toByteArray().size,
+                outputOnlyTrimTokens = outStep.budget.inputTokens,
+                outputOnlyTrimRefTokens = outCosts.references,
+                outputOnlyTrimToolInputTokens = outCosts.toolInput,
+                outputOnlyTrimWireBytes = outWire.toByteArray().size,
+                perItemFoldTokens = foldStep.budget.inputTokens,
+                perItemFoldRefTokens = foldCosts.references,
+                perItemFoldToolInputTokens = foldCosts.toolInput,
+                perItemFoldWireBytes = foldWire.toByteArray().size,
+            )
+        }.also { rows ->
+            // Confirm linear growth of per-item reference tokens across 10 -> 50 -> 200.
+            assertTrue(rows[1].perItemFoldRefTokens > rows[0].perItemFoldRefTokens * 3)
+            assertTrue(rows[2].perItemFoldRefTokens > rows[1].perItemFoldRefTokens * 3)
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.runInvestigationHandoffBaseline(): Map<String, InvestigationHandoffMetrics> {
+        val engine = TurnEngine()
+        val results = linkedMapOf<String, InvestigationHandoffMetrics>()
+        for (withNotes in listOf(true, false)) {
+            val fixture = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = withNotes)
+            val store = FakeConversationStore(fixture.conversation)
+            val session = ConversationSession(fixture.conversation.id, fixture.conversation, backgroundScope, store, {})
+            session.initialize(load = { fixture.conversation })
+
+            var providerCalls = 0
+            var summaryCalls = 0
+            var toolDispatches = 0
+            lateinit var firstResumedStep: StepRequest
+            var firstResumedBudget: RequestBudget? = null
+
+            val tools = ContextBaselineWorkloads.baselineTools().map { tool ->
+                tool.copy(execute = {
+                    toolDispatches++
+                    listOf(UIMessagePart.Text("unexpected tool re-dispatch"))
+                })
+            }
+            val providerBImpl = object : Provider<ProviderSetting> {
+                override suspend fun listModels(providerSetting: ProviderSetting) = listOf(fixture.modelB)
+                override suspend fun generateText(
+                    providerSetting: ProviderSetting,
+                    messages: List<UIMessage>,
+                    params: TextGenerationParams,
+                ) = error("stream expected")
+
+                override suspend fun streamText(
+                    providerSetting: ProviderSetting,
+                    messages: List<UIMessage>,
+                    params: TextGenerationParams,
+                ): Flow<StreamChunk> = flow {
+                    providerCalls++
+                    if (providerCalls == 1) firstResumedStep = StepRequest(messages, params)
+                    emit(StreamChunk.TextStart("t1"))
+                    emit(StreamChunk.TextDelta("t1", "Root cause confirmed: unstable buildTimestamp in generated manifest."))
+                    emit(StreamChunk.Finish("end_turn"))
+                }
+            }
+
+            val interrupted = fixture.conversation.currentMessages.last()
+            val outcome = engine.runTurn(session, "resume-$withNotes", breakpoint = interrupted) { chat ->
+                val scope = LocalTurnScope(fixture.settings.localResources(chat), chat)
+                val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.providerB, fixture.modelB)
+                val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools)
+                val params = TextGenerationParams(fixture.modelB, tools = tools, sessionId = chat.id.toString())
+                val maintenance = SessionContext(session, turn, { _, _, _, _ ->
+                    summaryCalls++
+                    "unexpected summary"
+                }, "compressing")
+                PreparedTurn(
+                    backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                        AgentRequest(providerBImpl, fixture.providerB, history, tools, stream = true) to object : AgentHooks {
+                            override suspend fun prepareStep(messages: List<UIMessage>): StepRequest =
+                                maintenance.prepare(messages, null) { projection ->
+                                    compiler.compile(projection, params, null)
+                                        .measure(fixture.providerB, trackPrefix = true, meter = AppRequestMeter)
+                                        .also { if (firstResumedBudget == null) firstResumedBudget = it.budget }
+                                }
+                        }
+                    },
+                    resumeTarget = turn.resumeTarget(tools),
+                    onDurableStep = maintenance::onDurableStep,
+                )
+            }
+            assertEquals(TurnOutcome.Completed, outcome)
+            assertEquals(1, providerCalls)
+            assertEquals(0, summaryCalls)
+            assertEquals(0, toolDispatches)
+
+            val wire = ContextBaselineWorkloads.captureWireBody(fixture.providerB, firstResumedStep)
+            val privateLeaked = fixture.privateThoughtText in wire
+            val encryptedLeaked = fixture.privateEncryptedPayload in wire
+            val evidencePresent = fixture.disprovingEvidence in wire
+            val snapshotPresent = "Committed session working memory" in wire
+            val hypothesisInSnapshot = fixture.disprovedHypothesis in wire
+            val excludedInSnapshot = fixture.excludedCause in wire
+
+            assertFalse(privateLeaked)
+            assertFalse(encryptedLeaked)
+            assertTrue(evidencePresent)
+            assertEquals(withNotes, snapshotPresent)
+            assertEquals(withNotes, hypothesisInSnapshot)
+            assertEquals(withNotes, excludedInSnapshot)
+
+            val key = if (withNotes) "with_working_notes" else "without_working_notes"
+            results[key] = InvestigationHandoffMetrics(
+                withNotes = withNotes,
+                resumeProviderCalls = providerCalls,
+                summaryCalls = summaryCalls,
+                toolDispatchesOnResume = toolDispatches,
+                firstResumedInputTokens = checkNotNull(firstResumedBudget).inputTokens,
+                firstResumedWireBytes = wire.toByteArray().size,
+                privateThoughtLeaked = privateLeaked,
+                encryptedPayloadLeaked = encryptedLeaked,
+                disprovingEvidencePresent = evidencePresent,
+                workingSnapshotPresent = snapshotPresent,
+                disprovedHypothesisInSnapshot = hypothesisInSnapshot,
+                excludedCauseInSnapshot = excludedInSnapshot,
+            )
+        }
+        return results
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.runEndToEndTurnParityBaseline(): EndToEndParityMetrics {
+        val model = ContextBaselineWorkloads.defaultModel(idSeed = 9020, modelId = "parity-model", providerInputLimit = 128_000)
+        val providerSetting = ContextBaselineWorkloads.defaultResponsesProvider(idSeed = 9120, apiKey = "parity-key")
+            .copy(models = listOf(model))
+        val assistant = Assistant(id = ContextBaselineWorkloads.fixedUuid(9220), name = "Parity", chatModelId = model.id, streamOutput = false)
+        val settings = Settings(
+            assistantId = assistant.id,
+            chatModelId = model.id,
+            assistants = listOf(assistant),
+            providers = listOf(providerSetting),
+        )
+        val q1 = ContextBaselineWorkloads.userMessage(700, "Inspect older module logs and then verify module 3.")
+        val oldCall = ContextBaselineWorkloads.shellCall("old-1", 1, "cat old1.log", ContextBaselineWorkloads.asciiBlock("old1", 1_500))
+        val oldCall2 = ContextBaselineWorkloads.shellCall("old-2", 2, "cat old2.log", ContextBaselineWorkloads.asciiBlock("old2", 1_500))
+        val a1 = ContextBaselineWorkloads.assistantMessage(701, listOf(oldCall, oldCall2, UIMessagePart.Text("Checked old logs.")), stepCount = 2)
+        val q2 = ContextBaselineWorkloads.userMessage(702, "Now read module 3 and finish.")
+        val initial = Conversation(
+            id = ContextBaselineWorkloads.fixedUuid(9320),
+            assistantId = assistant.id,
+            messageNodes = listOf(q1, a1, q2).map { it.toMessageNode() },
+            contextState = ConversationContext(
+                policy = ConversationContextPolicy(enabled = true, triggerTokens = 50_000, keepRecentAgentSteps = 1),
+            ),
+        ).bindConfig(settings)
+
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+        session.initialize(load = { initial })
+
+        val tools = listOf(
+            me.rerere.ai.core.Tool("inspect_mod", "Inspect a module", isReadOnly = true) {
+                listOf(UIMessagePart.Text(ContextBaselineWorkloads.asciiBlock("mod3-result", 600)))
+            },
+        )
+        var providerCalls = 0
+        var retries = 0
+        var summaryCalls = 0
+        val wireDigests = mutableListOf<String>()
+
+        val fakeProvider = object : Provider<ProviderSetting> {
+            override suspend fun listModels(providerSetting: ProviderSetting) = listOf(model)
+            override suspend fun streamText(
+                providerSetting: ProviderSetting,
+                messages: List<UIMessage>,
+                params: TextGenerationParams,
+            ) = error("non-streaming expected")
+
+            override suspend fun generateText(
+                providerSetting: ProviderSetting,
+                messages: List<UIMessage>,
+                params: TextGenerationParams,
+            ): TextGenerationResult {
+                providerCalls++
+                val wire = ContextBaselineWorkloads.captureWireBody(providerSetting, StepRequest(messages, params))
+                wireDigests += fingerprint(wire).take(16)
+                return when (providerCalls) {
+                    1 -> TextGenerationResult(
+                        id = "parity-resp-1",
+                        model = model.modelId,
+                        message = UIMessage(
+                            id = ContextBaselineWorkloads.fixedUuid(790),
+                            role = MessageRole.ASSISTANT,
+                            parts = listOf(UIMessagePart.Tool("m3", "inspect_mod", "{}")),
+                            createdAt = ContextBaselineWorkloads.fixedTime,
+                        ),
+                        usage = TokenUsage(3_500, 32),
+                        finishReason = "tool_calls",
+                    )
+                    // Simulate provider input rejection on step 2 before any output -> triggers 1 recovery retry!
+                    2 -> {
+                        retries++
+                        throw HttpException("context_length_exceeded: input too long", code = "context_length_exceeded")
+                    }
+                    3 -> TextGenerationResult(
+                        id = "parity-resp-3",
+                        model = model.modelId,
+                        message = UIMessage(
+                            id = ContextBaselineWorkloads.fixedUuid(791),
+                            role = MessageRole.ASSISTANT,
+                            parts = listOf(UIMessagePart.Text("Module 3 verified after recovery.")),
+                            createdAt = ContextBaselineWorkloads.fixedTime,
+                        ),
+                        usage = TokenUsage(1_200, 24),
+                        finishReason = "stop",
+                    )
+                    else -> error("unexpected call #$providerCalls")
+                }
+            }
+        }
+
+        val engine = TurnEngine()
+        val outcome = engine.runTurn(session, "parity-turn") { chat ->
+            val scope = LocalTurnScope(settings.localResources(chat), chat)
+            val compiler = ContextBaselineWorkloads.offlineCompiler(providerSetting, model)
+            val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools)
+            val params = TextGenerationParams(model, tools = tools, sessionId = chat.id.toString())
+            val maintenance = SessionContext(session, turn, { _, _, _, _ ->
+                summaryCalls++
+                "unexpected summary"
+            }, "compressing")
+            PreparedTurn(
+                backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
+                    AgentRequest(fakeProvider, providerSetting, history, tools, stream = false,
+                        checkBinding = { maintenance.validateBudget() }) to object : AgentHooks {
+                        override suspend fun prepareStep(messages: List<UIMessage>) =
+                            maintenance.prepare(messages, null, compiler.preparation(providerSetting, params, null, turn.meter))
+
+                        override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest) =
+                            maintenance.prepare(messages, rejected, compiler.preparation(providerSetting, params, null, turn.meter))
+                    }
+                },
+                onDurableStep = maintenance::onDurableStep,
+            )
+        }
+        assertEquals(TurnOutcome.Completed, outcome)
+        assertEquals(3, providerCalls)
+        assertEquals(1, retries)
+        assertEquals(0, summaryCalls)
+
+        val committed = checkNotNull(store.persisted)
+        assertTrue(committed.contextState.trimmed.isNotEmpty())
+
+        // Idle preview + ContextCommands + toolless compression wire check on the committed state
+        val target = checkNotNull(settings.localTarget(committed))
+        val (_, idlePreview) = committed.manualPlan(
+            target,
+            MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX),
+            MaintenanceOrigin.USER,
+            access = DataAccess(),
+        )
+
+        // Single-message ContextAction.TRIM on fresh un-trimmed copy of the committed conversation
+        val untrimmed = committed.copy(contextState = committed.contextState.copy(trimmed = emptySet()))
+        val hUntrimmed = ContextHistory(untrimmed)
+        val statusA1 = checkNotNull(hUntrimmed.statusFor(a1.id))
+        val singleTrimmed = hUntrimmed.applyCommand(
+            ContextCommand(a1.id, statusA1.version, ContextAction.TRIM, index = 0),
+            providerSetting,
+            LocalTurnBinding(untrimmed, target, DataAccess()).params(),
+            meter = AppRequestMeter,
+        )
+        assertEquals(1, singleTrimmed.state.trimmed.size)
+
+        // Toolless compression dispatch wire verification
+        val compressionBodies = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            compressionBodies += Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+            val body = """{"id":"resp_cmp","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"handoff summary"}]}]}"""
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val manager = ProviderManager(client, null) { _, _ -> error("no account") }
+        val compTurn = settings.compressionInputs(committed).compressionContext(committed) {
+            settings.liveTurn(committed, checkNotNull(committed.config), compression = true)
+        }
+        compTurn.dispatchCompression(listOf(q1, a1), "Summarize prior module log inspection.") {
+            manager.getProviderByType(compTurn.providerSetting)
+        }
+        val compWire = compressionBodies.single()
+        val hasChatTools = "\"inspect_mod\"" in compWire || "\"tools\"" in compWire
+        assertFalse(hasChatTools)
+
+        return EndToEndParityMetrics(
+            turnProviderCalls = providerCalls,
+            turnRetries = retries,
+            turnSummaryCalls = summaryCalls,
+            committedTrimmedCount = committed.contextState.trimmed.size,
+            turnWireDigests = wireDigests,
+            idlePreviewBefore = idlePreview.before,
+            idlePreviewNet = idlePreview.estimatedNetTokens,
+            singleTrimCommittedCount = singleTrimmed.state.trimmed.size,
+            compressionWireDigest = fingerprint(compWire).take(16),
+            compressionHasChatTools = hasChatTools,
+        )
+    }
+
+    @Test
+    fun `C01 offline baseline matches recorded pre-refactor snapshot and anti-examples`() = runTest {
+        val (backlog, backlogPerf) = runLongLoopComparison(ContextBaselineWorkloads.longLoopWithBacklog())
+        val (sliding, slidingPerf) = runLongLoopComparison(ContextBaselineWorkloads.longLoopSlidingOneBatchPerStep())
+
+        // Verify unmanaged 300K hard cap aborts instead of silently dropping work.
+        assertEquals(24, backlog.getValue("unmanaged_400k").stepsCompleted)
+        assertNull(backlog.getValue("unmanaged_400k").interruptedAtStep)
+        assertNotNull(backlog.getValue("unmanaged_300k_hard_cap").interruptedAtStep)
+        assertTrue(backlog.getValue("unmanaged_300k_hard_cap").stepsCompleted < 24)
+        assertEquals(24, sliding.getValue("unmanaged_400k").stepsCompleted)
+        assertNotNull(sliding.getValue("unmanaged_300k_hard_cap").interruptedAtStep)
+
+        // Verify starting scale is around ~268K-275K and current auto completes all 24 steps.
+        assertTrue(backlog.getValue("unmanaged_400k").startTokens in 265_000..280_000)
+        assertTrue(sliding.getValue("unmanaged_400k").startTokens in 265_000..280_000)
+        assertEquals(24, backlog.getValue("current_auto").stepsCompleted)
+        assertEquals(24, sliding.getValue("current_auto").stepsCompleted)
+
+        val snapshot = BaselineSnapshot(
+            longLoopBacklog = backlog,
+            longLoopSliding = sliding,
+            compositeSession = runCompositeSessionBaseline(),
+            c031MixedServerAndThought = runC031MixedServerAndThoughtBaseline(),
+            c031StagedParallelTrim = runC031StagedParallelTrimBaseline(),
+            c031AppendRestoresFolded = runC031AppendAfterFoldedBaseline(),
+            perItemReferenceScaling = runPerItemReferenceScalingBaseline(),
+            investigationHandoff = runInvestigationHandoffBaseline(),
+            endToEndParity = runEndToEndTurnParityBaseline(),
+        )
+
+        val actualJson = prettyJson.encodeToString(snapshot)
+        println("=== C01_BASELINE_PERF backlog=$backlogPerf sliding=$slidingPerf ===")
+
+        val resource = javaClass.classLoader?.getResource("context-c01-baseline/baseline.json")
+        if (resource == null) {
+            println("=== C01_BASELINE_SNAPSHOT_BEGIN ===")
+            println(actualJson)
+            println("=== C01_BASELINE_SNAPSHOT_END ===")
+            throw AssertionError("Missing app/src/test/resources/context-c01-baseline/baseline.json; capture the printed snapshot.")
+        }
+        val expectedJson = resource.readText().trim()
+        assertEquals("C01 deterministic baseline diverged from recorded snapshot", expectedJson, actualJson.trim())
+    }
+}

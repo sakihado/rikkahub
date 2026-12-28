@@ -8,8 +8,10 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -60,6 +62,7 @@ internal suspend fun bindDelegation(
     openFiles: (WorkspaceEntity, () -> Boolean) -> ChildFiles,
     live: LiveTurn,
     scope: LocalTurnScope = LocalTurnScope(resources, conversation),
+    requestMeter: RequestMeter = AppRequestMeter,
     provider: (ProviderSetting) -> Provider<ProviderSetting>,
 ): Tool? {
     val target = resources.child ?: return null
@@ -92,7 +95,7 @@ internal suspend fun bindDelegation(
             else -> true
         }
     }, isCurrent = ::current)
-    return SubagentRuntime(target, provider(target.setting), access).delegateTool(binding, workspace?.sourceRef())
+    return SubagentRuntime(target, provider(target.setting), access, meter = requestMeter).delegateTool(binding, workspace?.sourceRef())
 }
 
 internal fun WorkspaceRepository.childFiles(expected: WorkspaceEntity, cwd: String?, current: () -> Boolean) = ChildFiles(

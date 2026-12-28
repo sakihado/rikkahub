@@ -24,6 +24,15 @@ val Model.requestBodyLimitBytes: Long
 interface RequestFiles {
     fun length(url: String): Long
     fun imageBase64Bytes(url: String, exact: Boolean, passthroughLossless: Boolean): Long?
+    /** Content/stat revision of a local file URI, used to invalidate turn caches and input prefix anchors. */
+    fun mediaRevision(url: String): String? = null
+
+    companion object {
+        val NONE: RequestFiles = object : RequestFiles {
+            override fun length(url: String): Long = 0L
+            override fun imageBase64Bytes(url: String, exact: Boolean, passthroughLossless: Boolean): Long? = null
+        }
+    }
 }
 
 /**

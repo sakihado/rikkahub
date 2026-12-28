@@ -9,6 +9,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.tools.workspaceTextPage
@@ -27,7 +28,7 @@ class AdaptiveContextTest {
     private val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))
     private val provider = ProviderSetting.OpenAI()
     private val large = Model(modelId = "large", contextLength = 128_000, abilities = listOf(ModelAbility.TOOL))
-    private val local = ContextManager(provider) { _, _ -> throw AssertionError("unexpected paid handoff") }
+    private val local = ContextManager(provider, meter = AppRequestMeter) { _, _ -> throw AssertionError("unexpected paid handoff") }
 
     private fun pages(duplicate: Boolean, count: Int = 4, task: String = "通读并比较每一页"): ContextHistory {
         val parts = (1..count).map { step ->
@@ -47,12 +48,12 @@ class AdaptiveContextTest {
         previous: InputObservation? = null,
         rejected: Boolean = false,
     ) = manager.prepare(history, { throw it }, previous, rejected) { projection ->
-        StepRequest(projection.render().requestHistory(), TextGenerationParams(model)).measure(provider, trackPrefix = true)
+        StepRequest(projection.render().requestHistory(), TextGenerationParams(model)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
     }
 
     private suspend fun observed(history: ContextHistory, model: Model = large): InputObservation {
         val step = StepRequest(ContextProjection(history).render().requestHistory(), TextGenerationParams(model))
-            .measure(provider, trackPrefix = true)
+            .measure(provider, trackPrefix = true, meter = AppRequestMeter)
         return checkNotNull(step.budget.observation(TokenUsage(step.budget.inputTokens, 1)))
     }
 
@@ -76,7 +77,7 @@ class AdaptiveContextTest {
         assertEquals(result.request.messages, next.request.messages)
         val off = ContextHistory(history.original, state.copy(policy = state.policy.copy(enabled = false)))
         assertEquals(history.original, prepare(off, rejected = true).request.messages)
-        assertTrue(off.manualTrim(provider, 0).state.trimmed.isNotEmpty())
+        assertTrue(off.manualTrim(provider, 0, meter = AppRequestMeter).state.trimmed.isNotEmpty())
     }
 
     @Test
@@ -222,7 +223,7 @@ class AdaptiveContextTest {
     @Test
     fun `a closed phase below capacity needs a real cost advantage before calling a model`() = runTest {
         var calls = 0
-        val manager = ContextManager(provider) { projection, _ ->
+        val manager = ContextManager(provider, meter = AppRequestMeter) { projection, _ ->
             calls++
             assertEquals(2, projection.messages.size)
             "former phase"
@@ -253,7 +254,7 @@ class AdaptiveContextTest {
         val change = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), WorkPatch(endPhase = true))
         val source = ContextHistory(raw.original, state.copy(work = listOf(change), policy = state.policy.copy(triggerTokens = 8000)))
         var calls = 0
-        val manager = ContextManager(provider) { projection, _ ->
+        val manager = ContextManager(provider, meter = AppRequestMeter) { projection, _ ->
             calls++
             assertEquals(largeTurn, projection.messages)
             "next task complete"
@@ -268,7 +269,7 @@ class AdaptiveContextTest {
         val blocked = runCatching { prepare(source, large.copy(providerInputLimit = 13_000), manager) }.exceptionOrNull()
         assertEquals("INPUT_WINDOW_EXCEEDED", (blocked as? ContextStateException)?.errorCode)
         assertEquals(2, calls)
-        val manual = source.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider)
+        val manual = source.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider, meter = AppRequestMeter)
         assertEquals(small, manual.handoff?.projection?.messages)
     }
 
@@ -279,11 +280,11 @@ class AdaptiveContextTest {
         val estimate = RequestBudget(70000, 100000, 0, Long.MAX_VALUE, trend = InputTrend(growth = 33000))
         for (origin in listOf(MaintenanceOrigin.AUTOMATIC, MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG)) {
             val options = if (origin == MaintenanceOrigin.AUTOMATIC) null else MaintenanceOptions()
-            val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate, options = options)
+            val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate, options = options, meter = AppRequestMeter)
             assertEquals("unverified_input", plan.deferred)
             assertNull(plan.handoff)
             val anchored = source.planMaintenance(origin, MaintenanceIntent.SMART, provider,
-                budget = estimate.copy(reportedBase = 68000), options = options)
+                budget = estimate.copy(reportedBase = 68000), options = options, meter = AppRequestMeter)
             assertNull(anchored.handoff)
         }
     }
@@ -293,7 +294,7 @@ class AdaptiveContextTest {
         val preferred = state.copy(policy = state.policy.copy(triggerTokens = 9000))
         fun old(size: Int) = listOf(UIMessage.user("start"), UIMessage.assistant("文".repeat(size)))
         val small = ContextHistory(old(9000) + old(5000) + UIMessage.user("next"), preferred)
-        val paid = small.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider)
+        val paid = small.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, provider, meter = AppRequestMeter)
         assertTrue(paid.requiresModel && paid.estimatedNetTokens > 0)
         assertNull(prepare(small, previous = observed(small)).record)
         val recent = pages(true, count = 2)

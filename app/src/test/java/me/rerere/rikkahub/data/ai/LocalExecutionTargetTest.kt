@@ -278,7 +278,7 @@ class LocalExecutionTargetTest {
             override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(
                 messages = messages,
                 params = TextGenerationParams(model = target.model, tools = listOf(lookup)),
-            ).measure(route).step
+            ).measure(route, meter = AppRequestMeter).step
         }
         val user = UIMessage.user("look up the item")
         val finished = runAgent(
@@ -317,7 +317,7 @@ class LocalExecutionTargetTest {
         val other = route.copy(apiKey = "different-key")
         for (destination in listOf(other, other, route)) {
             history += UIMessage.user("next")
-            val step = StepRequest(history.toList(), TextGenerationParams(target.model)).measure(destination).step
+            val step = StepRequest(history.toList(), TextGenerationParams(target.model)).measure(destination, meter = AppRequestMeter).step
             val response = manager.getProviderByType(destination).generateText(destination, step.messages, step.params)
             assertEquals(destination == route, "private-step" in bodies.last())
             assertTrue("lookup-result" in bodies.last() && "call-1" in bodies.last())

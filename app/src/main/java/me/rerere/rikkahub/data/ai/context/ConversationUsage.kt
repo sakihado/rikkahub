@@ -37,7 +37,11 @@ internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size
     }
 })
 
-internal fun Conversation.usageSummary(limit: Int?, selected: ExecutionSource? = null): ConversationUsage {
+internal fun Conversation.usageSummary(
+    limit: Int?,
+    selected: ExecutionSource? = null,
+    estimateHistory: () -> Int = { ContextProjection(ContextHistory(this)).historyTokens() },
+): ConversationUsage {
     val config = this.config
     val history = ContextHistory(this)
     val replies = history.branch.filter { it.role == MessageRole.ASSISTANT }
@@ -65,7 +69,7 @@ internal fun Conversation.usageSummary(limit: Int?, selected: ExecutionSource? =
     } ?: tail?.estimatedInput
     val estimate = if (input != null) {
         (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    } else ContextProjection(history).historyTokens()
+    } else estimateHistory()
     val measured = report?.takeIf { input == it.reportedInput }
     val window = measured?.let { it.promptTokens + it.completionTokens } ?: estimate
     val total = replies.fold(null as TokenUsage?) { sum, message -> sum.sum(message.usage) }

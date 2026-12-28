@@ -6,21 +6,22 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.callTokens
+import me.rerere.ai.util.estimateTextTokens
 import me.rerere.ai.util.replayPayload
 
 /** Provenance on generated request text only. Never infer a category from a user-supplied string. */
-internal enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY, MOVING_NOTE }
+enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY, MOVING_NOTE }
 
 private const val CONTEXT_SOURCE = "context_source"
 
-internal fun UIMessagePart.Text.from(source: ProjectedText) = copy(
+fun UIMessagePart.Text.from(source: ProjectedText) = copy(
     metadata = JsonObject(metadata.orEmpty() + (CONTEXT_SOURCE to JsonPrimitive(source.name))),
 )
 
-internal val UIMessagePart.projectedSource get() = (metadata?.get(CONTEXT_SOURCE) as? JsonPrimitive)?.content
+val UIMessagePart.projectedSource get() = (metadata?.get(CONTEXT_SOURCE) as? JsonPrimitive)?.content
 
 /** Local, mutually exclusive contributions. A provider observation adjusts the total, not their ratios. */
-internal data class InputCosts(
+data class InputCosts(
     var body: Long = 0,
     var promptsAndMemory: Long = 0,
     val toolDefinitions: Long = 0,
@@ -70,10 +71,16 @@ internal data class InputCosts(
     }
 }
 
-internal fun List<UIMessage>.inputCosts(schema: String): InputCosts {
+fun List<UIMessage>.inputCosts(schema: String): InputCosts {
     val costs = InputCosts(toolDefinitions = estimateText(schema), framing = 128L + size * 6L)
     for (message in this) costs.count(message.parts, message.isSynthetic || message.role == MessageRole.SYSTEM)
     return costs
 }
 
-internal fun estimateParts(parts: List<UIMessagePart>): Long = InputCosts().apply { count(parts) }.total
+fun estimateParts(parts: List<UIMessagePart>): Long = InputCosts().apply { count(parts) }.total
+
+fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
+
+// The next provider usage is unavailable before dispatch. Count non-ASCII text separately
+// so a Chinese prompt is not treated as four ASCII characters per token.
+fun estimateText(text: String): Long = estimateTextTokens(text)

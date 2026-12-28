@@ -26,7 +26,9 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.model.Conversation
@@ -63,6 +65,7 @@ internal fun StepRequest.debugShape(
     put("turn", turn)
     put("modelId", params.model.id.toString())
     if (channel != null) put("channel", channel)
+    put("measurementScope", budget.scope.name)
     put("estimatedInputTokens", budget.inputTokens)
     put("inputLimit", budget.inputLimit.takeUnless { it == Int.MAX_VALUE })
     budget.capacity?.let { limits ->
@@ -198,6 +201,7 @@ internal suspend fun debugReadView(
     running: Boolean = false,
     dump: ((String?) -> String?)? = null,
     queryOptions: suspend () -> ConversationOptions = { chat.options(inputs, false, ToolEnvironment()) },
+    meter: RequestMeter = AppRequestMeter,
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -338,7 +342,7 @@ internal suspend fun debugReadView(
         DebugView.MAINTENANCE -> {
             val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
             val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit,
-                access = inputs.resources.access)
+                access = inputs.resources.access, meter = meter)
             JsonInstant.encodeToJsonElement(preview).jsonObject
         }
         DebugView.CONTEXT -> {

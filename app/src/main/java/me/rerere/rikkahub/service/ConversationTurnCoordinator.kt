@@ -512,6 +512,7 @@ internal class ConversationTurnCoordinator(
                     takePendingParts = session.inbox::takeNotices,
                     executorTools = executors,
                     prepareContext = maintenance::prepare,
+                    validateBudget = maintenance::validateBudget,
                 )
             }
             PreparedTurn(

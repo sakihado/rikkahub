@@ -17,11 +17,12 @@ import me.rerere.ai.ui.isVisualBookImagePart
 import me.rerere.ai.ui.isVisualBookPdfPart
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isOmitted
-import me.rerere.ai.util.mediaRevision
 import me.rerere.rikkahub.data.ai.transformers.VisualBookSpec
 import me.rerere.rikkahub.data.ai.transformers.isVisualBookCandidateFormat
 import me.rerere.rikkahub.data.ai.transformers.readDocumentContent
 import me.rerere.rikkahub.data.ai.transformers.renderSpec
+
+internal class UnmeasuredAttachment : IllegalStateException("Candidate requires a new attachment conversion")
 
 internal data class AttachmentView(val book: UIMessage?, val history: List<UIMessage>)
 
@@ -30,6 +31,7 @@ internal class TurnAttachments(
     private val capabilities: ProviderCapabilities,
     private val render: (UIMessagePart.Document, File, VisualBookSpec, (String) -> Unit) -> List<UIMessagePart>?,
     private val ocr: suspend (UIMessagePart.Image) -> String,
+    private val mediaRevision: (String) -> String? = AppRequestMeter.files::mediaRevision,
     private val read: (UIMessagePart.Document, File) -> String = ::readDocumentContent,
 ) {
     private data class Key(
@@ -51,7 +53,7 @@ internal class TurnAttachments(
         val result = load()
         currentCoroutineContext().ensureActive()
         if (!result.reusable || result.weight > MAX_CHARS || !file.isFile ||
-            key.revision == null || file.mediaRevision() != key.revision) return result
+            key.revision == null || mediaRevision(key.uri) != key.revision) return result
         while (cache.size >= MAX_ENTRIES || weight + result.weight > MAX_CHARS) {
             weight -= cache.remove(cache.keys.first())!!.weight
         }
@@ -60,7 +62,34 @@ internal class TurnAttachments(
         return result
     }
 
-    suspend fun project(messages: List<UIMessage>, progress: (String) -> Unit = {}): AttachmentView {
+    /** One initial projection and its alternatives. Even a failed or evicted OCR must not
+     * cause a second bill merely to compare candidates. Failures are not cached across steps. */
+    inner class Preparation {
+        private val recognized = mutableMapOf<Key, UIMessagePart.Text>()
+        private var initial = true
+
+        suspend fun project(messages: List<UIMessage>, progress: (String) -> Unit): AttachmentView {
+            val view = this@TurnAttachments.project(messages, progress) image@{ image ->
+                val file = localFile(image.url) ?: return@image UIMessagePart.Text("[Image]")
+                val key = file.key(image.url, "", "ocr")
+                recognized[key] ?: run {
+                    if (!initial) throw UnmeasuredAttachment()
+                    recognize(image, key, file, progress).also { recognized[key] = it }
+                }
+            }
+            initial = false
+            return view
+        }
+    }
+
+    suspend fun project(messages: List<UIMessage>, progress: (String) -> Unit = {}): AttachmentView =
+        Preparation().project(messages, progress)
+
+    private suspend fun project(
+        messages: List<UIMessage>,
+        progress: (String) -> Unit,
+        projectImage: suspend (UIMessagePart.Image) -> UIMessagePart.Text,
+    ): AttachmentView {
         if (messages.none { m -> m.parts.any { it is UIMessagePart.Document || it is UIMessagePart.Image } }) {
             return AttachmentView(null, messages)
         }
@@ -77,7 +106,7 @@ internal class TurnAttachments(
                         part is UIMessagePart.Image && !capabilities.acceptsImages && !part.isOmitted() &&
                             !part.isVisualBookImagePart() && part.url.startsWith("file:") -> {
                             origins.add(null)
-                            body += recognize(part, progress).from(ProjectedText.ATTACHMENT)
+                            body += projectImage(part).from(ProjectedText.ATTACHMENT)
                         }
                         part is UIMessagePart.Document && !part.isOmitted() && !part.isVisualBookPdfPart() -> {
                             val file = localFile(part.url)
@@ -137,10 +166,11 @@ internal class TurnAttachments(
         }
     }
 
-    private suspend fun recognize(image: UIMessagePart.Image, progress: (String) -> Unit): UIMessagePart.Text {
-        val file = localFile(image.url) ?: return UIMessagePart.Text("[Image]")
+    private suspend fun recognize(
+        image: UIMessagePart.Image, key: Key, file: File, progress: (String) -> Unit,
+    ): UIMessagePart.Text {
         return try {
-            val value = derive(file.key(image.url, "", "ocr"), file) {
+            val value = derive(key, file) {
                 progress("正在识别图片...")
                 Result(ocr(image))
             }
@@ -153,7 +183,7 @@ internal class TurnAttachments(
     }
 
     private fun File.key(uri: String, name: String, mime: String) =
-        Key(uri, mediaRevision(), name, mime, capabilities.pdf, capabilities.book)
+        Key(uri, mediaRevision(uri), name, mime, capabilities.pdf, capabilities.book)
 
     private fun localFile(uri: String) = runCatching { File(URI(uri)) }.getOrNull()
 

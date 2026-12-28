@@ -1,12 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
-import me.rerere.rikkahub.data.ai.prepareCompressionStep
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.compressionMessages
-import me.rerere.rikkahub.data.ai.compressionReserve
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 
 /** Chat savings and compressor capacity are independent. Never spend a model call to probe a cut. */
@@ -17,8 +14,15 @@ internal class HandoffBudget(
     target: Int = 0,
     private val strictInputTokens: Int? = null,
     private val params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
+    val meter: RequestMeter = RequestMeter.PROVIDERLESS,
 ) {
-    val replay = provider.replayTarget(params)
+    init {
+        require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
+            "HandoffBudget requires a host-assembled RequestMeter when provider is set"
+        }
+    }
+
+    val replay = meter.replayTarget(provider, params)
     val reserve = model.compressionReserve()
     // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)
@@ -61,7 +65,7 @@ internal class HandoffBudget(
                 high = index - 1
             } else {
                 val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
-                val budget = prepareCompressionStep(messages, params, provider, strictInputTokens).budget
+                val budget = meter.prepareCompressionStep(messages, params, provider, strictInputTokens).budget
                 if (budget.fits) {
                     val measured = plan.copy(
                         inputTokens = budget.inputTokens,

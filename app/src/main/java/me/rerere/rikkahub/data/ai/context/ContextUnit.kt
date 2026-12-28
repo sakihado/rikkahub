@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.context
 
-import java.util.WeakHashMap
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
@@ -12,24 +11,7 @@ import me.rerere.ai.util.canTrimServerTool
 import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
-import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
-
-internal interface DiagnosticErrorCode {
-    val errorCode: String
-}
-
-internal class ContextStateException(
-    override val errorCode: String,
-    message: String,
-) : IllegalStateException(message), DiagnosticErrorCode {
-    val budgetExceeded get() = errorCode == "INPUT_WINDOW_EXCEEDED" || errorCode == "REQUEST_BODY_TOO_LARGE"
-}
-
-internal class ContextArgumentException(
-    override val errorCode: String,
-    message: String,
-) : IllegalArgumentException(message), DiagnosticErrorCode
 
 internal val TERMINAL_INTERRUPTED_STOPS = setOf(
     AssistantStopReason.ERROR,
@@ -49,20 +31,6 @@ internal val UIMessage.hasUncommittedParts: Boolean
     get() = committedPartCount != null &&
         committedPartCount != parts.size &&
         !isSettledInterruptedText
-
-// Immutable canonical parts are shared across streaming snapshots. Do not serialize the history per token.
-private val versions = WeakHashMap<UIMessagePart, String>()
-
-internal fun UIMessagePart.version(): String {
-    synchronized(versions) { versions[this]?.let { return it } }
-    val version = fingerprint(JsonInstant.encodeToString<UIMessagePart>(this))
-    synchronized(versions) { versions[this] = version }
-    return version
-}
-
-internal fun UIMessage.version(count: Int = parts.size): String = fingerprint(
-    role.name + parts.take(count).joinToString(":") { it.version() },
-)
 
 internal fun UIMessage.bodySource() = ContextSource(id, -1, fingerprint(
     role.name + parts.filterIsInstance<UIMessagePart.Text>().joinToString(":") { it.version() },

@@ -36,8 +36,9 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
-import me.rerere.rikkahub.data.ai.context.measure
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.isIncompleteHandoff
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
 import kotlin.time.Clock
@@ -79,6 +80,7 @@ internal class SubagentRuntime(
     private val provider: Provider<ProviderSetting>,
     private val access: ChildAccess,
     private val limits: RunLimits = RunLimits(),
+    private val meter: RequestMeter = AppRequestMeter,
 ) {
     fun delegateTool(scope: String, workspaceRef: String? = null): Tool = typedTool(
         name = "delegate_task",
@@ -202,7 +204,7 @@ internal class SubagentRuntime(
 
         override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
             ensureAllowed()
-            val prepared = StepRequest(listOf(system) + messages, params).measure(target.setting)
+            val prepared = meter.measureStep(StepRequest(listOf(system) + messages, params), target.setting)
             val cost = prepared.budget.inputTokens.toLong() + limits.outputTokens
             if (!prepared.budget.fits || cost > remaining) stop("limited", "Context or token budget reached")
             remaining -= cost.toInt()

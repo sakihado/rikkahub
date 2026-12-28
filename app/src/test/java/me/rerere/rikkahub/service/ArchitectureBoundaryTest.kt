@@ -51,4 +51,25 @@ class ArchitectureBoundaryTest {
             assertTrue("$path must use the host for persistence: $imports", imports.isEmpty())
         }
     }
+
+    @Test
+    fun `context layer and control sheet route measurement through RequestMeter`() {
+        val root = File("src/main/java/me/rerere/rikkahub")
+        val forbiddenContext = Regex(
+            """^import\s+(me\.rerere\.ai\.(provider\.providers\.|util\.(AndroidRequestFiles|replayTarget|mediaRevision|estimateRequestBytes|inspectHistoryTrim|listAttachments))|me\.rerere\.rikkahub\.data\.ai\.AppRequestMeter|java\.io\.File|java\.net\.URI)\b""",
+        )
+        val contextDir = root.resolve("data/ai/context")
+        val contextFiles = contextDir.listFiles { f -> f.isFile && f.extension == "kt" }?.sortedBy { it.name }.orEmpty()
+        assertTrue("Expected context files in $contextDir", contextFiles.isNotEmpty())
+        for (file in contextFiles) {
+            val imports = file.readLines().filter { forbiddenContext.containsMatchIn(it.trimStart()) }
+            assertTrue("${file.name} must measure through RequestMeter, not $imports", imports.isEmpty())
+        }
+        val forbiddenSheet = Regex(
+            """^import\s+me\.rerere\.ai\.util\.(AndroidRequestFiles|replayTarget|estimateRequestBytes)\b""",
+        )
+        val sheet = root.resolve("ui/components/ai/ChatControlSheet.kt")
+        val sheetImports = sheet.readLines().filter { forbiddenSheet.containsMatchIn(it.trimStart()) }
+        assertTrue("ChatControlSheet.kt must use injected RequestMeter, not $sheetImports", sheetImports.isEmpty())
+    }
 }

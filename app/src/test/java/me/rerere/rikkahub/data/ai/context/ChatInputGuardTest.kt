@@ -10,6 +10,7 @@ import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -25,13 +26,13 @@ import kotlin.uuid.Uuid
 class ChatInputGuardTest {
     private val provider = ProviderSetting.OpenAI(useResponseApi = true)
     private val model = Model(modelId = "sample", contextLength = 1_000_000, contextLengthExplicit = true)
-    private val manager = ContextManager(provider) { _, _ -> error("unexpected paid handoff") }
+    private val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("unexpected paid handoff") }
 
     @Test
     fun `aggregate billing does not inflate the anchor cache or runway and normal observations resume`() = runTest {
         val params = TextGenerationParams(model)
         val messages = listOf(UIMessage.user("文".repeat(45000)))
-        suspend fun raw(list: List<UIMessage>) = StepRequest(list, params).measure(provider, trackPrefix = true).budget
+        suspend fun raw(list: List<UIMessage>) = StepRequest(list, params).measure(provider, trackPrefix = true, meter = AppRequestMeter).budget
         val initial = raw(messages)
         val actual = initial.observation(TokenUsage(50000, 2))
         val calibrated = initial.forChat(null, actual)
@@ -58,7 +59,7 @@ class ChatInputGuardTest {
         val chat = Conversation.ofId(Uuid.random(), messages = prefix.map { it.toMessageNode() })
         val bill = TokenUsage(1_050_000, 4, totalTokens = 1_050_004)
         val params = TextGenerationParams(model)
-        val sent = StepRequest(prefix, params).measure(provider, trackPrefix = true).budget
+        val sent = StepRequest(prefix, params).measure(provider, trackPrefix = true, meter = AppRequestMeter).budget
         val reply = UIMessage.assistant("ok").copy(
             executionSegments = listOf(ExecutionSegment(0, 1, provider.executionSource(model))),
             estimatedInput = sent.inputTokens, windowKey = sent.bindUsage(ContextHistory(chat).windowKey(chat)),
@@ -80,7 +81,7 @@ class ChatInputGuardTest {
         suspend fun reopen(answer: UIMessage, next: UIMessage = question): PreparedContext {
             val history = ContextHistory(prefix + answer + next, saved.contextState)
             return manager.prepare(history, { throw it }, chat = saved) {
-                StepRequest(it.render(), params).measure(provider, trackPrefix = true)
+                StepRequest(it.render(), params).measure(provider, trackPrefix = true, meter = AppRequestMeter)
             }
         }
         val resumed = reopen(reply)
@@ -100,7 +101,7 @@ class ChatInputGuardTest {
         val bill = TokenUsage(1_050_000, 4, totalTokens = 1_050_004)
         val params = TextGenerationParams(model)
         val image = UIMessage.user("look").copy(parts = listOf(UIMessagePart.Image("data:image/png;base64,AQID")))
-        suspend fun measure(history: List<UIMessage>) = StepRequest(history, params).measure(provider, trackPrefix = true).budget
+        suspend fun measure(history: List<UIMessage>) = StepRequest(history, params).measure(provider, trackPrefix = true, meter = AppRequestMeter).budget
         fun checkReport(history: List<UIMessage>, budget: RequestBudget, expected: Boolean) {
             val answer = UIMessage.assistant("ok").copy(
                 lastUsage = bill, usage = bill, estimatedInput = budget.inputTokens, newInputMedia = budget.newMedia,
@@ -132,7 +133,7 @@ class ChatInputGuardTest {
         suspend fun prepare(size: Int, strict: Int? = null, target: Model = route) = manager.prepare(
             ContextHistory(listOf(UIMessage.user("文".repeat(size))), state.copy(policy = state.policy.copy(strictInputTokens = strict))),
             { throw it },
-        ) { StepRequest(it.render(), params.copy(model = target)).measure(provider) }
+        ) { StepRequest(it.render(), params.copy(model = target)).measure(provider, meter = AppRequestMeter) }
         val advisory = prepare(20000).budget
         assertEquals(14000, advisory.inputLimit)
         assertEquals(30000, advisory.chatSendLimit)

@@ -7,11 +7,15 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.requestNote
 import me.rerere.ai.agent.withoutToolMirrors
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.ProjectedText
+import me.rerere.rikkahub.data.ai.context.RequestMeter
+import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.from
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentSnapshot
 import me.rerere.rikkahub.data.ai.transformers.applyHistoryTrim
@@ -32,14 +36,30 @@ internal class PromptCompiler(
     private val reminderMinutes: Int?,
     private val attachments: TurnAttachments,
 ) {
+    /** Bind the same effective route, tool table, workspace and OCR results for every candidate. */
+    fun preparation(
+        provider: ProviderSetting,
+        params: TextGenerationParams,
+        workspace: WorkspaceEnvironmentSnapshot?,
+        meter: RequestMeter,
+        progress: (String) -> Unit = {},
+    ): suspend (ContextProjection) -> PreparedModelRequest {
+        val pass = attachments.Preparation()
+        return { projection ->
+            val step = compile(projection, params, workspace, pass, progress)
+            step.measure(provider, trackPrefix = true, meter = meter)
+        }
+    }
+
     suspend fun compile(
         projection: ContextProjection,
         params: TextGenerationParams,
         workspace: WorkspaceEnvironmentSnapshot?,
+        pass: TurnAttachments.Preparation = attachments.Preparation(),
         progress: (String) -> Unit = {},
     ): StepRequest {
         val visible = projection.render().requestHistory()
-        val view = attachments.project(visible, progress)
+        val view = pass.project(visible, progress)
         val history = if (reminderMinutes == null) view.history else applyTimeReminder(view.history, reminderMinutes)
         val assembled = assembleChatInput(
             resolvedPrompt = prompt,

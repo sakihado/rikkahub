@@ -300,6 +300,7 @@ class ChatService(
         diagnostics = diagnostics,
         host = object : CrossSessionHost {
             override val resourceChanges = settingsStore.settingsFlow.map { Unit }
+            override val requestMeter get() = requestFactory.requestMeter
             override fun resources(chat: Conversation) = settingsStore.settingsFlow.value.localResources(chat)
             override fun picker(chat: Conversation) = settingsStore.settingsFlow.value.localOptions(chat)
             override suspend fun options(chat: Conversation, switchable: Boolean, inputs: LocalOptions) =

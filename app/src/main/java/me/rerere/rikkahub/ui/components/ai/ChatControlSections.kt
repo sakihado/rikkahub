@@ -2,7 +2,7 @@ package me.rerere.rikkahub.ui.components.ai
 
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.ai.context.inputCapacity
-import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.HostAccess
 import me.rerere.rikkahub.service.hostAccess
@@ -51,7 +51,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
-import me.rerere.rikkahub.data.ai.selectedSource
+import me.rerere.rikkahub.data.ai.displayUsage
+import org.koin.compose.koinInject
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.AcpConfig
@@ -310,10 +311,11 @@ internal fun ContextMaintenanceSection(
     onOpenMaintenance: (() -> Unit)?,
 ) {
     val settings = LocalSettings.current
+    val meter: RequestMeter = koinInject()
     val window = androidx.compose.runtime.produceState<me.rerere.rikkahub.data.ai.context.ConversationUsage?>(
-        null, conversation, settings, chatModel?.inputCapacity()?.window,
+        null, conversation, settings, chatModel?.inputCapacity()?.window, meter,
     ) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        conversation.usageSummary(chatModel?.inputCapacity()?.window, settings.selectedSource(conversation))
+        conversation.displayUsage(settings, chatModel?.inputCapacity()?.window, meter)
     } }.value
     val contextTokens = window?.window
     val contextLength = window?.limit

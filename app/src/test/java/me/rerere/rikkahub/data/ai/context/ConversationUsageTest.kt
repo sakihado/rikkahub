@@ -13,6 +13,7 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.utils.JsonInstant
@@ -90,7 +91,7 @@ class ConversationUsageTest {
             val user = UIMessage.user("look").copy(parts = listOf(UIMessagePart.Image(file.toURI().toString())))
             val next = UIMessage.user("next")
             suspend fun measure(vararg messages: UIMessage, route: ProviderSetting = provider) =
-                StepRequest(messages.toList(), params).measure(route, trackPrefix = true).budget
+                StepRequest(messages.toList(), params).measure(route, trackPrefix = true, meter = AppRequestMeter).budget
             val base = checkNotNull(measure(user).observation(TokenUsage(60000, 10)))
             val continued = measure(user, next).forChat(null, base)
             assertTrue(continued.inputTokens in 60001..60100)
@@ -110,12 +111,12 @@ class ConversationUsageTest {
         val question = UIMessage.user("a".repeat(100))
         val reply = UIMessage.assistant("one").copy(stepCount = 3, usage = TokenUsage(9900, 30))
         val state = ConversationContext(policy = ConversationContextPolicy(enabled = false))
-        val manager = ContextManager(provider) { _, _ -> error("disabled") }
+        val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("disabled") }
         suspend fun prepare(answer: UIMessage, base: InputObservation? = null, user: UIMessage = question,
                             model: Model = params.model): RequestBudget {
             val history = ContextHistory(listOf(user, answer), state)
             return manager.prepare(history, { throw it }, base) { projection ->
-                StepRequest(projection.render(), params.copy(model = model)).measure(provider, trackPrefix = true)
+                StepRequest(projection.render(), params.copy(model = model)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
             }.budget
         }
         val first = prepare(reply)
@@ -144,7 +145,7 @@ class ConversationUsageTest {
         val old = listOf(UIMessage.user("source"), UIMessage.assistant("文".repeat(420_000)), UIMessage.user("continue"))
         val chat = Conversation.ofId(Uuid.random(), messages = old.map { it.toMessageNode() }).copy(contextState = state)
         val prefixReply = UIMessage.assistant("前".repeat(17_000))
-        val sent = StepRequest(old + prefixReply, TextGenerationParams(model)).measure(provider, trackPrefix = true)
+        val sent = StepRequest(old + prefixReply, TextGenerationParams(model)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
         val answer = prefixReply.copy(
             executionSegments = listOf(ExecutionSegment(0, 2, provider.executionSource(model))), lastUsage = TokenUsage(260_000, 5300), usage = TokenUsage(2_000_000, 30_000),
             parts = listOf(UIMessagePart.Text("前".repeat(17_000)), UIMessagePart.Text("答".repeat(5000))),
@@ -153,13 +154,13 @@ class ConversationUsageTest {
         val restored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer))
         val question = UIMessage.user("问".repeat(114))
         val events = mutableListOf<String>()
-        val manager = ContextManager(provider, trace = { name, _ -> events += name }) { _, _ ->
+        val manager = ContextManager(provider, trace = { name, _ -> events += name }, meter = AppRequestMeter) { _, _ ->
             throw AssertionError("unverified pressure must not cause a paid request")
         }
         suspend fun prepare(reply: UIMessage, prefix: List<UIMessage> = old, route: Model = model): PreparedContext {
             val history = ContextHistory(prefix + reply + question, state)
             return manager.prepare(history, { throw it }, chat = chat) {
-                StepRequest(it.render(), TextGenerationParams(route)).measure(provider, trackPrefix = true)
+                StepRequest(it.render(), TextGenerationParams(route)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
             }
         }
         val next = prepare(restored)
@@ -174,12 +175,12 @@ class ConversationUsageTest {
         assertEquals(null, prepare(restored, route = model.copy(id = Uuid.random())).budget.reportedBase)
         assertEquals(null, prepare(restored.copy(lastUsage = null)).budget.reportedBase)
         assertTrue("unverified_input" in events)
-        val raw = next.request.measure(provider, trackPrefix = true).budget
+        val raw = next.request.measure(provider, trackPrefix = true, meter = AppRequestMeter).budget
         val sourced = restored
         assertFalse(prepare(restored.copy(executionSegments = emptyList(), legacyModelId = model.id)).budget.restored)
         assertFalse(prepare(restored.copy(windowKey = ContextHistory(chat).windowKey(chat))).budget.restored)
         val changed = next.request.copy(params = next.request.params.copy(customBody = listOf(CustomBody("instructions", JsonPrimitive("changed")))))
-        assertFalse(changed.measure(provider, trackPrefix = true).restoreUsage(ContextHistory(old + restored + question, state), chat, provider).restored)
+        assertFalse(changed.measure(provider, trackPrefix = true, meter = AppRequestMeter).restoreUsage(ContextHistory(old + restored + question, state), chat, provider).restored)
         val historyWithSource = ContextHistory(old + sourced + question, state)
         val prepared = PreparedModelRequest(next.request.copy(messages = historyWithSource.active), raw)
         assertTrue(prepared.restoreUsage(historyWithSource, chat, provider.copy(name = "renamed")).restored)

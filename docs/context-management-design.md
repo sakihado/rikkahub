@@ -94,6 +94,8 @@
 
 ## C01 让实际请求和空闲预览有可替换的计量入口
 
+**C01 实现位置**：[请求预算与用量](mechanisms/context.md#请求预算与用量)、[合成任务与离线基线](../app/src/test/resources/context-c01-baseline/README.md)。保留 `e225a746` 的原版对照，后续策略另记结果，不用新结果覆盖旧基线。C03.1 的反例是旧行为记录，不是要求长期保留的产品规则。下一批 C02，工作集与决策尚未整体迁出 App。
+
 从 `ConversationTurnCoordinator` → `ChatRequestFactory.createAgent` → `SessionContext.prepare` → `ContextManager.prepare` 追到 `PromptCompiler.compile` 和 `StepRequest.measure`。另一侧查 `Conversation.manualPlan`、`ContextCommands`、`HandoffBudget.fit` 和 `prepareCompressionStep`。先用合成多步样本固定当前的最终输入、引用、实际摘要次数和提交行为，后续批次沿用，不复制旧规划器。
 
 - 沿 K06B 的有效目标取本次回放和计量能力。`ReplayTarget`、`RequestFiles` 在 Engine，但 `replayTarget()`、`AndroidRequestFiles`、`mediaRevision()` 的实现来自 `:ai`。由外侧装配，查全历史、裁剪统计、附件选区、摘要切点与前缀路径；不把具体适配、文件系统或完整 `Settings` 移进决策。聊天与无工具摘要各自按真实参数计量，别把聊天工具表带给摘要，也不要另造估算协议。

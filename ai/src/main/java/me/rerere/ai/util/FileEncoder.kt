@@ -29,12 +29,14 @@ private const val IMAGE_JPEG_QUALITY = 85
 // 未编码过的图片在估算体积时使用的上限（400 万像素 JPEG q85 常见上限）
 private const val IMAGE_ESTIMATE_MAX_BYTES = 700_000L
 
-private fun imageCacheKey(
+internal fun imageCacheKey(
     file: File,
     maxDimension: Int,
     maxPixels: Long,
     quality: Int,
-): String = "${file.absolutePath}|${file.lastModified()}|${file.length()}|$maxDimension|$maxPixels|$quality"
+): String? = file.mediaRevision()?.let { revision ->
+    "${file.absolutePath}|$revision|$maxDimension|$maxPixels|$quality"
+}
 
 /**
  * 估算图片编码后（Base64 之后）的字节数。
@@ -53,11 +55,11 @@ fun estimateImageBase64Bytes(
         file.length()
     } else {
         val key = imageCacheKey(file, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, IMAGE_JPEG_QUALITY)
-        ImageEncodeCache.get(key)?.length()
+        key?.let(ImageEncodeCache::get)?.length()
             ?: if (exact) {
                 runCatching {
                     file.compressToJpeg(MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, IMAGE_JPEG_QUALITY)
-                        .also { ImageEncodeCache.put(key, it) }
+                        .also { if (key != null) ImageEncodeCache.put(key, it) }
                         .size
                         .toLong()
                 }.getOrElse { minOf(file.length(), IMAGE_ESTIMATE_MAX_BYTES) }
@@ -240,12 +242,12 @@ private fun File.compressAndEncode(
     // 历史图片每轮请求都会重新编码，命中缓存时跳过解码和 JPEG 重编码
     val cacheKey = imageCacheKey(this, maxDimension, maxPixels, quality)
     // 缓存文件可能在命中后、读取前被系统清理，读取失败按未命中处理，继续从原图编码
-    ImageEncodeCache.get(cacheKey)
+    cacheKey?.let(ImageEncodeCache::get)
         ?.let { cached -> runCatching { cached.encodeToBase64Streaming() }.getOrNull() }
         ?.let { encoded -> return Pair(encoded, "image/jpeg") }
 
     val jpegBytes = compressToJpeg(maxDimension = maxDimension, maxPixels = maxPixels, quality = quality)
-    ImageEncodeCache.put(cacheKey, jpegBytes)
+    if (cacheKey != null) ImageEncodeCache.put(cacheKey, jpegBytes)
     return Pair(Base64.encodeToString(jpegBytes, Base64.NO_WRAP), "image/jpeg")
 }
 

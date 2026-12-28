@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
+import me.rerere.rikkahub.data.ai.UnmeasuredAttachment
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
 
@@ -130,11 +131,16 @@ internal suspend fun ContextHistory.planMaintenance(
     localRecovery: Boolean = false,
     options: MaintenanceOptions? = null,
     params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
+    meter: RequestMeter = RequestMeter.PROVIDERLESS,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
+    require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
+        "planMaintenance requires a host-assembled RequestMeter when provider is set"
+    }
     val initial = budget ?: RequestBudget(
-        ContextProjection(this).historyTokens(provider, params),
+        ContextProjection(this).historyTokens(provider, params, meter),
         model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
+        scope = MeasurementScope.IDLE_HISTORY,
     )
     // Idle planning cannot certify a compiled prefix or revive a stale provider observation.
     val window = ProtectionWindow(this, initial, keep, rejected, options)
@@ -160,7 +166,7 @@ internal suspend fun ContextHistory.planMaintenance(
     val stats = if (attachmentsOnly || intent == MaintenanceIntent.HANDOFF ||
         smart && units.none { it.canTrim && (reason != null || !window.soft(it.batch)) }) {
         HistoryTrimStats.Empty
-    } else trimStats(provider, params = params)
+    } else trimStats(provider, params = params, meter = meter)
     val groups = ContextPlanner.trim(window, trimCandidates(stats))
     val targets = mutableListOf<TrimmableStepSize>()
     var candidate = this
@@ -192,10 +198,14 @@ internal suspend fun ContextHistory.planMaintenance(
             if (smart && !goal && !urgent(current) && !window.worthwhile(selected.sumOf { it.savedTokens })) break
             // Ownership follows intent, not whether the trigger came from a debug or UI surface.
             val next = candidate.trimmed(selected, manual = options != null || intent == MaintenanceIntent.TRIM_ONLY)
-            val tested = if (smart) remeasure?.invoke(next) else null
+            val tested = try {
+                if (smart) remeasure?.invoke(next) else null
+            } catch (_: UnmeasuredAttachment) {
+                break // Never fall back to arithmetic savings for an unmeasured alternative.
+            }
             if (tested != null && !tested.budget.improves(current)) break
             val evaluated = tested?.budget ?: if (smart && budget == null) {
-                initial.copy(inputTokens = ContextProjection(next).historyTokens(provider, params))
+                initial.copy(inputTokens = ContextProjection(next).historyTokens(provider, params, meter))
             } else null
             val gain = evaluated?.let { current.localTokens.toLong() - it.localTokens }
             if (gain != null && !goal && !urgent(current) && !window.worthwhile(gain)) break
@@ -216,7 +226,7 @@ internal suspend fun ContextHistory.planMaintenance(
     if (intent != MaintenanceIntent.HANDOFF) trim(false)
     if (attachmentsOnly || options?.includeAttachments == true &&
         (intent == MaintenanceIntent.HANDOFF || !smart && !goal || !unverified(current) && window.pressure(current) != null)) {
-        val available = window.attachmentTargets(provider, model)
+        val available = window.attachmentTargets(provider, model, meter)
         var need = current.inputTokens.toLong() - window.target
         attachments = available.takeWhile { item ->
             val select = !goal || intent == MaintenanceIntent.HANDOFF || need > 0L
@@ -228,7 +238,7 @@ internal suspend fun ContextHistory.planMaintenance(
     // No OCR, model calls or remote reads for idle estimates. Rebuild the actual local view,
     // including references and attachment markers, before deciding whether a handoff is still needed.
     if (budget == null && (attachments.isNotEmpty() || !smart && candidate !== this)) {
-        current = initial.copy(inputTokens = ContextProjection(candidate).historyTokens(provider, params))
+        current = initial.copy(inputTokens = ContextProjection(candidate).historyTokens(provider, params, meter))
     }
 
     // An existing stage is a local option, not another compression request. Rebuild and measure
@@ -240,8 +250,12 @@ internal suspend fun ContextHistory.planMaintenance(
             if (borrow && (options != null || !urgent(current))) break
             val reused = candidate.reuseStages(window, relax = borrow)
             if (reused === candidate) continue
-            val tested = remeasure?.invoke(reused)
-            val next = tested?.budget ?: initial.copy(inputTokens = ContextProjection(reused).historyTokens(provider, params))
+            val tested = try {
+                remeasure?.invoke(reused)
+            } catch (_: UnmeasuredAttachment) {
+                break
+            }
+            val next = tested?.budget ?: initial.copy(inputTokens = ContextProjection(reused).historyTokens(provider, params, meter))
             val gain = current.localTokens.toLong() - next.localTokens
             if (!next.improves(current) || !goal && !urgent(current) && !window.worthwhile(gain)) break
             candidate = reused
@@ -256,7 +270,7 @@ internal suspend fun ContextHistory.planMaintenance(
     if (intent == MaintenanceIntent.HANDOFF) {
         handoff = try {
             candidate.handoffPlan(window, explicit = true, budget = HandoffBudget(
-                model, provider, current.takeIf { goal }, window.target, state.policy.strictInputTokens, params,
+                model, provider, current.takeIf { goal }, window.target, state.policy.strictInputTokens, params, meter,
             ), instructions = instructions, range = selection)
         } catch (error: ContextStateException) {
             if (!error.budgetExceeded || (origin != MaintenanceOrigin.AGENT && options == null)) throw error
@@ -284,7 +298,7 @@ internal suspend fun ContextHistory.planMaintenance(
     } else if (smart && (window.pressure(current) != null || !goal && work.phaseEnd != null)) {
         try {
             fun capacity() = HandoffBudget(model, provider, current,
-                if (relaxed && urgent(current)) window.emergencyTarget else window.target, state.policy.strictInputTokens, params)
+                if (relaxed && urgent(current)) window.emergencyTarget else window.target, state.policy.strictInputTokens, params, meter)
             val normal = capacity()
             val closed = if (window.pressure(current) == null) {
                 work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) }
@@ -332,6 +346,8 @@ internal suspend fun ContextHistory.planMaintenance(
         if (restored !== candidate) {
             val tested = try {
                 remeasure(restored)
+            } catch (_: UnmeasuredAttachment) {
+                null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -362,9 +378,4 @@ internal suspend fun ContextHistory.planMaintenance(
     val saved = initial.localTokens.toLong() - current.localTokens
     return MaintenancePlan(origin, intent, window, stats, targets, candidate, measured, handoff,
         saved + (handoff?.estimatedNetTokens ?: 0L), groups.size, current.localTokens, relaxed, attempted, skipReason, attachments, reason, deferred)
-}
-
-internal fun RequestBudget.improves(previous: RequestBudget): Boolean {
-    if (previous.canSendChat && !canSendChat || previous.fits && !fits) return false
-    return if (previous.bodyBytes > previous.bodyLimit) bodyBytes < previous.bodyBytes else localTokens < previous.localTokens
 }

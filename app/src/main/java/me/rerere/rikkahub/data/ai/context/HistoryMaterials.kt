@@ -9,11 +9,9 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
-import me.rerere.ai.util.listAttachments
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.ai.transformers.attachmentMarker
 import me.rerere.rikkahub.data.model.canOmitAttachment
@@ -128,11 +126,15 @@ private fun UIMessagePart.Tool.recalledRef(): String? {
 }
 
 /** Only the dedicated user action opts into attachment omission. Never walk nested tool results. */
-internal suspend fun ProtectionWindow.attachmentTargets(provider: ProviderSetting?, model: Model): List<AttachmentSize> {
+internal suspend fun ProtectionWindow.attachmentTargets(
+    provider: ProviderSetting?,
+    model: Model,
+    meter: RequestMeter = RequestMeter.PROVIDERLESS,
+): List<AttachmentSize> {
     val positions = history.active.mapIndexed { i, message -> message.id to i }.toMap()
     val caps = ProviderCapabilities.resolve(provider, model)
     val protected = history.units.filter { it.pinned || it.temporary }.mapTo(mutableSetOf()) { it.messageId }
-    return history.modelBranch.listAttachments(provider, AndroidRequestFiles) { id, index ->
+    return meter.listAttachments(history.modelBranch, provider) { id, index ->
         val message = history.byId.getValue(id)
         val unit = history.units(id)[index]
         allows(unit) && id !in protected && !unit.covered && !message.hasUncommittedParts &&

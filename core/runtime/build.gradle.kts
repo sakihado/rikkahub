@@ -5,4 +5,5 @@ plugins {
 dependencies {
     api(project(":ai:engine"))
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

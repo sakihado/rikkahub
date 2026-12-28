@@ -10,7 +10,7 @@ private const val TAG = "ImageEncodeCache"
  * 发送给模型前压缩好的图片（JPEG 字节）的磁盘缓存。
  *
  * 历史图片在每轮请求、每次工具调用后都会重新构建请求体，没有缓存时每次都要全尺寸解码再 JPEG 编码。
- * key 包含原图路径、修改时间、大小和压缩参数，原图变化后自然换 key；旧条目按最近使用时间淘汰。
+ * key 包含原图路径、与计量共用的文件版本和压缩参数，无法确认版本时不复用；旧条目按最近使用时间淘汰。
  * 由 [me.rerere.ai.provider.ProviderManager] 初始化缓存目录；未初始化时（例如单元测试）不缓存。
  */
 object ImageEncodeCache {

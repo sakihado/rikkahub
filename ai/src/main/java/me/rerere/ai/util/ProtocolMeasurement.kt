@@ -20,6 +20,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.net.URI
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -66,7 +67,9 @@ private fun nativeServer(tool: UIMessagePart.ServerTool, protocol: ProviderProto
 
 /** Exact sizing warms the same image cache used by FileEncoder at dispatch. */
 object AndroidRequestFiles : RequestFiles {
-    private fun file(url: String) = url.toUri().path?.let(::File)
+    private fun file(url: String): File? =
+        runCatching { url.toUri().path }.getOrNull()?.let(::File)
+            ?: runCatching { File(URI(url)) }.getOrNull()
 
     override fun length(url: String): Long = file(url)?.takeIf { it.exists() }?.length() ?: 0L
 
@@ -74,6 +77,12 @@ object AndroidRequestFiles : RequestFiles {
         val source = file(url) ?: return null
         val mime = source.guessImageMimeTypeOrNull() ?: "image/jpeg"
         return estimateImageBase64Bytes(source, mime, exact, passthroughLossless)
+    }
+
+    override fun mediaRevision(url: String): String? {
+        if (!url.startsWith("file:")) return null
+        return (runCatching { File(URI(url)) }.getOrNull()
+            ?: runCatching { url.toUri().path }.getOrNull()?.let(::File))?.mediaRevision()
     }
 }
 

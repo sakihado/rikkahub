@@ -13,7 +13,7 @@
 | 选了搜索却没有工具 | `ConversationChoices.kt` 的 `choose` 在实际换模时用 `withSearchDefault` 更新默认，最终看 `ConversationOptions.exposed`。外部工具查 `ChatToolFactory` 与 `searchTools`，内置声明查 `ChatTurnContext.chatParams` 与 `allowedBuiltIns`，撤权查 `LocalTurnScope.searchCurrent` |
 | 模型步骤和工具循环 | `service/LocalModelBackendAdapter` 驱动 `:ai:engine` 的 `runAgent`；`AgentHooks.prepareStep` 在模型步骤前做[上下文维护](../mechanisms/context.md) |
 | 哪些历史进了请求 | `ContextHistory` → `ContextProjection` → `PromptCompiler`。从 `ProtocolMeasurement.kt` 的 `requestHistory` 与 `replayTarget` 追到 `ReplayProjection`、`ReplayEvidence`，按原部件核对来源和整批配对 |
-| 计量是否和出站一致 | `StepRequest.measure` → `measurementPayload` / `countedHistory`；对照 `generationOverrides` 和实际编码。文件上传回退看 `GoogleFileManager`；连续与重开校准看 `InputObservation.kt`，发送限制看 `InputCapacity` |
+| 计量是否和出站一致 | `PromptCompiler.preparation` → Runtime 的 `StepRequest.measure` / `RequestMeter` → Engine 的 `measurementPayload` / `countedHistory`。`AppRequestMeter` 装配协议回放和文件版本；对照 `generationOverrides` 和实际编码。独立摘要看 `HandoffBudget.fit` 与 `dispatchCompression`，空闲预览看 `manualPlan`。文件上传回退看 `GoogleFileManager`；连续与重开校准看 `InputObservation.kt`、`RestoreUsage.kt`，派发看 `SessionContext.validateBudget` |
 | 流式内容、审批与落盘 | `service/TurnEngine` 归约 `TurnEvent`；`ConversationSession` 分开维护已提交状态与流式预览。副作用前的 `StepCheckpointed` 不能用预览或异步保存代替 |
 | 页面和 Web 看到了什么 | `observeDisplay`、`observeStream`、`web/routes/ConversationStreamRoute.kt`。`replyMessageId` 标出操作对象，同代同版本的 `reply_action` 只刷新操作提示，`options_changed` 只让浏览器重查有效选项。附件编辑看 `restoreWebParts`；现场检查见[跨对话调试](../conversation-debugging.md) |
 | 外部 Agent | `service/acp/AcpTurnHost` 管理连接与绑定，`AcpBackend` 处理协议事件。远端工具显示不等于本地派发 |

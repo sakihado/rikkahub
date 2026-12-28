@@ -133,8 +133,9 @@ class PromptCompilerTest {
         }
         val hooks = ChatStepHooks(GeneratedMediaSaver { error("no image") }, { emptyList() }) { messages, _ ->
             val projection = ContextProjection(ContextHistory(messages, ConversationContext()))
-            val first = compiler.compile(projection, params, null).measure(setting)
-            val second = compiler.compile(projection, params, null).measure(setting)
+            val project = compiler.preparation(setting, params, null, AppRequestMeter)
+            val first = project(projection)
+            val second = project(projection)
             assertEquals(first, second)
             second.budget.requireFits()
             measured = second.step
@@ -199,7 +200,7 @@ class PromptCompilerTest {
         val changed = compiler.compile(projection, params, workspace.copy(cwd = "new"))
         assertEquals(first.messages.dropLast(1), changed.messages.dropLast(1))
         val messages = first.messages
-        val budget = first.measure(setting, trackPrefix = true).budget
+        val budget = first.measure(setting, trackPrefix = true, meter = AppRequestMeter).budget
         val costs = budget.costs!!
         assertTrue(costs.promptsAndMemory > 0 && costs.body > 0 && costs.summaries > 0)
         assertTrue(costs.toolDefinitions > 0 && costs.toolInput > 0 && costs.toolOutput > 0)
@@ -284,7 +285,7 @@ class PromptCompilerTest {
         fun newTurn() = TurnAttachments(caps, { _, _, _, _ -> error("no book") }, {
             if (++ocr == 1) throw IOException("read failed")
             raw
-        }, { _, _ -> error("no text extraction") })
+        }, read = { _, _ -> error("no text extraction") })
         val turn = newTurn()
         suspend fun project(reader: TurnAttachments) = reader.project(listOf(original)).history.single()
         assertTrue(project(turn).toText().contains("OCR failed"))
@@ -299,6 +300,28 @@ class PromptCompilerTest {
         assertSame(image, original.parts.last())
     }
 
+    @Test
+    fun `failed OCR is stable for alternatives and unseen candidate images never start paid work`() = runTest {
+        val image = UIMessagePart.Image(root.newFile("ocr.png").toURI().toString())
+        val other = image.copy(url = root.newFile("alternative.png").toURI().toString())
+        val message = UIMessage.user("inspect")
+        fun input(part: UIMessagePart.Image) = ContextProjection(null, listOf(message.copy(parts = message.parts + part)))
+        val reader = TurnAttachments(ProviderCapabilities.resolve(setting, model), { _, _, _, _ -> error("book") }, {
+            if (++ocr == 1) throw IOException("no result")
+            raw
+        })
+        val source = PromptCompiler("", null, null, reader)
+        val project = source.preparation(setting, params, null, AppRequestMeter)
+        val first = project(input(image))
+        assertTrue(first.step.messages.last().toText().contains("OCR failed"))
+        assertEquals(first, project(input(image)))
+        assertTrue(runCatching { project(input(other)) }.exceptionOrNull() is UnmeasuredAttachment)
+        assertEquals(1, ocr)
+        val next = source.preparation(setting, params, null, AppRequestMeter)
+        assertTrue(next(input(image)).step.messages.last().toText().contains(raw))
+        assertEquals(2, ocr)
+    }
+
     private fun UIMessage.sourced(route: ProviderSetting) = copy(
         executionSegments = listOf(ExecutionSegment(0, parts.size, route.executionSource(model), noUserAnchor = true)),
     )
@@ -310,14 +333,14 @@ class PromptCompilerTest {
         val message = UIMessage.assistant("").copy(parts = listOf(thought, thought, UIMessagePart.Text("done")))
         val route = setting.copy(useResponseApi = true)
         val step = StepRequest(listOf(message.sourced(route)), params)
-        val responses = step.measure(route)
-        val disabled = step.measure(setting.copy(includeHistoryReasoning = false))
+        val responses = step.measure(route, meter = AppRequestMeter)
+        val disabled = step.measure(setting.copy(includeHistoryReasoning = false), meter = AppRequestMeter)
         assertEquals(1L, responses.budget.costs!!.body)
         assertEquals(1L, disabled.budget.costs!!.body)
         assertEquals(8L, responses.budget.bodyBytes - disabled.budget.bodyBytes)
-        assertEquals(1L, step.measure(setting).budget.costs!!.body)
+        assertEquals(1L, step.measure(setting, meter = AppRequestMeter).budget.costs!!.body)
         val chat = message.copy(parts = listOf(thought.copy(metadata = null), UIMessagePart.Text("done"))).sourced(setting)
-        assertEquals(7501L, StepRequest(listOf(chat), params).measure(setting).budget.costs!!.body)
+        assertEquals(7501L, StepRequest(listOf(chat), params).measure(setting, meter = AppRequestMeter).budget.costs!!.body)
         assertSame(step.messages.single(), responses.step.messages.single())
         assertSame(thought, responses.step.messages.single().parts.first())
     }
@@ -338,9 +361,9 @@ class PromptCompilerTest {
             val message = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("", metadata = metadata),
                 UIMessagePart.Text("done"))).sourced(route)
             val step = StepRequest(listOf(message), params.copy(model = model.copy(requestSizeLimitMb = 1)))
-            val measured = step.measure(route)
+            val measured = step.measure(route, meter = AppRequestMeter)
             assertEquals(1L, measured.budget.costs!!.body)
-            assertEquals(7, ContextProjection(null, listOf(message)).historyTokens(route, params))
+            assertEquals(7, ContextProjection(null, listOf(message)).historyTokens(route, params, AppRequestMeter))
             assertTrue(measured.budget.bodyBytes >= sealed.length)
             assertFalse(measured.budget.fits)
             assertSame(message, measured.step.messages.single())
@@ -356,7 +379,7 @@ class PromptCompilerTest {
         val call = UIMessagePart.Tool("x", "tool", "{}", listOf(UIMessagePart.Text("done")), metadata = meta)
         val message = UIMessage.assistant("").copy(parts = listOf(call, UIMessagePart.Text("", meta))).sourced(google)
         suspend fun measure(source: UIMessage, route: ProviderSetting.Google) = StepRequest(listOf(source),
-            params.copy(model = model.copy(requestSizeLimitMb = 1))).measure(route)
+            params.copy(model = model.copy(requestSizeLimitMb = 1))).measure(route, meter = AppRequestMeter)
         val sent = measure(message, google)
         val ignored = measure(message.copy(ignoreGoogleThoughtSignatures = true), google)
         assertSame(message, sent.step.messages.single())
@@ -384,7 +407,7 @@ class PromptCompilerTest {
         val call = UIMessagePart.Tool("c", "tool", "{}", output = listOf(UIMessagePart.Text("done")))
         val reply = UIMessage.assistant("").copy(parts = listOf(call))
         suspend fun budget(messages: List<UIMessage>, env: WorkspaceEnvironmentSnapshot = workspace) =
-            compiler.compile(ContextProjection(null, messages), params, env).measure(setting, trackPrefix = true).budget
+            compiler.compile(ContextProjection(null, messages), params, env).measure(setting, trackPrefix = true, meter = AppRequestMeter).budget
         val before = budget(listOf(q))
         val base = checkNotNull(before.observation(TokenUsage(1300, 4, cachedTokens = 1100)))
         val after = budget(listOf(q, reply))
@@ -405,16 +428,17 @@ class PromptCompilerTest {
         val input = UIMessage.user("q").copy(parts = listOf(doc, UIMessagePart.Text("q")))
         val projection = ContextProjection(null, listOf(input))
         val compiled = compiler.compile(projection, params, null)
-        val budget = compiled.measure(setting, trackPrefix = true).budget
+        val budget = compiled.measure(setting, trackPrefix = true, meter = AppRequestMeter).budget
         val withoutFile = compiled.copy(messages = compiled.messages.map { m -> m.copy(parts = m.parts - doc) })
-        assertEquals(withoutFile.measure(setting, trackPrefix = true).budget.prefix, budget.prefix)
-        assertEquals(withoutFile.measure(setting).budget.bodyBytes, budget.bodyBytes)
-        assertEquals(withoutFile.measure(setting).budget.inputTokens, budget.inputTokens)
-        assertTrue(budget.costs!!.attachments > 0 && budget.costs.mediaMargin == 0L)
+        assertEquals(withoutFile.measure(setting, trackPrefix = true, meter = AppRequestMeter).budget.prefix, budget.prefix)
+        assertEquals(withoutFile.measure(setting, meter = AppRequestMeter).budget.bodyBytes, budget.bodyBytes)
+        assertEquals(withoutFile.measure(setting, meter = AppRequestMeter).budget.inputTokens, budget.inputTokens)
+        val costs = checkNotNull(budget.costs)
+        assertTrue(costs.attachments > 0 && costs.mediaMargin == 0L)
         val base = budget.observation(TokenUsage(910, 4))!!
         val appended = projection.copy(messages = listOf(input, UIMessage.assistant("four"), UIMessage.user("more")))
         suspend fun compare(step: StepRequest, route: ProviderSetting = setting) =
-            step.measure(route, trackPrefix = true).budget.forChat(null, base)
+            step.measure(route, trackPrefix = true, meter = AppRequestMeter).budget.forChat(null, base)
         val next = compiler.compile(appended, params, null)
         assertEquals(924, compare(next).inputTokens)
         assertEquals(null, compare(next, setting.copy(useResponseApi = true)).reportedBase)
