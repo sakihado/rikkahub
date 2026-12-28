@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
@@ -265,7 +266,11 @@ class ChatSmokeTest {
         if (phase == "chat" || live) check(evidence.mkdir()) else check(evidence.isDirectory)
         val server = if (live) null else MockOpenAIServer(script = ::reply)
         server?.start()
+        val config = Configurator.getInstance()
+        val previousIdle = config.waitForIdleTimeout
         try {
+            // Animated streaming UI may never go idle. Wait for the specific nodes, not global quiet.
+            if (!live) config.setWaitForIdleTimeout(750)
             step("start $phase")
             if (phase == "chat" || live) seed(live)
             if (phase == "disconnect" || phase == "gateway") runBlocking {
@@ -305,6 +310,7 @@ class ChatSmokeTest {
                 }
             }
         } finally {
+            if (!live) config.setWaitForIdleTimeout(previousIdle)
             server?.stop()
         }
     }
