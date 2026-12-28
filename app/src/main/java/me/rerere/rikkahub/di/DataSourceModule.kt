@@ -35,15 +35,19 @@ import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.service.memoryDreamKeepAlive
+import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.search.SearchService
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.module
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
 
 fun dataSourceModule(loadedStore: SettingsStore) = module {
     single { loadedStore }
@@ -158,6 +162,11 @@ fun dataSourceModule(loadedStore: SettingsStore) = module {
             .followSslRedirects(true)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .apply {
+                if (get<Context>().readBooleanPreference(FORCE_HTTP1_PREFERENCE, false)) {
+                    protocols(listOf(Protocol.HTTP_1_1))
+                }
+            }
             .addInterceptor { chain ->
                 val networkSetting = settingsStore.settingsFlow.value.networkSetting
                 val currentProxySetting = Triple(

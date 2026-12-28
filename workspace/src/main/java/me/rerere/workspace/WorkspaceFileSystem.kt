@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 import kotlin.io.path.name
 
 class WorkspaceFileSystem(
@@ -18,7 +19,7 @@ class WorkspaceFileSystem(
         require(dir.isDirectory) { "Path is not a directory: $path" }
         return dir.listFiles()
             .orEmpty()
-            .filter { !it.name.startsWith(".l2s.") }
+            .filter { !it.name.startsWith(".l2s.") && !it.name.startsWith(".workspace-import-") }
             .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
             .take(config.maxListEntries)
             .map { it.toEntry(root) }
@@ -55,10 +56,26 @@ class WorkspaceFileSystem(
 
     fun importBytes(root: File, path: String, inputStream: InputStream): WorkspaceFileEntry {
         val file = resolvePath(root, path)
-        file.parentFile?.mkdirs()
+        val parent = requireNotNull(file.parentFile)
+        require(parent.isDirectory) { "Import destination does not exist: ${parent.path}" }
         val target = if (!file.exists()) file else resolveConflict(file)
-        inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
-        return target.toEntry(root)
+        // 在目标同目录写入唯一临时文件；失败时只删除本次创建的部分文件。
+        val temp = File(target.parentFile, ".workspace-import-${UUID.randomUUID()}.tmp")
+        try {
+            inputStream.use { input -> temp.outputStream().use { input.copyTo(it) } }
+            // move 默认不允许覆盖竞态中出现的同名文件。
+            Files.move(temp.toPath(), target.toPath())
+            return target.toEntry(root)
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    fun createDirectory(root: File, path: String): WorkspaceFileEntry {
+        val dir = resolvePath(root, path)
+        if (dir.exists()) throw WorkspacePathExistsException(path)
+        require(dir.mkdir()) { "Failed to create directory: $path" }
+        return dir.toEntry(root)
     }
 
     private fun resolveConflict(file: File): File {
@@ -66,7 +83,10 @@ class WorkspaceFileSystem(
         val ext = file.extension.let { if (it.isNotEmpty()) ".$it" else "" }
         var n = 1
         var candidate: File
-        do { candidate = File(file.parentFile, "$stem ($n)$ext"); n++ } while (candidate.exists())
+        do {
+            candidate = File(file.parentFile, "$stem ($n)$ext")
+            n++
+        } while (candidate.exists())
         return candidate
     }
 

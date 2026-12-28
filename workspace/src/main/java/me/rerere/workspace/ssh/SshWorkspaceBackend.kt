@@ -8,6 +8,7 @@ import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceConfig
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
+import me.rerere.workspace.WorkspacePathExistsException
 import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.workspace.shellQuote
 import java.io.ByteArrayInputStream
@@ -16,6 +17,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
 
 /**
  * 远程 SSH 主机上的工作区: 文件走 SFTP, 命令走 exec channel。
@@ -83,13 +85,52 @@ class SshWorkspaceBackend(
     ): WorkspaceFileEntry {
         val targetPath = if (destinationPath.isBlank()) fileName else "$destinationPath/$fileName"
         val file = resolve(area, targetPath)
-        return inputStream.use { input ->
-            withSftp(area, retry = false) { sftp ->
-                sftp.mkdirs(file.parentPath())
+        // JSch may swallow exceptions thrown while its transport thread reads an InputStream.
+        // Fully stage the user stream first so a read failure can never be reported as success.
+        val staged = File.createTempFile("rikkahub-import-", ".tmp")
+        try {
+            inputStream.use { input -> staged.outputStream().use { input.copyTo(it) } }
+            return withSftp(area, retry = false) { sftp ->
+                val parent = file.parentPath()
+                require(sftp.statOrNull(parent)?.isDir == true) {
+                    "Import destination does not exist: $destinationPath"
+                }
                 val target = if (sftp.statOrNull(file) == null) file else sftp.resolveConflict(file)
-                sftp.put(input, target.sftpQuote(), ChannelSftp.OVERWRITE)
-                sftp.requireStat(target, targetPath).toEntry(relativePath(area, target), target.fileName())
+                val remoteTemp = file.parentPath().child(".rikkahub-import-${UUID.randomUUID()}.tmp")
+                try {
+                    sftp.put(staged.absolutePath, remoteTemp.sftpQuote(), ChannelSftp.OVERWRITE)
+                    val attrs = sftp.requireStat(remoteTemp, targetPath)
+                    check(attrs.size == staged.length()) {
+                        "Incomplete remote upload for $targetPath (${attrs.size}/${staged.length()} bytes)"
+                    }
+                    sftp.rename(remoteTemp.sftpQuote(), target.sftpQuote())
+                    sftp.requireStat(target, targetPath).toEntry(relativePath(area, target), target.fileName())
+                } finally {
+                    if (sftp.statOrNull(remoteTemp) != null) {
+                        try {
+                            sftp.rm(remoteTemp.sftpQuote())
+                        } catch (_: Exception) {
+                            // Preserve the transfer error; the UUID temporary name is never a completed file.
+                        }
+                    }
+                }
             }
+        } finally {
+            staged.delete()
+        }
+    }
+
+    override fun createDirectory(area: WorkspaceStorageArea, path: String): WorkspaceFileEntry {
+        val dir = resolve(area, path)
+        return withSftp(area, retry = false) { sftp ->
+            try {
+                if (sftp.statOrNull(dir) != null) throw WorkspacePathExistsException(path)
+                // mkdir 不做通配符展开, 传原始路径
+                sftp.mkdir(dir)
+            } catch (e: SftpException) {
+                throw e.wrap(path)
+            }
+            sftp.requireStat(dir, path).toEntry(relativePath(area, dir), dir.fileName())
         }
     }
 

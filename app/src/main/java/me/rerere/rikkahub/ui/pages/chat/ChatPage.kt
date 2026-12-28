@@ -123,8 +123,8 @@ fun ChatPage(
     BackHandler(enabled = !imMode && drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
+    LaunchedEffect(drawerState.targetValue) {
+        if (drawerState.targetValue == DrawerValue.Open) {
             focusManager.clearFocus(force = true)
             softwareKeyboardController?.hide()
         }
