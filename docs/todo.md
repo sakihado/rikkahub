@@ -32,6 +32,14 @@
 
 默认仍沿用会话 ID（`ChatRequestFactory.kt` → `ResponseAPI.kt`）。提供手动重置入口，确认前提示缓存命中率可能暂时下降、费用可能增加。新键仅用于当前会话的当前渠道，重启后沿用；不改本地会话 ID、请求头、历史或工具状态，不自动重发，也不因 502 自动换键。
 
+### [改进] OpenRouter 特定 429 自动重试（低优先级）
+
+参考上游 `3a6ee122`。仅在开启网络自动重试、确认请求因余额核实超时尚未转发（HTTP 429 且 `limit_source=openrouter_admission_control`）时，按有界退避重试，优先尊重 `Retry-After`。不泛化到普通限速、额度耗尽、已收到输出或结果不明的请求。核对流式和非流式错误解析、`RetryPolicy` 与 `AgentLoop` 的输入超限恢复，保留取消、目标复核和按尝试计量；不随 HTTP/1.1 开关实施。
+
+### [改进] 仅全文索引损坏时自动恢复 FTS（低优先级）
+
+[上游专项 A](upstream-stability-fixes.md#a-稳定性) 只阻止损坏回调删除数据库。另参考 `a09e4dc5`，确认仅 `message_fts` 损坏时，考虑安全重建派生索引并恢复搜索；主库损坏或无法判定时保留原件，不尝试删表修复。结合 `MessageFtsManager`、`ConversationRepository` 和 `message_fts_pending` 的现有补建机制，验证取消、重启和并发保存后不漏索引、不覆盖更新，不改变主事务确认语义。
+
 ## 待调查或待设计
 
 ### [探索] 工作环境复用与项目隔离
