@@ -50,6 +50,7 @@
 | P2 主会话上下文 | [C01–C10 上下文管理](context-management-design.md#施工地图)：K06D 验收后、K07 前。先拆开计量、工作集和决策，再补 [C03.1 混排与历史工具精简](context-management-design.md#c031-历史操作的协议边界与表示转化)，随后改整理与交接策略 |
 | P2 界面接入 | [K07–K09](core-decoupling-design.md#k07-收敛会话入口与状态所有权)：现有界面如何使用可替换的业务入口，不含视觉重写 |
 | P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：K09 验收后、K10 前，已有会话间单层委派、结果交付及自动接续；K14 后复查 |
+| 独立修复 | [上游稳定性修复](upstream-stability-fixes.md)：数据库保留原件、超长 Diff、本地临时目录，一批验收，另择节点合入 |
 | 未排期事项 | [项目待办](todo.md)：记录需求、缺陷、工程改进与探索，查等待条件和专项入口 |
 
 ## 开发参考
