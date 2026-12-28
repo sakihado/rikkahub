@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.logResponseContent
@@ -31,13 +32,16 @@ internal fun Request.Builder.postJson(tag: String, body: JsonObject): Request {
     return post(text.toRequestBody("application/json".toMediaType())).build()
 }
 
-/** Only text generation. Keep the status prefix consumed by context-limit recovery. */
+/** Only text generation. Preserve both the original diagnostic and the HTTP status. */
 internal suspend fun OkHttpClient.generateJson(
     request: Request,
     errorMessage: (String) -> String = { it },
 ): JsonObject = newCall(request).await().use { response ->
     val text = response.body.string()
-    if (!response.isSuccessful) throw Exception(errorMessage("Failed to get response: ${response.code} $text"))
+    if (!response.isSuccessful) throw HttpException(
+        errorMessage("Failed to get response: ${response.code} $text"),
+        rawHttpStatus = response.code,
+    )
     json.parseToJsonElement(text).jsonObject
 }
 
@@ -65,7 +69,11 @@ internal fun OkHttpClient.streamChunks(
             val detail = response?.sseFailureBody?.let { body ->
                 runCatching { body.string().takeIf { it.isNotBlank() }?.let(parseFailure) }.getOrNull()
             }
-            close(detail ?: t ?: Exception("Stream failed: HTTP ${response?.code}"))
+            close(detail ?: t ?: if (response != null && !response.isSuccessful) {
+                HttpException("Stream failed: HTTP ${response.code}", rawHttpStatus = response.code)
+            } else {
+                Exception("Stream failed")
+            })
         }
 
         override fun onClosed(eventSource: EventSource) {

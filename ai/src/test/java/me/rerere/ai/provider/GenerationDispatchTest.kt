@@ -18,6 +18,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.HttpException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -82,6 +83,21 @@ class GenerationDispatchTest {
             assertEquals(2, bodies.size)
             assertTrue("be brief" in bodies.first() && "be brief" !in bodies.last())
         }
+    }
+
+    @Test
+    fun `gateway failure without JSON stays a server error in both modes`() = runTest {
+        val io = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(502).message("Bad Gateway")
+                .body("gateway unavailable".toResponseBody("text/plain".toMediaType())).build()
+        }.build()
+        val route = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+        val provider = ProviderManager(io, null) { _, _ -> error("not an account") }.getProviderByType(route)
+        val stream = runCatching { provider.streamText(route, input, params).toList() }.exceptionOrNull() as HttpException
+        val json = runCatching { provider.generateText(route, input, params) }.exceptionOrNull() as HttpException
+        assertEquals(502, stream.rawHttpStatus)
+        assertEquals(502, json.rawHttpStatus)
+        assertEquals("Failed to get response: 502 gateway unavailable", json.message)
     }
 
     @Test
@@ -150,6 +166,16 @@ class GenerationDispatchTest {
         manager.getProviderByType(route).generateText(route, input, params.copy(
             customHeaders = listOf(CustomHeader("Anthropic-Version", "wrong")),
         ))
+    }
+
+    @Test
+    fun `Google prompt block on HTTP 200 is reported by the server`() = runTest {
+        val io = client("""{"promptFeedback":{"blockReason":"SAFETY"}}""") { _, _ -> }
+        val route = ProviderSetting.Google(apiKey = "test", useInteractionsApi = false)
+        val provider = ProviderManager(io, null) { _, _ -> error("not an account") }.getProviderByType(route)
+        val failure = runCatching { provider.generateText(route, input, TextGenerationParams(model)) }.exceptionOrNull()
+        assertTrue(failure is HttpException)
+        assertEquals("Prompt feedback: SAFETY", failure?.message)
     }
 
     @Test

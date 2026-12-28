@@ -10,6 +10,8 @@ import kotlinx.serialization.json.jsonPrimitive
 class HttpException(
     message: String,
     val code: String? = null,
+    // Only for an unparsed HTTP failure; code above is the provider's own error code.
+    val rawHttpStatus: Int? = null,
 ) : RuntimeException(message)
 
 // Exclude output limits, rate limits, local validation and generic 400s. Non-streaming adapters
@@ -22,7 +24,10 @@ private val inputLimit = Regex(
 
 internal fun Throwable.isInputRejection(): Boolean {
     val detail = message.orEmpty()
-    if (this is HttpException) return code == "context_length_exceeded" || code == "input_too_long" || inputLimit.containsMatchIn(detail)
+    if (this is HttpException) {
+        if (rawHttpStatus != null && rawHttpStatus != 400 && rawHttpStatus != 422) return false
+        return code == "context_length_exceeded" || code == "input_too_long" || inputLimit.containsMatchIn(detail)
+    }
     return this::class == Exception::class && (detail.startsWith("Failed to get response: 400 ") ||
         detail.startsWith("Failed to get response: 422 ") || detail.startsWith("The input token count")) &&
         inputLimit.containsMatchIn(detail)

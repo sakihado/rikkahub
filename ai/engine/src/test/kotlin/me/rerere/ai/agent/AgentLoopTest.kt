@@ -38,6 +38,7 @@ import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.HttpException
+import me.rerere.ai.util.isInputRejection
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
 import org.junit.Assert.assertEquals
@@ -943,8 +944,16 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `raw HTTP errors require a matching status before input recovery`() {
+        fun rejected(status: Int) = HttpException("prompt is too long", rawHttpStatus = status).isInputRejection()
+        assertTrue(rejected(400))
+        assertTrue(rejected(422))
+        assertFalse(rejected(502))
+    }
+
+    @Test
     fun `nonstreaming input recovery retains the tool table and never retries a failed recovery`() = runTest {
-        val rejected = Exception("Failed to get response: 400 {\"code\":\"context_length_exceeded\"}")
+        val rejected = HttpException("Failed to get response: 400 {\"code\":\"context_length_exceeded\"}", rawHttpStatus = 400)
         var attempts = 0
         val table = listOf(tool("read") { ok() })
         val failing = object : Provider<ProviderSetting> by provider {

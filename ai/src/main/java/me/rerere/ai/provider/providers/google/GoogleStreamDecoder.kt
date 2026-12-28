@@ -25,7 +25,6 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
-import me.rerere.common.http.jsonPrimitiveOrNull
 import kotlin.time.Clock
 
 internal class GoogleStreamDecoder(
@@ -44,9 +43,7 @@ internal class GoogleStreamDecoder(
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val jsonData = json.parseToJsonElement(event.data).jsonObject
-        val blockedReason = jsonData["promptFeedback"]?.jsonObject
-            ?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
-        if (blockedReason != null) error("Prompt feedback: $blockedReason")
+        jsonData.checkPromptFeedback()
 
         val chunks = buildList {
             parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }

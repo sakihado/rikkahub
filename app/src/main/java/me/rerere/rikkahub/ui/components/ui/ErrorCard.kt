@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.ui
 
 import android.content.ClipData
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,12 +31,14 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import me.rerere.ai.util.HttpException
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
@@ -43,9 +46,16 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.ai.context.ContextArgumentException
+import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatErrorSolution
 import me.rerere.rikkahub.ui.context.LocalNavController
+import java.io.FileNotFoundException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import kotlin.uuid.Uuid
 
 @Composable
@@ -106,6 +116,27 @@ fun ErrorCardsDisplay(
     }
 }
 
+// Label the reported failure, not whether a whole turn reached the model. A gateway can
+// reject a request, and a local failure can happen after earlier steps already ran.
+@StringRes
+internal fun Throwable.chatErrorOrigin(): Int {
+    for (failure in generateSequence(this) { it.cause }.take(8)) {
+        when (failure) {
+            is HttpException -> return R.string.error_origin_server
+            is ContextStateException -> return if (failure.budgetExceeded || failure.errorCode == "STALE_INPUT_MEDIA") {
+                R.string.error_origin_blocked
+            } else {
+                R.string.error_origin_client
+            }
+            is ContextArgumentException -> return R.string.error_origin_blocked
+            is OutOfMemoryError, is FileNotFoundException -> return R.string.error_origin_client
+            is UnknownHostException, is SocketTimeoutException, is SocketException, is SSLException ->
+                return R.string.error_origin_network
+        }
+    }
+    return R.string.error_origin_unknown
+}
+
 @Composable
 fun ErrorCard(
     error: ChatError,
@@ -118,6 +149,9 @@ fun ErrorCard(
     val scope = rememberCoroutineScope()
     val checkFastModelSettings = stringResource(R.string.chat_page_check_fast_model_settings)
     val linkColor = MaterialTheme.colorScheme.primary
+    val origin = stringResource(error.error.chatErrorOrigin())
+    val heading = error.title?.let { "$origin · $it" } ?: origin
+    val message = error.error.message ?: "Unknown error"
 
     // 5 秒后自动消失
     LaunchedEffect(error.id) {
@@ -142,17 +176,16 @@ fun ErrorCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (error.title != null) {
-                    Text(
-                        text = error.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 Text(
-                    text = error.error.message ?: "Unknown error",
+                    text = heading,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = message,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
                     overflow = TextOverflow.Ellipsis,
@@ -213,7 +246,7 @@ fun ErrorCard(
                     scope.launch {
                         clipboard.setClipEntry(
                             ClipEntry(
-                                clipData = ClipData.newPlainText("Error", error.error.message ?: "Unknown error")
+                                clipData = ClipData.newPlainText("Error", "$heading\n$message")
                             )
                         )
                     }

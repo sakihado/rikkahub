@@ -1933,6 +1933,11 @@
   <string name="media_creation_page_add_reference_image">Add reference image</string>
   <string name="setting_provider_page_remove_provider_override">Remove provider override</string>
   <string name="error_card_copy_message">Copy error message</string>
+  <string name="error_origin_blocked">Blocked by client</string>
+  <string name="error_origin_client">Client error</string>
+  <string name="error_origin_server">Server error</string>
+  <string name="error_origin_network">Network error</string>
+  <string name="error_origin_unknown">Unknown source</string>
   <string name="chat_message_debug_once_hint">This changes the real chat. Generating again from a user message discards later messages. Actions may trigger tools or incur costs.</string>
   <string name="chat_message_debug_unavailable">Request unavailable</string>
   <string name="chat_message_debug_rejected">Action denied</string>

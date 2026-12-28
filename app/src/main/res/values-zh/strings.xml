@@ -1923,6 +1923,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="media_creation_page_add_reference_image">添加参考图片</string>
   <string name="setting_provider_page_remove_provider_override">移除提供商重写</string>
   <string name="error_card_copy_message">复制错误消息</string>
+  <string name="error_origin_blocked">客户端拦截</string>
+  <string name="error_origin_client">客户端错误</string>
+  <string name="error_origin_server">服务端报错</string>
+  <string name="error_origin_network">网络错误</string>
+  <string name="error_origin_unknown">来源未知</string>
   <string name="assistant_page_local_tools_session_diagnostics_title">会话诊断</string>
   <string name="assistant_page_local_tools_session_diagnostics_desc">读取已授权对话的历史、配置和事件。执行动作需要单次批准或临时执行授权。</string>
   <string name="chat_message_debug_send_title">执行此调试动作？</string>

@@ -91,6 +91,11 @@ private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent",
 internal val ProviderSetting.Google?.googleReservedFields: Set<String>
     get() = if (this?.gatewayActive == true) GATEWAY_FIELDS else emptySet()
 
+internal fun JsonObject.checkPromptFeedback() {
+    val reason = (this["promptFeedback"] as? JsonObject)?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
+    if (reason != null) throw HttpException("Prompt feedback: $reason")
+}
+
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
     vertexAI && useServiceAccount ->
         "vertex:${projectId.trim()}:${location.trim()}"
@@ -264,6 +269,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         val request = contentRequest(providerSetting, messages, params, stream = false)
         val bodyJson = client.generateJson(request, ::enhanceGoogleErrorMessage)
+        bodyJson.checkPromptFeedback()
         val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: error("No candidates in response")
         TextGenerationResult(
