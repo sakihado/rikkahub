@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -77,6 +78,66 @@ class SmokeReportTest(unittest.TestCase):
             self.requests.write_text('\n'.join(bad))
             with self.assertRaisesRegex(ValueError, 'Unexpected request history'):
                 check(self.root, 'abc')
+
+    def test_collect_binds_legacy_smoke_to_tested_commit_not_report_shape(self):
+        # Simulate a shallow checkout collecting a run from an earlier revision.
+        tmp = tempfile.TemporaryDirectory(prefix='collect smoke ')
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        tools = Path(__file__).resolve().parents[1]
+        (repo / 'tools/e2e').mkdir(parents=True)
+        for name in ('e2e.sh', 'e2e/check-report.py'):
+            shutil.copy2(tools / name, repo / 'tools' / name)
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        subprocess.run(['git', 'add', 'tools'], cwd=repo, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'current checker'], cwd=repo, check=True)
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+        gh = repo / 'gh'
+        gh.write_text('''#!/bin/sh
+case "$1 $2" in
+    "api repos/sakihado/rikkahub/actions/runs/42") echo "$RUN" ;;
+    "api repos/sakihado/rikkahub/contents/tools/e2e/check-report.py?ref=$TARGET") echo "$BLOB" ;;
+    'run download') for out do :; done; cp -R "$REPORT/." "$out/" ;;
+    *) exit 99 ;;
+esac
+''')
+        gh.chmod(0o755)
+
+        def collect(sha, blob):
+            meta = dict(head_sha=sha, head_branch='main', event='workflow_dispatch', status='completed',
+                        conclusion='success', path='.github/workflows/build-fileapi-debug.yml',
+                        display_title='RikkaHub / main / smoke-abcd')
+            env = dict(os.environ, PATH=f'{repo}:{os.environ["PATH"]}', REPORT=str(self.root),
+                       RUN=json.dumps(meta), TARGET=sha, BLOB=blob)
+            return subprocess.run(['bash', 'tools/e2e.sh', 'collect', '42', sha], cwd=repo, env=env,
+                                  text=True, capture_output=True, timeout=15)
+
+        old = '1' * 40
+        history_blob = '4d3fffc160d5b96d61b16384f31b20b64837df48'
+        rows = [json.loads(row) for row in self.requests.read_text().splitlines()[:4]]
+        (self.root / 'steps.txt').write_text('passed chat\npassed restart\n')
+        (self.root / 'result.txt').write_text(f'sha={old}\nphase=restart\nstatus=0\n')
+        self.requests.write_text(''.join(json.dumps(dict(history=r['history'], valid=True)) + '\n' for r in rows))
+        result = collect(old, history_blob)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('legacy smoke (history)', result.stdout)
+        self.assertIn('Unsupported smoke report version', collect(old, '2' * 40).stderr)
+        self.assertNotEqual(collect('3' * 40, history_blob).returncode, 0)  # wrong artifact SHA
+        (self.root / 'result.txt').write_text(f'sha={head}\nphase=restart\nstatus=0\n')
+        self.assertNotEqual(collect(head, history_blob).returncode, 0)  # no downgrade of current run
+
+    def test_first_smoke_contract_still_checks_all_four_user_requests(self):
+        (self.root / 'result.txt').write_text('sha=abc\nphase=restart\nstatus=0\n')
+        (self.root / 'steps.txt').write_text('passed chat\npassed restart\n')
+        users = ['First101', 'Hold202', 'Edited303', 'Last404']
+        self.requests.write_text(''.join(json.dumps(dict(users=users[:n], valid=True)) + '\n' for n in range(1, 5)))
+        check(self.root, 'abc', 'users')
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'history')
+        self.requests.write_text(self.requests.read_text().replace('Edited303', 'Draft303'))
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'users')
 
     def test_missing_restart(self):
         (self.root / 'steps.txt').write_text('passed chat\n')

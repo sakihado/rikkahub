@@ -63,19 +63,42 @@ gh run download -R "$repo" "$id" -n "chat-$mode" -D "$out" || {
     echo "Missing report. Inspect: gh run view -R $repo $id --log-failed" >&2
     exit 1
 }
+# Use the verifier identity from the tested commit, not the shape of a possibly
+# incomplete report. Never execute code from an artifact or a different revision.
+case $mode in
+    smoke) checker=tools/e2e/check-report.py ;;
+    room) checker=tools/e2e/check-room.py ;;
+    live) checker=tools/e2e/live.py ;;
+esac
+# A shallow checkout may not contain the commit. Ask for its blob ID, not a branch tip.
+blob=$(git rev-parse --verify "$sha:$checker" 2>/dev/null) ||
+    blob=$(gh api "repos/$repo/contents/$checker?ref=$sha" --jq '.sha')
+format=()
+case "$mode:$blob" in
+    smoke:71ee8fac0877bff74949f485c6f5b87d2615a1fc) format=(users) ;;    # initial four turns
+    smoke:4d3fffc160d5b96d61b16384f31b20b64837df48) format=(history) ;;  # interleaved turns
+    smoke:0d972e8b2819fa54b807d846cced7aa68ea7034c) format=(faults) ;;   # first six-request smoke
+    room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc) ;; # same assertions, older runner
+    *)
+        if [[ $blob != "$(git hash-object "$checker")" ]]; then
+            echo "Unsupported $mode report version ($blob). Use a trusted checkout matching $sha to collect $id; do not redispatch." >&2
+            exit 1
+        fi
+        ;;
+esac
 if [[ $mode == room ]]; then
-    python3 tools/e2e/check-room.py "$out" "$sha"
+    python3 -I "$checker" "$out" "$sha"
     [[ $(jq -r .conclusion <<< "$meta") == success ]]
     exit 0
 fi
 if [[ $mode == live ]]; then
     cat "$out/result.json"
     [[ $(jq -r .conclusion <<< "$meta") == success ]]
-    python3 -I tools/e2e/live.py check "$out/result.json" "$sha"
+    python3 -I "$checker" check "$out/result.json" "$sha"
     exit 0
 fi
 cat "$out/result.txt"
 if [[ -f $out/steps.txt ]]; then cat "$out/steps.txt"; fi
 if [[ -f $out/requests.jsonl ]]; then cat "$out/requests.jsonl"; fi
 [[ $(jq -r .conclusion <<< "$meta") == success ]]
-python3 tools/e2e/check-report.py "$out" "$sha"
+python3 -I "$checker" "$out" "$sha" "${format[@]}"
