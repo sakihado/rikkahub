@@ -152,15 +152,35 @@ class RootfsPatcher {
             File(linuxDir, path).mkdirs()
         }
         listOf(File(linuxDir, "tmp"), File(linuxDir, "var/tmp")).forEach { dir ->
-            dir.setReadable(true, false)
-            dir.setWritable(true, false)
-            dir.setExecutable(true, false)
+            val path = dir.toPath()
+            if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isSymbolicLink(path) &&
+                dir.canonicalFile.toPath().startsWith(linuxDir.canonicalFile.toPath()) &&
+                !isMountPoint(dir.canonicalFile)
+            ) {
+                runCatching { Files.setAttribute(path, "unix:mode", TEMP_DIR_MODE) }.getOrNull()
+            }
         }
         File(linuxDir, "root").apply {
             setReadable(true, true)
             setWritable(true, true)
             setExecutable(true, true)
         }
+    }
+
+    private fun isMountPoint(directory: File): Boolean {
+        val mountInfo = File("/proc/self/mountinfo")
+        if (!mountInfo.isFile) return false
+        val target = directory.path
+        return runCatching {
+            mountInfo.useLines { lines ->
+                lines.any { line ->
+                    val fields = line.split(' ')
+                    fields.getOrNull(4)?.replace("\\040", " ")?.replace("\\011", "\t")
+                        ?.replace("\\012", "\n")?.replace("\\134", "\\") == target
+                }
+            }
+        }.getOrDefault(false)
     }
 
     private fun ensureAndroidProfile(linuxDir: File) {
@@ -236,6 +256,7 @@ class RootfsPatcher {
 
     private companion object {
         private const val MAX_DNS_SERVERS = 3
+        private const val TEMP_DIR_MODE = 0x3FF // 01777
         private const val DEFAULT_HOSTNAME = "localhost"
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val LOCAL_RESOLVERS = setOf(
