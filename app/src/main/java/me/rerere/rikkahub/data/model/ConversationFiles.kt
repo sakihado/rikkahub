@@ -4,11 +4,29 @@ import android.net.Uri
 import androidx.core.net.toUri
 import me.rerere.ai.ui.UIMessagePart
 
+/** Include hidden candidates and supplements. The display projection does not contain every attachment. */
+internal inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) -> Unit) {
+    val history = candidates
+    if (history == null) {
+        for (message in messages) visit(message.parts)
+        return
+    }
+    for (candidate in history) for (item in candidate.originals) {
+        when (item) {
+            is HistoryInput -> visit(item.parts)
+            is ModelResponse -> visit(item.blocks.mapNotNull { (it as? ResponseBlock.Content)?.part })
+            is LocalResult -> visit(item.output)
+            is ModelStep, is CallDecision -> Unit
+        }
+    }
+}
+
+internal fun Conversation.storedFileUrls(): Set<String> = buildSet {
+    for (node in messageNodes) node.forEachStoredParts { addAll(it.localFileUrls()) }
+}
+
 internal val Conversation.files: List<Uri>
-    get() = messageNodes
-        .flatMap { node -> node.messages.flatMap { it.parts } }
-        .localFileUrls()
-        .map { it.toUri() }
+    get() = storedFileUrls().map { it.toUri() }
 
 /** 本地附件引用，包含工具结果中的嵌套附件。 */
 internal fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {

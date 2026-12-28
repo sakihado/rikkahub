@@ -27,7 +27,7 @@
 
 | 顺序 | 交付与独立审阅停点 |
 | --- | --- |
-| H01 → H02 | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
+| H01 已实施（隔离库） → H02 | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
 | H03 → H04 | **H04 停**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
 | H05 | **H05 停**：完成旧样本迁移、恢复演练和整体验收；通过后回 C02。真机切换由维护者另定。 |
 
@@ -44,6 +44,10 @@
 3. **明确交给 H02 的边界。** H01 先用样本验证：同批两项待决，用户答完 `ask_user` 后、工具输出生成前就能重读题目、选项和本人回答，另一项仍待批。H02 再走真实中断、重开与换目标，已回答内容仍可核实，另一项不自动获批，旧回调不影响分叉。
 
 **验收**：同样的 A、B、C 三个调用，分别构造 `A → B+C` 与 `A+B → C`，重读能区分真实响应边界。再验同渠道连续多步、空响应带用量、重复的供应商调用编号、同一路径不同版本。对长回复末尾追加一步，检查实际写集与序列化范围，不重写既有响应、结果和其他候选。不能只测新类型编解码。参考 `ConversationNodeWritesTest`；`ConversationRepositoryTransactionTest` 在 `androidTest`，默认 `pre-push` 和现有 Compose 专测都不执行它。区分普通单测、真实数据库写入与设备演练，核对实际测试报告。
+
+**H01 实现入口。** [v1 库和配套备份](../app/src/test/resources/history-v1/README.md)冻结于 `cf990ebd`，`FrozenHistoryTest` 核对原始行和坏行负例。`HistoryCandidate` 按候选持有 `HistoryOriginal`，`message_node` 在隔离库只保存位置、选择和候选 ID；`OriginalHistory` 与会话头同事务写入候选关系和新增原件。`OriginalHistoryTest` 用文件 SQLite 验证 `commitConversation`、重开和实际写集，`OriginalHistoryRoomTest` 是另行运行的设备测试。`HistoryDisplay` 只供过渡展示，不是可派发或可回写的历史。
+
+正式新装和已有库仍经 `AppDatabaseFactory` 打开 Room 41，`BackupManager.stageRestore` 也用该工厂校验暂存库后才交 `PendingRestore` 发布。三者均不安装原件表，拒绝接收带隔离表的库。只有临时测试库显式建表并装配原件读写。H02 再接实际生成、审批恢复和补充派发；H05 前没有日用切换入口。
 
 ## H02 让执行与恢复直接使用响应和调用事实
 

@@ -66,11 +66,10 @@ internal class DatabaseConversationStore(
             val forkUrls = synchronized(inFlightForkLock) {
                 inFlightForks.flatMapTo(LinkedHashSet()) { it.attachmentUrls }
             }
-            val sessionUrls = sessionLookup().snapshot().flatMap { session ->
-                session.committed.value.messageNodes.flatMap { node -> node.messages.flatMap { it.parts } } +
-                    session.inbox.state.value.messages.flatMap { it.parts } +
-                    listOfNotNull(session.submittingMessage).flatMap { it.parts }
-            }.localFileUrls()
+            val sessionUrls = sessionLookup().snapshot().flatMapTo(LinkedHashSet()) { session ->
+                val pending = session.inbox.state.value.messages + listOfNotNull(session.submittingMessage)
+                session.committed.value.attachmentUrls() + pending.flatMap { it.parts }.localFileUrls()
+            }
             return sessionUrls + chatDraftManager.allReferencedLocalFileUrls() + forkUrls
         }
 

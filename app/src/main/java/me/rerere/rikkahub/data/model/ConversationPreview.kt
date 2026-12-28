@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 
 private const val PREVIEW_MAX_LENGTH = 100
 
@@ -21,9 +22,23 @@ fun conversationPreview(messagesNewestFirst: Sequence<UIMessage>): String = mess
     .orEmpty()
 
 /** 按当前选中的分支算出的最后一条消息摘要 */
-fun Conversation.computePreview(): String = conversationPreview(
-    messageNodes.asReversed().asSequence().mapNotNull { it.messages.getOrNull(it.selectIndex) }
-)
+fun Conversation.computePreview(): String = messageNodes.asReversed().asSequence().mapNotNull { node ->
+    val selected = node.candidates?.get(node.selectIndex)
+    if (selected == null) {
+        node.messages.getOrNull(node.selectIndex)?.takeIf { it.role == MessageRole.ASSISTANT || it.role == MessageRole.USER }
+            ?.toText()?.toPreviewLine()
+    } else {
+        // A header write must not assemble an entire answer, its calls or unselected candidates.
+        selected.originals.asReversed().asSequence().mapNotNull { item ->
+            val parts = when (item) {
+                is HistoryInput -> item.parts.takeUnless { selected.isAnswer }
+                is ModelResponse -> item.blocks.mapNotNull { (it as? ResponseBlock.Content)?.part }
+                else -> null
+            }
+            parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString("\n") { it.text }?.toPreviewLine()
+        }.firstOrNull { it.isNotEmpty() }
+    }
+}.firstOrNull { it.isNotEmpty() }.orEmpty()
 
 private fun String.toPreviewLine(): String = take(PREVIEW_MAX_LENGTH * 20)
     .replace(PreviewMarkdownNoise) { it.groupValues[1] }

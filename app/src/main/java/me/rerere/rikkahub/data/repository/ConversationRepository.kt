@@ -48,7 +48,7 @@ class ConversationRepository internal constructor(
     private val conversationDAO: ConversationDAO,
     private val messageNodeDAO: MessageNodeDAO,
     private val favoriteDAO: FavoriteDAO,
-    private val database: AppDatabase?,
+    private val originals: OriginalHistory? = null,
     private val filesManager: FilesManager?,
     private val messageFtsManager: MessageFtsManager?,
     private val toolOutputStore: ToolOutputStore,
@@ -66,7 +66,6 @@ class ConversationRepository internal constructor(
         conversationDAO = conversationDAO,
         messageNodeDAO = messageNodeDAO,
         favoriteDAO = favoriteDAO,
-        database = database,
         filesManager = filesManager,
         messageFtsManager = messageFtsManager,
         toolOutputStore = toolOutputStore,
@@ -83,10 +82,12 @@ class ConversationRepository internal constructor(
     }
 
     suspend fun hasFileReference(fileUrl: String): Boolean =
-        messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl))
+        if (originals != null) runTransaction { originals.contains(fileUrl) }
+        else messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl))
 
     suspend fun hasArchiveReference(conversationId: Uuid, archiveId: String): Boolean =
-        messageNodeDAO.hasArchiveReference(conversationId.toString(), JsonInstant.encodeToString(archiveId))
+        if (originals != null) runTransaction { originals.contains(archiveId, conversationId.toString()) }
+        else messageNodeDAO.hasArchiveReference(conversationId.toString(), JsonInstant.encodeToString(archiveId))
 
     internal suspend fun deleteToolArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean =
         toolOutputStore.deleteArchives(conversationId, archiveIds)
@@ -102,6 +103,7 @@ class ConversationRepository internal constructor(
             var skipped = false
             readConversationNodes(
                 forIndex = true,
+                originals = originals?.read(conversationId.toString()),
                 onSkipped = { skipped = true },
             ) { limit, offset ->
                 messageNodeDAO.getNodesOfConversationPaged(conversationId.toString(), limit, offset)
@@ -209,14 +211,9 @@ class ConversationRepository internal constructor(
         }
     }
 
-    suspend fun getConversationById(uuid: Uuid): Conversation? {
-        val entity = conversationDAO.getConversationById(uuid.toString())
-        return if (entity != null) {
-            val nodes = loadMessageNodes(entity.id)
-            conversationEntityToConversation(entity, nodes)
-        } else {
-            null
-        }
+    suspend fun getConversationById(uuid: Uuid): Conversation? = runTransaction {
+        val entity = conversationDAO.getConversationById(uuid.toString()) ?: return@runTransaction null
+        conversationEntityToConversation(entity, loadMessageNodesInTransaction(entity.id))
     }
 
     suspend fun existsConversationById(uuid: Uuid): Boolean {
@@ -279,13 +276,14 @@ class ConversationRepository internal constructor(
         // Repair known positions, but never infer deletions from a disk row missing in memory.
         val full = rewriteKnown || previous != null &&
             (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
-        val writes = planNodeWrites(previous, persisted, rewriteKnown = full)
+        val writes = planNodeWrites(previous, persisted, rewriteKnown = full, originals = originals != null)
         writes.applyTo(messageNodeDAO, id) { removed ->
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }
+        val appended = originals?.write(previous, persisted).orEmpty()
         val result = ConversationCommit(
             committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
-                .mapTo(mutableSetOf()) { Uuid.parse(it.id) },
+                .mapTo(appended.toMutableSet()) { Uuid.parse(it.id) },
             removedNodeIds = writes.removedNodeIds,
             conversation = persisted,
         )
@@ -390,7 +388,7 @@ class ConversationRepository internal constructor(
     }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
-        require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
+        require(conversation.messageNodes.none { it.candidates == null && it.messages.any { message -> message.hasBase64Part() } })
         return ConversationEntity(
             id = conversation.id.toString(),
             title = conversation.title,
@@ -488,7 +486,7 @@ class ConversationRepository internal constructor(
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             .toSet()
-        return readConversationNodes(forIndex, favoriteNodeIds, onSkipped = {
+        return readConversationNodes(forIndex, favoriteNodeIds, originals = originals?.read(conversationId), onSkipped = {
             Log.w(TAG, "Skipping malformed message node; stored row retained")
         }) { limit, offset ->
             messageNodeDAO.getNodesOfConversationPaged(conversationId, limit, offset)
@@ -555,7 +553,7 @@ internal fun conversationEntityToConversation(
     return Conversation(
         id = Uuid.parse(conversationEntity.id),
         title = conversationEntity.title,
-        messageNodes = messageNodes.filter { it.messages.isNotEmpty() },
+        messageNodes = messageNodes.filter { it.candidates != null || it.messages.isNotEmpty() },
         createAt = Instant.ofEpochMilli(conversationEntity.createAt),
         updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
         assistantId = Uuid.parse(conversationEntity.assistantId),

@@ -39,7 +39,7 @@ internal fun Conversation.sameSelection(other: Conversation): Boolean = messageN
     messageNodes.size == other.messageNodes.size && messageNodes.indices.all { i ->
         val a = messageNodes[i]
         val b = other.messageNodes[i]
-        a === b || a.id == b.id && a.currentMessage.id == b.currentMessage.id
+        a === b || a.id == b.id && a.selectedId == b.selectedId
     }
 
 /** Display metadata is not agent input. Don't overwrite an edit to the actual continued reply. */

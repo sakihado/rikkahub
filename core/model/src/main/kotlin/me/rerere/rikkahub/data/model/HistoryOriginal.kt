@@ -1,0 +1,126 @@
+package me.rerere.rikkahub.data.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.ExecutionSource
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.ai.ui.UIMessagePart
+import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlin.uuid.Uuid
+
+/** One committed original. Order is the candidate's insertion order, not wall time or protocol IDs. */
+@Serializable
+sealed interface HistoryOriginal {
+    val id: Uuid
+    val at: Instant
+}
+
+@Serializable
+sealed interface InputOrigin {
+    @Serializable @SerialName("user") data object User : InputOrigin
+    @Serializable @SerialName("delegated") data class Delegated(val requestId: String) : InputOrigin
+    @Serializable @SerialName("runtime") data object Runtime : InputOrigin
+}
+
+/** The opening input has its candidate's ID. Inside an answer this is a supplement or a runtime notice. */
+@Serializable
+@SerialName("input")
+data class HistoryInput(
+    val origin: InputOrigin,
+    val parts: List<UIMessagePart>,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal {
+    init {
+        require(parts.isNotEmpty())
+        require(parts.all { it.isMaterial() && (it is UIMessagePart.Notice) == (origin == InputOrigin.Runtime) })
+    }
+}
+
+/** The first inclusion of each supplement belongs to the step, not an attempt, response or later execution. */
+@Serializable
+@SerialName("step")
+data class ModelStep(
+    val executionId: Uuid,
+    val source: ExecutionSource,
+    val supplements: List<Uuid> = emptyList(),
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal
+
+@Serializable
+sealed interface ResponseBlock {
+    /** Includes protocol-native server tools and signature-bearing empty blocks. */
+    @Serializable
+    @SerialName("content")
+    data class Content(val part: UIMessagePart) : ResponseBlock {
+        init {
+            require(part.isMaterial() && part !is UIMessagePart.Notice)
+        }
+    }
+
+    /** No result or executable handle. The locally assigned ID, not protocolId, pairs receipts. */
+    @Serializable
+    @SerialName("call")
+    data class Call(
+        val protocolId: String,
+        val name: String,
+        val arguments: String,
+        val requiresDecision: Boolean,
+        val metadata: JsonObject? = null,
+        val id: Uuid = Uuid.random(),
+    ) : ResponseBlock
+}
+
+@Serializable
+@SerialName("response")
+data class ModelResponse(
+    val stepId: Uuid,
+    val blocks: List<ResponseBlock>,
+    val usage: TokenUsage? = null,
+    val annotations: List<UIMessageAnnotation> = emptyList(),
+    val protocolId: String? = null,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal
+
+/** A human decision is already evidence before a tool produces any output. Never an execution grant. */
+@Serializable
+@SerialName("decision")
+data class CallDecision(
+    val callId: Uuid,
+    val decision: ToolApprovalState,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal {
+    init {
+        require(decision != ToolApprovalState.Pending && decision != ToolApprovalState.Auto)
+    }
+}
+
+@Serializable
+@SerialName("result")
+data class LocalResult(
+    val callId: Uuid,
+    val outcome: Outcome,
+    val output: List<UIMessagePart>,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal {
+    enum class Outcome { SUCCESS, FAILED, DENIED }
+
+    init {
+        require(output.all { it.isMaterial() && it !is UIMessagePart.Notice })
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun UIMessagePart.isMaterial() = when (this) {
+    is UIMessagePart.Tool, is UIMessagePart.ToolCall, is UIMessagePart.ToolResult -> false
+    is UIMessagePart.Image -> !url.startsWith("data:")
+    else -> true
+}

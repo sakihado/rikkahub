@@ -4,6 +4,8 @@
 me.rerere.rikkahub.data.model.Conversation*Test
 me.rerere.rikkahub.data.db.migrations.Migration_38_39_Test
 me.rerere.rikkahub.data.repository.ConversationNodeWritesTest
+me.rerere.rikkahub.data.repository.OriginalHistoryTest
+me.rerere.rikkahub.data.repository.FrozenHistoryTest
 me.rerere.rikkahub.data.repository.ConversationIndexRecoveryTest
 me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
 me.rerere.rikkahub.data.ai.transformers.AutoHistoryTrimTest

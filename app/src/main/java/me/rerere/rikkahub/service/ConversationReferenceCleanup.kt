@@ -18,7 +18,9 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.forEachStoredParts
 import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.data.model.storedFileUrls
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.io.FileOutputStream
@@ -71,31 +73,24 @@ internal fun List<UIMessagePart>.toolArchiveIds(): Set<String> = buildSet {
     }
 }
 
-internal fun Conversation.attachmentUrls(): Set<String> = buildSet {
-    for (node in messageNodes) {
-        for (message in node.messages) {
-            addAll(message.parts.localFileUrls())
-        }
-    }
-}
+internal fun Conversation.attachmentUrls(): Set<String> = storedFileUrls()
 
 internal fun Conversation.toolArchiveIds(): Set<String> = buildSet {
-    for (node in messageNodes) {
-        for (message in node.messages) {
-            addAll(message.parts.toolArchiveIds())
-        }
-    }
+    for (node in messageNodes) node.forEachStoredParts { addAll(it.toolArchiveIds()) }
 }
 
 private fun MessageNode.collectReferences(
     attachments: MutableSet<String>,
     archives: MutableSet<String>,
 ) {
-    for (message in messages) {
-        attachments.addAll(message.parts.localFileUrls())
-        archives.addAll(message.parts.toolArchiveIds())
+    forEachStoredParts { parts ->
+        attachments.addAll(parts.localFileUrls())
+        archives.addAll(parts.toolArchiveIds())
     }
 }
+
+private fun MessageNode.sameStoredContent(other: MessageNode) = this === other ||
+    if (candidates == null) other.candidates == null && messages === other.messages else candidates === other.candidates
 
 /**
  * Exact set difference `(previous.refs - current.refs)` that skips unchanged [MessageNode]s in O(1),
@@ -118,7 +113,7 @@ internal fun diffRemovedReferences(
         for (index in beforeNodes.indices) {
             val oldNode = beforeNodes[index]
             val newNode = afterNodes[index]
-            if (oldNode === newNode || oldNode.messages === newNode.messages) continue
+            if (oldNode.sameStoredContent(newNode)) continue
             diffSingleNode(oldNode, newNode, candidateAttachments, candidateArchives)
         }
     } else {
@@ -128,7 +123,7 @@ internal fun diffRemovedReferences(
         }
         for (oldNode in beforeNodes) {
             val newNode = afterById[oldNode.id]
-            if (newNode != null && (oldNode === newNode || oldNode.messages === newNode.messages)) continue
+            if (newNode != null && oldNode.sameStoredContent(newNode)) continue
             diffSingleNode(oldNode, newNode, candidateAttachments, candidateArchives)
         }
     }

@@ -4,6 +4,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.validateHistory
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.uuid.Uuid
@@ -49,10 +50,19 @@ internal fun planNodeWrites(
     previous: Conversation?,
     current: Conversation,
     rewriteKnown: Boolean = false,
+    originals: Boolean = false,
     encode: (List<UIMessage>) -> String = ::encodeNodeMessages,
 ): ConversationNodeWrites {
     require(previous == null || previous.id == current.id) { "Unrelated conversation baseline" }
     val oldNodes = previous?.messageNodes.orEmpty()
+    if (originals) {
+        oldNodes.validateHistory()
+        current.messageNodes.validateHistory()
+    } else {
+        require(oldNodes.none { it.candidates != null } && current.messageNodes.none { it.candidates != null }) {
+            "Cannot write original history to an aggregate database"
+        }
+    }
     val positions = HashMap<Uuid, Int>(oldNodes.size)
     oldNodes.forEachIndexed { index, node ->
         require(positions.put(node.id, index) == null) { "Duplicate stored node" }
@@ -67,15 +77,20 @@ internal fun planNodeWrites(
         if (!rewriteKnown && oldIndex == index) {
             val old = oldNodes[index]
             // Favorites live in a separate table. finishGeneration copies even unchanged messages.
-            if (old === node || old.selectIndex == node.selectIndex && old.messages.sameStoredMessages(node.messages)) {
-                return@forEachIndexed
+            if (old === node) return@forEachIndexed
+            if (old.selectIndex == node.selectIndex) {
+                val same = if (originals) {
+                    old.candidates!!.map { it.id } == node.candidates!!.map { it.id }
+                } else old.messages.sameStoredMessages(node.messages)
+                if (same) return@forEachIndexed
             }
         }
         val row = MessageNodeEntity(
             id = node.id.toString(),
             conversationId = conversationId,
             nodeIndex = index,
-            messages = encode(node.messages),
+            messages = node.candidates?.let { list -> JsonInstant.encodeToString(list.map { it.id }) }
+                ?: encode(node.messages),
             selectIndex = node.selectIndex,
         )
         if (oldIndex == null) inserts.add(row) else updates.add(row)

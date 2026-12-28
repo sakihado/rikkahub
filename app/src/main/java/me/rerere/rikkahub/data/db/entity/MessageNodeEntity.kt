@@ -27,7 +27,7 @@ data class MessageNodeEntity(
     @ColumnInfo("node_index")
     val nodeIndex: Int,
     @ColumnInfo("messages")
-    val messages: String, // JSON serialized List<UIMessage>
+    val messages: String, // v1: List<UIMessage>; isolated v2: ordered candidate IDs only
     @ColumnInfo("select_index")
     val selectIndex: Int
 )

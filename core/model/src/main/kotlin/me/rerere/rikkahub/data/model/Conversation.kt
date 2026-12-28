@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import me.rerere.ai.core.MessageRole
@@ -53,11 +56,13 @@ data class Conversation(
      */
     val currentMessages
         get(): List<UIMessage> {
-            return messageNodes.map { node -> node.messages[node.selectIndex] }
+            return messageNodes.map { node -> node.currentMessage }
         }
 
     fun getMessageNodeByMessageId(messageId: Uuid): MessageNode? {
-        return messageNodes.firstOrNull { node -> node.messages.any { it.id == messageId } }
+        return messageNodes.firstOrNull { node ->
+            node.candidates?.any { it.id == messageId } ?: node.messages.any { it.id == messageId }
+        }
     }
 
     fun updateCurrentMessages(messages: List<UIMessage>): Conversation {
@@ -129,15 +134,49 @@ data class Conversation(
     }
 }
 
+/** One representation per node. Old constructors and copies cannot write a projection back over originals. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MessageNode(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val candidates: List<HistoryCandidate>? = null,
     val id: Uuid = Uuid.random(),
-    val messages: List<UIMessage>,
+    @SerialName("messages") @EncodeDefault(EncodeDefault.Mode.NEVER) private val aggregate: List<UIMessage>? = null,
     val selectIndex: Int = 0,
-    @Transient
-    val isFavorite: Boolean = false,
+    @Transient val isFavorite: Boolean = false,
 ) {
-    val currentMessage get() = if (messages.isEmpty() || selectIndex !in messages.indices) {
+    init {
+        require((candidates == null) != (aggregate == null))
+        if (candidates != null) {
+            require(selectIndex in candidates.indices)
+            require(candidates.all { it.isAnswer == candidates.first().isAnswer })
+            require(candidates.distinctBy { it.id }.size == candidates.size)
+        }
+    }
+
+    constructor(
+        id: Uuid = Uuid.random(),
+        messages: List<UIMessage>,
+        selectIndex: Int = 0,
+        isFavorite: Boolean = false,
+    ) : this(null, id, messages, selectIndex, isFavorite)
+
+    fun copy(
+        messages: List<UIMessage>,
+        id: Uuid = this.id,
+        selectIndex: Int = this.selectIndex,
+        isFavorite: Boolean = this.isFavorite,
+    ): MessageNode {
+        require(candidates == null) { "Cannot replace original history with a projected reply" }
+        return MessageNode(id, messages, selectIndex, isFavorite)
+    }
+
+    val messages: List<UIMessage> get() = aggregate ?: checkNotNull(candidates).map { it.displayMessage() }
+
+    val selectedId get() = candidates?.get(selectIndex)?.id ?: currentMessage.id
+
+    val currentMessage get() = if (candidates != null) {
+        candidates[selectIndex].displayMessage()
+    } else if (messages.isEmpty() || selectIndex !in messages.indices) {
         throw IllegalStateException(
             "MessageNode has no valid current message: messages.size=${messages.size}, selectIndex=$selectIndex"
         )

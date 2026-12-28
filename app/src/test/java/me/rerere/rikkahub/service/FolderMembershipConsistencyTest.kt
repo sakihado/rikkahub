@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.LightConversationEntity
+import me.rerere.rikkahub.data.repository.OriginalHistory
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -58,10 +59,13 @@ import java.sql.SQLException
 import kotlin.uuid.Uuid
 
 class FolderMembershipConsistencyTest {
-    private class SqliteFolderHarness(
+    internal class SqliteFolderHarness(
         private val tempDir: File,
+        private val file: File? = null,
+        originals: OriginalHistory? = null,
     ) : AutoCloseable {
-        val connection: Connection = DriverManager.getConnection("jdbc:sqlite::memory:")
+        val connection: Connection = DriverManager.getConnection("jdbc:sqlite:${file?.absolutePath ?: ":memory:"}")
+        val inTransaction get() = transactionDepth > 0
         private val dbMutex = Mutex()
         private var transactionDepth = 0
         private val projectsFlow = MutableStateFlow<List<ProjectEntity>>(emptyList())
@@ -69,14 +73,14 @@ class FolderMembershipConsistencyTest {
         val toolOutputStore = ToolOutputStore.inDirectory(File(tempDir, "tool_outputs"))
 
         init {
-            installSchema(41)
+            connection.createStatement().use { it.execute("PRAGMA foreign_keys = ON") }
+            if (file == null || file.length() == 0L) installSchema(41)
         }
 
         private fun installSchema(version: Int) {
             val schema = File("schemas/me.rerere.rikkahub.data.db.AppDatabase/$version.json")
             val db = JsonInstant.parseToJsonElement(schema.readText()).jsonObject.getValue("database").jsonObject
             connection.createStatement().use { statement ->
-                statement.execute("PRAGMA foreign_keys = ON")
                 for (entity in db.getValue("entities").jsonArray) {
                     val table = entity.jsonObject.getValue("tableName").jsonPrimitive.content
                     for (part in listOf(entity) + entity.jsonObject["indices"]?.jsonArray.orEmpty()) {
@@ -491,7 +495,7 @@ class FolderMembershipConsistencyTest {
             conversationDAO = conversationDao,
             messageNodeDAO = messageNodeDao,
             favoriteDAO = favoriteDao,
-            database = null,
+            originals = originals,
             filesManager = null,
             messageFtsManager = null,
             toolOutputStore = toolOutputStore,
@@ -551,7 +555,7 @@ class FolderMembershipConsistencyTest {
 
         override fun close() {
             connection.close()
-            tempDir.deleteRecursively()
+            if (file == null) tempDir.deleteRecursively()
         }
     }
 

@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.localFileUrls
 import kotlin.uuid.Uuid
 
@@ -25,6 +27,13 @@ data class QueuedMessage(
     // Set only for an already-approved cross-conversation debug request.
     val debugRequestId: String? = null,
 ) : InboxItem
+
+/** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
+internal fun QueuedMessage.asHistoryInput() = HistoryInput(
+    origin = debugRequestId?.let { InputOrigin.Delegated(it) } ?: InputOrigin.User,
+    parts = parts,
+    id = id,
+)
 
 /**
  * 运行时事件，例如后台命令结束：正在生成时在下一步请求模型前插进这一轮，空闲时单独开一轮。
@@ -58,10 +67,9 @@ internal fun unreferencedQueuedAttachmentUrls(
     conversations: List<Conversation>,
     pendingMessages: List<QueuedMessage>,
 ): Set<String> {
-    val retainedParts = conversations.flatMap { conversation ->
-        conversation.messageNodes.flatMap { node -> node.messages.flatMap { it.parts } }
-    } + pendingMessages.flatMap { it.parts }
-    return previous.parts.localFileUrls() - retainedParts.localFileUrls()
+    val retained = conversations.flatMapTo(LinkedHashSet()) { it.attachmentUrls() }
+    retained.addAll(pendingMessages.flatMap { it.parts }.localFileUrls())
+    return previous.parts.localFileUrls() - retained
 }
 
 /** Pending input is kept outside conversation history until dispatched. */

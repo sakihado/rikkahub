@@ -92,28 +92,28 @@ sealed class UIMessagePart {
     @SerialName("text")
     data class Text(
         val text: String,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Serializable
     @SerialName("image")
     data class Image(
         val url: String,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Serializable
     @SerialName("video")
     data class Video(
         val url: String,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Serializable
     @SerialName("audio")
     data class Audio(
         val url: String,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Serializable
@@ -122,7 +122,7 @@ sealed class UIMessagePart {
         val url: String,
         val fileName: String,
         val mime: String = "text/*",
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Serializable
@@ -131,7 +131,7 @@ sealed class UIMessagePart {
         val reasoning: String,
         val createdAt: Instant = Clock.System.now(),
         val finishedAt: Instant? = Clock.System.now(),
-        override var metadata: JsonObject? = null,
+        override val metadata: JsonObject? = null,
         val reasoningType: ReasoningType = ReasoningType.REASONING_TEXT,
     ) : UIMessagePart()
 
@@ -139,7 +139,7 @@ sealed class UIMessagePart {
     @Serializable
     @SerialName("search")
     data object Search : UIMessagePart() {
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     }
 
     @Deprecated("Use UIMessagePart.Tool instead")
@@ -150,7 +150,7 @@ sealed class UIMessagePart {
         val toolName: String,
         val arguments: String,
         val approvalState: ToolApprovalState = ToolApprovalState.Auto,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     @Deprecated("Use UIMessagePart.Tool instead")
@@ -161,7 +161,7 @@ sealed class UIMessagePart {
         val toolName: String,
         val content: JsonElement,
         val arguments: JsonElement,
-        override var metadata: JsonObject? = null
+        override val metadata: JsonObject? = null
     ) : UIMessagePart()
 
     /**
@@ -178,7 +178,7 @@ sealed class UIMessagePart {
         val input: JsonElement? = null,
         val output: JsonElement? = null,
         val status: ServerToolStatus,
-        override var metadata: JsonObject? = null,
+        override val metadata: JsonObject? = null,
     ) : UIMessagePart() {
         val isFinished: Boolean
             get() = status == ServerToolStatus.COMPLETED || status == ServerToolStatus.FAILED
@@ -193,7 +193,7 @@ sealed class UIMessagePart {
         val input: String,
         val output: List<UIMessagePart> = emptyList(),
         val approvalState: ToolApprovalState = ToolApprovalState.Auto,
-        override var metadata: JsonObject? = null,
+        override val metadata: JsonObject? = null,
         // 本地执行的起止时间，只统计真正运行工具的耗时；拒绝、问答和旧消息都为空
         val startedAt: Instant? = null,
         val finishedAt: Instant? = null,
@@ -252,6 +252,6 @@ sealed class UIMessagePart {
     data class Notice(
         val title: String,
         val text: String,
-        override var metadata: JsonObject? = null,
+        override val metadata: JsonObject? = null,
     ) : UIMessagePart()
 }
