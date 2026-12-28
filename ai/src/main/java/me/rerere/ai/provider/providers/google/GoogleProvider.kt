@@ -320,7 +320,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     // [FORK-MERGE-POLICY: GOOGLE-COMPAT] Gemini SSE errors may be wrapped in a JSON array.
-    private fun streamFailure(raw: String): Throwable {
+    private fun streamFailure(raw: String): HttpException {
         val detail = json.parseToJsonElement(raw).parseErrorDetail()
         return HttpException(enhanceGoogleErrorMessage(detail.message ?: raw), detail.code)
     }

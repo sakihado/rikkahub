@@ -54,8 +54,8 @@ class GenerationDispatchTest {
         }.build()
 
     @Test
-    fun `HTTP errors and non-streaming JSON on 200 both trigger one smaller step before any events`() = runTest {
-        for (code in listOf(200, 400)) {
+    fun `streaming JSON input rejection only triggers recovery on 200 400 or 422 not 429 or 502`() = runTest {
+        for (code in listOf(200, 400, 422, 429, 502)) {
             val bodies = mutableListOf<String>()
             val io = OkHttpClient.Builder().addInterceptor { chain ->
                 bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
@@ -71,14 +71,24 @@ class GenerationDispatchTest {
             val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
             val route: ProviderSetting = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
             var repairs = 0
-            val result = runAgent(AgentRequest(manager.getProviderByType(route), route, input), object : AgentHooks {
+            val events = runAgent(AgentRequest(manager.getProviderByType(route), route, input), object : AgentHooks {
                 override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(model))
                 override suspend fun prepareStep(messages: List<UIMessage>, rejected: StepRequest): StepRequest {
                     repairs++
                     return rejected.copy(messages = messages.takeLast(1))
                 }
-            }).last()
-            assertTrue(result is AgentEvent.Finished)
+            })
+            if (code == 429 || code == 502) {
+                val failure = runCatching { events.last() }.exceptionOrNull()
+                assertEquals(0, repairs)
+                assertEquals(1, bodies.size)
+                assertTrue(failure is HttpException)
+                assertEquals(code, (failure as HttpException).rawHttpStatus)
+                assertEquals("context_length_exceeded", failure.code)
+                assertEquals("too large", failure.message)
+                continue
+            }
+            assertTrue(events.last() is AgentEvent.Finished)
             assertEquals(1, repairs)
             assertEquals(2, bodies.size)
             assertTrue("be brief" in bodies.first() && "be brief" !in bodies.last())
@@ -166,6 +176,24 @@ class GenerationDispatchTest {
         manager.getProviderByType(route).generateText(route, input, params.copy(
             customHeaders = listOf(CustomHeader("Anthropic-Version", "wrong")),
         ))
+    }
+
+    @Test
+    fun `Google array errors retain HTTP status provider code and signature hint`() = runTest {
+        val io = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = """[{"error":{"message":"invalid thought signature","code":"INVALID_ARGUMENT"}}]"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(400).message("Bad Request")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val route = ProviderSetting.Google(apiKey = "test", useInteractionsApi = false)
+        val provider = ProviderManager(io, null) { _, _ -> error("not an account") }.getProviderByType(route)
+        val failure = runCatching {
+            provider.streamText(route, input, TextGenerationParams(model)).toList()
+        }.exceptionOrNull() as HttpException
+        assertEquals(400, failure.rawHttpStatus)
+        assertEquals("INVALID_ARGUMENT", failure.code)
+        assertTrue(failure.message.orEmpty().startsWith("invalid thought signature"))
+        assertTrue("忽略本条思考签名" in failure.message.orEmpty())
     }
 
     @Test

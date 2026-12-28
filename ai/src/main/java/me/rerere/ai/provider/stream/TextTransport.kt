@@ -49,7 +49,7 @@ internal suspend fun OkHttpClient.generateJson(
 internal fun OkHttpClient.streamChunks(
     tag: String,
     decoder: () -> StreamChunkDecoder,
-    parseFailure: (String) -> Throwable = { json.parseToJsonElement(it).parseErrorDetail() },
+    parseFailure: (String) -> HttpException = { json.parseToJsonElement(it).parseErrorDetail() },
     request: suspend () -> Request,
 ): Flow<StreamChunk> = callbackFlow {
     val state = decoder()
@@ -69,11 +69,17 @@ internal fun OkHttpClient.streamChunks(
             val detail = response?.sseFailureBody?.let { body ->
                 runCatching { body.string().takeIf { it.isNotBlank() }?.let(parseFailure) }.getOrNull()
             }
-            close(detail ?: t ?: if (response != null && !response.isSuccessful) {
-                HttpException("Stream failed: HTTP ${response.code}", rawHttpStatus = response.code)
+            // A gateway may also return an error envelope on HTTP 200. Only a failed
+            // HTTP status should constrain recovery based on the provider's error code.
+            if (response != null && !response.isSuccessful) {
+                close(HttpException(
+                    message = detail?.message ?: "Stream failed: HTTP ${response.code}",
+                    code = detail?.code,
+                    rawHttpStatus = response.code,
+                ))
             } else {
-                Exception("Stream failed")
-            })
+                close(detail ?: t ?: Exception("Stream failed"))
+            }
         }
 
         override fun onClosed(eventSource: EventSource) {

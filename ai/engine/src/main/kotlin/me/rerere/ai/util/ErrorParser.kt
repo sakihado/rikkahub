@@ -10,7 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 class HttpException(
     message: String,
     val code: String? = null,
-    // Only for an unparsed HTTP failure; code above is the provider's own error code.
+    // Non-success HTTP status, independent of the provider's own error code above.
     val rawHttpStatus: Int? = null,
 ) : RuntimeException(message)
 
