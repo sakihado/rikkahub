@@ -11,6 +11,7 @@ import kotlin.uuid.Uuid
 internal class ConversationCommit(
     val committedNodeIds: Set<Uuid>,
     val removedNodeIds: Set<Uuid>,
+    val conversation: Conversation,
 ) {
     val nodesChanged get() = committedNodeIds.isNotEmpty() || removedNodeIds.isNotEmpty()
 }

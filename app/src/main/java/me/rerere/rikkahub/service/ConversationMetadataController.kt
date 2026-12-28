@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.localProblem
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.BuildConfig
@@ -108,32 +110,44 @@ internal class ConversationMetadataController(
     // A move must not race another client removing its target project.
     private val membershipMutex = Mutex()
 
-    suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) = membershipMutex.withLock {
-        if (folderId != null && projectRepository.getById(folderId) == null) return@withLock
-        if (sessionManager.get(conversationId) == null) {
-            conversationRepo.updateConversationFolderId(conversationId, folderId)
-            if (sessionManager.get(conversationId) == null) return@withLock
+    suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) {
+        val needsSessionSync = membershipMutex.withLock {
+            if (folderId != null && !conversationRepo.folderExists(folderId)) return@withLock false
+            if (sessionManager.get(conversationId) == null) {
+                if (!conversationRepo.updateConversationFolderId(conversationId, folderId)) return@withLock false
+                if (sessionManager.get(conversationId) == null) return@withLock false
+            }
+            true
         }
-        updateExistingMetadata(
-            conversationId = conversationId,
-            transform = { it.copy(folderId = folderId) },
-            persist = { conversationRepo.updateConversationFolderId(conversationId, folderId) },
-        )
+        if (!needsSessionSync) return
+        withLoadedSession(conversationId, false) { session ->
+            val expectedIncarnation = session.incarnation
+            membershipMutex.withLock {
+                session.updateFolder(
+                    folderId = folderId,
+                    persist = { existsInDatabase ->
+                        if (existsInDatabase) {
+                            conversationRepo.updateConversationFolderId(conversationId, folderId)
+                        } else {
+                            folderId == null || conversationRepo.folderExists(folderId)
+                        }
+                    },
+                    expectedIncarnation = expectedIncarnation,
+                )
+            }
+        }
     }
 
     fun hasGeneratingConversationInFolder(folderId: Uuid): Boolean =
         sessionManager.snapshot().any { it.isGenerating && it.committed.value.folderId == folderId }
 
     suspend fun deleteFolder(folderId: Uuid) = membershipMutex.withLock {
-        sessionManager.snapshot()
-            .filter { it.isInitialized && it.committed.value.folderId == folderId }
-            .forEach { session ->
-                session.updateMetadata(
-                    transform = { if (it.folderId == folderId) it.copy(folderId = null) else it },
-                    persist = {},
-                )
-            }
         projectRepository.delete(folderId)
+        withContext(NonCancellable) {
+            sessionManager.snapshot()
+                .filter { !it.isInitialized || it.committed.value.folderId == folderId }
+                .forEach { session -> session.reconcileDeletedFolder(folderId) }
+        }
     }
 
     suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean) {

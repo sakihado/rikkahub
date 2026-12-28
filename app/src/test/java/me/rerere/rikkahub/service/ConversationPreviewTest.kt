@@ -50,9 +50,13 @@ class ConversationPreviewTest {
             }
         } as MessageNodeDAO
         val countingStore = object : ConversationStore by store {
-            override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason) {
+            override suspend fun write(
+                previous: Conversation?,
+                current: Conversation,
+                reason: ConversationWriteReason,
+            ): Conversation {
                 planNodeWrites(previous, current).applyTo(dao, current.id.toString()) { error("Unexpected removal") }
-                store.write(previous, current, reason)
+                return store.write(previous, current, reason)
             }
         }
         val session = ConversationSession(source.id, Conversation.ofId(source.id), backgroundScope, countingStore, {})

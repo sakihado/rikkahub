@@ -12,10 +12,15 @@ class FakeConversationStore(var persisted: Conversation? = null) : ConversationS
 
     override suspend fun prepareWrite(): (Conversation) -> Conversation = prepare
 
-    override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason) {
+    override suspend fun write(
+        previous: Conversation?,
+        current: Conversation,
+        reason: ConversationWriteReason,
+    ): Conversation {
         beforeWrite()
         writes.add(previous to current)
         persisted = current
+        return current
     }
 
     override suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean {

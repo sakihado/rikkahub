@@ -174,13 +174,14 @@ class ConversationReferenceCleanupTest {
                 previous: Conversation?,
                 current: Conversation,
                 reason: ConversationWriteReason,
-            ) {
+            ): Conversation {
                 failMainWrite()?.let { throw it }
                 storedConversations[current.id] = current
                 if (previous?.messageNodes != current.messageNodes) {
                     pendingIndexes += current.id.toString()
                 }
                 if (crashAfterMainCommit()) throw SimulatedProcessCrash()
+                return current
             }
 
             override suspend fun afterWrite(

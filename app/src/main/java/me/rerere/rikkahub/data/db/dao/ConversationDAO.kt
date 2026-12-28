@@ -30,6 +30,15 @@ internal const val DIRECTORY_QUERY = VISIBLE_DIRECTORY + """
       AND (:query = '' OR title LIKE '%' || :query || '%')
     ORDER BY is_pinned DESC, CASE WHEN :sortByCreateTime THEN create_at ELSE update_at END DESC, id"""
 
+internal const val FOLDER_EXISTS_QUERY =
+    "SELECT EXISTS(SELECT 1 FROM conversation_folder WHERE id = :folderId)"
+internal const val LIVE_FOLDER_ID_QUERY =
+    """SELECT CASE WHEN c.folder_id != '' AND EXISTS(SELECT 1 FROM conversation_folder f WHERE f.id = c.folder_id)
+       THEN c.folder_id ELSE '' END FROM ConversationEntity c WHERE c.id = :id"""
+internal const val UPDATE_FOLDER_ID_QUERY =
+    """UPDATE conversationentity SET folder_id = :folderId
+       WHERE id = :id AND (:folderId = '' OR EXISTS(SELECT 1 FROM conversation_folder WHERE id = :folderId))"""
+
 @Dao
 interface ConversationDAO {
     @Query("SELECT id, assistant_id AS assistantId, title, config, update_at AS updateAt FROM conversationentity WHERE id != :observer ORDER BY update_at DESC")
@@ -81,6 +90,12 @@ interface ConversationDAO {
     @Query("SELECT EXISTS(SELECT 1 FROM conversationentity WHERE id = :id)")
     suspend fun existsById(id: String): Boolean
 
+    @Query(FOLDER_EXISTS_QUERY)
+    suspend fun folderExists(folderId: String): Boolean
+
+    @Query(LIVE_FOLDER_ID_QUERY)
+    suspend fun liveFolderId(id: String): String?
+
     @Insert
     suspend fun insert(conversation: ConversationEntity)
 
@@ -102,8 +117,8 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
     suspend fun updatePinStatus(id: String, isPinned: Boolean)
 
-    @Query("UPDATE conversationentity SET folder_id = :folderId WHERE id = :id")
-    suspend fun updateFolderId(id: String, folderId: String)
+    @Query(UPDATE_FOLDER_ID_QUERY)
+    suspend fun updateFolderId(id: String, folderId: String): Int
 
     @Query("UPDATE conversationentity SET title = :title WHERE id = :id")
     suspend fun updateTitle(id: String, title: String)

@@ -36,15 +36,19 @@ function InfiniteScrollArea({
   );
   const effectiveLoader = loader ?? defaultLoader;
 
-  // When the container isn't scrollable (content shorter than viewport)
-  // but there's still more data, auto-trigger the next load.
+  // When the container isn't scrollable (content shorter than viewport) or is already
+  // scrolled to the bottom (e.g. after a bounded refresh drops an unverified tail),
+  // auto-trigger the next load while more pages remain.
   React.useEffect(() => {
     const el = containerRef.current;
     if (!el || !hasMore) return;
 
     // Wait a frame so the DOM has been updated with the latest children.
     const rafId = requestAnimationFrame(() => {
-      if (el.scrollHeight <= el.clientHeight) {
+      if (
+        el.scrollHeight <= el.clientHeight ||
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+      ) {
         next();
       }
     });

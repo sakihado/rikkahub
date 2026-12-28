@@ -89,8 +89,12 @@ interface ConversationStore {
     /** Release any in-flight commit guard acquired by [beforeWrite]. */
     suspend fun endWrite(stageToken: Any?) {}
 
-    /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. */
-    suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason)
+    /** Re-check folder membership against live storage right before publishing an initialized session. */
+    suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
+        conversation.folderId
+
+    /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. Returns the persisted snapshot. */
+    suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation
 
     /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
     suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean
@@ -203,18 +207,25 @@ class ConversationSession(
             val conversation = loaded ?: create()
             require(conversation.id == id)
             writeMutex.withLock {
-                existsInDatabase = loaded != null
+                val exists = loaded != null
+                val resolvedFolderId = store.reconcileFolder(conversation, exists)
+                val initialSnapshot = if (resolvedFolderId == conversation.folderId) {
+                    conversation
+                } else {
+                    conversation.copy(folderId = resolvedFolderId)
+                }
+                existsInDatabase = exists
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
-                val pending = loaded != null && store.hasPendingMaintenance(id)
+                val pending = exists && store.hasPendingMaintenance(id)
                 pendingMaintenance = if (pending) {
-                    PendingMaintenance(conversation, RemovedConversationReferences())
+                    PendingMaintenance(initialSnapshot, RemovedConversationReferences())
                 } else {
                     null
                 }
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
-                    _committed.value = conversation
+                    _committed.value = initialSnapshot
                     written.value = ConversationRevision(incarnation, 0L, committed.value)
                     isInitialized = true
                 }
@@ -477,12 +488,28 @@ class ConversationSession(
                     }
                 }
             }
-            commitResult.onFailure {
+            val persisted = commitResult.onFailure {
                 synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
             }.getOrThrow()
-            existsInDatabase = true
-            lastFlushedAt = System.currentTimeMillis()
-            acknowledge(current)
+            synchronized(this@ConversationSession) {
+                val acknowledged = if (persisted.folderId != current.folderId) {
+                    val latestAfterWrite = _committed.value
+                    if (latestAfterWrite === current) {
+                        _committed.value = persisted
+                        committed.value
+                    } else {
+                        if (latestAfterWrite.folderId == current.folderId) {
+                            _committed.value = latestAfterWrite.copy(folderId = persisted.folderId)
+                        }
+                        persisted
+                    }
+                } else {
+                    persisted
+                }
+                existsInDatabase = true
+                lastFlushedAt = System.currentTimeMillis()
+                acknowledge(acknowledged)
+            }
             pendingMaintenance = PendingMaintenance(
                 firstBaseline = if (existing != null) existing.firstBaseline else previous,
                 removed = combinedRemoved,
@@ -491,7 +518,7 @@ class ConversationSession(
             validate(committed.value)
             currentCoroutineContext().ensureActive()
             if (!checkpoint) finishMaintenance(reason)
-            current
+            persisted
         }
     }
 
@@ -503,6 +530,67 @@ class ConversationSession(
             pendingMaintenance = null
         } else {
             pendingMaintenance = PendingMaintenance(pending.firstBaseline, effectiveRemoved)
+        }
+    }
+
+    /** Persist folder membership before publishing memory or acknowledging a revision. */
+    internal suspend fun updateFolder(
+        folderId: Uuid?,
+        persist: suspend (existsInDatabase: Boolean) -> Boolean,
+        expectedIncarnation: Int = incarnation,
+    ): Boolean = writeMutex.withLock {
+        if (!isInitialized || incarnation != expectedIncarnation) return@withLock false
+        val existed = existsInDatabase
+        if (!persist(existed)) return@withLock false
+        synchronized(this) {
+            val before = _committed.value
+            val updated = if (before.folderId == folderId) {
+                before
+            } else {
+                publishCommitted(before.copy(folderId = folderId), clearPreview = false)
+            }
+            if (existed) {
+                when {
+                    lastWritten === updated -> Unit
+                    lastWritten === before -> if (before !== updated) {
+                        lastFlushedAt = System.currentTimeMillis()
+                        acknowledge(updated)
+                    }
+                    lastWritten.folderId != folderId -> {
+                        lastFlushedAt = System.currentTimeMillis()
+                        acknowledge(lastWritten.copy(folderId = folderId))
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /** Reconcile an active session after a folder deletion has already committed in SQLite. */
+    internal suspend fun reconcileDeletedFolder(folderId: Uuid) {
+        writeMutex.withLock {
+            if (!isInitialized) return@withLock
+            synchronized(this) {
+                val before = _committed.value
+                val updated = if (before.folderId == folderId) {
+                    publishCommitted(before.copy(folderId = null), clearPreview = false)
+                } else {
+                    before
+                }
+                if (existsInDatabase) {
+                    when {
+                        lastWritten === updated -> Unit
+                        lastWritten === before -> if (before !== updated) {
+                            lastFlushedAt = System.currentTimeMillis()
+                            acknowledge(updated)
+                        }
+                        lastWritten.folderId == folderId -> {
+                            lastFlushedAt = System.currentTimeMillis()
+                            acknowledge(lastWritten.copy(folderId = null))
+                        }
+                    }
+                }
+            }
         }
     }
 

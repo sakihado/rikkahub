@@ -191,9 +191,19 @@ internal class DatabaseConversationStore(
         referenceCleanupStore.releaseCommitStage(stageToken as? Long)
     }
 
-    override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason) {
-        conversationRepo.commitConversation(previous, current, rewriteKnown = reason == ConversationWriteReason.RECOVERY)
-    }
+    override suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
+        if (existsInDatabase) {
+            conversationRepo.resolveLiveFolderId(conversation.id)
+        } else {
+            conversation.folderId?.takeIf { conversationRepo.folderExists(it) }
+        }
+
+    override suspend fun write(
+        previous: Conversation?,
+        current: Conversation,
+        reason: ConversationWriteReason,
+    ): Conversation =
+        conversationRepo.commitConversation(previous, current, rewriteKnown = reason == ConversationWriteReason.RECOVERY).conversation
 
     override suspend fun afterWrite(
         previous: Conversation?,
@@ -235,7 +245,7 @@ internal class DatabaseConversationStore(
         val bound = conversation.bindConfig(settingsStore.awaitLoaded())
         if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
         val recovered = bound.recoverInterruptedTurn()
-        if (recovered !== bound) {
+        val loaded = if (recovered !== bound) {
             val removed = diffRemovedReferences(bound, recovered)
             val token = runCatching { referenceCleanupStore.stageBeforeCommit(recovered.id, removed) }.getOrNull()
             try {
@@ -243,12 +253,14 @@ internal class DatabaseConversationStore(
             } finally {
                 referenceCleanupStore.releaseCommitStage(token)
             }
+        } else {
+            recovered
         }
-        conversationRepo.reconcilePendingIndex(recovered.id.toString())
-        if (referenceCleanupStore.hasPendingFor(recovered.id)) {
-            reconcilePendingReferenceCleanups(scopeConversationId = recovered.id)
+        conversationRepo.reconcilePendingIndex(loaded.id.toString())
+        if (referenceCleanupStore.hasPendingFor(loaded.id)) {
+            reconcilePendingReferenceCleanups(scopeConversationId = loaded.id)
         }
-        return recovered
+        return loaded
     }
 
     suspend fun forkConversationAtMessage(
@@ -283,9 +295,9 @@ internal class DatabaseConversationStore(
             ) ?: throw NotFoundException("Message not found")
             forkId = fork.id
             val forkConversation = prepareWrite()(fork)
-            conversationRepo.insertFork(source.id, forkConversation)
-            onForked(forkConversation)
-            return forkConversation
+            val persistedFork = conversationRepo.insertFork(source.id, forkConversation)
+            onForked(persistedFork)
+            return persistedFork
         } catch (e: Throwable) {
             if (copiedUploadUrls.isNotEmpty()) {
                 withContext(NonCancellable) {

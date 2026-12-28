@@ -44,15 +44,39 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ConversationRepository"
 
-class ConversationRepository(
+class ConversationRepository internal constructor(
     private val conversationDAO: ConversationDAO,
     private val messageNodeDAO: MessageNodeDAO,
     private val favoriteDAO: FavoriteDAO,
-    private val database: AppDatabase,
-    private val filesManager: FilesManager,
-    private val messageFtsManager: MessageFtsManager,
+    private val database: AppDatabase?,
+    private val filesManager: FilesManager?,
+    private val messageFtsManager: MessageFtsManager?,
     private val toolOutputStore: ToolOutputStore,
+    private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
 ) {
+    constructor(
+        conversationDAO: ConversationDAO,
+        messageNodeDAO: MessageNodeDAO,
+        favoriteDAO: FavoriteDAO,
+        database: AppDatabase,
+        filesManager: FilesManager,
+        messageFtsManager: MessageFtsManager,
+        toolOutputStore: ToolOutputStore,
+    ) : this(
+        conversationDAO = conversationDAO,
+        messageNodeDAO = messageNodeDAO,
+        favoriteDAO = favoriteDAO,
+        database = database,
+        filesManager = filesManager,
+        messageFtsManager = messageFtsManager,
+        toolOutputStore = toolOutputStore,
+        transactionRunner = { block -> database.withTransaction { block() } },
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> runTransaction(block: suspend () -> T): T =
+        transactionRunner { block() } as T
+
     companion object {
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
@@ -74,7 +98,7 @@ class ConversationRepository(
         toolOutputStore.deleteConversation(conversationId)
 
     internal suspend fun hasCompleteReadableNodes(conversationId: Uuid): Boolean =
-        database.withTransaction {
+        runTransaction {
             var skipped = false
             readConversationNodes(
                 forIndex = true,
@@ -209,10 +233,10 @@ class ConversationRepository(
         }.toMap()
     }
 
-    suspend fun insertFork(sourceId: Uuid, fork: Conversation) {
+    suspend fun insertFork(sourceId: Uuid, fork: Conversation): Conversation {
         val archiveIds = fork.toolArchiveIds()
         toolOutputStore.copyReferenced(sourceId, fork.id, archiveIds)
-        try {
+        return try {
             insertConversation(fork)
         } catch (e: Throwable) {
             withContext(NonCancellable) {
@@ -227,9 +251,10 @@ class ConversationRepository(
         }
     }
 
-    suspend fun insertConversation(conversation: Conversation) {
-        commitConversation(null, conversation)
-        reconcilePendingIndex(conversation.id.toString())
+    suspend fun insertConversation(conversation: Conversation): Conversation {
+        val persisted = commitConversation(null, conversation).conversation
+        reconcilePendingIndex(persisted.id.toString())
+        return persisted
     }
 
     /** Only the session's committed snapshot (or its load-time recovery source) can authorize removal. */
@@ -237,9 +262,13 @@ class ConversationRepository(
         previous: Conversation?,
         current: Conversation,
         rewriteKnown: Boolean = false,
-    ) = database.withTransaction {
-        val id = current.id.toString()
-        val header = conversationToConversationEntity(current)
+    ): ConversationCommit = runTransaction {
+        // Re-validate folder membership inside the SQLite write transaction so a concurrent
+        // folder deletion cannot be undone by an in-flight flush, recovery write, or fork insert.
+        val effectiveFolderId = current.folderId?.takeIf { conversationDAO.folderExists(it.toString()) }
+        val persisted = if (effectiveFolderId == current.folderId) current else current.copy(folderId = effectiveFolderId)
+        val id = persisted.id.toString()
+        val header = conversationToConversationEntity(persisted)
         if (previous == null) {
             // Never promote an unexpected existing row to a trusted baseline or replace its children.
             conversationDAO.insert(header)
@@ -250,7 +279,7 @@ class ConversationRepository(
         // Repair known positions, but never infer deletions from a disk row missing in memory.
         val full = rewriteKnown || previous != null &&
             (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
-        val writes = planNodeWrites(previous, current, rewriteKnown = full)
+        val writes = planNodeWrites(previous, persisted, rewriteKnown = full)
         writes.applyTo(messageNodeDAO, id) { removed ->
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }
@@ -258,23 +287,25 @@ class ConversationRepository(
             committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
                 .mapTo(mutableSetOf()) { Uuid.parse(it.id) },
             removedNodeIds = writes.removedNodeIds,
+            conversation = persisted,
         )
-        if (result.nodesChanged) messageFtsManager.markPending(id)
+        if (result.nodesChanged) messageFtsManager?.markPending(id)
         result
     }
 
     internal suspend fun hasPendingIndex(conversationId: String): Boolean =
-        withContext(Dispatchers.IO) { messageFtsManager.hasPendingIndex(conversationId) }
+        withContext(Dispatchers.IO) { messageFtsManager?.hasPendingIndex(conversationId) ?: false }
 
     /** Index the readable rows of one committed snapshot, never a stale session or an incomplete page scan. */
     internal suspend fun reconcilePendingIndex(id: String): Boolean = try {
+        val fts = messageFtsManager ?: return true
         if (hasPendingIndex(id)) {
-            database.withTransaction {
+            runTransaction {
                 // Another search, a subsequent commit or deletion may have won the writer lock.
-                if (messageFtsManager.hasPendingIndex(id)) {
+                if (fts.hasPendingIndex(id)) {
                     val nodes = loadMessageNodesInTransaction(id, forIndex = true)
-                    messageFtsManager.indexConversationInTransaction(id, nodes)
-                    messageFtsManager.acknowledgeIndex(id)
+                    fts.indexConversationInTransaction(id, nodes)
+                    fts.acknowledgeIndex(id)
                 }
             }
         }
@@ -288,14 +319,15 @@ class ConversationRepository(
     }
 
     private suspend fun reconcilePendingIndexes() {
-        val pending = withContext(Dispatchers.IO) { messageFtsManager.pendingConversationIds() }
+        val fts = messageFtsManager ?: return
+        val pending = withContext(Dispatchers.IO) { fts.pendingConversationIds() }
         pending.forEach { reconcilePendingIndex(it) }
     }
 
     internal suspend fun deleteConversationRecord(conversation: Conversation) {
         val conversationId = conversation.id.toString()
-        database.withTransaction {
-            messageFtsManager.deleteConversationInTransaction(conversationId)
+        runTransaction {
+            messageFtsManager?.deleteConversationInTransaction(conversationId)
             // 收藏表和会话没有外键，要单独删
             favoriteDAO.deleteNodeFavoritesOfConversation(conversationId)
             // message_node 会通过 CASCADE 自动删除
@@ -312,7 +344,7 @@ class ConversationRepository(
         }
         deleteConversationRecord(fullConversation)
         val unreferenced = fullConversation.files.filter { uri -> !hasFileReference(uri.toString()) }
-        if (unreferenced.isNotEmpty()) filesManager.deleteChatFiles(unreferenced)
+        if (unreferenced.isNotEmpty()) filesManager?.deleteChatFiles(unreferenced)
         toolOutputStore.deleteConversation(conversation.id)
     }
 
@@ -321,8 +353,9 @@ class ConversationRepository(
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
     ): List<MessageSearchResult> {
+        val fts = checkNotNull(messageFtsManager)
         reconcilePendingIndexes()
-        return messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+        return fts.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
     }
 
     /** Search tool shared by normal requests and memory consolidation, never the user's search UI. */
@@ -338,14 +371,16 @@ class ConversationRepository(
     suspend fun searchMessagesForModel(
         keyword: String, assistantIds: Set<Uuid>, conversationIds: Set<Uuid>? = null,
     ): List<MessageSearchResult> {
+        val fts = checkNotNull(messageFtsManager)
         reconcilePendingIndexes()
-        return messageFtsManager.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true,
+        return fts.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true,
             conversationIds = conversationIds?.map { it.toString() })
     }
 
     /** Per-conversation failures stay pending. Report them without crashing the search screen. */
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }): Boolean {
-        val pending = messageFtsManager.scheduleRebuild()
+        val fts = checkNotNull(messageFtsManager)
+        val pending = fts.scheduleRebuild()
         var complete = true
         pending.forEachIndexed { index, id ->
             if (!reconcilePendingIndex(id)) complete = false
@@ -415,13 +450,21 @@ class ConversationRepository(
 
     /**
      * 单列更新会话的文件夹归属，folderId 为 null 表示移出文件夹（未归类）。
+     * 目标文件夹不存在或会话不存在时返回 false，不写入失效归属。
      */
-    suspend fun updateConversationFolderId(conversationId: Uuid, folderId: Uuid?) {
+    suspend fun updateConversationFolderId(conversationId: Uuid, folderId: Uuid?): Boolean =
         conversationDAO.updateFolderId(
             id = conversationId.toString(),
             folderId = folderId?.toString() ?: ""
-        )
-    }
+        ) > 0
+
+    suspend fun folderExists(folderId: Uuid): Boolean =
+        conversationDAO.folderExists(folderId.toString())
+
+    suspend fun resolveLiveFolderId(conversationId: Uuid): Uuid? =
+        conversationDAO.liveFolderId(conversationId.toString())
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(Uuid::parse)
 
     private fun LightConversationEntity.toSummary() = ConversationSummary(
         id = Uuid.parse(id),
@@ -435,7 +478,7 @@ class ConversationRepository(
     )
 
     private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> =
-        database.withTransaction { loadMessageNodesInTransaction(conversationId) }
+        runTransaction { loadMessageNodesInTransaction(conversationId) }
 
     private suspend fun loadMessageNodesInTransaction(
         conversationId: String,
