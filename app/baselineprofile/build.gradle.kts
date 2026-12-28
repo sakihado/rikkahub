@@ -29,6 +29,7 @@ android {
         missingDimensionStrategy("distribution", "github")
     }
 
+    sourceSets.getByName("main").kotlin.srcDir("../src/mock/java")
     targetProjectPath = ":app"
 }
 

@@ -17,11 +17,17 @@ import kotlin.concurrent.thread
 /**
  * 兼容 OpenAI Chat Completions 的假接口，跑在生成器进程里，app 通过 127.0.0.1 访问。
  *
- * 需要先应用 `app/baselineprofile/mock-provider.patch`，让 app 的默认模型指向这里。
+ * 旧性能生成器使用 `app/baselineprofile/mock-provider.patch`，让 app 的默认模型指向这里。
  * 流式请求返回思考过程 + Markdown 正文，正文末尾带递增的编号，方便生成器判断这一轮的回复已经渲染完。
  * 非流式请求是标题和建议生成，返回固定文本。
  */
-class MockOpenAIServer(private val port: Int = PORT) {
+class MockOpenAIServer(
+    private val port: Int = PORT,
+    private val script: ((JSONObject) -> Stream)? = null,
+) {
+    // Leave the connection open after the first delta until the consumer cancels it.
+    data class Stream(val text: String, val onDisconnect: (() -> Unit)? = null)
+
     private val serverSocket = ServerSocket()
     private val replyCount = AtomicInteger(0)
 
@@ -32,7 +38,13 @@ class MockOpenAIServer(private val port: Int = PORT) {
         thread(name = "mock-openai-accept", isDaemon = true) {
             while (!serverSocket.isClosed) {
                 val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
-                thread(name = "mock-openai-conn", isDaemon = true) { socket.use(::handle) }
+                thread(name = "mock-openai-conn", isDaemon = true) {
+                    try {
+                        socket.use(::handle)
+                    } catch (e: Exception) {
+                        android.util.Log.w("MockOpenAI", "Connection ended: ${e.javaClass.simpleName}")
+                    }
+                }
             }
         }
     }
@@ -59,7 +71,18 @@ class MockOpenAIServer(private val port: Int = PORT) {
             return
         }
         val request = JSONObject(body)
-        if (request.optBoolean("stream")) {
+        if (script != null) {
+            val response = script.invoke(request)
+            streamReply(output, replyCount.incrementAndGet(), response)
+            response.onDisconnect?.let { disconnected ->
+                socket.soTimeout = 90_000
+                try {
+                    if (input.read() == -1) disconnected()
+                } catch (_: java.net.SocketException) {
+                    disconnected()
+                }
+            }
+        } else if (request.optBoolean("stream")) {
             streamReply(output, replyCount.incrementAndGet())
         } else {
             val content = if (body.contains("suggestions")) SUGGESTIONS else TITLE
@@ -67,7 +90,7 @@ class MockOpenAIServer(private val port: Int = PORT) {
         }
     }
 
-    private fun streamReply(output: OutputStream, index: Int) {
+    private fun streamReply(output: OutputStream, index: Int, response: Stream? = null) {
         output.write(
             ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" +
                 "Connection: close\r\n\r\n").toByteArray()
@@ -90,8 +113,13 @@ class MockOpenAIServer(private val port: Int = PORT) {
             Thread.sleep(CHUNK_DELAY_MS)
         }
 
-        REASONING.chunked(CHUNK_SIZE).forEach { send(JSONObject().put("reasoning_content", it)) }
-        "$REPLY\n\n$REPLY_MARKER $index".chunked(CHUNK_SIZE).forEach { send(JSONObject().put("content", it)) }
+        if (response == null) {
+            REASONING.chunked(CHUNK_SIZE).forEach { send(JSONObject().put("reasoning_content", it)) }
+            "$REPLY\n\n$REPLY_MARKER $index".chunked(CHUNK_SIZE).forEach { send(JSONObject().put("content", it)) }
+        } else {
+            send(JSONObject().put("content", response.text))
+            if (response.onDisconnect != null) return
+        }
         send(JSONObject(), finishReason = "stop")
         val usage = JSONObject()
             .put("id", "chatcmpl-mock-$index")
