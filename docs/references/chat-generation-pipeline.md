@@ -7,6 +7,8 @@
 | 输入、排队、继续、重新生成 | `service/ConversationFacade` 的 `submit` / `perform` → `ChatService` → `ConversationTurnCoordinator` |
 | 下一轮选择从哪里来 | 新建看 `data/model/Project.kt`、`ConversationBindings`；修改看 `service/ConversationMetadataController.configure` → `ConversationChoices.kt` 的 `choose`；持久化值见 `:core:model` 的 `ConversationConfig` |
 | 本轮实际发往哪里 | `data/ai/LocalResources.kt` 的 `chatInputs` / `resolve` → `:core:runtime` 的 `targetOn`、`LocalExecutionTarget` 与 `LocalTurnBinding`。`ChatRequestFactory.createContext` 装配请求，`LocalTurnScope.requestCurrent` 按原选择复核 `requestKey` 与授权。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
+| 普通输入何时写进历史 | `ConversationInbox.takeNext` → `ChatService.dispatchInbox` → `ConversationTurnCoordinator.sendQueuedMessage`。本地看 `ConversationSession.commitQueuedMessage`（定义在 `ConversationTurnCoordinator.kt`），原生看 `AcpTurnHost.send`。取走队首、写入输入和模型收到请求是三个时点。 |
+| 失败来自哪里，能否缩减输入重试 | `TextTransport.kt` → `ErrorParser.kt` 的 `Throwable.isInputRejection` → `AgentLoop.generateStep` → `SessionContext.prepare`；对照 `TurnOutcome` 与 `ChatError`，错误卡的来源标签不能决定重试。 |
 | 首发偏好何时记录 | `ConversationTurnCoordinator.sendQueuedMessage` → `commitQueuedMessage` → `runTurn` 绑定后 `rememberFirstSend`；不从回复或后续选择反推 |
 | 空闲维护和单条摘要 | `SessionContext.kt` 中 `manualPlan` → `MaintenancePreview.requireApproval`；`compressionContext` → `dispatchCompression`，同 `HandoffBudget` 使用 `prepareCompressionStep` |
 | 保存的协议和实际报文不同 | `ProviderConfigure` → 各 API Key 类型的 `effectiveClientCompat` → `requestProtocol()` / `ProviderCapabilities`。核对[客户端标识与参数合并](../../ai/README.md#客户端兼容模式)，追到最终 URL、系统提示和正文 |
@@ -43,4 +45,5 @@
 | 选路与兼容 | `LocalExecutionTargetTest`、`GenerationDispatchTest`、`ConversationConfigTest`：对照已保存选择、真实分发和出站工具声明，不在测试里先指定预期编码器。 |
 | 回放与体积 | `ProtocolReplayBudgetTest`、`ReplayContinuityTest`、`GoogleRequestBudgetTest`：同协议不同渠道 A → B → B → A，检查私有材料、证据配对和最终报文的体积变化。 |
 | 中断、重开与换目标 | `TurnEngineTest` 中 `selected channel drives send …` 用离线 HTTP 拦截器核对写入次数、未知结果、旧卡失效、回复 ID 和用量。另看 `approving regenerated history …` 与 `switch during approval SQL …`，验证中间节点及候选切换。 |
+| 计量与恢复基线 | [C01 合成回放](../../app/src/test/resources/context-c01-baseline/README.md)、`RequestMeterTest`、`RequestPreparationTest`、`ClaudeHistoryMeterTest`：分开完整请求、无工具摘要和空闲历史。`GenerationDispatchTest` 验证流式拒绝与状态码。 |
 | 存储与观察入口 | `ConversationCheckpointPersistenceTest`、`ConversationStreamTest`、`WebSettingsTest`：核对落盘失败、提示刷新和字段白名单。原生续接另看 `AcpBackendTest`，离线样本不代表已验证真实外部 CLI。 |

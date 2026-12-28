@@ -8,7 +8,7 @@
 | --- | --- |
 | 写好下一句再停止 | `ChatComposerBar.kt` 的 `SendButton` 仅在生成中、输入为空且未编辑时显示停止。普通非空输入点按发送，长按仅添加；历史编辑是另一条路径。沿 `ChatPage.submitInput` → `ChatSendController.decide` 核对实际操作，同时检查草稿、附件和队列。 |
 | 临时关搜索与修改模型默认 | 加号面板的搜索选择看 `ChatControlSheet` → `SearchPickerPage`。在 `ModelList` 长按模型进入提供商详情，需再定位该模型，在「内置工具」中设置默认联网方式，见 `ModelSettingsSheet` 的 `searchDefault`。`SettingModelPage` 另管聊天、翻译等用途的默认模型。对照[本次实际提供的搜索能力](../mechanisms/provider.md#为什么换模后联网方式变了)，核实服务与数据去向。 |
-| 换模型与换预设 | `ModelPresetCapsule` 显示两者，点击打开模型列表。切预设另从 `ChatControlSheet` 进入 `PresetPickerPage`。核对预览、确认和下一轮实际选择，区分[当前混合绑定](../mechanisms/conversation.md)与 [K06 目标](../core-decoupling-design.md#k06-会话独立化与-runtime-配置契约)。 |
+| 换模型与换预设 | `ModelPresetCapsule` 显示两者，点击打开模型列表。切预设另从 `ChatControlSheet` 进入 `PresetPickerPage`。按 [K06 后的会话规则](../mechanisms/conversation.md#切换重用与删除预设)核对换模、预设预览与确认、仅重置工具三种操作；移入另一文件夹不改工作区与补充指令。 |
 | 中断后继续 | `ChatList` 按 `conversation.replyNode` 和 `continuation.canContinue` 选择可续写回复。重新生成较早节点时，目标可能不是末尾消息。对照错误卡、消息操作与[审批归属](../mechanisms/execution.md#中断以后能相信什么)，区分继续、重答和恢复队列，检查已完成操作是否重复执行。 |
 | 停回答与停编译 | `ChatStatusStrip` 可进入后台任务。对照 `ChatPage` 的停止生成和停止指定任务两个动作，核实[后台命令](../mechanisms/workspace.md)的实际状态与退出结果。 |
 | 长回答中阅读和复制 | 沿 `ChatList`、`TimelineProjection` 和 `ChatScrollAnchor.kt` 追踪跟随、定位与分支显示。用持续输出、展开工具和键盘弹出检查阅读位置。 |
