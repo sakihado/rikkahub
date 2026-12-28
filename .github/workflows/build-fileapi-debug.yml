@@ -3,7 +3,7 @@ name: Build APKs
 # One decision for the run title, cancellation group and packaging gate.
 # Manual input wins; pushes build a release APK unless marked [verify] or [no-apk].
 run-name: &lane >-
-  RikkaHub / ${{ github.ref_name }} / ${{ (inputs.mode == 'smoke' || inputs.mode == 'live') && format('{0}-{1}', inputs.mode, inputs.smoke_id) || inputs.mode ||
+  RikkaHub / ${{ github.ref_name }} / ${{ (inputs.mode == 'room' || inputs.mode == 'smoke' || inputs.mode == 'live') && format('{0}-{1}', inputs.mode, inputs.smoke_id) || inputs.mode ||
   contains(github.event.head_commit.message, '[both]') && 'both' ||
   contains(github.event.head_commit.message, '[apk]') && 'release' ||
   (contains(github.event.head_commit.message, '[verify]') || contains(github.event.head_commit.message, '[no-apk]')) && 'verify' ||
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Package after tests pass, verify only, or run compose or chat smoke on an emulator
+        description: Package, verify, or run compose, room, smoke or live on an emulator
         type: choice
         required: true
         default: release
@@ -21,6 +21,7 @@ on:
           - release
           - verify
           - compose
+          - room
           - smoke
           - live
           - both
@@ -54,11 +55,11 @@ concurrency:
 
 jobs:
   test:
-    name: Unit Tests
+    name: ${{ inputs.mode == 'room' && 'Device - isolated Room' || inputs.mode == 'smoke' && 'Device - chat smoke' || inputs.mode == 'live' && 'Device - live Flash' || inputs.mode == 'compose' && 'Unit Tests + Compose' || 'Unit Tests' }}
     outputs:
       lane: *lane
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (inputs.mode == 'compose' || inputs.mode == 'smoke' || inputs.mode == 'live') && 55 || 30 }}
+    timeout-minutes: ${{ (inputs.mode == 'compose' || inputs.mode == 'room' || inputs.mode == 'smoke' || inputs.mode == 'live') && 55 || 30 }}
     steps:
       - name: Require an owner-approved commit for a fresh paid run
         if: inputs.mode == 'live'
@@ -140,7 +141,7 @@ jobs:
           JSON
 
       - name: Run unit tests
-        if: inputs.mode != 'live' && inputs.mode != 'smoke'
+        if: inputs.mode != 'room' && inputs.mode != 'live' && inputs.mode != 'smoke'
         run: |
           chmod +x gradlew
           args=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
@@ -154,8 +155,8 @@ jobs:
           ./gradlew "${args[@]}" --build-cache --no-daemon --console=plain
 
       # Optional manual run. This never targets a developer device or produces a release artifact.
-      - name: Exercise Compose or full chat on a disposable Android emulator
-        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'compose' || inputs.mode == 'smoke' || inputs.mode == 'live')
+      - name: Exercise selected suite on a disposable Android emulator
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'compose' || inputs.mode == 'room' || inputs.mode == 'smoke' || inputs.mode == 'live')
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -210,6 +211,21 @@ jobs:
             tools/e2e/run-smoke.sh
             exit 0
           fi
+          if [[ "${{ inputs.mode == 'room' }}" == true ]]; then
+            out=build/room
+            mkdir -p "$out"
+            echo "$GITHUB_SHA" > "$out/sha.txt"
+            classes=$(python3 tools/e2e/check-room.py classes)
+            status=0
+            ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
+              -Pandroid.injected.build.abi=x86_64 \
+              "-Pandroid.testInstrumentationRunnerArguments.class=$classes" || status=$?
+            shopt -s nullglob globstar
+            reports=(app/build/outputs/androidTest-results/connected/**/TEST-*.xml)
+            if (( ${#reports[@]} )); then cp --parents "${reports[@]}" "$out/"; fi
+            python3 tools/e2e/check-room.py "$out" "$GITHUB_SHA"
+            exit "$status"
+          fi
           ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
             -Pandroid.injected.build.abi=x86_64 \
             -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.ui.pages.chat.TimelineComposeTest
@@ -263,6 +279,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Upload isolated Room reports
+        if: always() && inputs.mode == 'room'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-room
+          path: build/room/
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Upload Compose reports
         if: always() && inputs.mode == 'compose'
         uses: actions/upload-artifact@v4
@@ -290,7 +315,7 @@ jobs:
   build:
     name: Build APKs (arm64)
     needs: test
-    if: inputs.mode != 'live' && inputs.mode != 'smoke' && (endsWith(needs.test.outputs.lane, ' / release') || endsWith(needs.test.outputs.lane, ' / both'))
+    if: inputs.mode != 'room' && inputs.mode != 'live' && inputs.mode != 'smoke' && (endsWith(needs.test.outputs.lane, ' / release') || endsWith(needs.test.outputs.lane, ' / both'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

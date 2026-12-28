@@ -17,12 +17,10 @@ class SmokeReportTest(unittest.TestCase):
         (self.root / 'result.txt').write_text('sha=abc\nphase=restart\nstatus=0\n')
         (self.root / 'steps.txt').write_text('passed chat\npassed restart\n')
         self.requests = self.root / 'requests.jsonl'
-        self.requests.write_text(''.join(json.dumps({'valid': True, 'users': users}) + '\n' for users in [
-            ['First101'],
-            ['First101', 'Hold202'],
-            ['First101', 'Hold202', 'Edited303'],
-            ['First101', 'Hold202', 'Edited303', 'Last404'],
-        ]))
+        history = ['user:First101', 'assistant:ReplyFirst101', 'user:Hold202', 'assistant:Partial202',
+                   'user:Edited303', 'assistant:ReplyEdited303', 'user:Last404']
+        self.requests.write_text(''.join(json.dumps({'valid': True, 'history': history[:n]}) + '\n'
+                                         for n in (1, 3, 5, 7)))
         for phase in ('paused', 'chat', 'restart'):
             (self.root / f'{phase}.xml').write_text('<hierarchy><node/></hierarchy>')
             (self.root / f'{phase}.png').write_bytes(b'\x89PNG\r\n\x1a\n')
@@ -36,6 +34,21 @@ class SmokeReportTest(unittest.TestCase):
         body = self.requests.read_text()
         for bad in (body + body.splitlines()[-1], body.replace('Edited303', 'Draft303')):
             self.requests.write_text(bad)
+            with self.assertRaises(ValueError):
+                check(self.root, 'abc')
+
+    def test_matching_users_are_not_enough(self):
+        original = self.requests.read_text().splitlines()
+        for defect in ('missing', 'swapped', 'role'):
+            last = json.loads(original[-1])
+            history = last['history']
+            if defect == 'missing':
+                history.pop(1)
+            elif defect == 'swapped':
+                history[1], history[3] = history[3], history[1]
+            else:
+                history[3] = 'user:Partial202'
+            self.requests.write_text('\n'.join(original[:-1] + [json.dumps(last)]))
             with self.assertRaises(ValueError):
                 check(self.root, 'abc')
 
@@ -87,3 +100,30 @@ esac
         root, status = self.run_install('me.rerere.rikkahub')
         self.assertNotEqual(status, 0)
         self.assertFalse((root / 'configured').exists())
+
+
+room = runpy.run_path(str(Path(__file__).parents[1] / 'e2e/check-room.py'))
+
+
+class RoomReportTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        (self.root / 'sha.txt').write_text('abc\n')
+        self.xml = self.root / 'TEST-device.xml'
+        self.cases = [f'<testcase classname="{suite}" name="{test}"/>'
+                      for suite, names in room['SUITES'].items() for test in names]
+
+    def test_requires_both_suites_on_the_requested_commit(self):
+        self.xml.write_text('<testsuite>' + ''.join(self.cases) + '</testsuite>')
+        room['check'](self.root, 'abc')
+        with self.assertRaises(ValueError):
+            room['check'](self.root, 'different')
+
+    def test_rejects_incomplete_skipped_failed_or_duplicate(self):
+        for bad in ('', self.cases[0] * 2, *(self.cases[0].replace('/>', f'><{tag}/></testcase>')
+                                              for tag in ('skipped', 'error', 'failure'))):
+            self.xml.write_text('<testsuite>' + bad + ''.join(self.cases[1:]) + '</testsuite>')
+            with self.assertRaises(ValueError):
+                room['check'](self.root, 'abc')

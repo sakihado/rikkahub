@@ -6,7 +6,7 @@ repo=sakihado/rikkahub
 workflow=build-fileapi-debug.yml
 sha=$(git rev-parse HEAD)
 case ${1:-} in
-    smoke|live)
+    room|smoke|live)
         mode=$1
         args=()
         if [[ $mode == live ]]; then
@@ -32,15 +32,21 @@ case ${1:-} in
     collect)
         id=${2:?missing run ID}
         [[ $id =~ ^[0-9]+$ ]]
+        if [[ $# == 3 ]]; then
+            [[ $3 =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected full commit SHA.' >&2; exit 2; }
+            sha=$3
+        elif [[ $# != 2 ]]; then
+            exit 2
+        fi
         ;;
-    *) echo 'Usage: tools/e2e.sh smoke | live --approve-one-request | collect RUN_ID' >&2; exit 2 ;;
+    *) echo 'Usage: tools/e2e.sh room | smoke | live --approve-one-request | collect RUN_ID [FULL_SHA]' >&2; exit 2 ;;
 esac
-echo "Run $id ($sha); resume: tools/e2e.sh collect $id"
+echo "Run $id ($sha); resume: tools/e2e.sh collect $id $sha"
 run() {
     gh api "repos/$repo/actions/runs/$id" | jq -e --arg sha "$sha" --arg path ".github/workflows/$workflow" '
         .head_branch as $branch | select(.head_sha == $sha and .path == $path and .event == "workflow_dispatch" and
             (.display_title | startswith("RikkaHub / " + $branch + " / ")))
-        | (.display_title | split(" / ") | last | capture("^(?<mode>smoke|live)-[a-f0-9]*$").mode) as $mode
+        | (.display_title | split(" / ") | last | capture("^(?<mode>room|smoke|live)-[a-f0-9]*$").mode) as $mode
         | {status, conclusion, mode: $mode}'
 }
 meta=$(run)
@@ -57,6 +63,11 @@ gh run download -R "$repo" "$id" -n "chat-$mode" -D "$out" || {
     echo "Missing report. Inspect: gh run view -R $repo $id --log-failed" >&2
     exit 1
 }
+if [[ $mode == room ]]; then
+    python3 tools/e2e/check-room.py "$out" "$sha"
+    [[ $(jq -r .conclusion <<< "$meta") == success ]]
+    exit 0
+fi
 if [[ $mode == live ]]; then
     cat "$out/result.json"
     [[ $(jq -r .conclusion <<< "$meta") == success ]]

@@ -17,7 +17,7 @@ import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.baselineprofile.MockOpenAIServer
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
@@ -40,10 +40,18 @@ class ChatSmokeTest {
     private val context = instrumentation.targetContext
     private val device by lazy { UiDevice.getInstance(instrumentation) }
     private val evidence = File(context.filesDir, "smoke")
-    private val expected = listOf("First101", "Hold202", "Edited303", "Last404")
+    private val turns = listOf(
+        "First101" to "ReplyFirst101",
+        "Hold202" to "Partial202",
+        "Edited303" to "ReplyEdited303",
+        "Last404" to "ReplyLast404",
+    )
+    private val history = turns.flatMap { (question, answer) ->
+        listOf("user:$question", "assistant:$answer")
+    }
     private val original = "Draft303"
     private val disconnected = CountDownLatch(1)
-    private val requests = mutableListOf<String>()
+    private var requestCount = 0
 
     private fun step(name: String) {
         Log.i("ChatSmoke", name)
@@ -74,30 +82,36 @@ class ChatSmokeTest {
         clickComposerAction(R.string.send)
     }
 
-    // Keep only synthetic user markers. Never export headers, system prompts or raw request bodies.
+    // Retain role and order, but never export unrecognised text, headers or system prompts.
+    private fun marker(message: JSONObject): String? {
+        val role = message.optString("role")
+        if (role == "system") return null
+        if (role !in setOf("user", "assistant") || message.has("tool_calls")) return "unexpected"
+        val text = when (val content = message.opt("content")) {
+            is String -> content
+            is JSONArray -> (0 until content.length()).joinToString("") { index ->
+                val part = content.optJSONObject(index)
+                if (part?.optString("type") == "text") part.optString("text") else "unexpected"
+            }
+            else -> "unexpected"
+        }
+        return "$role:$text".takeIf { it in history || it == "user:$original" } ?: "unexpected"
+    }
+
     @Synchronized
     private fun reply(request: JSONObject): MockOpenAIServer.Stream {
         val messages = request.getJSONArray("messages")
-        val users = (0 until messages.length()).map { messages.getJSONObject(it) }
-            .filter { it.optString("role") == "user" }.map { message ->
-                val content = message.get("content")
-                val text = if (content is JSONArray) {
-                    (0 until content.length()).joinToString("") { content.getJSONObject(it).optString("text") }
-                } else content.toString()
-                text.takeIf { it in expected || it == original } ?: "unexpected"
-            }
-        val last = users.lastOrNull() ?: "missing"
-        requests += last
+        val actual = (0 until messages.length()).mapNotNull { marker(messages.getJSONObject(it)) }
+        val turn = requestCount++
         val valid = request.optBoolean("stream") && request.optString("model") == "mock-model" &&
-            users == expected.take(requests.size) && requests.size <= expected.size
+            turn in turns.indices && actual == history.take(2 * turn + 1)
         File(evidence, "requests.jsonl").appendText(
-            JSONObject().put("users", JSONArray(users)).put("valid", valid).toString() + "\n"
+            JSONObject().put("history", JSONArray(actual)).put("valid", valid).toString() + "\n"
         )
         if (!valid) return MockOpenAIServer.Stream("UnexpectedRequest")
-        return when (last) {
-            "Hold202" -> MockOpenAIServer.Stream("Partial202") { disconnected.countDown() }
-            else -> MockOpenAIServer.Stream("Reply$last")
-        }
+        val (question, answer) = turns[turn]
+        return if (question == "Hold202") MockOpenAIServer.Stream(answer) { disconnected.countDown() }
+            else MockOpenAIServer.Stream(answer)
     }
 
     private fun seed(live: Boolean = false) = runBlocking {
@@ -143,13 +157,13 @@ class ChatSmokeTest {
         node(By.text(context.getString(R.string.chat_page_save))).click()
         node(By.text("1. Edited303"))
         node(By.text("2. Last404"))
-        synchronized(this) { assertEquals(expected.take(2), requests) }
+        synchronized(this) { assertEquals(2, requestCount) }
         step("resume")
         node(resume).click()
         node(By.textContains("ReplyLast404"))
         node(By.res("chat_send_button").enabled(false))
         check(!device.hasObject(By.res("chat_message_queue")))
-        synchronized(this) { assertEquals(expected, requests) }
+        synchronized(this) { assertEquals(turns.size, requestCount) }
         File(evidence, "conversation").writeText(checkNotNull(context.readStringPreference("lastConversationId")))
     }
 
@@ -160,13 +174,9 @@ class ChatSmokeTest {
         val messages = runBlocking {
             checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(Uuid.parse(id))).currentMessages
         }
-        fun texts(role: MessageRole) = messages.filter { it.role == role }.map { message ->
-            message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
-        }
-        assertEquals(expected, texts(MessageRole.USER))
-        assertEquals(expected.filterNot { it == "Hold202" }.map { "Reply$it" },
-            texts(MessageRole.ASSISTANT).filterNot { it.isBlank() || it == "Partial202" })
-        synchronized(this) { check(requests.isEmpty()) { "Unexpected replay after restart" } }
+        assertEquals(history, messages.map { "${it.role.name.lowercase()}:${it.toText()}" })
+        assertEquals(AssistantStopReason.CANCELLED, messages[3].stopReason)
+        synchronized(this) { check(requestCount == 0) { "Unexpected replay after restart" } }
     }
 
     // adb reverse connects the existing loopback endpoint to the runner, not to a device-side mock.

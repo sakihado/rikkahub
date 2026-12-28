@@ -14,8 +14,9 @@ def check(root, sha):
     if [s for s in steps if s.startswith('passed ')] != ['passed chat', 'passed restart']:
         raise ValueError('Missing phase confirmation')
     actual = [json.loads(row) for row in (root / 'requests.jsonl').read_text().splitlines()]
-    users = ['First101', 'Hold202', 'Edited303', 'Last404']
-    if actual != [{'users': users[:n], 'valid': True} for n in range(1, 5)]:
+    history = ['user:First101', 'assistant:ReplyFirst101', 'user:Hold202', 'assistant:Partial202',
+               'user:Edited303', 'assistant:ReplyEdited303', 'user:Last404']
+    if actual != [{'history': history[:n], 'valid': True} for n in (1, 3, 5, 7)]:
         raise ValueError('Unexpected request history')
     for phase in ('paused', 'chat', 'restart'):
         if not (root / f'{phase}.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'):
