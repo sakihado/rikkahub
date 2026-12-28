@@ -59,13 +59,19 @@ class ChatSmokeTest {
         "Missing UI: $selector"
     }
 
+    // The clickable Box owns the test tag; its Icon describes the current action.
+    private fun clickComposerAction(label: Int) {
+        val icon = By.desc(context.getString(label))
+        node(By.res("chat_send_button").enabled(true).clickable(true).hasDescendant(icon)).click()
+    }
+
     private fun send(message: String) {
         step("send $message")
         val input = node(By.res("chat_input"))
         input.click()
         input.text = message
         node(By.res("chat_input").textContains(message))
-        node(By.res("chat_send_button").enabled(true).desc(context.getString(R.string.send))).click()
+        clickComposerAction(R.string.send)
     }
 
     // Keep only synthetic user markers. Never export headers, system prompts or raw request bodies.
@@ -122,7 +128,7 @@ class ChatSmokeTest {
         node(By.text("2. Last404"))
         step("stop")
         check(disconnected.count == 1L)
-        node(By.res("chat_send_button").desc(context.getString(R.string.stop))).click()
+        clickComposerAction(R.string.stop)
         check(disconnected.await(15, TimeUnit.SECONDS)) { "Stream was not cancelled" }
         val resume = By.text(context.getString(R.string.chat_page_queue_resume))
         node(resume)
