@@ -20,6 +20,7 @@
 
 - [产品定义](product.md)：长期方向与取舍依据，不是已发布功能清单。判断现在要投入多少，见[当前阶段与工程尺度](product.md#当前阶段与工程尺度)。
 - [整体架构](architecture.md)：[六条架构底线](architecture.md#六条架构底线)解释要防什么；[风险与确认边界](architecture.md#当前阶段的风险与确认边界)区分可自主降级的异常与须先确认的损失。模块职责不代替施工计划。
+- [消息与执行历史的设计依据](mechanisms/message-history-rationale.md)：为什么回答可以整体操作却不能整条写回，为什么暂不做会话内历史树，旧会话续聊与恢复旧执行有何区别。
 - [主会话上下文的设计依据](mechanisms/context-rationale.md)：为什么不追求每次释放最多、为什么历史可以回读却不必常驻。包含已定目标，查已实现行为看[现行机制](mechanisms/context.md)。
 - [模型选择与跨渠道接手的设计依据](mechanisms/provider-rationale.md)：为什么换模和继续分开、同一条回复要分段、找对审批卡仍可能续错回复。查当前操作看[模型与渠道](mechanisms/provider.md)。
 
