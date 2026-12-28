@@ -71,6 +71,7 @@ import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderOpen
+import me.rerere.hugeicons.stroke.FolderAdd
 import me.rerere.hugeicons.stroke.Share08
 import me.rerere.hugeicons.stroke.Tick01
 import androidx.compose.ui.res.stringResource
@@ -95,6 +96,7 @@ internal fun WorkspaceFilesPage(
     isActive: Boolean,
     onSelectArea: (WorkspaceStorageArea) -> Unit,
     onGoUp: () -> Unit,
+    onCreateFolder: () -> Unit,
     onResolveImage: suspend (WorkspaceFileEntry, WorkspaceStorageArea) -> File?,
     onOpen: (WorkspaceFileEntry) -> Unit,
     onDelete: (WorkspaceFileEntry) -> Unit,
@@ -139,11 +141,17 @@ internal fun WorkspaceFilesPage(
                         hasRootfs = state.workspace?.capabilities()?.rootfs ?: true,
                         onSelected = onSelectArea,
                     )
-                    WorkspacePathBar(
-                        path = state.path,
-                        canGoUp = state.path.isNotBlank(),
-                        onGoUp = onGoUp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        WorkspacePathBar(
+                            path = state.path,
+                            canGoUp = state.path.isNotBlank(),
+                            onGoUp = onGoUp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalIconButton(onClick = onCreateFolder) {
+                            Icon(HugeIcons.FolderAdd, contentDescription = stringResource(R.string.workspace_detail_create_folder))
+                        }
+                    }
                     // 刷新时保留现有列表, 只在顶部提示正在加载
                     if (showLoading && state.entries.isNotEmpty()) {
                         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -154,7 +162,18 @@ internal fun WorkspaceFilesPage(
                             total = state.exportTotal,
                         )
                     }
-                    state.error?.let { ErrorCard(it) }
+                    if (state.importing) {
+                        TransferProgressCard(
+                            label = stringResource(
+                                R.string.workspace_detail_importing,
+                                state.importCompleted,
+                                state.importTotal,
+                            ),
+                            completed = state.importCompleted,
+                            total = state.importTotal,
+                        )
+                    }
+                    state.error?.let { ErrorCard(it.detail ?: stringResource(it.messageRes)) }
                 }
             }
 
@@ -283,9 +302,10 @@ private fun WorkspacePathBar(
     path: String,
     canGoUp: Boolean,
     onGoUp: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = CircleShape,
         color = CustomColors.listItemColors.containerColor,
     ) {
@@ -309,6 +329,31 @@ private fun WorkspacePathBar(
                 maxLines = 1,
                 // 路径太长时省略开头，当前所在的目录始终看得到
                 overflow = TextOverflow.StartEllipsis,
+            )
+        }
+    }
+}
+
+
+@Composable
+private fun TransferProgressCard(
+    label: String,
+    completed: Int,
+    total: Int,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            LinearWavyProgressIndicator(
+                progress = { if (total > 0) completed.toFloat() / total else 0f },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

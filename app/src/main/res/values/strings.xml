@@ -2074,4 +2074,25 @@
   <string name="setting_provider_client_compat_claude_dsh_desc">Emulate DeepSeek Harness client attribution; use explicit cache breakpoints only without top-level automatic cache parameters.</string>
   <string name="setting_provider_client_compat_antigravity_desc">Emulate Google Antigravity Hub client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
   <string name="setting_provider_client_compat_google_dsh_desc">Emulate DeepSeek Harness client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
+  <string name="workspace_detail_create_folder">New folder</string>
+  <string name="workspace_detail_folder_name">Folder name</string>
+  <string name="workspace_detail_import_result">Import result</string>
+  <string name="workspace_detail_imported_count">Imported %1$d of %2$d files</string>
+  <string name="workspace_detail_import_failed">Import failed</string>
+  <string name="workspace_detail_force_http1">Force HTTP/1.1</string>
+  <string name="workspace_detail_force_http1_desc">Use HTTP/1.1 for shared network requests. Restart the app for changes to take effect.</string>
+  <string name="setting_page_preferences_network_force_http1">Force HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">Use HTTP/1.1 for shared network requests. Restart the app for changes to take effect.</string>
+  <string name="workspace_detail_importing">Importing %1$d/%2$d files</string>
+  <string name="workspace_detail_export_result">Export result</string>
+  <string name="workspace_detail_exported_count">Exported %1$d of %2$d files</string>
+  <string name="workspace_detail_export_failed">Export failed</string>
+  <string name="workspace_detail_load_failed">Failed to load files</string>
+  <string name="workspace_detail_delete_failed">Failed to delete</string>
+  <string name="workspace_detail_create_folder_failed">Failed to create folder</string>
+  <string name="workspace_detail_open_source_failed">Cannot open the file</string>
+  <string name="workspace_detail_open_target_failed">Cannot open the target file</string>
+  <string name="workspace_detail_create_target_failed">Cannot create the target file</string>
+  <string name="workspace_detail_name_exists">A file or folder with this name already exists</string>
+  <string name="workspace_detail_read_only">This location is read-only</string>
 </resources>

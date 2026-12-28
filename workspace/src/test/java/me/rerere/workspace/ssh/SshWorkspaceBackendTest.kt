@@ -27,6 +27,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -225,8 +226,24 @@ class SshWorkspaceBackendTest {
         assertTrue(entries.single().isDirectory)
         assertEquals("notes/a.txt", backend.listFiles(WorkspaceStorageArea.FILES, "notes").single().path)
 
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.importFile(WorkspaceStorageArea.FILES, "removed-dir", "file.txt", "data".byteInputStream())
+        }
+        assertFalse(File(remoteDir, "removed-dir").exists())
+
         val imported = backend.importFile(WorkspaceStorageArea.FILES, "notes", "a.txt", "copy".byteInputStream())
         assertEquals("notes/a (1).txt", imported.path)
+        val folder = backend.createDirectory(WorkspaceStorageArea.FILES, "notes/new-folder")
+        assertTrue(folder.isDirectory)
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.createDirectory(WorkspaceStorageArea.FILES, "notes/new-folder")
+        }
+        assertThrows(java.io.IOException::class.java) {
+            backend.importFile(WorkspaceStorageArea.FILES, "notes", "partial.txt", object : java.io.InputStream() {
+                override fun read(): Int = throw java.io.IOException("read failed")
+            })
+        }
+        assertFalse(File(remoteDir, "notes/partial.txt").exists())
 
         assertEquals(5L, backend.fileSize(WorkspaceStorageArea.FILES, "notes/a.txt"))
         val exported = ByteArrayOutputStream()
@@ -242,6 +259,30 @@ class SshWorkspaceBackendTest {
         assertTrue(backend.deleteFile(WorkspaceStorageArea.FILES, "notes", recursive = true))
         assertFalse(File(remoteDir, "notes").exists())
         assertFalse(backend.deleteFile(WorkspaceStorageArea.FILES, "notes", recursive = true))
+    }
+
+    @Test
+    fun createDirectory() {
+        val backend = backend()
+
+        // 名字里的通配符按字面处理
+        val entry = backend.createDirectory(WorkspaceStorageArea.FILES, "data*")
+        assertEquals("data*", entry.path)
+        assertTrue(entry.isDirectory)
+        assertEquals("data*/sub", backend.createDirectory(WorkspaceStorageArea.FILES, "data*/sub").path)
+        assertTrue(File(remoteDir, "data*/sub").isDirectory)
+
+        val systemPath = "${remoteDir.path}/system".removePrefix("/")
+        assertEquals(systemPath, backend.createDirectory(WorkspaceStorageArea.LINUX, systemPath).path)
+
+        listOf("data*", "../outside").forEach { path ->
+            assertThrows(IllegalArgumentException::class.java) {
+                backend.createDirectory(WorkspaceStorageArea.FILES, path)
+            }
+        }
+        assertThrows(IOException::class.java) {
+            backend.createDirectory(WorkspaceStorageArea.FILES, "missing/sub")
+        }
     }
 
     @Test

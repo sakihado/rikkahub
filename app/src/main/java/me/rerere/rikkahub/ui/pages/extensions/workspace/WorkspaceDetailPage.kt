@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -52,6 +56,7 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.workspace.WorkspaceFileEntry
+import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -77,20 +82,15 @@ fun WorkspaceDetailPage(id: String) {
     val pagerState = rememberPagerState { WorkspaceDetailTab.entries.size }
     var deleteTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     var showInstallDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    var importTarget by remember { mutableStateOf<Pair<WorkspaceStorageArea, String>?>(null) }
     val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0) cursor.getString(nameIndex) else null
-            } else null
-        } ?: uri.lastPathSegment ?: "imported_file"
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
-        vm.importFile(inputStream, fileName)
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val target = importTarget.also { importTarget = null } ?: return@rememberLauncherForActivityResult
+        if (uris.isNotEmpty()) vm.importFiles(uris, context.contentResolver, target.first, target.second)
     }
     var exportTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -125,7 +125,13 @@ fun WorkspaceDetailPage(id: String) {
                 navigationIcon = { BackButton() },
                 actions = {
                     if (onFilesTab) {
-                        IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                        IconButton(
+                            onClick = {
+                                importTarget = state.area to state.path
+                                filePicker.launch(arrayOf("*/*"))
+                            },
+                            enabled = !state.importing,
+                        ) {
                             Icon(
                                 HugeIcons.FileImport,
                                 contentDescription = stringResource(R.string.workspace_detail_import_file),
@@ -181,6 +187,7 @@ fun WorkspaceDetailPage(id: String) {
                         isActive = onFilesTab,
                         onSelectArea = vm::selectArea,
                         onGoUp = vm::goUp,
+                        onCreateFolder = { showCreateFolderDialog = true },
                         onResolveImage = { entry, area -> vm.resolveImageFile(entry, area) },
                         onOpen = { entry ->
                             when {
@@ -251,16 +258,69 @@ fun WorkspaceDetailPage(id: String) {
         }
     }
 
+    if (showCreateFolderDialog) {
+        var folderName by rememberSaveable { mutableStateOf("") }
+        val name = folderName.trim()
+        val invalid = name == "." || name == ".." || name.any { it == '/' || it == '\\' }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text(stringResource(R.string.workspace_detail_create_folder)) },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text(stringResource(R.string.workspace_detail_folder_name)) },
+                    isError = invalid,
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotEmpty() && !invalid,
+                    onClick = { vm.createDirectory(name); showCreateFolderDialog = false },
+                ) { Text(stringResource(R.string.common_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
+    state.importResult?.let { result ->
+        RikkaConfirmDialog(
+            show = true,
+            title = stringResource(R.string.workspace_detail_import_result),
+            confirmText = stringResource(R.string.common_confirm),
+            dismissText = null,
+            onConfirm = vm::dismissImportResult,
+            onDismiss = vm::dismissImportResult,
+        ) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.workspace_detail_imported_count, result.succeeded, result.total))
+                result.failures.forEach { failure ->
+                    Text("${failure.name}: " + (failure.error.detail ?: stringResource(failure.error.messageRes)))
+                }
+            }
+        }
+    }
+
     state.exportResult?.let { result ->
         RikkaConfirmDialog(
             show = true,
-            title = "导出结果",
+            title = stringResource(R.string.workspace_detail_export_result),
             confirmText = stringResource(R.string.common_confirm),
             dismissText = null,
             onConfirm = vm::dismissExportResult,
             onDismiss = vm::dismissExportResult,
         ) {
-            Text(result, modifier = Modifier.verticalScroll(rememberScrollState()))
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.workspace_detail_exported_count, result.succeeded, result.total))
+                result.failures.forEach { failure ->
+                    Text("${failure.name}: " + (failure.error.detail ?: stringResource(failure.error.messageRes)))
+                }
+            }
         }
     }
 

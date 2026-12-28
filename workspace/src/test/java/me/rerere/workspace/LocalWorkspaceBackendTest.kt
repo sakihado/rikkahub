@@ -205,6 +205,25 @@ class LocalWorkspaceBackendTest {
     }
 
     @Test
+    fun createDirectoryRejectsExistingAndEscapingPaths() {
+        val (manager, _) = createManager()
+        val backend = manager.backend(root)
+
+        val entry = backend.createDirectory(WorkspaceStorageArea.FILES, "data")
+        assertEquals("data", entry.path)
+        assertTrue(entry.isDirectory)
+        assertEquals("data/sub", backend.createDirectory(WorkspaceStorageArea.FILES, "data/sub").path)
+        assertEquals(listOf("sub"), backend.listFiles(WorkspaceStorageArea.FILES, "data").map { it.name })
+
+        backend.writeText("a.txt", "hello", overwrite = true)
+        listOf("data", "a.txt", "../outside", "missing/sub").forEach { path ->
+            assertThrows(IllegalArgumentException::class.java) {
+                backend.createDirectory(WorkspaceStorageArea.FILES, path)
+            }
+        }
+    }
+
+    @Test
     fun fileWrittenByAreaPathIsReadableByAbsolutePath() {
         val (manager, skillsDir) = createManager()
         val backend = manager.backend(root)
@@ -321,4 +340,29 @@ class LocalWorkspaceBackendTest {
         assertTrue(roLaunch.args.any { it.endsWith(":/storage/emulated/0") })
         assertTrue(roLaunch.args.any { it.endsWith(":/run/host_bridge") })
     }
+
+    @Test
+    fun interruptedImportDoesNotPublishPartialFileOrLeaveTemporaryFile() {
+        val (manager, _) = createManager()
+        val backend = manager.backend(root)
+        val brokenInput = object : java.io.InputStream() {
+            private var readOnce = false
+            override fun read(): Int {
+                if (readOnce) throw java.io.IOException("read failed")
+                readOnce = true
+                return 'x'.code
+            }
+        }
+        assertThrows(java.io.IOException::class.java) {
+            backend.importFile(WorkspaceStorageArea.FILES, "", "partial.txt", brokenInput)
+        }
+        val files = manager.filesDir(root)
+        assertFalse(File(files, "partial.txt").exists())
+        assertTrue(files.walkTopDown().none { it.name.startsWith(".workspace-import-") })
+        assertThrows(IllegalArgumentException::class.java) {
+            backend.importFile(WorkspaceStorageArea.FILES, "removed-dir", "file.txt", "data".byteInputStream())
+        }
+        assertFalse(File(files, "removed-dir").exists())
+    }
+
 }

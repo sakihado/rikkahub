@@ -3,7 +3,9 @@ package me.rerere.rikkahub.ui.pages.extensions.workspace
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -25,9 +28,9 @@ import me.rerere.workspace.RootfsInstallStage
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
+import me.rerere.workspace.WorkspacePathExistsException
 import me.rerere.workspace.WorkspaceStorageArea
 import java.io.File
-import java.io.InputStream
 
 class WorkspaceDetailVM(
     private val id: String,
@@ -64,7 +67,7 @@ class WorkspaceDetailVM(
         }
         viewModelScope.launch {
             var succeeded = 0
-            val failures = mutableListOf<String>()
+            val failures = mutableListOf<WorkspaceTransferFailure>()
             try {
                 withContext(Dispatchers.IO) {
                     val parent = DocumentsContract.buildDocumentUriUsingTree(
@@ -79,16 +82,20 @@ class WorkspaceDetailVM(
                                 entry.name.substringAfterLast('.', "").lowercase()
                             ) ?: "application/octet-stream"
                             val document = DocumentsContract.createDocument(resolver, parent, mime, entry.name)
-                                ?: error("无法创建目标文件")
+                                ?: throw WorkspaceUiException(R.string.workspace_detail_create_target_failed)
                             destination = document
-                            val output = resolver.openOutputStream(document) ?: error("无法打开目标文件")
+                            val output = resolver.openOutputStream(document)
+                                ?: throw WorkspaceUiException(R.string.workspace_detail_open_target_failed)
                             output.use { repository.exportFile(id, area, entry.path, it) }
                             succeeded++
                             destination = null
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            failures += "${entry.name}：${error.message ?: "导出失败"}"
+                            failures += WorkspaceTransferFailure(
+                                name = entry.name,
+                                error = error.toWorkspaceError(R.string.workspace_detail_export_failed),
+                            )
                         } finally {
                             // 只清理本次创建但未完整写入的文件。
                             destination?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
@@ -97,15 +104,12 @@ class WorkspaceDetailVM(
                     }
                 }
                 _state.update {
-                    it.copy(exportResult = buildString {
-                        append("已导出 $succeeded/${entries.size} 个文件")
-                        if (failures.isNotEmpty()) append("\n\n" + failures.joinToString("\n"))
-                    })
+                    it.copy(exportResult = WorkspaceTransferResult(succeeded, entries.size, failures))
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _state.update { it.copy(exportResult = "导出失败：${error.message}") }
+                _state.update { it.copy(error = error.toWorkspaceError(R.string.workspace_detail_export_failed)) }
             } finally {
                 _state.update { it.copy(exporting = false) }
             }
@@ -185,7 +189,7 @@ class WorkspaceDetailVM(
                     it.copy(
                         entries = emptyList(),
                         loading = false,
-                        error = error.message ?: "加载工作区文件失败",
+                        error = error.toWorkspaceError(R.string.workspace_detail_load_failed),
                     )
                 }
             }
@@ -204,35 +208,111 @@ class WorkspaceDetailVM(
             }.onSuccess {
                 refresh()
             }.onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "删除失败") }
+                _state.update { it.copy(error = error.toWorkspaceError(R.string.workspace_detail_delete_failed)) }
             }
         }
     }
 
-    fun importFile(inputStream: InputStream, fileName: String) {
+    fun createDirectory(name: String) {
+        val current = state.value
+        val area = current.area
+        val parent = current.path
+        val path = if (parent.isBlank()) name else "$parent/$name"
         viewModelScope.launch {
-            runCatching {
-                repository.importFile(
-                    id = id,
-                    area = state.value.area,
-                    destinationPath = state.value.path,
-                    fileName = fileName,
-                    inputStream = inputStream,
-                )
-            }.onSuccess {
+            try {
+                val layout = current.layout ?: throw WorkspaceUiException(R.string.workspace_detail_create_folder_failed)
+                require(layout.isWritable(layout.absolutePath(area, path))) {
+                    throw WorkspaceUiException(R.string.workspace_detail_read_only)
+                }
+                repository.createDirectory(id = id, area = area, path = path)
                 refresh()
-            }.onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "导入文件失败") }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        error = error.toWorkspaceError(R.string.workspace_detail_create_folder_failed)
+                    )
+                }
             }
         }
     }
+
+    fun dismissImportResult() {
+        _state.update { it.copy(importResult = null) }
+    }
+
+    /** 逐个导入到当前目录, 单个文件失败不影响其余文件; 有失败时才弹出结果 */
+    fun importFiles(
+        uris: List<Uri>,
+        resolver: ContentResolver,
+        area: WorkspaceStorageArea,
+        destinationPath: String,
+    ) {
+        if (uris.isEmpty() || state.value.importing) return
+        // 存储区和目标目录由打开系统选择器时捕获, 不受期间界面导航影响。
+        _state.update {
+            it.copy(
+                importing = true,
+                importCompleted = 0,
+                importTotal = uris.size,
+                importSucceeded = 0,
+                importResult = null,
+            )
+        }
+        viewModelScope.launch {
+            val failures = mutableListOf<WorkspaceTransferFailure>()
+            var succeeded = 0
+            try {
+                uris.forEachIndexed { index, uri ->
+                    ensureActive()
+                    var fileName = uri.lastPathSegment ?: "imported_file"
+                    try {
+                        withContext(Dispatchers.IO) {
+                            resolver.queryDisplayName(uri)?.let { fileName = it }
+                            val input = resolver.openInputStream(uri)
+                                ?: throw WorkspaceUiException(R.string.workspace_detail_open_source_failed)
+                            input.use { repository.importFile(id, area, destinationPath, fileName, it) }
+                        }
+                        succeeded++
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        failures += WorkspaceTransferFailure(
+                            name = fileName,
+                            error = error.toWorkspaceError(R.string.workspace_detail_import_failed),
+                        )
+                    }
+                    _state.update { it.copy(importCompleted = index + 1, importSucceeded = succeeded) }
+                }
+                _state.update {
+                    it.copy(
+                        importResult = WorkspaceTransferResult(
+                            succeeded = succeeded,
+                            total = uris.size,
+                            failures = failures,
+                        )
+                    )
+                }
+            } finally {
+                _state.update { it.copy(importing = false) }
+                refresh()
+            }
+        }
+    }
+
+    private fun ContentResolver.queryDisplayName(uri: Uri): String? =
+        query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+        }
 
     fun exportFile(entry: WorkspaceFileEntry, uri: Uri, resolver: ContentResolver) {
         viewModelScope.launch {
             runCatching {
                 // 部分 ROM 的 SAF 返回的 Uri 并没有真正创建文件, 打开时会抛 FileNotFoundException
                 val outputStream = withContext(Dispatchers.IO) { resolver.openOutputStream(uri) }
-                    ?: error("无法打开目标文件")
+                    ?: throw WorkspaceUiException(R.string.workspace_detail_open_target_failed)
                 repository.exportFile(
                     id = id,
                     area = state.value.area,
@@ -240,7 +320,7 @@ class WorkspaceDetailVM(
                     outputStream = outputStream,
                 )
             }.onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "导出文件失败") }
+                _state.update { it.copy(error = error.toWorkspaceError(R.string.workspace_detail_export_failed)) }
             }
         }
     }
@@ -269,7 +349,7 @@ class WorkspaceDetailVM(
                 }
                 file
             }.onSuccess(onReady).onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "导出文件失败") }
+                _state.update { it.copy(error = error.toWorkspaceError(R.string.workspace_detail_export_failed)) }
             }
         }
     }
@@ -325,7 +405,7 @@ class WorkspaceDetailVM(
             } catch (e: CancellationException) {
                 throw e
             } catch (error: Throwable) {
-                _installError.value = error.message ?: "Rootfs 安装失败"
+                _installError.value = error.message.orEmpty()
             } finally {
                 _installProgress.value = null
             }
@@ -397,12 +477,44 @@ data class WorkspaceDetailState(
     val path: String = "",
     val entries: List<WorkspaceFileEntry> = emptyList(),
     val loading: Boolean = false,
-    val error: String? = null,
+    val error: WorkspaceError? = null,
     val exporting: Boolean = false,
     val exportCompleted: Int = 0,
     val exportTotal: Int = 0,
-    val exportResult: String? = null,
+    val exportResult: WorkspaceTransferResult? = null,
+    val importing: Boolean = false,
+    val importCompleted: Int = 0,
+    val importTotal: Int = 0,
+    val importSucceeded: Int = 0,
+    val importResult: WorkspaceTransferResult? = null,
 )
+
+/** 界面展示的错误: 有 [detail] 时原样显示 (系统或远端给出的原因), 否则显示 [messageRes] */
+data class WorkspaceError(
+    @param:StringRes val messageRes: Int,
+    val detail: String? = null,
+)
+
+data class WorkspaceTransferFailure(
+    val name: String,
+    val error: WorkspaceError,
+)
+
+/** 批量导入或导出的结果 */
+data class WorkspaceTransferResult(
+    val succeeded: Int,
+    val total: Int,
+    val failures: List<WorkspaceTransferFailure>,
+)
+
+/** 原因由应用自己给出、需要本地化的失败 */
+private class WorkspaceUiException(@param:StringRes val messageRes: Int) : Exception()
+
+private fun Throwable.toWorkspaceError(@StringRes fallback: Int): WorkspaceError = when (this) {
+    is WorkspaceUiException -> WorkspaceError(messageRes)
+    is WorkspacePathExistsException -> WorkspaceError(R.string.workspace_detail_name_exists)
+    else -> WorkspaceError(fallback, message)
+}
 
 data class WorkspaceTerminalState(
     val input: String = "",
