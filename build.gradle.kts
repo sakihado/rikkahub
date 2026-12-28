@@ -12,8 +12,8 @@ plugins {
 }
 
 spotless {
-    // 只格式化相对 origin/master 有改动的文件，避免一次性重排整个仓库
-    ratchetFrom("origin/master")
+    // 固定格式化基准，只检查此后有改动的文件，避免一次性重排整个仓库
+    ratchetFrom("a046505a62edd876da4e5f5c77a01332c1649ae7")
 
     // Spotless 只从 .editorconfig 读标准属性，ktlint 的风格和规则开关得写在这里
     val ktlintVersion = libs.versions.ktlint.get()
