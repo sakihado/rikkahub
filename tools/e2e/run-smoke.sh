@@ -6,7 +6,7 @@ set -euo pipefail
 app=me.rerere.rikkahub.debug
 out=build/smoke
 mkdir -p "$out"
-phase=install
+phase=build
 collect() {
     local status=$?
     set +e
@@ -34,13 +34,15 @@ collect() {
 trap collect EXIT
 ./gradlew :app:assembleGithubDebug :app:assembleGithubDebugAndroidTest \
     --build-cache --no-daemon --console=plain -Pandroid.injected.build.abi=x86_64
-shopt -s nullglob
-apk=(app/build/outputs/apk/github/debug/*-x86_64-debug.apk)
-if ((${#apk[@]} == 0)); then apk=(app/build/outputs/apk/github/debug/*-debug.apk); fi
-tests=(app/build/outputs/apk/androidTest/github/debug/*.apk)
-[[ ${#apk[@]} == 1 && ${#tests[@]} == 1 ]]
-adb install -t "${apk[0]}"
-adb install -t "${tests[0]}"
+phase=select
+python3 tools/e2e/select-apks.py app/build/outputs/apk "$app" x86_64 2> >(tee "$out/selection.txt" >&2) > "$out/apks.txt"
+mapfile -t apks < "$out/apks.txt"
+[[ ${#apks[@]} == 2 ]]
+phase=install_app
+adb install -t "${apks[0]}"
+phase=install_tests
+adb install -t "${apks[1]}"
+phase=configure
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 adb shell settings put secure show_ime_with_hard_keyboard 0
 for phase in chat restart; do
