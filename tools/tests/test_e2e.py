@@ -1,6 +1,8 @@
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 
@@ -48,41 +50,40 @@ class SmokeReportTest(unittest.TestCase):
             check(self.root, 'abc')
 
 
-select_apks = runpy.run_path(str(Path(__file__).parents[1] / 'e2e/select-apks.py'))['select']
-
-
-class SmokeApkTest(unittest.TestCase):
-    def setUp(self):
+class SmokeInstallTest(unittest.TestCase):
+    def run_install(self, target):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        self.root = Path(work.name)
+        root = Path(work.name)
+        gradle = root / 'gradlew'
+        gradle.write_text('#!/bin/sh\necho "$@" > tasks\n')
+        gradle.chmod(0o755)
+        adb = root / 'adb'
+        adb.write_text('''#!/bin/sh
+case "$*" in
+  'shell getprop ro.kernel.qemu') echo 1;;
+  'shell pm path '*) echo package:/data/app/base.apk;;
+  'shell pm list instrumentation'*)
+    echo "instrumentation:me.rerere.rikkahub.debug.test/androidx.test.runner.AndroidJUnitRunner (target=$TARGET)";;
+  'shell pm grant '*) touch configured; exit 17;;
+esac
+''')
+        adb.chmod(0o755)
+        script = Path(__file__).resolve().parents[1] / 'e2e/run-smoke.sh'
+        result = subprocess.run(['bash', str(script)], cwd=root, capture_output=True, env={
+            **os.environ, 'PATH': f"{root}:/usr/bin:/bin", 'GITHUB_SHA': 'abc', 'GITHUB_ACTIONS': 'true',
+            'ANDROID_SERIAL': 'emulator-5554', 'TARGET': target,
+        })
+        self.assertEqual((root / 'tasks').read_text().split()[:2],
+                         [':app:installGithubDebug', ':app:installGithubDebugAndroidTest'])
+        return root, result.returncode
 
-    def listing(self, directory, package, outputs):
-        folder = self.root / directory
-        folder.mkdir(parents=True)
-        elements = []
-        for name, abi in outputs.items():
-            (folder / name).touch()
-            elements.append({'outputFile': name,
-                             'filters': [{'filterType': 'ABI', 'value': abi}] if abi else []})
-        (folder / 'output-metadata.json').write_text(json.dumps({'applicationId': package, 'elements': elements}))
+    def test_install_verifies_runner_before_configuration(self):
+        root, status = self.run_install('me.rerere.rikkahub.debug')
+        self.assertEqual(status, 17)
+        self.assertTrue((root / 'configured').exists())
 
-    def test_arch_specific_and_universal_in_different_output_trees(self):
-        split = {'arm.apk': 'arm64-v8a', 'device.apk': 'x86_64', 'all.apk': None}
-        self.listing('github/debug', 'app.debug', split)
-        self.listing('androidTest/github/debug', 'app.debug.test', split)
-        self.listing('other', 'app.release', split)
-        self.assertEqual(select_apks(self.root, 'app.debug', 'x86_64'), [
-            self.root / 'github/debug/device.apk', self.root / 'androidTest/github/debug/device.apk',
-        ])
-
-    def test_no_arm_fallback_or_ambiguous_install(self):
-        self.listing('app', 'app.debug', {'app.apk': None})
-        self.listing('tests', 'app.debug.test', {'arm.apk': 'arm64-v8a'})
-        with self.assertRaises(ValueError):
-            select_apks(self.root, 'app.debug', 'x86_64')
-        self.listing('universal', 'app.debug.test', {'test.apk': None})
-        self.assertEqual(select_apks(self.root, 'app.debug', 'x86_64')[1].name, 'test.apk')
-        self.listing('stale', 'app.debug.test', {'other.apk': None})
-        with self.assertRaises(ValueError):
-            select_apks(self.root, 'app.debug', 'x86_64')
+    def test_wrong_target_stops_before_configuration(self):
+        root, status = self.run_install('me.rerere.rikkahub')
+        self.assertNotEqual(status, 0)
+        self.assertFalse((root / 'configured').exists())

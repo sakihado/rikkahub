@@ -6,7 +6,7 @@ set -euo pipefail
 app=me.rerere.rikkahub.debug
 out=build/smoke
 mkdir -p "$out"
-phase=build
+phase=install
 collect() {
     local status=$?
     set +e
@@ -32,16 +32,16 @@ collect() {
     exit "$status"
 }
 trap collect EXIT
-./gradlew :app:assembleGithubDebug :app:assembleGithubDebugAndroidTest \
+# Let AGP resolve splits and injected-build output paths for the disposable device.
+./gradlew :app:installGithubDebug :app:installGithubDebugAndroidTest \
     --build-cache --no-daemon --console=plain -Pandroid.injected.build.abi=x86_64
-phase=select
-python3 tools/e2e/select-apks.py app/build/outputs/apk "$app" x86_64 2> >(tee "$out/selection.txt" >&2) > "$out/apks.txt"
-mapfile -t apks < "$out/apks.txt"
-[[ ${#apks[@]} == 2 ]]
-phase=install_app
-adb install -t "${apks[0]}"
-phase=install_tests
-adb install -t "${apks[1]}"
+phase=verify_install
+runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+for package in "$app" "$app.test"; do
+    adb shell pm path "$package" | tee -a "$out/packages.txt" | grep '^package:'
+done
+adb shell pm list instrumentation "$app" | tr -d '\r' | tee "$out/runner.txt" \
+    | grep -Fx "instrumentation:$runner (target=$app)"
 phase=configure
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 adb shell settings put secure show_ime_with_hard_keyboard 0
@@ -51,7 +51,7 @@ for phase in chat restart; do
         [[ -z $(adb shell pidof "$app") ]]
     fi
     timeout 240 adb shell am instrument -w -r -e smokePhase "$phase" \
-        -e class me.rerere.rikkahub.e2e.ChatSmokeTest "$app.test/androidx.test.runner.AndroidJUnitRunner" \
+        -e class me.rerere.rikkahub.e2e.ChatSmokeTest "$runner" \
         | tee "$out/$phase.txt"
     # am instrument can exit zero on a failed or skipped test.
     grep -Eq '^OK \(1 test\)' "$out/$phase.txt"
