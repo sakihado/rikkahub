@@ -277,6 +277,7 @@ class ConversationRepository internal constructor(
         val full = rewriteKnown || previous != null &&
             (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
         val writes = planNodeWrites(previous, persisted, rewriteKnown = full, originals = originals != null)
+        if (previous != null) originals?.validateDirectoryAndRemoveCandidates(previous, persisted, writes)
         writes.applyTo(messageNodeDAO, id) { removed ->
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }

@@ -60,6 +60,67 @@ internal class OriginalHistory(
         return nodes
     }
 
+    /** Run before changing nodes: a cascade would release IDs and bypass the candidate tail guard. */
+    fun validateDirectoryAndRemoveCandidates(previous: Conversation, current: Conversation, writes: ConversationNodeWrites) {
+        // A tail append alone never touches the directory. Its original_count guard remains in write().
+        if (writes.inserts.isEmpty() && writes.updates.isEmpty() && writes.removedNodeIds.isEmpty()) return
+        val db = transaction()
+        db.checkStoredDirectory(previous)
+
+        val owners = mutableMapOf<Uuid, Uuid>()
+        for (node in current.messageNodes) {
+            for (candidate in requireNotNull(node.candidates)) owners[candidate.id] = node.id
+        }
+        val removed = mutableListOf<Pair<Uuid, HistoryCandidate>>()
+        for (node in previous.messageNodes) {
+            for (candidate in requireNotNull(node.candidates)) {
+                val owner = owners[candidate.id]
+                require(owner == null || owner == node.id) { "Cannot move a confirmed candidate to another node" }
+                if (owner == null) removed.add(node.id to candidate)
+            }
+        }
+        if (removed.isEmpty()) return
+
+        // Retained prefixes are immutable. Even an original about to be deleted cannot acquire a new owner.
+        val removedIds = mutableSetOf<Uuid>()
+        for ((_, candidate) in removed) candidate.originals.mapTo(removedIds) { it.id }
+        if (removedIds.isNotEmpty()) {
+            for (node in current.messageNodes) {
+                for (candidate in requireNotNull(node.candidates)) {
+                    require(candidate.originals.none { it.id in removedIds }) { "Cannot reassign a stored original" }
+                }
+            }
+        }
+        // Guard the same baseline whether removing one sibling or its entire node.
+        for ((nodeId, candidate) in removed) {
+            db.execSQL(
+                """DELETE FROM history_candidate
+                   WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ?""",
+                arrayOf<Any>(previous.id.toString(), candidate.id.toString(), nodeId.toString(), candidate.originals.size),
+            )
+            db.checkSingleChange()
+        }
+    }
+
+    /** Compare ordered identities and selection in the write transaction, without loading any original payloads. */
+    private fun SupportSQLiteDatabase.checkStoredDirectory(previous: Conversation) {
+        query(
+            """SELECT id, node_index, select_index, messages FROM message_node
+               WHERE conversation_id = ? ORDER BY node_index""", arrayOf(previous.id.toString()),
+        ).use { rows ->
+            previous.messageNodes.forEachIndexed { index, node ->
+                check(rows.moveToNext() && rows.getString(0) == node.id.toString() && rows.getInt(1) == index) {
+                    "Stale node directory"
+                }
+                val stored = JsonInstant.decodeFromString<List<Uuid>>(rows.getString(3))
+                check(rows.getInt(2) == node.selectIndex && stored == requireNotNull(node.candidates).map { it.id }) {
+                    "Stale candidate directory"
+                }
+            }
+            check(!rows.moveToNext()) { "Stale node directory" }
+        }
+    }
+
     /** Only candidate membership lives on message_node. The count guards against stale or truncated tails. */
     fun write(previous: Conversation?, current: Conversation): Set<Uuid> {
         val db = transaction()
@@ -69,9 +130,9 @@ internal class OriginalHistory(
         for (node in current.messageNodes) {
             val oldNode = before[node.id]
             if (oldNode === node || oldNode?.candidates === node.candidates) continue
-            val old = oldNode?.candidates.orEmpty().associateBy { it.id }.toMutableMap()
+            val old = oldNode?.candidates.orEmpty().associateBy { it.id }
             for (candidate in requireNotNull(node.candidates)) {
-                val baseline = old.remove(candidate.id)
+                val baseline = old[candidate.id]
                 if (candidate === baseline) continue
                 val key = candidate.id.toString()
                 val size = candidate.originals.size
@@ -105,15 +166,6 @@ internal class OriginalHistory(
                         arrayOf<Any>(id, key, position, item.id.toString(), fingerprint(payload), payload),
                     )
                 }
-            }
-            // Removed nodes cascade. Removing just one candidate must not touch its siblings.
-            for (removed in old.values) {
-                db.execSQL(
-                    """DELETE FROM history_candidate
-                       WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ?""",
-                    arrayOf<Any>(id, removed.id.toString(), node.id.toString(), removed.originals.size),
-                )
-                db.checkSingleChange()
             }
         }
         return changed

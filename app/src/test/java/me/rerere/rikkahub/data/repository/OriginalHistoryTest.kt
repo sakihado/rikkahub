@@ -36,6 +36,7 @@ import me.rerere.rikkahub.service.unreferencedQueuedAttachmentUrls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.sql.SQLException
@@ -232,8 +233,8 @@ class OriginalHistoryTest {
     }
 
     @Test fun `tail commit only encodes and inserts the new step and response, never rewrites siblings or prior results`() = isolated {
-        val sequence = buildList {
-            repeat(256) { i ->
+        fun history(steps: Int) = buildList<HistoryOriginal> {
+            repeat(steps) { i ->
                 val step = ModelStep(run, source)
                 val call = call("read")
                 add(step)
@@ -241,12 +242,18 @@ class OriginalHistoryTest {
                 add(result(call, "$i:" + "x".repeat(2048)))
             }
         }
-        val sibling = HistoryCandidate.answer(question.id)
+        val sequence = history(420)
+        val sibling = HistoryCandidate.answer(question.id).copy(originals = history(25))
         val chat = initial.addCandidate(answerNode, sibling).addCandidate(answerNode, answer.copy(originals = sequence))
         repo.insertConversation(chat)
         val loaded = reopen(chat.id)
         val first = sequence[1]
         val ref = OriginalRef(chat.id, answer.id, first.id, first.version(), 0)
+        fun rows() = connection.rows(
+            "SELECT rowid, conversation_id, candidate_id, position, id, version, hex(payload) FROM history_original ORDER BY rowid"
+        )
+        val before = rows()
+        assertEquals(1336, before.size)
         sql("CREATE TEMP TABLE audit(action TEXT, target TEXT)")
         for (table in listOf("message_node", "history_candidate", "history_original", "ConversationEntity")) {
             for (op in listOf("INSERT", "UPDATE", "DELETE")) {
@@ -265,6 +272,9 @@ class OriginalHistoryTest {
             listOf("history_original:INSERT", step.id.toString()), listOf("history_original:INSERT", response.id.toString()),
         ), connection.rows("SELECT * FROM audit"))
         val read = reopen(chat.id)
+        val after = rows()
+        assertEquals(before.size + 2, after.size)
+        assertTrue("Existing original bytes changed", before == after.take(before.size))
         assertEquals(first, read.original(ref))
         assertEquals(commit.conversation.messageNodes, read.messageNodes)
         assertEquals("done", read.preview)
@@ -290,6 +300,100 @@ class OriginalHistoryTest {
         sql("DELETE FROM history_original WHERE position=1")
         assertTrue(runCatching { repo.getConversationById(saved.id) }.isFailure)
         assertTrue(runCatching { repo.hasCompleteReadableNodes(saved.id) }.isFailure)
+    }
+
+    @Test fun `changing node IDs cannot rewrite confirmed user input decisions or question ownership`() = runTest {
+        HistoryDatabase().use { db ->
+            db.create()
+            val other = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("另一提问")))
+            val step = ModelStep(run, source)
+            val ask = ResponseBlock.Call("ask", "ask_user", "{}", true)
+            val response = ModelResponse(step.id, listOf(ask))
+            val choice = CallDecision(ask.id, ToolApprovalState.Answered("K"))
+            val reply = answer.append(step, response, choice)
+            val review = question.copy(parts = listOf(UIMessagePart.Text("Review only")))
+            val saved = db.repo.insertConversation(
+                Conversation.ofId(Uuid.random()).addCandidate(Uuid.random(), HistoryCandidate.input(review))
+                    .addCandidate(Uuid.random(), HistoryCandidate.input(other))
+                    .addCandidate(answerNode, reply)
+            )
+            val session = ConversationSession(saved.id, saved, backgroundScope, db.store, {})
+            session.initialize(load = { db.repo.getConversationById(saved.id) })
+            val confirmed = session.revisions.value
+            val nodes = confirmed.conversation.messageNodes
+            suspend fun reject(index: Int, replacement: HistoryCandidate) {
+                val changed = nodes.toMutableList()
+                changed[index] = MessageNode(id = Uuid.random(), candidates = listOf(replacement))
+                session.update { it.copy(title = "not saved", messageNodes = changed) }
+                val failure = runCatching { session.flush() }.exceptionOrNull()
+                assertTrue(failure.toString(), failure is IllegalArgumentException)
+                assertSame(confirmed, session.revisions.value)
+                assertNull(session.lastFlushedAt)
+                assertEquals(confirmed.conversation, db.repo.getConversationById(saved.id))
+            }
+            reject(0, HistoryCandidate.input(review.copy(parts = listOf(UIMessagePart.Text("Apply changes")))))
+            reject(nodes.lastIndex, answer.append(step, response, choice.copy(decision = ToolApprovalState.Answered("L"))))
+            reject(nodes.lastIndex, reply.copy(questionId = other.id))
+            // A corrected edit can still append against the same acknowledged baseline.
+            val receipt = result(ask, "K")
+            session.update { confirmed.conversation.append(receipt) }
+            session.flush()
+            assertEquals(1L, session.revisions.value.commitSeq)
+            assertEquals(saved.append(receipt).messageNodes, db.reopen(saved.id).messageNodes)
+        }
+    }
+
+    @Test fun `removing an owner does not free its original IDs for a different candidate in the same commit`() = isolated {
+        val step = ModelStep(run, source)
+        val read = call("read")
+        val response = ModelResponse(step.id, listOf(read))
+        val receipt = result(read, "original")
+        val saved = repo.insertConversation(reserved.append(step, response, receipt))
+        val fresh = ModelStep(run, source)
+        val nextCall = call("read")
+        val nextResponse = ModelResponse(fresh.id, listOf(nextCall))
+        val nextResult = result(nextCall, "different")
+        val replacement = HistoryCandidate.answer(question.id)
+        fun replace(response: ModelResponse, result: LocalResult) = initial.addCandidate(
+            Uuid.random(), replacement.append(fresh, response, result),
+        )
+        for (bad in listOf(
+            replace(nextResponse.copy(id = response.id), nextResult),
+            replace(nextResponse, nextResult.copy(id = receipt.id)),
+        )) {
+            assertTrue(runCatching { repo.commitConversation(saved, bad) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals(saved.messageNodes, reopen(saved.id).messageNodes)
+        val valid = replace(nextResponse, nextResult)
+        repo.commitConversation(saved, valid)
+        assertEquals(valid.messageNodes, reopen(saved.id).messageNodes)
+    }
+
+    @Test fun `a stale selection cannot overwrite a newer candidate directory`() = isolated {
+        val ab = repo.insertConversation(reserved.addCandidate(answerNode, HistoryCandidate.answer(question.id)))
+        fun Conversation.select(index: Int) = copy(
+            messageNodes = messageNodes.dropLast(1) + messageNodes.last().copy(selectIndex = index),
+        )
+        // Keep B selected so a check of just the selection or node count would not detect C.
+        val abc = ab.addCandidate(answerNode, HistoryCandidate.answer(question.id)).select(1).copy(title = "latest")
+        repo.commitConversation(ab, abc)
+        val failure = runCatching { repo.commitConversation(ab, ab.select(0)) }.exceptionOrNull()
+        assertTrue(failure.toString(), failure is IllegalStateException)
+        val latest = reopen(ab.id)
+        assertEquals(abc.title, latest.title)
+        assertEquals(abc.messageNodes, latest.messageNodes)
+        encoded.clear()
+        val selected = latest.select(0)
+        repo.commitConversation(latest, selected)
+        assertTrue(encoded.isEmpty())
+        assertEquals(selected.messageNodes, reopen(ab.id).messageNodes)
+
+        // No directory change, but a new tail must not disappear via a stale whole-node cascade.
+        val newer = selected.append(ModelStep(run, source))
+        repo.commitConversation(selected, newer)
+        val staleDelete = runCatching { repo.commitConversation(selected, initial) }.exceptionOrNull()
+        assertTrue(staleDelete.toString(), staleDelete is IllegalStateException)
+        assertEquals(newer.messageNodes, reopen(ab.id).messageNodes)
     }
 
     @Test fun `the selected format cannot silently store the other representation`() = isolated {
