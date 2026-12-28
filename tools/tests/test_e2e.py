@@ -5,6 +5,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 check = runpy.run_path(str(Path(__file__).parents[1] / 'e2e/check-report.py'))['check']
 
@@ -114,6 +115,30 @@ class RoomReportTest(unittest.TestCase):
         self.xml = self.root / 'TEST-device.xml'
         self.cases = [f'<testcase classname="{suite}" name="{test}"/>'
                       for suite, names in room['SUITES'].items() for test in names]
+
+    def test_device_runs_classes_separately_and_keeps_both_same_named_reports(self):
+        out = self.root / 'room'
+        results = self.root / 'connected'
+        results.mkdir()
+        xml = results / 'TEST-timeline(AVD) - 15.xml'
+
+        def gradle(command):
+            suite = command[-1].split('=', 1)[1]
+            self.assertIn(suite, room['SUITES'])
+            self.assertFalse(xml.exists())
+            cases = ''.join(case for case in self.cases if suite in case)
+            xml.write_text('<testsuite>' + cases + '</testsuite>')
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch('subprocess.run', side_effect=gradle) as run:
+            room['run_device'](out, 'abc', results)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(sorted(room['check'](out, 'abc').values()), [1, 9])
+
+    def test_successful_gradle_without_device_xml_is_not_a_pass(self):
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(RuntimeError, 'missing device XML'):
+                room['run_device'](self.root / 'room', 'abc', self.root / 'connected')
 
     def test_requires_both_suites_on_the_requested_commit(self):
         self.xml.write_text('<testsuite>' + ''.join(self.cases) + '</testsuite>')

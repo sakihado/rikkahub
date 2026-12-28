@@ -212,19 +212,8 @@ jobs:
             exit 0
           fi
           if [[ "${{ inputs.mode == 'room' }}" == true ]]; then
-            out=build/room
-            mkdir -p "$out"
-            echo "$GITHUB_SHA" > "$out/sha.txt"
-            classes=$(python3 tools/e2e/check-room.py classes)
-            status=0
-            ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
-              -Pandroid.injected.build.abi=x86_64 \
-              "-Pandroid.testInstrumentationRunnerArguments.class=$classes" || status=$?
-            shopt -s nullglob globstar
-            reports=(app/build/outputs/androidTest-results/connected/**/TEST-*.xml)
-            if (( ${#reports[@]} )); then cp --parents "${reports[@]}" "$out/"; fi
-            python3 tools/e2e/check-room.py "$out" "$GITHUB_SHA"
-            exit "$status"
+            python3 tools/e2e/check-room.py run-device
+            exit 0
           fi
           ./gradlew :app:connectedGithubDebugAndroidTest --build-cache --no-daemon --console=plain \
             -Pandroid.injected.build.abi=x86_64 \
