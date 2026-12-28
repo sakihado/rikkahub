@@ -47,7 +47,9 @@
 | --- | --- |
 | 整体施工路线 | [产品内核独立化](core-decoupling-design.md)：模块职责、依赖方向、兼容约束和 K 系列批次 |
 | P2 首个子里程碑 | [K06A–D 会话独立化](core-decoupling-design.md#k06-会话独立化与-runtime-配置契约)：旧配置兼容、执行解耦、预设应用与文件夹简化 |
-| P2 主会话上下文 | [C01–C10 上下文管理](context-management-design.md#施工地图)：K06D 验收后、K07 前。先拆开计量、工作集和决策，再补 [C03.1 混排与历史工具精简](context-management-design.md#c031-历史操作的协议边界与表示转化)，随后改整理与交接策略 |
+| P2 主会话计量 | [C01 请求计量与行为基线](context-management-design.md#施工地图)：独立验收后先转 H01，不直接开 C02 |
+| P2 消息与执行历史 | [H01–H05 消息 v2](message-history-design.md#施工地图)：按响应和工具结果保存原件、分开投影，[一次性导入旧会话](message-history-design.md#旧数据的一次性取舍)。H05 验收后回 C02 |
+| P2 主会话上下文 | [C02–C10 上下文管理](context-management-design.md#施工地图)：从 v2 原件分离工作集和决策，再补 [C03.1 混排与历史工具精简](context-management-design.md#c031-历史操作的协议边界与表示转化)，随后改整理与交接策略，整体验收后回 K07 |
 | P2 界面接入 | [K07–K09](core-decoupling-design.md#k07-收敛会话入口与状态所有权)：现有界面如何使用可替换的业务入口，不含视觉重写 |
 | P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：K09 验收后、K10 前，已有会话间单层委派、结果交付及自动接续；K14 后复查 |
 | 独立专项 | 上游改动分两批，可并行施工、另择节点合入：[A 稳定性](upstream-stability-fixes.md#a-稳定性)（保库、Diff、临时目录）与 [B 使用体验](upstream-stability-fixes.md#b-使用体验)（工作区文件、HTTP/1.1、键盘、小数点） |
