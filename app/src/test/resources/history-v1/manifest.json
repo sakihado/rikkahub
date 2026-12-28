@@ -1,0 +1,255 @@
+{
+  "commit": "cf990ebdaf3f2d553574dbd23a67fc2927fd591e",
+  "room": 41,
+  "sourceSHA256": "e81bdebf031eef1150cec3bb1eadd57ac470a01d1c69f302eb108aca63d68181",
+  "backupEntries": {
+    "settings.json": "93fa05f1c0251474b408dbcc161742c76844f2d748eace729c7d4c2555253fa2",
+    "rikka_hub.db": "ddd46fddc52f05693e81b692553455fbcb9df838a984f5a9e031c0a807e516f2",
+    "chat_drafts.json": "32f5599a6e5ffa681a40e80060e6ec88681921e0484f91f1079e137f09545be3",
+    "upload/spec.txt": "4c91f9c866025b4c00c52d55054285eec4112c6e66c73a763fe7373c3561930c",
+    "upload/other.txt": "4e17eb80cc95a153342ba2adbbfd1392f5d71e11de0ddc75c67b39be5769e046",
+    "upload/draft.txt": "0921fd0c3de604a3db640dbd5c78634e48212d0266541987b9feeaf5a12e2c2c",
+    "conversation_tool_archives/a32405f8-c819-4b0b-9a1c-1139d8f482c1/dc48794b-8fbb-46bd-970b-73a5462c8fdd.txt": "0543163c47557c56e454c108ae39f1e085f669fae06b715c54c855d87a449486"
+  },
+  "rows": {
+    "ConversationEntity": 2,
+    "conversation_archive": 1,
+    "memory_file": 0,
+    "memory_consolidation": 0,
+    "message_node": 5,
+    "message_fts_pending": 0,
+    "managed_files": 0,
+    "favorites": 1,
+    "workspaces": 0,
+    "conversation_folder": 1,
+    "media_creation_session": 0,
+    "media_creation_node": 0,
+    "media_creation_record": 0,
+    "translation_history": 0,
+    "usage_record": 1,
+    "room_master_table": 1
+  },
+  "nodes": [
+    {
+      "id": "8387bd6a-f421-4774-bdef-18c48f9f77a4",
+      "conversation_id": "605d4b22-142b-471d-bb4e-0f50d0f2d25c",
+      "node_index": 0,
+      "select_index": 0,
+      "candidates": [
+        {
+          "id": "e09a887d-4053-4248-8c45-77f6f2af822d",
+          "role": "user",
+          "text": [
+            "核对这次写入"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "64e0c620-8c38-424e-a42b-3713eec086f6",
+      "conversation_id": "605d4b22-142b-471d-bb4e-0f50d0f2d25c",
+      "node_index": 1,
+      "select_index": 0,
+      "candidates": [
+        {
+          "id": "0fcedb10-4b79-42f4-924f-ac8a5166c4d4",
+          "role": "assistant",
+          "text": [],
+          "tools": [
+            {
+              "name": "workspace_edit_file",
+              "call": "w",
+              "approval": {
+                "type": "auto"
+              },
+              "outputs": 0,
+              "unknown": true
+            },
+            {
+              "name": "ask_user",
+              "call": "ask",
+              "approval": {
+                "type": "answered",
+                "answer": "{\"continue\":\"否\"}"
+              },
+              "outputs": 0,
+              "unknown": false,
+              "questions": [
+                {
+                  "id": "continue",
+                  "question": "继续吗？",
+                  "options": [
+                    "是",
+                    "否"
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "workspace_write_file",
+              "call": "w2",
+              "approval": {
+                "type": "pending"
+              },
+              "outputs": 0,
+              "unknown": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "496f9786-475a-4635-b1c8-28a62216a620",
+      "conversation_id": "a32405f8-c819-4b0b-9a1c-1139d8f482c1",
+      "node_index": 0,
+      "select_index": 0,
+      "candidates": [
+        {
+          "id": "f3f80891-0fae-4996-af7a-ece943758d4d",
+          "role": "user",
+          "text": [
+            "这段必须排除"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "1478b0b3-b608-4f6d-94ac-1d707da619e2",
+      "conversation_id": "a32405f8-c819-4b0b-9a1c-1139d8f482c1",
+      "node_index": 1,
+      "select_index": 0,
+      "candidates": [
+        {
+          "id": "780d6aed-d05b-4df6-a34b-d9cc81ed0d7b",
+          "role": "user",
+          "text": [
+            "请保留这项约定。\n正文 ✅"
+          ],
+          "attachments": [
+            "file:///data/user/0/me.rerere.rikkahub/files/upload/spec.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7e2d2957-fedb-4af1-abd4-d8136dfd7694",
+      "conversation_id": "a32405f8-c819-4b0b-9a1c-1139d8f482c1",
+      "node_index": 2,
+      "select_index": 1,
+      "candidates": [
+        {
+          "id": "da6190f6-6e27-4782-959b-d2a6d6773688",
+          "role": "assistant",
+          "text": [
+            "备选正文"
+          ],
+          "attachments": [
+            "file:///data/user/0/me.rerere.rikkahub/files/upload/other.txt"
+          ]
+        },
+        {
+          "id": "0105f49a-0f67-4132-a6ae-e9ea8e773b8c",
+          "role": "assistant",
+          "text": [
+            "选中正文"
+          ],
+          "tools": [
+            {
+              "name": "workspace_read_file",
+              "call": "read",
+              "approval": {
+                "type": "auto"
+              },
+              "outputs": 1,
+              "unknown": false,
+              "archive": "dc48794b-8fbb-46bd-970b-73a5462c8fdd"
+            },
+            {
+              "name": "ask_user",
+              "call": "ask",
+              "approval": {
+                "type": "answered",
+                "answer": "{\"mode\":\"原文\"}"
+              },
+              "outputs": 1,
+              "unknown": false,
+              "questions": [
+                {
+                  "id": "mode",
+                  "question": "保留哪个？",
+                  "options": [
+                    "原文",
+                    "摘要"
+                  ],
+                  "selection_type": "single"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "headers": [
+    {
+      "id": "a32405f8-c819-4b0b-9a1c-1139d8f482c1",
+      "title": "设计",
+      "assistant_id": "0950e2dc-9bd5-4801-afa3-aa887aa36b4e",
+      "data_scope_id": "0950e2dc-9bd5-4801-afa3-aa887aa36b4e",
+      "folder_id": "6c4e325f-307a-45e7-80e6-d0e242077194",
+      "is_pinned": 1,
+      "pins": [
+        {
+          "messageId": "780d6aed-d05b-4df6-a34b-d9cc81ed0d7b",
+          "index": -1,
+          "version": "c9ea93905b0c6efa78240eb7b98747e2"
+        }
+      ],
+      "excludedMessages": [
+        "f3f80891-0fae-4996-af7a-ece943758d4d"
+      ],
+      "agreements": [
+        {
+          "branch": [
+            "f3f80891-0fae-4996-af7a-ece943758d4d",
+            "780d6aed-d05b-4df6-a34b-d9cc81ed0d7b"
+          ],
+          "text": "只保留原文",
+          "locked": true
+        }
+      ]
+    },
+    {
+      "id": "605d4b22-142b-471d-bb4e-0f50d0f2d25c",
+      "title": "施工",
+      "assistant_id": "0950e2dc-9bd5-4801-afa3-aa887aa36b4e",
+      "data_scope_id": null,
+      "folder_id": "",
+      "is_pinned": 0,
+      "pins": [],
+      "excludedMessages": [],
+      "agreements": []
+    }
+  ],
+  "archived": [
+    "a32405f8-c819-4b0b-9a1c-1139d8f482c1"
+  ],
+  "favorites": [
+    "node:a32405f8-c819-4b0b-9a1c-1139d8f482c1:7e2d2957-fedb-4af1-abd4-d8136dfd7694"
+  ],
+  "drafts": {
+    "conv:605d4b22-142b-471d-bb4e-0f50d0f2d25c": {
+      "text": "未发送的想法",
+      "attachments": [
+        {
+          "type": "document",
+          "url": "file:///data/user/0/me.rerere.rikkahub/files/upload/draft.txt",
+          "fileName": "draft.txt",
+          "mime": "text/plain",
+          "metadata": null
+        }
+      ],
+      "updatedAt": 1798460825851
+    }
+  }
+}
