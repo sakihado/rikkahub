@@ -2,7 +2,9 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UserOrigin
 import kotlin.uuid.Uuid
 
 /** A join of original facts, never a durable grant. A pending sibling remains pending after an answer. */
@@ -22,7 +24,7 @@ data class HistoryCall(
     val approval get() = receipt?.let { ToolApprovalState.Answered(it.receipt) } ?: decision?.decision ?: if (isPending) ToolApprovalState.Pending else ToolApprovalState.Auto
 }
 
-/** A candidate answers one specific opening input across executions. It has no writable combined body. */
+/** Only executed answers bind to a specific opening input. A transcript need not have that link. */
 @Serializable
 data class HistoryCandidate(
     val id: Uuid,
@@ -35,7 +37,24 @@ data class HistoryCandidate(
 ) {
     val authored get() = originals.singleOrNull() as? AuthoredText
     val imported get() = originals.singleOrNull() as? ImportedMaterial
-    val isAnswer get() = imported?.role == me.rerere.ai.core.MessageRole.ASSISTANT || questionId != null || authored?.role == me.rerere.ai.core.MessageRole.ASSISTANT
+    val role get() = imported?.role ?: authored?.role ?: if (questionId == null) MessageRole.USER else MessageRole.ASSISTANT
+    val isAnswer get() = role == MessageRole.ASSISTANT
+
+    /** Presets can open a turn, but editing one must not turn it into a personal decision. */
+    val inputOrigin: InputOrigin?
+        get() {
+            if (role != MessageRole.USER) return null
+            return when (val item = originals.singleOrNull()) {
+                is HistoryInput -> item.origin
+                is ImportedMaterial -> when (item.origin) {
+                    UserOrigin.USER -> InputOrigin.User
+                    UserOrigin.DELEGATED -> InputOrigin.Delegated(null)
+                    UserOrigin.RUNTIME -> InputOrigin.Runtime
+                    UserOrigin.AUTHORED, null -> null
+                }
+                else -> null
+            }
+        }
 
     @Transient
     val calls: Map<Uuid, HistoryCall> = if (imported != null) {
@@ -191,8 +210,8 @@ fun List<MessageNode>.validateHistory() {
         for (candidate in requireNotNull(node.candidates)) {
             require(ids.add(candidate.id)) { "Duplicate candidate" }
             if (candidate.questionId != null) {
-                require((candidate.questionId in inputs) != candidate.questionRemoved) { "Missing opening input" }
-            } else {
+                require(candidate.isAnswer && (candidate.questionId in inputs) != candidate.questionRemoved) { "Missing opening input" }
+            } else if (candidate.role == MessageRole.USER) {
                 inputs.add(candidate.id)
             }
         }

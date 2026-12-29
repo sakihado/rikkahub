@@ -27,6 +27,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ResponseBlock
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.repository.storedConfig
 import org.junit.Assert.assertEquals
@@ -65,12 +66,14 @@ class ConversationSessionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val id = Uuid.random()
-            val reply = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool("a", "read", "{}")),
-                committedPartCount = 1, stopReason = me.rerere.ai.ui.AssistantStopReason.ERROR)
             val model = Model(modelId = "model", displayName = "Model")
             val assistant = Assistant(chatModelId = model.id)
             val settings = Settings(assistants = listOf(assistant), providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
-            val store = FakeConversationStore(Conversation.ofId(id, assistantId = assistant.id).updateCurrentMessages(listOf(reply)))
+            val chat = Conversation.ofId(id, assistantId = assistant.id).bindConfig(settings)
+            val interrupted = chat.withTestResponse(checkNotNull(settings.selectedSource(chat)),
+                listOf(ResponseBlock.Call("a", "read", "{}", false)), AssistantStopReason.ERROR)
+            val reply = interrupted.currentMessages.last()
+            val store = FakeConversationStore(interrupted)
             val session = ConversationSession(id, Conversation.ofId(id), scope, store, {})
             session.initialize(load = { store.persisted })
             assertFalse(session.startBreakpointJob(Uuid.random(), settings::selectedSource) { error("wrong target") })

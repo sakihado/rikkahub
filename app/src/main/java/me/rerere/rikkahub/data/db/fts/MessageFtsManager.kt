@@ -186,7 +186,8 @@ class MessageFtsManager(private val database: AppDatabase) {
             "AND conversation.id IN (${conversationIds.joinToString { "?" }})"
         // Keep user search complete. Hide excluded matches before ranking/limiting model results.
         // Empty context_state is the v36 legacy default; fail closed for malformed records.
-        val originalVisibility = if (forModel) """
+        val visibility = if (forModel) """
+            AND conversation.data_scope_id = conversation.assistant_id
             AND EXISTS (
                 SELECT 1 FROM message_node n
                 JOIN history_candidate c ON c.conversation_id = n.conversation_id AND c.node_id = n.id
@@ -195,24 +196,20 @@ class MessageFtsManager(private val database: AppDatabase) {
                 WHERE n.id = message_fts.node_id AND n.conversation_id = conversation.id
                 AND json_extract(n.messages, '$[' || n.select_index || ']') = c.id
                 AND (o.id IS NOT NULL OR c.id = message_fts.message_id)
-                AND NOT EXISTS (SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') h WHERE h.value = c.id)
                 AND (c.question_id IS NULL OR json_extract(o.payload, '$.type') != 'input' OR EXISTS (
                     SELECT 1 FROM message_node q WHERE q.conversation_id = conversation.id
                     AND json_extract(q.messages, '$[' || q.select_index || ']') = c.question_id
-                    AND NOT EXISTS (SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') h WHERE h.value = c.question_id)
                 ))
+                AND CASE
+                    WHEN conversation.context_state = '' THEN 1
+                    WHEN json_valid(conversation.context_state) THEN NOT EXISTS (
+                        SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') AS hidden
+                        WHERE hidden.value IN (message_fts.message_id, c.id)
+                        OR (hidden.value = c.question_id AND (o.id IS NULL OR json_extract(o.payload, '$.type') = 'input'))
+                    )
+                    ELSE 0
+                END
             )
-        """.trimIndent() else ""
-        val visibility = if (forModel) """
-            AND conversation.data_scope_id = conversation.assistant_id
-            AND CASE
-                WHEN conversation.context_state = '' THEN 1
-                WHEN json_valid(conversation.context_state) THEN NOT EXISTS (
-                    SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') AS hidden
-                    WHERE hidden.value = message_fts.message_id
-                )
-                ELSE 0
-            END
         """.trimIndent() else ""
         // 标题和更新时间以会话表为准，改标题、发消息都不用改写索引
         val cursor = db.query(
@@ -229,7 +226,6 @@ class MessageFtsManager(private val database: AppDatabase) {
             $assistantFilter
             $conversationFilter
             $visibility
-            $originalVisibility
             ORDER BY ${sort.orderBy}
             LIMIT 50
             """.trimIndent(),

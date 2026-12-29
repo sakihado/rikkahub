@@ -355,7 +355,7 @@ class ConversationRepository internal constructor(
         val row = conversationDAO.getConversationById(source.id.toString()) ?: return false
         return row.assistantId == source.assistantId.toString() && row.dataScopeId == row.assistantId &&
             row.updateAt == source.updateAt.toEpochMilli() &&
-            readContext(row.contextState, emptyList()).excludedMessages == source.contextState.excludedMessages &&
+            readContext(row.contextState).excludedMessages == source.contextState.excludedMessages &&
             storedConfig(row.config, row.originalConfig)?.bindingProblem == null
     }
 
@@ -381,7 +381,6 @@ class ConversationRepository internal constructor(
     }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
-        require(conversation.messageNodes.none { it.candidates == null && it.messages.any { message -> message.hasBase64Part() } })
         return ConversationEntity(
             id = conversation.id.toString(),
             title = conversation.title,
@@ -544,7 +543,7 @@ internal fun conversationEntityToConversation(
     return Conversation(
         id = Uuid.parse(conversationEntity.id),
         title = conversationEntity.title,
-        messageNodes = messageNodes.filter { it.candidates != null || it.messages.isNotEmpty() },
+        messageNodes = messageNodes,
         createAt = Instant.ofEpochMilli(conversationEntity.createAt),
         updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
         assistantId = Uuid.parse(conversationEntity.assistantId),
@@ -559,7 +558,7 @@ internal fun conversationEntityToConversation(
         folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
         // Keep the transcript readable but never redirect a malformed selection to a default model.
         config = parsedConfig,
-        contextState = readContext(conversationEntity.contextState, messageNodes),
+        contextState = readContext(conversationEntity.contextState),
         preview = conversationEntity.preview,
     )
 }

@@ -28,13 +28,16 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
-import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.rikkahub.service.ConversationSessionManager
 import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.LocalModelBackendAdapter
 import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.TurnEngine
-import me.rerere.rikkahub.service.runBaseline
+import me.rerere.rikkahub.service.ReplyClaim
 import me.rerere.rikkahub.service.TurnOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,7 +51,8 @@ class SubagentActivitiesTest {
     @Test
     fun `durable approval then stopping one child leaves sibling and parent alive`() = runBlocking {
         withTimeout(15_000) {
-            val source = Conversation.ofId(Uuid.random(), messages = listOf(UIMessage.user("ask").toMessageNode()))
+            val question = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("ask")))
+            val source = Conversation.ofId(Uuid.random()).addCandidate(Uuid.random(), HistoryCandidate.input(question))
             val store = FakeConversationStore(source)
             val manager = ConversationSessionManager(this, store, { Conversation.ofId(it) }, { _, _ -> })
             val id = source.id
@@ -86,13 +90,14 @@ class SubagentActivitiesTest {
             val provider = Script { _, _ ->
                 if (requests++ == 0) reply(task("explore"), task("review")) else reply(UIMessagePart.Text("parent done"))
             }
+            val model = Model("parent")
             val hooks = object : AgentHooks {
-                override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(Model("parent")))
+                override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(model))
             }
-            suspend fun turn() = engine.runBaseline(session, "turn") {
+            suspend fun turn(claim: ReplyClaim? = null) = engine.runTurn(session, "turn", claim = claim) {
                 PreparedTurn(LocalModelBackendAdapter(session.subagents) { history ->
                     AgentRequest(provider, setting, history, listOf(delegate), stream = false) to hooks
-                })
+                }, resumeTarget = me.rerere.ai.ui.ResumeTarget(setting.executionSource(model), listOf(delegate)))
             }
             try {
                 assertTrue(turn() is TurnOutcome.AwaitingApproval)
@@ -104,8 +109,8 @@ class SubagentActivitiesTest {
                 assertTrue(engine.resolveToolApproval(session, pending.getTools()[0].approvalId, ToolApprovalState.Approved) { error("early start") })
                 assertEquals(TaskStatus.QUEUED, first.first()?.status)
                 val outcome = async {
-                    engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) {
-                        assertEquals(TurnOutcome.Completed, turn())
+                    engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) { claim ->
+                        assertEquals(TurnOutcome.Completed, turn(claim))
                     }
                 }
                 reader.await()

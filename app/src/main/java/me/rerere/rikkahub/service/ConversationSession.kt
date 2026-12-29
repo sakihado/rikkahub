@@ -183,40 +183,29 @@ class ConversationSession(
         val none = SubagentOwnership.NONE
         val conversation = committed.value
         val node = conversation.replyNode?.takeIf { it.selectedId == parentId } ?: return none
-        val candidate = node.selectedCandidate
-        if (candidate != null) {
-            if (candidate.id != parentId) return none
-            val owner = candidate.execution ?: return none
-            val target = SupplementTarget(node.id, candidate.id, owner)
-            if (owner.conversationId != id || !conversation.owns(target)) return none
-            val callId = runCatching { Uuid.parse(tool.approvalId) }.getOrNull() ?: return none
-            val call = candidate.calls[callId] ?: return none
-            if (call.retired || call.result != null) return none
-            val dispatch = call.dispatch
-            if (dispatch != null) {
-                val runId = tool.delegation?.runId ?: return none
-                val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
-                if (replyMessageId.value != parentId || turn.nodeId != node.id || turn.target != target) return none
-                if (candidate.settlement != null) return none
-                if (dispatch.executionId != owner.id || dispatch.delegateRun != runId ||
-                    call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
-                ) return none
-                return SubagentOwnership.RUNNING
-            }
-            val reason = candidate.settlement?.reason
-            if (reason == null || reason == AssistantStopReason.AWAITING_APPROVAL) {
-                return SubagentOwnership.OPEN
-            }
-            return none
+        val candidate = node.selectedCandidate ?: return none
+        val owner = candidate.execution ?: return none
+        val target = SupplementTarget(node.id, candidate.id, owner)
+        if (owner.conversationId != id || !conversation.owns(target)) return none
+        val callId = runCatching { Uuid.parse(tool.approvalId) }.getOrNull() ?: return none
+        val call = candidate.calls[callId] ?: return none
+        if (call.retired || call.result != null) return none
+        val dispatch = call.dispatch
+        if (dispatch != null) {
+            val runId = tool.delegation?.runId ?: return none
+            val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
+            if (replyMessageId.value != parentId || turn.nodeId != node.id || turn.target != target) return none
+            if (candidate.settlement != null) return none
+            if (dispatch.executionId != owner.id || dispatch.delegateRun != runId ||
+                call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
+            ) return none
+            return SubagentOwnership.RUNNING
         }
-        val runId = tool.delegation?.runId ?: return none
-        val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
-        if (replyMessageId.value != parentId || turn.nodeId != node.id) return none
-        val match = node.currentMessage.parts.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Tool>()
-            .singleOrNull { it.delegation?.runId == runId } ?: return none
-        return if (match.needsLocalHandling && !match.isInterrupted && match.outcomeUnknown &&
-            match.approvalState == me.rerere.ai.ui.ToolApprovalState.Approved
-        ) SubagentOwnership.RUNNING else none
+        val reason = candidate.settlement?.reason
+        if (reason == null || reason == AssistantStopReason.AWAITING_APPROVAL) {
+            return SubagentOwnership.OPEN
+        }
+        return none
     }
 
     // A collector can be behind either flow. Sample both together instead of overlaying a

@@ -273,6 +273,14 @@ class RoomReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             room['check'](self.root, 'different')
 
+    def test_upgrade_requires_both_context_and_reanswer_regressions(self):
+        for method in ('staleContextCoordinatesDoNotBlockUpgradeOrReviveHiddenMaterial',
+                       'regeneratedImportPreservesEditsSupplementsAndApprovalAcrossForkAndRestore'):
+            remaining = ''.join(case for case in self.cases if method not in case)
+            self.xml.write_text('<testsuite>' + remaining + '</testsuite>')
+            with self.assertRaisesRegex(ValueError, method):
+                room['check'](self.root, 'abc')
+
     def test_rejects_incomplete_skipped_failed_or_duplicate(self):
         for bad in ('', self.cases[0] * 2, *(self.cases[0].replace('/>', f'><{tag}/></testcase>')
                                               for tag in ('skipped', 'error', 'failure'))):

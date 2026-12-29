@@ -9,22 +9,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AuthoredText
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import kotlin.random.Random
-import kotlin.time.Clock
 import kotlin.uuid.Uuid
+
+// Synthetic material is neither a personal decision nor a billable provider response.
+internal fun debugTextNode(role: MessageRole, text: String): MessageNode {
+    val entry = AuthoredText(role, listOf(UIMessagePart.Text(text)))
+    return MessageNode(candidates = listOf(HistoryCandidate(entry.id, null, listOf(entry))))
+}
 
 class DebugVM(
     private val settingsStore: SettingsStore,
@@ -97,7 +100,7 @@ class DebugVM(
      * @param sizeMB 目标大小（MB）
      */
     fun createOversizedConversation(sizeMB: Int = 3) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             val targetSize = sizeMB * 1024 * 1024
             val messageNodes = mutableListOf<MessageNode>()
             var currentSize = 0
@@ -115,21 +118,8 @@ class DebugVM(
                     }
                 }
 
-                val userMessage = UIMessage(
-                    id = Uuid.random(),
-                    role = MessageRole.USER,
-                    parts = listOf(UIMessagePart.Text(largeText)),
-                    createdAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
-                )
-                val assistantMessage = UIMessage(
-                    id = Uuid.random(),
-                    role = MessageRole.ASSISTANT,
-                    parts = listOf(UIMessagePart.Text("回复: $largeText")),
-                    createdAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
-                )
-
-                messageNodes.add(MessageNode.of(userMessage))
-                messageNodes.add(MessageNode.of(assistantMessage))
+                messageNodes.add(debugTextNode(MessageRole.USER, largeText))
+                messageNodes.add(debugTextNode(MessageRole.ASSISTANT, "回复: $largeText"))
 
                 currentSize += largeText.length * 2 * 2 // 大约估算
                 index++
@@ -147,18 +137,10 @@ class DebugVM(
     }
 
     fun createConversationWithMessages(messageCount: Int = 1024) {
-        viewModelScope.launch {
-            val messageNodes = ArrayList<MessageNode>(messageCount)
-            val timeZone = TimeZone.currentSystemDefault()
-            repeat(messageCount) { index ->
+        viewModelScope.launch(Dispatchers.Default) {
+            val messageNodes = List(messageCount) { index ->
                 val role = if (index % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT
-                val message = UIMessage(
-                    id = Uuid.random(),
-                    role = role,
-                    parts = listOf(UIMessagePart.Text(randomMessageText(index, role))),
-                    createdAt = Clock.System.now().toLocalDateTime(timeZone),
-                )
-                messageNodes.add(MessageNode.of(message))
+                debugTextNode(role, randomMessageText(index, role))
             }
 
             val conversation = Conversation(
@@ -176,13 +158,12 @@ class DebugVM(
      * 创建一个上下文约 [targetTokens] token 的对话，用来测试上下文压缩。
      *
      * 正文用常见英文短词拼句子，这些词基本一个词一个 token，按词数估算；实际用量以模型返回为准。
-     * 最后一条助手消息带上估算的用量，打开对话就能在上下文占用环上看到。
+     * 占用环按正文估算，不伪造模型用量。
      */
     fun createConversationWithTokens(targetTokens: Int = 500_000) {
         viewModelScope.launch(Dispatchers.Default) {
             val tokensPerMessage = 10_000
             val messageCount = (targetTokens / tokensPerMessage).coerceAtLeast(2).let { it + it % 2 }
-            val timeZone = TimeZone.currentSystemDefault()
             val random = Random(targetTokens)
             val messageNodes = List(messageCount) { index ->
                 val role = if (index % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT
@@ -200,23 +181,7 @@ class DebugVM(
                         tokens += words + 1
                     }
                 }
-                val isLast = index == messageCount - 1
-                val message = UIMessage(
-                    id = Uuid.random(),
-                    role = role,
-                    parts = listOf(UIMessagePart.Text(text)),
-                    createdAt = Clock.System.now().toLocalDateTime(timeZone),
-                    lastUsage = if (isLast) {
-                        TokenUsage(
-                            promptTokens = messageCount * tokensPerMessage - tokensPerMessage,
-                            completionTokens = tokensPerMessage,
-                            totalTokens = messageCount * tokensPerMessage,
-                        )
-                    } else {
-                        null
-                    },
-                )
-                MessageNode.of(message)
+                debugTextNode(role, text)
             }
 
             val conversation = Conversation(

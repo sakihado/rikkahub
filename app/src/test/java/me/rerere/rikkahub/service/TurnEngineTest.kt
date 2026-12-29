@@ -88,6 +88,8 @@ import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AuthoredText
 import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.ModelResponse
@@ -1054,8 +1056,9 @@ class TurnEngineTest {
         val settings = Settings(assistants = listOf(assistant), providers = listOf(
             providerSetting.copy(models = listOf(model, other)),
         ))
+        val input = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("publish after review")))
         val initial = Conversation(assistantId = assistant.id,
-            messageNodes = listOf(MessageNode.of(UIMessage.user("publish after review")))).bindConfig(settings)
+            messageNodes = listOf(MessageNode(candidates = listOf(HistoryCandidate.input(input))))).bindConfig(settings)
         val store = FakeConversationStore(initial)
         val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
         session.initialize(load = { initial })
@@ -1085,24 +1088,25 @@ class TurnEngineTest {
             enqueueStream { emitText("done", "done"); emit(StreamChunk.Finish("stop")) }
         }
         // The colliding card lives only on the abandoned candidate, outside B's input history.
-        val first = engine.runBaseline(session, "alternative") { localTurn(session, it, settings, a, tools) }
+        val first = engine.runTurn(session, "alternative") { localTurn(session, it, settings, a, tools) }
         val hiddenCard = (first as TurnOutcome.AwaitingApproval).approvalIds.single()
         val node = store.persisted!!.messageNodes.last()
-        val waiting = engine.runBaseline(session, "A", regenerateNodeId = node.id) { localTurn(session, it, settings, a, tools) }
+        val waiting = engine.runTurn(session, "A", regenerateNodeId = node.id) { localTurn(session, it, settings, a, tools) }
         assertTrue(waiting is TurnOutcome.AwaitingApproval)
         val (oldApproval, question, oldPending) = session.committed.value.currentMessages.last().getTools().map { it.approvalId }
         assertTrue(engine.resolveToolApproval(session, oldApproval, ToolApprovalState.Approved) { error("pending sibling") })
         assertTrue(engine.resolveToolApproval(session, question, ToolApprovalState.Answered("only fresh")) { error("pending sibling") })
         val original = store.persisted!!.currentMessages.last()
+        val priorCalls = store.persisted!!.messageNodes.last().selectedCandidate!!.calls
         session.update { it.choose(settings, ConversationAction.Configure(modelId = other.id)) }
         assertEquals(original, session.committed.value.currentMessages.last())
-        assertTrue(engine.runBaseline(session, "setup", breakpoint = original) { throw IOException("unavailable") } is TurnOutcome.Failed)
+        assertTrue(engine.runTurn(session, "setup", breakpoint = original) { throw IOException("unavailable") } is TurnOutcome.Failed)
         assertEquals(original, session.committed.value.currentMessages.last())
 
         val result = CompletableDeferred<TurnOutcome>()
         assertTrue(session.startBreakpointJob(original.id, settings::selectedSource) { stopped ->
             launch(start = CoroutineStart.LAZY) {
-                result.complete(engine.runBaseline(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
+                result.complete(engine.runTurn(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
             }
         })
         val pending = result.await() as TurnOutcome.AwaitingApproval
@@ -1111,17 +1115,19 @@ class TurnEngineTest {
         assertTrue(firstInput.getTools().isEmpty())
         assertTrue("User answer: only fresh" in firstInput.toText())
         assertTrue("NOT_EXECUTED" in firstInput.toText())
-        val saved = store.persisted!!.currentMessages.last()
-        val fresh = saved.getTools().last()
+        val saved = checkNotNull(store.persisted)
+        val reopened = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(saved))
+        val fresh = reopened.pendingToolCalls.single()
         assertEquals("pending", fresh.toolCallId)
         assertEquals(setOf(fresh.approvalId), pending.approvalIds)
         assertTrue(fresh.isPending && fresh.approvalId != "pending")
-        val reopened = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(saved))
-        assertEquals(original.getTools().map { it.copy(retired = true) }, reopened.getTools().dropLast(1))
-        assertEquals(fresh, reopened.getTools().last())
-        assertEquals(node.currentMessage, store.persisted!!.messageNodes.last().messages.first())
-        suspend fun approve(id: String) = engine.resolveToolApproval(session, id, ToolApprovalState.Approved) {
-            assertEquals(TurnOutcome.Completed, engine.runBaseline(session, "B-approved") { chat ->
+        // A retired declaration is not a pending card. Preserve decisions and the absence of a decision.
+        val calls = reopened.messageNodes.last().selectedCandidate!!.calls
+        assertEquals(priorCalls.mapValues { it.value.copy(retired = true) }, calls - Uuid.parse(fresh.approvalId))
+        assertTrue(reopened.currentMessages.last().getTools().all { it.retired })
+        assertEquals(node.currentMessage, reopened.messageNodes.last().messages.first())
+        suspend fun approve(id: String) = engine.resolveToolApproval(session, id, ToolApprovalState.Approved) { claim ->
+            assertEquals(TurnOutcome.Completed, engine.runTurn(session, "B-approved", claim = claim) { chat ->
                 localTurn(session, chat, settings, b, tools)
             })
         }
@@ -1133,7 +1139,8 @@ class TurnEngineTest {
         assertEquals(listOf("fresh"), executed)
         assertEquals(2, a.calls)
         assertEquals("pending", b.inputs.last().last().getTools().single().toolCallId)
-        assertEquals(listOf(model.id, other.id), store.persisted!!.currentMessages.last().executionSegments.map { it.source.modelId })
+        // One adopted response from A, then B's declaration and B's post-approval answer.
+        assertEquals(listOf(model.id, other.id, other.id), store.persisted!!.currentMessages.last().executionSegments.map { it.source.modelId })
     }
 
     @Test

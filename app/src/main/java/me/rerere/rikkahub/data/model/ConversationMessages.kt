@@ -116,10 +116,11 @@ internal fun Conversation.editMessage(
     val candidate = node.selectedCandidate
     if (candidate != null) {
         require(candidate.id == messageId) { "Candidate changed" }
-        val input = candidate.originals.singleOrNull() as? HistoryInput
-        val next = if (input != null || node.role == MessageRole.USER && delegatedBy != null) {
-            // A diagnostic replacement of a preset USER row is itself delegated, never personal.
-            val origin = delegatedBy?.let { InputOrigin.Delegated(it) } ?: checkNotNull(input).origin
+        // A diagnostic replacement of a preset USER row is itself delegated, never personal.
+        val origin = if (candidate.role == MessageRole.USER && delegatedBy != null) {
+            InputOrigin.Delegated(delegatedBy)
+        } else candidate.inputOrigin
+        val next = if (origin != null) {
             HistoryCandidate.input(HistoryInput(origin, parts))
         } else {
             val revision = AuthoredText(node.role, parts.map { it.asQuotation() }, revised = messageId)
@@ -283,9 +284,11 @@ internal fun Conversation.recoverInterruptedTurn(): Conversation {
 
 /** Recovery is a replay preference, not deletion of persisted signatures or content. */
 internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean): Conversation {
-    val answer = messageNodes.firstOrNull { it.selectedId == messageId }?.selectedCandidate
+    val node = getMessageNodeByMessageId(messageId) ?: return this
+    val answer = node.selectedCandidate
     if (answer != null) {
-        if (!answer.isAnswer || ignored && answer.originalRows().none { it.hasGoogleThoughtSignatures() }) return this
+        if (answer.id != messageId || !answer.isAnswer) return this
+        if (ignored && answer.originalRows().none { it.hasGoogleThoughtSignatures() }) return this
         val previous = contextState.ignoreSignatures
         return copy(contextState = contextState.copy(ignoreSignatures =
             if (ignored) previous + answer.id else previous - answer.id))

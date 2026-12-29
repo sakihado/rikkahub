@@ -54,7 +54,7 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 | 要证明什么 | 优先用什么 | 不能替代什么 |
 |---|---|---|
 | 算法、状态、授权、实际派发次数和失败分支 | 模块测试；跨组件用真实业务入口配可控模型、工具和故障点 | 点击页面不能证明恰好一次派发 |
-| Android 上历史原件重读、事务、回滚、索引 | `./tools/e2e.sh room`，隔离运行 `OriginalHistoryRoomTest`、`ConversationRepositoryTransactionTest`、`DatabaseBackupTest`、`BackupManagerTest` 和 `HistoryUpgradeTest`，按冻结 Room 41 与备份副本核对转换及重开 | 不代表日用库已切换 |
+| Android 上历史原件重读、事务、回滚、索引 | `./tools/e2e.sh room`，隔离运行 `OriginalHistoryRoomTest`、`ConversationRepositoryTransactionTest`、`DatabaseBackupTest`、`BackupManagerTest` 和 `HistoryUpgradeTest`，按冻结 Room 41 与备份副本核对转换、失效上下文坐标、迁入编辑与重答、分叉和 v2 待审批备份重开 | 不代表日用库已切换 |
 | 聊天、排队、停止、编辑、恢复、冷启动、断流与 502 | `./tools/e2e.sh smoke`，完整 Debug App 和本机模拟模型 | 不证明[隔离 v2 已走生成链](../docs/message-history-design.md#h04-从实际消费者撤下聚合回复的写入职责)，也不证明待发队列跨进程保留 |
 | 隔离 v2 页面、生成、补充与强停重开 | `./tools/e2e.sh originals`，正式数据库装配，复用下述聊天脚本 | 不含 v1 导入、真实供应商或日用库切换 |
 | 聊天列表布局及组件交互 | Actions 的 `compose` 模式 | 不证明完整会话行为 |

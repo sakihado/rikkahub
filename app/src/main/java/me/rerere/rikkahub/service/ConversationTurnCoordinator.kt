@@ -737,6 +737,6 @@ internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Setting
 private fun ReplyClaim.delegatedInput(): Boolean {
     val index = snapshot.messageNodes.indexOfFirst { it.id == node.id }
     val question = snapshot.messageNodes.getOrNull(index - 1) ?: return false
-    val input = question.selectedCandidate?.originals?.singleOrNull() as? HistoryInput
-    return input?.origin is InputOrigin.Delegated || question.currentMessage.isDebugDelegated
+    val candidate = question.selectedCandidate ?: return question.currentMessage.isDebugDelegated
+    return candidate.inputOrigin is InputOrigin.Delegated
 }

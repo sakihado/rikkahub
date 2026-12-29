@@ -15,6 +15,7 @@ import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.rikkahub.data.ai.context.bodySource
+import me.rerere.rikkahub.data.ai.context.readContext
 import me.rerere.rikkahub.data.ai.context.userOrigin
 import me.rerere.rikkahub.data.db.createOriginalHistoryTables
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
@@ -58,18 +59,20 @@ private fun UIMessage.importCandidate(relocate: (String) -> String): HistoryCand
 private fun UIMessage.source(index: Int) = if (index == -1) bodySource() else ContextSource(id, index, blockVersion(index))
 
 private fun importContext(raw: String, old: Map<Uuid, UIMessage>, nodes: List<MessageNode>): ConversationContext {
-    val state = if (raw.isBlank()) ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 2))
-        else JsonInstant.decodeFromString<ConversationContext>(raw)
+    val state = readContext(raw)
     val rows = nodes.flatMap { node -> node.candidates!!.flatMap { it.originalRows() } }.associateBy { it.id }
-    check(rows.keys == old.keys && rows.keys.containsAll(state.excludedMessages)) { "Unresolved history exclusion" }
-    val pins = state.pins.mapTo(mutableSetOf()) { pin ->
-        check(old.getValue(pin.messageId).source(pin.index) == pin) { "Unresolved history protection" }
-        rows.getValue(pin.messageId).source(pin.index)
+    check(rows.keys == old.keys) { "Incomplete history projection" }
+    // Room 41 could delete/truncate messages or replace blocks in place. These marks
+    // were conditional on identity and version, not foreign keys to the directory.
+    fun ContextSource.rebind(): ContextSource? {
+        val message = old[messageId] ?: return null
+        if (index != -1 && index !in message.parts.indices) return null
+        if (message.source(index) != this) return null
+        return rows.getValue(messageId).source(index)
     }
-    val omissions = state.omitted.mapTo(mutableSetOf()) { mark ->
-        val source = mark.source
-        check(old.getValue(source.messageId).source(source.index) == source)
-        mark.copy(source = rows.getValue(source.messageId).source(source.index))
+    val pins = state.pins.mapNotNullTo(mutableSetOf()) { it.rebind() }
+    val omissions = state.omitted.mapNotNullTo(mutableSetOf()) { mark ->
+        mark.source.rebind()?.let { mark.copy(source = it) }
     }
     for ((id, message) in old) message.parts.forEachIndexed { index, part ->
         if (part.isAttachmentPart() && part.isOmitted()) {
@@ -78,8 +81,9 @@ private fun importContext(raw: String, old: Map<Uuid, UIMessage>, nodes: List<Me
         }
     }
     return ConversationContext(
-        policy = state.policy, pins = pins, excludedMessages = state.excludedMessages, agreements = state.agreements,
-        omitted = omissions, ignoreSignatures = state.ignoreSignatures + old.values.filter { it.ignoreGoogleThoughtSignatures }.map { it.id },
+        policy = state.policy, pins = pins, excludedMessages = state.excludedMessages.intersect(rows.keys),
+        agreements = state.agreements, omitted = omissions,
+        ignoreSignatures = state.ignoreSignatures.intersect(rows.keys) + old.values.filter { it.ignoreGoogleThoughtSignatures }.map { it.id },
     )
 }
 

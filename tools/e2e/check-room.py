@@ -7,8 +7,14 @@ import sys
 import xml.etree.ElementTree as ET
 
 
+UPGRADE_REGRESSIONS = {
+    'staleContextCoordinatesDoNotBlockUpgradeOrReviveHiddenMaterial',
+    'regeneratedImportPreservesEditsSupplementsAndApprovalAcrossForkAndRestore',
+}
+
 SUITES = {
     'me.rerere.rikkahub.data.sync.HistoryUpgradeTest': {
+        *UPGRADE_REGRESSIONS,
         'frozenDatabaseUpgradesOnceAndRetainsOriginalBatch',
         'restoreResumesAfterMovesAndV2BackupKeepsNewHistory',
         'partialRestoreCannotSubstituteUnrelatedLocalFiles',
@@ -97,6 +103,8 @@ if __name__ == '__main__':
         run_device(root, sha, Path('app/build/outputs/androidTest-results/connected'))
     else:
         root, sha = Path(sys.argv[1]), sys.argv[2]
+    if sys.argv[3:] in (["initial-upgrade"], ["before-upgrade-regressions"]):
+        SUITES['me.rerere.rikkahub.data.sync.HistoryUpgradeTest'] -= UPGRADE_REGRESSIONS
     if sys.argv[3:] == ["initial-upgrade"]:
         SUITES['me.rerere.rikkahub.data.sync.HistoryUpgradeTest'] -= {
             'missingFilesAreRecheckedAtRestartBeforeAnyLiveMove', 'sourceWalSurvivesInterruptedExportAndRejectedTarget',

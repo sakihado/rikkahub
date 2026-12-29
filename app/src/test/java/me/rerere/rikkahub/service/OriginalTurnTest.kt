@@ -263,6 +263,55 @@ class OriginalTurnTest {
         }
     }
 
+    @Test fun importedAnswerRegeneratesAgainstSelectedEditWithoutReplayingOldCalls() = runTest {
+        scope = backgroundScope
+        HistoryDatabase().use { db ->
+            database = db
+            db.migrateFrozen()
+            open(db.reopen(Uuid.parse("605d4b22-142b-471d-bb4e-0f50d0f2d25c")))
+            val old = chat.answer
+            val question = chat.messageNodes.first().selectedId
+            val scopeBefore = checkNotNull(chat.regenerateScope(old.id))
+            live.update { it.editMessage(question, text("revised question")) }
+            live.flush()
+            val edited = chat.messageNodes.first().currentMessage
+            assertTrue(ContextHistory(chat).byId.getValue(edited.id).personalInput)
+            assertNotEquals(scopeBefore, chat.regenerateScope(old.id))
+            completed(turn(regenerate = chat.replyNode!!.id))
+            val answer = reopen()
+            assertEquals(edited.id, answer.questionId)
+            assertEquals(old, chat.replyNode!!.candidates!!.first())
+            assertEquals("revised question", requests.single().last().toText())
+            assertTrue(requests.single().none { it.getTools().isNotEmpty() })
+            assertEquals(0, writes)
+            assertNull(chat.deleteMessage(edited.id)!!.regenerateScope(answer.id))
+        }
+    }
+
+    @Test fun editingMigratedDelegationNeverPromotesItToPersonalEvidence() = runTest {
+        HistoryDatabase().use { db ->
+            db.migrateFrozen("""UPDATE message_node SET messages = json_set(messages, '$[0].parts[0].metadata',
+                json('{"source":"debug_send"}')) WHERE id = '8387bd6a-f421-4774-bdef-18c48f9f77a4'""")
+            val chat = db.reopen(Uuid.parse("605d4b22-142b-471d-bb4e-0f50d0f2d25c"))
+            val edited = chat.editMessage(chat.messageNodes.first().selectedId, text("changed"))
+            db.repo.commitConversation(chat, edited)
+            val saved = db.reopen(chat.id)
+            val input = saved.messageNodes.first().selectedCandidate!!
+            assertEquals(InputOrigin.Delegated(null), input.inputOrigin)
+            assertFalse(ContextHistory(saved).byId.getValue(input.id).personalInput)
+            assertTrue(ContextHistory(saved).statusFor(input.id)!!.delegated)
+        }
+    }
+
+    @Test fun importedAnswersCannotServeAsOpeningInputs() = runTest {
+        HistoryDatabase().use { db ->
+            db.migrateFrozen()
+            val chat = db.reopen(Uuid.parse("605d4b22-142b-471d-bb4e-0f50d0f2d25c"))
+            val invalid = chat.addCandidate(Uuid.random(), HistoryCandidate.answer(chat.answer.id))
+            assertThrows(IllegalArgumentException::class.java) { invalid.messageNodes.validateHistory() }
+        }
+    }
+
     @Test fun importedApprovalsNeverRunAndNewSupplementSurvivesRestartAndFork() = runTest {
         scope = backgroundScope
         HistoryDatabase().use {

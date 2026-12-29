@@ -39,9 +39,8 @@ import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.service.manualPlan
 import me.rerere.rikkahub.web.dto.MaintainRequest
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.AssistantStopReason
-import me.rerere.ai.ui.ExecutionSegment
-import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.rikkahub.data.model.ResponseBlock
+import me.rerere.rikkahub.service.withTestResponse
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Assistant
@@ -107,10 +106,9 @@ class ConversationStreamTest {
         val provider = ProviderSetting.OpenAI(models = listOf(model))
         val settings = MutableStateFlow(Settings(assistants = listOf(role), chatModelId = model.id, providers = listOf(provider)))
         val chat = settings.value.newConversation(source.id, role.id, null)
-        val waiting = reply.copy(parts = listOf(UIMessagePart.Tool("id", "write", "{}", approvalState = ToolApprovalState.Pending)),
-            executionSegments = listOf(ExecutionSegment(0, 1, checkNotNull(settings.value.selectedSource(chat)))),
-            committedPartCount = 1, stopReason = AssistantStopReason.AWAITING_APPROVAL)
-        store.persisted = chat.copy(messageNodes = listOf(user, MessageNode.of(waiting)))
+        val waiting = chat.withTestResponse(checkNotNull(settings.value.selectedSource(chat)),
+            listOf(ResponseBlock.Call("id", "write", "{}", true)), question = user.currentMessage.parts)
+        store.persisted = waiting
         val manager = manager(backgroundScope)
         val frames = mutableListOf<EventPayload>()
         var conversions = 0
@@ -124,7 +122,7 @@ class ConversationStreamTest {
         runCurrent()
         val snapshot = frames.single().decode<ConversationSnapshotEvent>()
         assertEquals("APPROVAL", snapshot.conversation.replyAction)
-        assertEquals(waiting.id.toString(), snapshot.conversation.replyMessageId)
+        assertEquals(waiting.messageNodes.last().selectedId.toString(), snapshot.conversation.replyMessageId)
         settings.value = settings.value.copy(providers = listOf(provider.copy(name = "renamed")))
         runCurrent()
         assertEquals(1, frames.size)

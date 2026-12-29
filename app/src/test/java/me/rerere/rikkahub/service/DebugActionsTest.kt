@@ -19,10 +19,9 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.AssistantStopReason
-import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.rikkahub.data.ai.context.isDebugDelegated
 import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
@@ -157,12 +156,14 @@ class DebugActionsTest {
     fun `same UUID changed channel exposes explicit handover but never the approval binding or excluded originals`() = runTest {
         val target = checkNotNull(settings.selectedSource(chat))
         val hidden = "do-not-export"
-        val tool = UIMessagePart.Tool("reused", "publish", "{}", approvalState = ToolApprovalState.Pending,
-            interactionId = "decision", executionScope = hidden, metadata = args("\"signature\":\"$hidden\""))
-        val message = UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Reasoning("ok", metadata = tool.metadata), tool),
-            committedPartCount = 2, stopReason = AssistantStopReason.AWAITING_APPROVAL,
-            executionSegments = listOf(ExecutionSegment(0, 2, target)))
-        val waiting = chat.copy(messageNodes = listOf(node, MessageNode.of(message)))
+        val call = ResponseBlock.Call("reused", "publish", "{}", requiresDecision = true,
+            executionScope = hidden, metadata = args("\"signature\":\"$hidden\""))
+        val reasoning = ResponseBlock.Content(UIMessagePart.Reasoning("ok", metadata = call.metadata))
+        val waiting = chat.copy(messageNodes = emptyList()).withTestResponse(target, listOf(reasoning, call),
+            question = message.parts)
+        val message = ContextHistory(waiting).displayCard(waiting.currentMessages.last())
+        val tool = message.getTools().single()
+        assertTrue(tool.isPending)
         val command = ConversationAction.Continue(message.id)
         assertTrue(command.blocked(waiting, false, settings.selectedSource(waiting)))
         val rerouted = settings.copy(providers = listOf((settings.providers.single() as ProviderSetting.OpenAI)
@@ -174,11 +175,11 @@ class DebugActionsTest {
         }.getValue("messages").jsonArray.first().jsonObject
         val exposed = row(waiting)
         assertEquals("true", exposed.getValue("canContinue").jsonPrimitive.content)
-        val dto = message.toDto()
+        val dto = waiting.toDto().messages.last().messages.single()
         assertEquals(message.parts, message.restoreWebParts(dto.parts))
         assertTrue(runCatching { message.restoreWebParts(dto.parts + tool) }.isFailure)
         val web = JsonInstant.encodeToString(dto)
-        assertTrue("decision" in web)
+        assertTrue(call.id.toString() in web)
         for (secret in listOf(hidden, target.continuationKey, "never-expose-this")) {
             assertFalse(secret in web || secret in exposed.toString())
         }

@@ -4,6 +4,7 @@ import me.rerere.rikkahub.data.model.material
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.StepInput
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessage
@@ -83,8 +84,8 @@ class HistoryActionScopes(private val chat: Conversation) {
         if (chat.config?.acp != null) return null
         val node = nodes.getOrNull(index) ?: return null
         return when (node.role) {
-            me.rerere.ai.core.MessageRole.USER -> truncation.takeUnless { node.selectedCandidate?.isAnswer == true }
-            me.rerere.ai.core.MessageRole.ASSISTANT -> {
+            MessageRole.USER -> truncation
+            MessageRole.ASSISTANT -> {
                 if (!chat.hasOpeningInput(index)) return null
                 val tail = node.selectedCandidate?.originals?.lastOrNull()?.id
                 fingerprint("${prefix(index)}:$tail")
@@ -97,10 +98,13 @@ class HistoryActionScopes(private val chat: Conversation) {
 /** A deleted original question cannot be replaced with a neighbouring input. */
 private fun Conversation.hasOpeningInput(index: Int): Boolean {
     val opening = messageNodes.getOrNull(index - 1) ?: return false
-    if (opening.role != me.rerere.ai.core.MessageRole.USER) return false
+    if (opening.role != MessageRole.USER) return false
     val answer = messageNodes.getOrNull(index)?.selectedCandidate ?: return opening.candidates == null
-    return answer.isAnswer && !answer.questionRemoved && opening.selectedCandidate?.isAnswer == false &&
-        opening.candidates?.any { it.id == answer.questionId } == true
+    if (!answer.isAnswer || answer.questionRemoved || opening.candidates == null) return false
+    // Regenerating an unbound transcript starts a fresh answer to the selected input.
+    // Never infer a link for continuation or substitute a neighbour for a bound question.
+    val question = answer.questionId ?: return true
+    return opening.candidates?.any { it.id == question } == true
 }
 
 fun Conversation.prefixKey(messageId: Uuid): String? {
@@ -174,7 +178,7 @@ fun Conversation.startOriginalTurn(
     val run = ExecutionStart(id, destination, position, branchKey(position))
     val input = opening.selectedId
     val candidate = if (continuedId == null) {
-        check(opening.selectedCandidate?.isAnswer == false) { "Opening node is not a user input" }
+        check(opening.selectedCandidate?.role == MessageRole.USER) { "Opening node is not a user input" }
         if (position < messageNodes.size) check(hasOpeningInput(position)) { "Original question no longer precedes reply" }
         HistoryCandidate.answer(input).append(run)
     } else {

@@ -193,6 +193,8 @@ class OriginalContextTest {
             assertEquals(route == a, "private-query" in body)
             assertEquals(route == google, "signed-empty" in body)
         }
+        val switched = reopened.editMessage(answer.id, text("replacement"))
+        assertEquals(switched, switched.withGoogleThoughtSignaturesIgnored(answer.id, true))
         val ignore = reopened.withGoogleThoughtSignaturesIgnored(answer.id, true)
         assertEquals(reopened.messageNodes, ignore.messageNodes)
         assertFalse("signed-empty" in wire(ContextHistory(ignore), google))

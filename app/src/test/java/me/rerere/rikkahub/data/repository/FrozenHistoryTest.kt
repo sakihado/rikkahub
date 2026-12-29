@@ -133,7 +133,27 @@ class FrozenHistoryTest {
         }
     }
 
-    @Test fun corruptNodeOrUnresolvedExclusionAbortsMigrationWithoutPartialDirectory() = runTest {
+    @Test fun migrationRebindsOnlyLiveContextCoordinates() = runTest {
+        HistoryDatabase().use { db ->
+            val id = Uuid.parse("a32405f8-c819-4b0b-9a1c-1139d8f482c1")
+            val deleted = Uuid.random()
+            db.migrateFrozen("""UPDATE ConversationEntity SET context_state = json_insert(context_state,
+                '$.excludedMessages[#]', '$deleted',
+                '$.pins[#]', json_set(json_extract(context_state, '$.pins[0]'), '$.messageId', '$deleted'),
+                '$.pins[#]', json_set(json_extract(context_state, '$.pins[0]'), '$.index', 99),
+                '$.pins[#]', json_set(json_extract(context_state, '$.pins[0]'), '$.index', 0, '$.version', 'stale'),
+                '$.omitted', json_array(json_object('source', json_object('messageId', '$deleted',
+                    'index', 1, 'version', 'gone'), 'bytes', 30))) WHERE id = '$id'""")
+            val chat = db.reopen(id)
+            assertEquals(setOf(chat.messageNodes.first().selectedId), chat.contextState.excludedMessages)
+            val question = chat.messageNodes[1].candidates!!.single().originalRows().single()
+            assertEquals(setOf(question.bodySource()), chat.contextState.pins)
+            assertTrue(chat.contextState.omitted.isEmpty())
+            assertTrue(ContextProjection(ContextHistory(chat)).render().none { "这段必须排除" in it.toText() })
+        }
+    }
+
+    @Test fun corruptNodeOrUnreadableContextAbortsMigrationWithoutPartialDirectory() = runTest {
         for (sql in listOf(fixtures.resolve("broken-row.sql").readText(),
             "UPDATE ConversationEntity SET context_state = 'invalid' WHERE title = '施工'")) {
             HistoryDatabase().use { database ->

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localResources
@@ -27,7 +29,6 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -48,7 +49,14 @@ import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.AuthoredText
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.LocalReview
+import me.rerere.rikkahub.data.model.ResponseBlock
+import me.rerere.rikkahub.data.model.addCandidate
+import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.repository.writeLocalWorkspaceDebugFile
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.WorkspaceManager
@@ -84,32 +92,17 @@ class CrossSessionCoordinatorTest {
         val shortId = checkNotNull(harness.coordinator.authorizeDiagnostics(harness.observerId, harness.targetId))
         assertEquals("d1", shortId)
 
-        val rawTool = UIMessagePart.Tool(
-            toolCallId = "call-title",
-            toolName = DEBUG_ACTION_TOOL_NAME,
-            input = """{"target":"d1","action":"set_title","text":"Renamed"}""",
-            approvalState = ToolApprovalState.Pending,
-        )
-        val prepared = harness.coordinator.registerDebugProposals(
-            observerId = harness.observerId,
-            message = UIMessage.assistant("").copy(
-                parts = listOf(rawTool),
-                committedPartCount = 1,
-                stopReason = AssistantStopReason.AWAITING_APPROVAL,
-            ),
-            existingParts = 0,
-        )
-        val requestId = prepared.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
+        val rename = """{"target":"d1","action":"set_title","text":"Renamed"}"""
+        val prepared = harness.propose("call-title", rename)
+        val requestId = prepared.metadata!!.getValue("debug_request_id").jsonPrimitive.content
         assertTrue(requestId.isNotBlank())
-        harness.observerSession.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(prepared)) }
-        harness.observerSession.flush()
 
         // 1. Generic/Web tool-approval route must reject debug_action 100% of the time.
         val engine = TurnEngine()
         var genericContinuations = 0
         val genericAccepted = engine.resolveToolApproval(
             session = harness.observerSession,
-            toolCallId = "call-title",
+            toolCallId = prepared.approvalId,
             decision = ToolApprovalState.Approved,
         ) { genericContinuations++ }
         assertFalse("Web/generic /tool-approval must never authorize debug_action", genericAccepted)
@@ -126,7 +119,7 @@ class CrossSessionCoordinatorTest {
         val barrierFailure = runCatching {
             harness.coordinator.resolveDebugSend(
                 session = harness.observerSession,
-                decision = DebugCardDecision("call-title", requestId, approved = true),
+                decision = DebugCardDecision(prepared.approvalId, requestId, approved = true),
                 automatic = false,
             )
         }.exceptionOrNull()
@@ -135,20 +128,9 @@ class CrossSessionCoordinatorTest {
         assertEquals(DebugRequestStatus.UNKNOWN, harness.diagnostics.request(requestId)?.status)
 
         // 3. With working storage, verify CONSUMED is already durable on disk BEFORE target action runs.
-        val rawTool2 = rawTool.copy(toolCallId = "call-title-2")
-        val prepared2 = harness.coordinator.registerDebugProposals(
-            observerId = harness.observerId,
-            message = UIMessage.assistant("").copy(
-                parts = listOf(rawTool2),
-                committedPartCount = 1,
-                stopReason = AssistantStopReason.AWAITING_APPROVAL,
-            ),
-            existingParts = 0,
-        )
-        val requestId2 = prepared2.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
         harness.observerStore.beforeWrite = {}
-        harness.observerSession.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(prepared2)) }
-        harness.observerSession.flush()
+        val prepared2 = harness.propose("call-title-2", rename)
+        val requestId2 = prepared2.metadata!!.getValue("debug_request_id").jsonPrimitive.content
 
         var sawConsumedOnDiskBeforeTargetMutation = false
         harness.onBeforeTargetPerform = {
@@ -158,7 +140,7 @@ class CrossSessionCoordinatorTest {
         }
         val resolved = harness.coordinator.resolveDebugSend(
             session = harness.observerSession,
-            decision = DebugCardDecision("call-title-2", requestId2, approved = true),
+            decision = DebugCardDecision(prepared2.approvalId, requestId2, approved = true),
             automatic = false,
         )
         assertTrue(resolved)
@@ -171,26 +153,24 @@ class CrossSessionCoordinatorTest {
     fun `switching the observer branch during CONSUMED prevents dispatch even if switched back`() = runTest {
         val h = TestHarness(backgroundScope).apply { initialize() }
         val target = h.coordinator.authorizeDiagnostics(h.observerId, h.targetId)!!
-        val proposal = UIMessagePart.Tool("rename", DEBUG_ACTION_TOOL_NAME,
-            """{"target":"$target","action":"set_title","text":"do not apply"}""",
-            approvalState = ToolApprovalState.Pending)
-        val reply = h.coordinator.registerDebugProposals(h.observerId, UIMessage.assistant("").copy(
-            parts = listOf(proposal), committedPartCount = 1, stopReason = AssistantStopReason.AWAITING_APPROVAL,
-        ), 0)
-        val card = reply.getTools().single().metadata!!.getValue("debug_request_id").jsonPrimitive.content
-        val other = UIMessage.assistant("unchanged")
-        val node = MessageNode(messages = listOf(reply, other))
-        h.observerSession.update { it.copy(messageNodes = it.messageNodes + node) }
+        val proposal = h.propose("rename", """{"target":"$target","action":"set_title","text":"do not apply"}""")
+        val card = proposal.metadata!!.getValue("debug_request_id").jsonPrimitive.content
+        val node = h.observerSession.committed.value.messageNodes.last()
+        val other = AuthoredText(me.rerere.ai.core.MessageRole.ASSISTANT, listOf(UIMessagePart.Text("unchanged")))
+        h.observerSession.update {
+            it.addCandidate(node.id, HistoryCandidate(other.id, node.selectedCandidate!!.questionId, listOf(other)))
+                .selectBranch(node.id, 0)
+        }
         h.observerSession.flush()
         h.observerStore.beforeWrite = {
             h.observerSession.update { it.selectBranch(node.id, 1) }
             h.observerSession.update { it.selectBranch(node.id, 0) }
         }
-        assertFalse(h.coordinator.resolveDebugSend(h.observerSession, DebugCardDecision("rename", card, true), false) {
+        assertFalse(h.coordinator.resolveDebugSend(h.observerSession, DebugCardDecision(proposal.approvalId, card, true), false) {
             error("observer resumed after switch")
         })
         assertTrue(h.targetActionsPerformed.isEmpty())
-        assertEquals(other, h.observerSession.committed.value.messageNodes.last().messages.last())
+        assertEquals(other, h.observerSession.committed.value.messageNodes.last().candidates!!.last().authored)
     }
 
     @Test
@@ -473,59 +453,27 @@ class CrossSessionCoordinatorTest {
             assertTrue(harness.diagnostics.leases.value.isNotEmpty())
 
             // Verify a normal action (set_title) DOES get a continuous lease under this grant.
-            val titleCardMsg = harness.coordinator.registerDebugProposals(
-                observerId = harness.observerId,
-                message = UIMessage.assistant("").copy(
-                    parts = listOf(
-                        UIMessagePart.Tool(
-                            toolCallId = "call-auto-title",
-                            toolName = DEBUG_ACTION_TOOL_NAME,
-                            input = """{"target":"$shortId","action":"set_title","text":"Auto Leased"}""",
-                            approvalState = ToolApprovalState.Pending,
-                        )
-                    ),
-                    committedPartCount = 1,
-                    stopReason = AssistantStopReason.AWAITING_APPROVAL,
-                ),
-                existingParts = 0,
-            )
-            assertEquals(true, titleCardMsg.getTools().single().metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull)
-            assertNotNull(harness.diagnostics.proposal(harness.observerId, "call-auto-title")?.leaseId)
+            val titleTool = harness.propose("call-auto-title",
+                """{"target":"$shortId","action":"set_title","text":"Auto Leased"}""")
+            assertEquals(true, titleTool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull)
+            assertNotNull(harness.diagnostics.proposal(harness.observerId, titleTool.approvalId)?.leaseId)
 
             // 4. Now propose dump_request under the SAME active continuous lease!
-            val dumpCardMsg = harness.coordinator.registerDebugProposals(
-                observerId = harness.observerId,
-                message = UIMessage.assistant("").copy(
-                    parts = listOf(
-                        UIMessagePart.Tool(
-                            toolCallId = "call-dump-ws",
-                            toolName = DEBUG_ACTION_TOOL_NAME,
-                            input = """{"target":"$shortId","action":"dump_request","reason":"inspect outbound payload"}""",
-                            approvalState = ToolApprovalState.Pending,
-                        )
-                    ),
-                    committedPartCount = 1,
-                    stopReason = AssistantStopReason.AWAITING_APPROVAL,
-                ),
-                existingParts = 0,
-            )
-            val dumpTool = dumpCardMsg.getTools().single()
-            val dumpProposal = checkNotNull(harness.diagnostics.proposal(harness.observerId, "call-dump-ws"))
+            val dumpTool = harness.propose("call-dump-ws",
+                """{"target":"$shortId","action":"dump_request","reason":"inspect outbound payload"}""")
+            val dumpProposal = checkNotNull(harness.diagnostics.proposal(harness.observerId, dumpTool.approvalId))
             assertNull("dump_request must ALWAYS force leaseId = null even with active continuous lease", dumpProposal.leaseId)
             assertEquals(false, dumpTool.metadata!!["debug_continuous"]!!.jsonPrimitive.boolean)
             assertEquals(true, dumpTool.metadata!!["debug_single_only"]!!.jsonPrimitive.boolean)
 
-            harness.observerSession.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(dumpCardMsg)) }
-            harness.observerSession.flush()
-
             // Auto-resolve via TurnApprovalHandler must NOT approve dump_request!
             val approvalHandler = harness.coordinator.turnApprovalHandler(harness.observerId, isDelegatedTurn = false)
-            assertFalse(approvalHandler.tryAutoResolve(harness.observerSession, dumpCardMsg.getTools()))
+            assertFalse(approvalHandler.tryAutoResolve(harness.observerSession, listOf(dumpTool)))
             // Automatic consumption must fail!
             assertFalse(
                 harness.coordinator.resolveDebugSend(
                     harness.observerSession,
-                    DebugCardDecision("call-dump-ws", dumpProposal.requestId, approved = true),
+                    DebugCardDecision(dumpTool.approvalId, dumpProposal.requestId, approved = true),
                     automatic = true,
                 )
             )
@@ -533,7 +481,7 @@ class CrossSessionCoordinatorTest {
             assertFalse(
                 harness.coordinator.resolveDebugSend(
                     harness.observerSession,
-                    DebugCardDecision("call-dump-ws", dumpProposal.requestId, approved = true, grant = DebugGrantOptions(15)),
+                    DebugCardDecision(dumpTool.approvalId, dumpProposal.requestId, approved = true, grant = DebugGrantOptions(15)),
                     automatic = false,
                 )
             )
@@ -554,7 +502,7 @@ class CrossSessionCoordinatorTest {
             assertTrue(
                 harness.coordinator.resolveDebugSend(
                     harness.observerSession,
-                    DebugCardDecision("call-dump-ws", dumpProposal.requestId, approved = true, grant = null),
+                    DebugCardDecision(dumpTool.approvalId, dumpProposal.requestId, approved = true, grant = null),
                     automatic = false,
                 )
             )
@@ -594,29 +542,12 @@ class CrossSessionCoordinatorTest {
 
             // 6. Unbind observer workspace -> manual single-shot approval supports paginated readback via debug_read(view=dump)!
             harness.bindObserverWorkspace(enabled = false)
-            val noWsMsg = harness.coordinator.registerDebugProposals(
-                observerId = harness.observerId,
-                message = UIMessage.assistant("").copy(
-                    parts = listOf(
-                        UIMessagePart.Tool(
-                            toolCallId = "call-dump-mem",
-                            toolName = DEBUG_ACTION_TOOL_NAME,
-                            input = """{"target":"$shortId","action":"dump_request"}""",
-                            approvalState = ToolApprovalState.Pending,
-                        )
-                    ),
-                    committedPartCount = 1,
-                    stopReason = AssistantStopReason.AWAITING_APPROVAL,
-                ),
-                existingParts = 0,
-            )
-            val memRequestId = noWsMsg.getTools().single().metadata!!["debug_request_id"]!!.jsonPrimitive.content
-            harness.observerSession.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(noWsMsg)) }
-            harness.observerSession.flush()
+            val noWsTool = harness.propose("call-dump-mem", """{"target":"$shortId","action":"dump_request"}""")
+            val memRequestId = noWsTool.metadata!!.getValue("debug_request_id").jsonPrimitive.content
             assertTrue(
                 harness.coordinator.resolveDebugSend(
                     harness.observerSession,
-                    DebugCardDecision("call-dump-mem", memRequestId, approved = true),
+                    DebugCardDecision(noWsTool.approvalId, memRequestId, approved = true),
                     automatic = false,
                 )
             )
@@ -702,7 +633,6 @@ class CrossSessionCoordinatorTest {
 
         private val initialObserver = Conversation.ofId(observerId, assistantId = observerAssistant.id)
             .copy(
-                messageNodes = listOf(MessageNode.of(UIMessage.user("debug session"))),
                 config = ConversationConfig(
                     chatModelId = model.id,
                     workspaceId = observerAssistant.workspaceId,
@@ -726,6 +656,19 @@ class CrossSessionCoordinatorTest {
         suspend fun initialize() {
             observerSession.initialize(load = { initialObserver })
             targetSession.initialize(load = { initialTarget })
+        }
+
+        suspend fun propose(protocolId: String, args: String): UIMessagePart.Tool {
+            val call = ResponseBlock.Call(protocolId, DEBUG_ACTION_TOOL_NAME, args, requiresDecision = true)
+            val chat = observerSession.update {
+                it.withTestResponse(checkNotNull(settingsFlow.value.selectedSource(it)), listOf(call))
+            }
+            val tool = coordinator.turnApprovalHandler(observerId, isDelegatedTurn = false)
+                .prepareReview(chat.pendingToolCalls.single())
+            val review = LocalReview(call.id, checkNotNull(tool.metadata))
+            observerSession.update { it.changeCandidate(chat.messageNodes.last().id) { candidate -> candidate.append(review) } }
+            observerSession.flush()
+            return tool
         }
 
         fun bindObserverWorkspace(enabled: Boolean) {

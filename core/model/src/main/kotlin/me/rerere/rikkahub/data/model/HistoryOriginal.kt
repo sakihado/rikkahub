@@ -23,7 +23,8 @@ sealed interface HistoryOriginal {
 @Serializable
 sealed interface InputOrigin {
     @Serializable @SerialName("user") data object User : InputOrigin
-    @Serializable @SerialName("delegated") data class Delegated(val requestId: String) : InputOrigin
+    // A revision of a v1 delegated message has provenance but no recorded request ID.
+    @Serializable @SerialName("delegated") data class Delegated(val requestId: String?) : InputOrigin
     @Serializable @SerialName("runtime") data object Runtime : InputOrigin
 }
 

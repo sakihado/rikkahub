@@ -186,7 +186,7 @@ data class MessageNode(
         messages[selectIndex]
     }
 
-    val role get() = if (candidates == null) messages.firstOrNull()?.role ?: MessageRole.USER else currentMessage.role
+    val role get() = selectedCandidate?.role ?: messages.firstOrNull()?.role ?: MessageRole.USER
 
     companion object {
         fun of(message: UIMessage) = MessageNode(

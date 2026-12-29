@@ -7,7 +7,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.context.bodySource
+import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.ai.regenerateScope
+import me.rerere.rikkahub.data.ai.settle
+import me.rerere.rikkahub.data.ai.startOriginalTurn
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
@@ -144,6 +151,99 @@ class HistoryUpgradeTest {
         assertTrue(rescue.resolve("${ToolOutputStore.DIRECTORY}/$design/$archiveId.txt").isFile)
     }
 
+    @Test fun staleContextCoordinatesDoNotBlockUpgradeOrReviveHiddenMaterial() = runBlocking {
+        source()
+        legacyWriter(file).use { db ->
+            val state = db.query("SELECT context_state FROM ConversationEntity WHERE id=?", arrayOf(design.toString())).use {
+                check(it.moveToFirst())
+                JsonInstant.decodeFromString<ConversationContext>(it.getString(0))
+            }
+            val pin = state.pins.single()
+            val deleted = pin.copy(messageId = Uuid.random())
+            val stale = pin.copy(index = 1, version = "replaced")
+            val dirty = state.copy(
+                excludedMessages = state.excludedMessages + deleted.messageId,
+                pins = state.pins + deleted + stale + pin.copy(index = 99),
+                omitted = setOf(OmittedBlock(deleted.copy(index = 0), 1), OmittedBlock(stale, 2)),
+            )
+            db.execSQL("UPDATE ConversationEntity SET context_state=? WHERE id=?",
+                arrayOf(JsonInstant.encodeToString(dirty), design.toString()))
+        }
+        context.upgradeHistory()
+        verifyBatch()
+        opened { room, repository ->
+            val chat = repository.getConversationById(design)!!
+            val state = chat.contextState
+            assertEquals(setOf(chat.messageNodes.first().selectedId), state.excludedMessages)
+            val question = chat.messageNodes[1].selectedCandidate!!.originalRows().single()
+            assertEquals(setOf(question.bodySource()), state.pins)
+            assertTrue(state.omitted.isEmpty())
+            // A v36 empty default is readable. A broken visibility declaration is not.
+            for ((raw, expected) in listOf("" to 1, "{" to 0)) {
+                room.openHelper.writableDatabase.execSQL("UPDATE ConversationEntity SET context_state=? WHERE id=?",
+                    arrayOf(raw, design.toString()))
+                assertEquals(expected, repository.searchMessagesForModel("选中正文", setOf(chat.assistantId)).size)
+                assertEquals(1, repository.searchMessages("选中正文").size)
+            }
+        }
+    }
+
+    @Test fun regeneratedImportPreservesEditsSupplementsAndApprovalAcrossForkAndRestore() = runBlocking {
+        source()
+        context.upgradeHistory()
+        val (updated, fork) = opened { room, repository ->
+            val chat = repository.getConversationById(design)!!
+            val answer = chat.messageNodes.last()
+            val question = chat.messageNodes[1].currentMessage
+            val before = checkNotNull(chat.regenerateScope(answer.selectedId))
+            val edited = chat.editMessage(question.id, listOf(UIMessagePart.Text("revised")) + question.parts.drop(1))
+            assertNotEquals(before, edited.regenerateScope(answer.selectedId))
+            assertTrue(ContextHistory(edited).byId.getValue(edited.messageNodes[1].selectedId).personalInput)
+            val destination = answer.currentMessage.executionSegments.single().source
+            val (started, target) = edited.startOriginalTurn(answer.id, null, destination, approval = false, breakpoint = false)
+            val input = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("new limit")))
+            val step = ModelStep(target.run.id, destination, listOf(input.id))
+            val attempt = ModelAttempt(step.id)
+            val call = ResponseBlock.Call("proposal", "write", "{}", requiresDecision = true)
+            val response = ModelResponse(step.id, listOf(ResponseBlock.Content(UIMessagePart.Text("new reply")), call),
+                attemptId = attempt.id)
+            val pending = PendingSupplement(HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("waiting"))), target.run.id)
+            val waiting = started.changeCandidate(answer.id) {
+                it.append(input, step, attempt, response).copy(pending = listOf(pending)).settle(AssistantStopReason.AWAITING_APPROVAL)
+            }
+            assertTrue(waiting.isAwaitingToolApproval)
+            repository.commitConversation(chat, waiting)
+            val copies = waiting.storedFileUrls().associateWith { url ->
+                val original = File(java.net.URI(url))
+                android.net.Uri.fromFile(original.copyTo(File(original.parentFile, "fork-${original.name}"))).toString()
+            }
+            val branch = checkNotNull(waiting.fork(target.replyId, emptySet(), copyFile = copies::getValue))
+            repository.insertFork(design, branch)
+            val service = manager(room)
+            val zip = service.createBackup(true, true)
+            repository.commitConversation(waiting, chat)
+            service.stageRestore(zip, true, true)
+            waiting to branch
+        }
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        context.upgradeHistory()
+        opened { _, repository ->
+            val restored = repository.getConversationById(design)!!
+            assertEquals(updated.messageNodes, restored.messageNodes)
+            assertTrue(restored.isAwaitingToolApproval)
+            val answer = restored.messageNodes.last().selectedCandidate!!
+            assertEquals(restored.messageNodes[1].selectedId, answer.questionId)
+            assertEquals("new limit", answer.originalRows().single { it.originalSite?.supplement == true }.toText())
+            assertEquals(listOf(UIMessagePart.Text("waiting")), answer.pending.single().input.parts)
+            val copied = repository.getConversationById(fork.id)!!
+            assertEquals(fork.messageNodes, copied.messageNodes)
+            assertTrue(copied.messageNodes.none { it.isFavorite })
+            assertEquals(answer.copy(pending = emptyList()), copied.messageNodes.last().selectedCandidate)
+            assertFalse(copied.isAwaitingToolApproval)
+            assertTrue(copied.storedFileUrls().all { File(java.net.URI(it)).isFile })
+        }
+    }
+
     @Test fun restoreResumesAfterMovesAndV2BackupKeepsNewHistory() = runBlocking {
         opened { room, _ -> manager(room).stageRestore(backup, true, true) }
         val journal = PendingRestore(restoreRoot, file, context.filesDir)
@@ -193,16 +293,20 @@ class HistoryUpgradeTest {
         opened { _, repository -> assertEquals(0, repository.countConversations()) }
     }
 
+    private fun legacyWriter(path: File): io.requery.android.database.sqlite.SQLiteDatabase {
+        val config = io.requery.android.database.sqlite.SQLiteDatabaseConfiguration(path.path,
+            io.requery.android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
+        return io.requery.android.database.sqlite.SQLiteDatabase.openDatabase(SQLiteConfiguration.configure(context, config), null) {
+            error("corrupt")
+        }
+    }
+
     @Test fun sourceWalSurvivesInterruptedExportAndRejectedTarget() = runBlocking {
         source()
         // Copy the main file and committed WAL before closing the writer, then use that stopped copy.
         val db = root.resolve("source.db")
         file.renameTo(db).also { check(it) }
-        val config = io.requery.android.database.sqlite.SQLiteDatabaseConfiguration(db.path,
-            io.requery.android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
-        io.requery.android.database.sqlite.SQLiteDatabase.openDatabase(SQLiteConfiguration.configure(context, config), null) {
-            error("corrupt")
-        }.use { writer ->
+        legacyWriter(db).use { writer ->
             writer.enableWriteAheadLogging()
             DatabaseBackup.checkpoint(writer)
             writer.execSQL("UPDATE ConversationEntity SET title='wal-marker' WHERE id=?", arrayOf(design.toString()))
@@ -228,11 +332,9 @@ class HistoryUpgradeTest {
 
     @Test fun brokenRowRejectsWholeCopyBeforePublication() = runBlocking {
         source()
-        val config = io.requery.android.database.sqlite.SQLiteDatabaseConfiguration(file.path,
-            io.requery.android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
-        io.requery.android.database.sqlite.SQLiteDatabase.openDatabase(SQLiteConfiguration.configure(context, config), null) {
-            error("corrupt")
-        }.use { it.execSQL(assets.open("broken-row.sql").bufferedReader().use { input -> input.readText().substringAfter('\n') }) }
+        legacyWriter(file).use { db ->
+            db.execSQL(assets.open("broken-row.sql").bufferedReader().use { it.readText().substringAfter('\n') })
+        }
         assertTrue(runCatching { context.upgradeHistory() }.isFailure)
         assertFalse(context.noBackupFilesDir.resolve("history-upgrade/pending").exists())
         SQLiteConfiguration.openReadOnly(context, file).use { db ->

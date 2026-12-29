@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.repository
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ModelSnapshot
@@ -33,6 +34,7 @@ import me.rerere.rikkahub.service.attachmentUrls
 import me.rerere.rikkahub.service.diffRemovedReferences
 import me.rerere.rikkahub.service.toolArchiveIds
 import me.rerere.rikkahub.service.unreferencedQueuedAttachmentUrls
+import me.rerere.rikkahub.ui.pages.debug.debugTextNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,6 +61,18 @@ class OriginalHistoryTest {
 
     private fun isolated(test: suspend HistoryDatabase.() -> Unit) = runTest {
         HistoryDatabase().use { it.create(); it.test() }
+    }
+
+    @Test fun debugSamplesPersistAsAuthoredMaterialNotPersonalInputOrModelUsage() = isolated {
+        val chat = Conversation.ofId(Uuid.random(), messages = listOf(
+            debugTextNode(MessageRole.USER, "sample question"), debugTextNode(MessageRole.ASSISTANT, "sample answer"),
+        ))
+        repo.insertConversation(chat)
+        val saved = reopen(chat.id)
+        assertEquals(chat.messageNodes, saved.messageNodes)
+        assertTrue(saved.messageNodes.all { it.candidates!!.single().authored != null })
+        assertNull(saved.messageNodes.first().candidates!!.single().inputOrigin)
+        assertNull(saved.currentMessages.last().usage)
     }
 
     @Test fun `inbox input declaration and archived receipt flush through one session and reopen independently`() = runTest {

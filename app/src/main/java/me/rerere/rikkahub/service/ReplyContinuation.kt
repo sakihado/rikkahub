@@ -1,11 +1,7 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.Job
-import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.canContinueFromBreakpoint
-import me.rerere.ai.ui.requiresHandover
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.replyNode
@@ -29,26 +25,16 @@ internal enum class ReplyContinuation {
 internal fun Conversation.continuation(destination: ExecutionSource?): ReplyContinuation {
     if (config?.acp != null) return ReplyContinuation.NONE
     val node = replyNode ?: return ReplyContinuation.NONE
-    node.selectedCandidate?.let { candidate ->
-        val run = candidate.execution ?: return ReplyContinuation.NONE
-        if (!candidate.canResumeOriginal()) return ReplyContinuation.NONE
-        if (candidate.id in contextState.excludedMessages || candidate.questionId in contextState.excludedMessages) {
-            return ReplyContinuation.EXCLUDED
-        }
-        if (!owns(SupplementTarget(node.id, candidate.id, run))) return ReplyContinuation.NONE
-        if (destination == null) return ReplyContinuation.SELECT_MODEL
-        if (!isAwaitingToolApproval) return ReplyContinuation.CONTINUE
-        return if (run.source.sameTarget(destination)) ReplyContinuation.APPROVAL else ReplyContinuation.HANDOVER
+    val candidate = node.selectedCandidate ?: return ReplyContinuation.NONE
+    val run = candidate.execution ?: return ReplyContinuation.NONE
+    if (!candidate.canResumeOriginal()) return ReplyContinuation.NONE
+    if (candidate.id in contextState.excludedMessages || candidate.questionId in contextState.excludedMessages) {
+        return ReplyContinuation.EXCLUDED
     }
-    val tail = node.currentMessage
-    if (!tail.canContinueFromBreakpoint(includePending = true)) {
-        return if (isAwaitingToolApproval) ReplyContinuation.APPROVAL else ReplyContinuation.NONE
-    }
-    if (tail.id in contextState.excludedMessages) return ReplyContinuation.EXCLUDED
+    if (!owns(SupplementTarget(node.id, candidate.id, run))) return ReplyContinuation.NONE
     if (destination == null) return ReplyContinuation.SELECT_MODEL
-    if (tail.stopReason != AssistantStopReason.AWAITING_APPROVAL &&
-        tail.parts.none { it is UIMessagePart.Tool && it.isPending }) return ReplyContinuation.CONTINUE
-    return if (tail.requiresHandover(destination)) ReplyContinuation.HANDOVER else ReplyContinuation.APPROVAL
+    if (!isAwaitingToolApproval) return ReplyContinuation.CONTINUE
+    return if (run.source.sameTarget(destination)) ReplyContinuation.APPROVAL else ReplyContinuation.HANDOVER
 }
 
 internal fun Conversation.continuableId(destination: ExecutionSource?, running: Boolean): Uuid? =

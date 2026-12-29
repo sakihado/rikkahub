@@ -44,7 +44,6 @@ import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
-import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.replyNode
 import kotlin.uuid.Uuid
@@ -641,17 +640,9 @@ private fun Conversation.withDebugAnswer(toolCallId: String, requestId: String, 
         tool.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull == requestId
 
     val node = replyNode ?: return null
-    val candidate = node.selectedCandidate
-    if (candidate != null) {
-        val call = candidate.calls[Uuid.parse(toolCallId)] ?: return null
-        if (!matches(call.tool(0))) return null
-        val decision = call.decision ?: return null
-        return changeCandidate(node.id) { it.append(ReviewReceipt(call.declaration.id, decision.id, answer)) }
-    }
-    val target = node.currentMessage.takeIf { it.getTools().singleOrNull(::matches) != null } ?: return null
-    return updateMessageById(target.id) { message ->
-        message.copy(parts = message.parts.map { part ->
-            if (part is UIMessagePart.Tool && matches(part)) part.copy(approvalState = ToolApprovalState.Answered(answer)) else part
-        })
-    }
+    val candidate = node.selectedCandidate ?: return null
+    val call = candidate.calls[Uuid.parse(toolCallId)] ?: return null
+    if (!matches(call.tool(0))) return null
+    val decision = call.decision ?: return null
+    return changeCandidate(node.id) { it.append(ReviewReceipt(call.declaration.id, decision.id, answer)) }
 }

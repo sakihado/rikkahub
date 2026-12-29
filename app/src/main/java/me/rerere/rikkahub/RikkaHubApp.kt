@@ -70,8 +70,17 @@ const val WEB_SERVER_NOTIFICATION_CHANNEL_ID = "web_server"
 const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
 
+internal enum class StartupStep(val description: String, val canRecoverSettings: Boolean) {
+    PROTECT("保护配置原件", true),
+    RESTORE("应用待恢复备份", false),
+    HISTORY("核对并升级历史副本（请保留原库与备份）", false),
+    SETTINGS("读取或迁移配置", true),
+}
+
+internal data class StartupFailure(val step: StartupStep, val reason: String)
+
 class RikkaHubApp : Application() {
-    internal var startupFailure: String? = null
+    internal var startupFailure: StartupFailure? = null
         private set
 
     override fun onCreate() {
@@ -82,20 +91,20 @@ class RikkaHubApp : Application() {
         var restored = false
         var rolledBack = false
         var importNotice: String? = null
-        var step = "保护配置原件"
+        var step = StartupStep.PROTECT
         val store = try {
             runBlocking(Dispatchers.IO) {
                 SettingsRecovery(this@RikkaHubApp).open(restore = {
-                    step = "应用待恢复备份"
+                    step = StartupStep.RESTORE
                     try {
                         restored = BackupManager.applyPendingRestore(this@RikkaHubApp, JsonInstant) { importNotice = it }
                     } catch (_: RestoreFailedException) {
                         rolledBack = true
                     }
-                    step = "核对并升级历史副本（未完成时请保留原库与备份）"
+                    step = StartupStep.HISTORY
                     this@RikkaHubApp.upgradeHistory()
                 }) {
-                    step = "读取或迁移配置"
+                    step = StartupStep.SETTINGS
                     SettingsStore(this@RikkaHubApp, this)
                 }
             }
@@ -104,7 +113,8 @@ class RikkaHubApp : Application() {
         } catch (e: Exception) {
             // Parser messages may contain credentials. Never render or log the exception body.
             val reason = (e as? UnsafeServiceList)?.reason ?: e.javaClass.simpleName
-            startupFailure = "$step 失败 ($reason)"
+            Log.e(TAG, "Startup failed at $step (${e.javaClass.simpleName})")
+            startupFailure = StartupFailure(step, reason)
             return
         }
         if (restored) {

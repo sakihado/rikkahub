@@ -44,7 +44,8 @@ internal fun Conversation.fork(
     val source = messageNodes.take(nodeIndex + 1)
     val nodes = source.map { node ->
         val candidates = node.candidates
-        if (candidates != null) node.copy(id = Uuid.random(), candidates = candidates.map { candidate ->
+        // Favorites refer to the source node ID; a fork does not create favorite rows.
+        if (candidates != null) node.copy(id = Uuid.random(), isFavorite = false, candidates = candidates.map { candidate ->
             // Copy evidence, never the original session's inbox or authority to run a call.
             val returned = candidate.returnedInputs.mapTo(mutableSetOf()) { it.id }
             candidate.copy(pending = emptyList(), originals = candidate.originals.mapNotNull { item ->
@@ -54,7 +55,7 @@ internal fun Conversation.fork(
                     else -> item.forkFiles(copyFile)
                 }
             })
-        }) else node.copy(id = Uuid.random(), messages = node.messages.map { message ->
+        }) else node.copy(id = Uuid.random(), isFavorite = false, messages = node.messages.map { message ->
             message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
         })
     }

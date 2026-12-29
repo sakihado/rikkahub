@@ -182,20 +182,3 @@ internal fun QueuedMessage.asUserMessage() = UIMessage(
     role = MessageRole.USER,
     parts = if (isDelegated) parts.markDebugSource() else parts,
 )
-
-internal suspend fun CrossSessionCoordinator.registerDebugProposals(
-    observerId: Uuid,
-    message: UIMessage,
-    existingParts: Int,
-): UIMessage {
-    var changed = false
-    val parts = message.parts.mapIndexed { index, part ->
-        if (part !is UIMessagePart.Tool || !part.isNewDebugCard(index, existingParts)) {
-            part
-        } else {
-            changed = true
-            turnApprovalHandler(observerId, isDelegatedTurn = false).prepareReview(part)
-        }
-    }
-    return if (changed) message.copy(parts = parts) else message
-}

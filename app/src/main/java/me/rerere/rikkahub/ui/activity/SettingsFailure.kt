@@ -40,6 +40,7 @@ import java.util.Date
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun ComponentActivity.showSettingsFailure(): Boolean {
     val failure = (application as? RikkaHubApp)?.startupFailure ?: return false
+    val canRecoverSettings = failure.step.canRecoverSettings
     setContent {
         MaterialExpressiveTheme {
             val scope = rememberCoroutineScope()
@@ -49,7 +50,7 @@ internal fun ComponentActivity.showSettingsFailure(): Boolean {
             var busy by remember { mutableStateOf(false) }
             var staged by remember { mutableStateOf(false) }
             var message by remember { mutableStateOf("可先强行停止应用再重开以重试。请勿清除应用数据。") }
-            LaunchedEffect(Unit) {
+            if (canRecoverSettings) LaunchedEffect(Unit) {
                 try {
                     snapshots = withContext(Dispatchers.IO) { SettingsRecovery(application).snapshots() }
                 } catch (e: CancellationException) {
@@ -63,10 +64,10 @@ internal fun ComponentActivity.showSettingsFailure(): Boolean {
                     Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text("配置只读", style = MaterialTheme.typography.headlineMedium)
-                    Text(failure)
+                    Text(if (canRecoverSettings) "配置只读" else "启动未完成", style = MaterialTheme.typography.headlineMedium)
+                    Text("${failure.step.description}失败 (${failure.reason})")
                     Text(message)
-                    if (!staged) {
+                    if (canRecoverSettings && !staged) {
                         snapshots.forEach { file ->
                             FilledTonalButton(enabled = !busy, onClick = { selected = file; confirm = true }) {
                                 Text("校验并恢复快照 · ${DateFormat.getDateTimeInstance().format(Date(file.lastModified()))}")
@@ -79,7 +80,7 @@ internal fun ComponentActivity.showSettingsFailure(): Boolean {
                     Button(enabled = !busy, onClick = { finishAffinity() }) { Text("关闭页面") }
                 }
             }
-            if (confirm) {
+            if (canRecoverSettings && confirm) {
                 AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text(if (selected == null) "确认重置为默认配置？" else "确认恢复此快照？") },
