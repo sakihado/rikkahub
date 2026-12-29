@@ -88,7 +88,7 @@ class FastCheckTest(unittest.TestCase):
         self.assertNotIn(":ai:testDebugUnitTest", args)
         self.assertNotIn("--stop", args)
         self.assertIn("--no-daemon", args)
-        self.assertFalse(any("assemble" in x or "spotless" in x for x in args))
+        self.assertFalse(any("assemble" in x or "spotless" in x or "AndroidTest" in x for x in args))
 
     def test_default_app_and_pre_push_select_whole_session_suites(self):
         for scope in ("app", "pre-push"):
@@ -115,13 +115,20 @@ class FastCheckTest(unittest.TestCase):
         self.assertIn(":app:processGithubDebugResources", args)
         self.assertFalse(any("UnitTest" in x or "assemble" in x for x in args))
 
+    def assert_device_preflight(self, args):
+        app_test = args.index(":app:testGithubDebugUnitTest")
+        for task in (":app:compileGithubDebugAndroidTestKotlin", ":app:mergeGithubDebugAndroidTestAssets"):
+            self.assertLess(args.index(task), app_test)
+        self.assertEqual("--tests", args[app_test + 1])
+        self.assertFalse(any(x.startswith((":app:connected", ":app:install", ":app:assemble")) for x in args))
+
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
         for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
-        self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
+        self.assert_device_preflight(args)
 
     def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
@@ -130,7 +137,7 @@ class FastCheckTest(unittest.TestCase):
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertNotIn(":workspace:testDebugUnitTest", args)
-        self.assertGreater(args.index("--tests"), args.index(":app:testGithubDebugUnitTest"))
+        self.assert_device_preflight(args)
 
     def test_invalid_include_workspace_fails_before_gradle(self):
         result = self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="bogus")

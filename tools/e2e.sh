@@ -18,7 +18,7 @@ case ${1:-} in
         remote=$(gh api "repos/$repo/git/ref/heads/$branch" --jq '.object.sha')
         [[ $remote == "$sha" ]] || { echo 'Push this branch first.' >&2; exit 2; }
         token=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
-        title="RikkaHub / $branch / $mode-$token"
+        title="RikkaHub / $branch / E2E / $mode-$token"
         echo "Dispatch $sha / $title"
         gh workflow run "$workflow" -R "$repo" --ref "$branch" -f "mode=$mode" -f "smoke_id=$token" "${args[@]}"
         for _ in {1..20}; do
@@ -44,9 +44,11 @@ esac
 echo "Run $id ($sha); resume: tools/e2e.sh collect $id $sha"
 run() {
     gh api "repos/$repo/actions/runs/$id" | jq -e --arg sha "$sha" --arg path ".github/workflows/$workflow" '
-        .head_branch as $branch | select(.head_sha == $sha and .path == $path and .event == "workflow_dispatch" and
-            (.display_title | startswith("RikkaHub / " + $branch + " / ")))
-        | (.display_title | split(" / ") | last | capture("^(?<mode>room|smoke|originals|live)-[a-f0-9]*$").mode) as $mode
+        ("RikkaHub / " + .head_branch + " / ") as $prefix
+        | select(.head_sha == $sha and .path == $path and .event == "workflow_dispatch" and
+            (.display_title | startswith($prefix)))
+        # Older runs did not include the E2E label.
+        | (.display_title | ltrimstr($prefix) | capture("^(E2E / )?(?<mode>room|smoke|originals|live)-[a-f0-9]*$").mode) as $mode
         | {status, conclusion, mode: $mode}'
 }
 meta=$(run)

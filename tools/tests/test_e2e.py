@@ -141,10 +141,10 @@ esac
 ''')
         gh.chmod(0o755)
 
-        def collect(sha, blob):
+        def collect(sha, blob, title='RikkaHub / main / smoke-abcd'):
             meta = dict(head_sha=sha, head_branch='main', event='workflow_dispatch', status='completed',
                         conclusion='success', path='.github/workflows/build-fileapi-debug.yml',
-                        display_title='RikkaHub / main / smoke-abcd')
+                        display_title=title)
             env = dict(os.environ, PATH=f'{repo}:{os.environ["PATH"]}', REPORT=str(self.root),
                        RUN=json.dumps(meta), TARGET=sha, BLOB=blob)
             return subprocess.run(['bash', 'tools/e2e.sh', 'collect', '42', sha], cwd=repo, env=env,
@@ -159,6 +159,10 @@ esac
         result = collect(old, history_blob)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('legacy smoke (history)', result.stdout)
+        labeled = collect(old, history_blob, 'RikkaHub / main / E2E / smoke-abcd')
+        self.assertEqual(labeled.returncode, 0, labeled.stderr)
+        for wrong in ('RikkaHub / other / E2E / smoke-abcd', 'RikkaHub / main / verify / smoke-abcd'):
+            self.assertNotEqual(collect(old, history_blob, wrong).returncode, 0)
         self.assertIn('Unsupported smoke report version', collect(old, '2' * 40).stderr)
         self.assertNotEqual(collect('3' * 40, history_blob).returncode, 0)  # wrong artifact SHA
         (self.root / 'result.txt').write_text(f'sha={head}\nphase=restart\nstatus=0\n')

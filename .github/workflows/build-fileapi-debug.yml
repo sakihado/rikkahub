@@ -1,9 +1,10 @@
-name: Build APKs
+name: RikkaHub CI
 
 # One decision for the run title, cancellation group and packaging gate.
 # Manual input wins; pushes build a release APK unless marked [verify] or [no-apk].
 run-name: &lane >-
-  RikkaHub / ${{ github.ref_name }} / ${{ (inputs.mode == 'room' || inputs.mode == 'smoke' || inputs.mode == 'originals' || inputs.mode == 'live') && format('{0}-{1}', inputs.mode, inputs.smoke_id) || inputs.mode ||
+  RikkaHub / ${{ github.ref_name }} / ${{ (inputs.mode == 'room' || inputs.mode == 'smoke' || inputs.mode == 'originals' || inputs.mode == 'live') && format('E2E / {0}-{1}', inputs.mode, inputs.smoke_id) ||
+  inputs.mode == 'compose' && 'E2E / compose' || inputs.mode ||
   contains(github.event.head_commit.message, '[both]') && 'both' ||
   contains(github.event.head_commit.message, '[apk]') && 'release' ||
   (contains(github.event.head_commit.message, '[verify]') || contains(github.event.head_commit.message, '[no-apk]')) && 'verify' ||

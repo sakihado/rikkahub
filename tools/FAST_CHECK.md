@@ -8,7 +8,9 @@
 | `ai` | Model、Engine、Runtime、AI 单测，不编译 App |
 | `resources` | App 资源链接与必要的 Manifest 处理，不打包 |
 | `web` | React Router 类型生成、TypeScript 和 SSE 测试，不运行 Gradle |
-| `pre-push` | Model、Engine、Runtime、AI、App、资源；桌面默认含 workspace，ARM64 默认不含 |
+| `pre-push` | Model、Engine、Runtime、AI、App、资源、AndroidTest Kotlin 编译与测试资产合并；桌面默认含 workspace，ARM64 默认不含 |
+
+设备组共用测试 APK。即使只改正式代码，一个回调签名变化也可能让三组在运行前一起编译失败。因此在同一次 `pre-push` 中检查设备测试源码和资产生成、合并，不按 `androidTest/` 是否改动来跳过。**不打包、不启动模拟器**，不能证明运行时能读到夹具；改动夹具或打包规则时另核对合并产物并跑对应设备组。
 
 ```bash
 ./tools/fast-check.sh app --tests '*ConversationSessionTest'
@@ -40,7 +42,11 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 ### 业务验收选择
 
-普通迭代仍用本地检查和常规 CI。施工 Agent 按本批可能破坏的行为选择验证，里程碑审阅前核对候选提交的实际结果。行为保持型重构先在原实现固定同一场景的基线（请求、实际派发、存储、重开），验收时说明有意变化；不因改了类名就重写预期。指定场景失败、跳过或缺报告不能算通过。这是专项验收要求，不是每次 push 或 APK 发布的统一门槛。
+- **普通批次**：先过本地准入，再按可能破坏的行为选测，不按改动路径或推送次数全派。普通设置、独立 UI 等用常规 CI；迁移和恢复选 `room`，停止和排队选 `smoke`，原件生成和执行中补充选 `originals`。影响多条链路则组合；修改测试框架验证受影响的组。
+- **重大里程碑**：涉及会话执行与历史存储的跨组件重构收官，在同一最终候选 SHA 上核对常规 CI 和 `room`、`smoke`、`originals` 三组结果，另补专项指定场景。中间提交可以待验；指定场景失败、跳过、缺报告都不能算通过。全套不含 `live`，也不是每次 push 或 APK 发布的门槛。
+- **结果分开报**：Actions 中 `verify` 是常规验证，`release` / `both` 含打包，`E2E / …` 是设备验收。失败先看实际停止的步骤，区分构建、业务回归、测试代码或夹具、基础设施；证据不足写待定位。相同 SHA 的同一编译错误合并说明，不把没执行的场景报成业务失败，也不靠自动重试消除失败。
+
+行为保持型重构先在原实现固定同一场景的基线（请求、实际派发、存储、重开），验收时说明有意变化；不因改了类名就重写预期。
 
 | 要证明什么 | 优先用什么 | 不能替代什么 |
 |---|---|---|

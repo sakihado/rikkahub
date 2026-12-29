@@ -15,7 +15,8 @@ Scopes:
   ai         Model, engine, runtime and protocol unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
   web        Frontend typecheck and SSE tests; no Gradle or auto-fixing lint.
-  pre-push   Model + engine + runtime + AI + workspace tests + App compilation/resource linking + core app tests.
+  pre-push   Model + engine + runtime + AI + optional workspace tests + App compilation/resources
+             + AndroidTest Kotlin compilation and asset merge + core app tests; no emulator.
 
 Options:
   --tests PATTERN   Replace default app filters, or filter the protocol test task.
@@ -130,7 +131,10 @@ case "$mode" in
         if [[ $include_workspace == 1 ]]; then
             tasks+=(:workspace:testDebugUnitTest)
         fi
-        tasks+=(:app:compileGithubDebugKotlin :app:processGithubDebugResources :app:testGithubDebugUnitTest) ;;
+        # All device suites share this test APK, even when only production APIs changed.
+        tasks+=(:app:compileGithubDebugKotlin :app:processGithubDebugResources
+                :app:compileGithubDebugAndroidTestKotlin :app:mergeGithubDebugAndroidTestAssets
+                :app:testGithubDebugUnitTest) ;;
 esac
 
 # Filters immediately follow the App test task, never the AI test task.
