@@ -106,7 +106,7 @@ class TimelineComposeTest {
                     display = ConversationDisplay(current.value, null),
                     initialized = initialized.value,
                     onInitialized = { initialized.value = true },
-                    onUpdateMessage = { selected ->
+                    onUpdateMessage = { selected, _ ->
                         current.value = current.value.copy(messageNodes = current.value.messageNodes.map {
                             if (it.id == selected.id) selected else it
                         })
