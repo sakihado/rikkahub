@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.model.attemptOnly
 import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -183,6 +184,7 @@ internal class TimelineProjection private constructor(
             val preview = display.preview
             val items = buildList<TimelineItem> {
                 for (node in display.nodes) {
+                    if (node.attemptOnly) continue
                     if (config.selectedMessages?.contains(node.currentMessage.id) == false) continue
                     val message = history.displayCard(node.currentMessage)
                     val id = message.id

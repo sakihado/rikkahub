@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.web.dto
 
+import me.rerere.rikkahub.data.model.attemptOnly
 import me.rerere.rikkahub.data.model.supplementIndices
 import me.rerere.rikkahub.data.ai.context.displayCard
 import kotlinx.serialization.Serializable
@@ -266,6 +267,7 @@ data class MessageDto(
     val stepCount: Int? = null,
     val translation: String? = null,
     val supplementIndices: List<Int> = emptyList(),
+    val attemptOnly: Boolean = false,
 )
 
 @Serializable
@@ -440,7 +442,7 @@ internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
     id = id.toString(),
     messages = messages.mapIndexed { index, message ->
         val dto = history.displayCard(message).toDto()
-        candidates?.get(index)?.let { dto.copy(supplementIndices = it.supplementIndices()) } ?: dto
+        candidates?.get(index)?.let { dto.copy(supplementIndices = it.supplementIndices(), attemptOnly = attemptOnly) } ?: dto
     },
     selectIndex = selectIndex
 )

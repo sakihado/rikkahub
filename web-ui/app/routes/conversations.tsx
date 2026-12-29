@@ -320,10 +320,10 @@ function useConversationDetail(activeId: string | null, updateSummary: Conversat
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
     if (!current) return [];
-    return displayNodes(current).map((node) => ({
-      node,
-      message: node.messages[node.selectIndex] ?? node.messages[0],
-    }));
+    return displayNodes(current).flatMap((node) => {
+      const message = node.messages[node.selectIndex] ?? node.messages[0];
+      return message.attemptOnly ? [] : [{ node, message }];
+    });
   }, [current]);
 
   return {

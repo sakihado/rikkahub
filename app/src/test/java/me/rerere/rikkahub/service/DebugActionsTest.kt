@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.*
+import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.web.routes.restoreWebParts
@@ -65,6 +67,34 @@ class DebugActionsTest {
     private fun action(fields: String) = parseDebugCommand(args(fields), chat) { settings.selectableModel(it).displayName }.action
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
         debugReadView(args(fields), value.bindConfig(settings), InboxState(), settings.localOptions(value.bindConfig(settings)), null) { error("unexpected archive access") }
+
+    @Test fun `v2 diagnostic card maps a shifted index to the exact receipt and respects exclusion and stale selection`() = runTest {
+        val opening = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("opening")))
+        val candidate = HistoryCandidate.answer(opening.id)
+        val extra = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("constraint")))
+        val step = ModelStep(Uuid.random(), settings.providers.first().executionSource(model), listOf(extra.id))
+        val call = ResponseBlock.Call("provider", "read", "{}", false)
+        val response = ModelResponse(step.id, listOf(call))
+        val answer = candidate.append(extra, step, response, LocalResult(call.id, LocalResult.Outcome.SUCCESS,
+            listOf(UIMessagePart.Text("receipt"))))
+        val stored = chat.copy(messageNodes = emptyList()).addCandidate(Uuid.random(), HistoryCandidate.input(opening))
+            .addCandidate(node.id, answer).bindConfig(settings)
+        val view = read("\"view\":\"messages\"", stored)["messages"]!!.jsonArray.first().jsonObject
+        assertEquals(candidate.id.toString(), view["messageId"]!!.jsonPrimitive.content)
+        val block = view["parts"]!!.jsonArray.last().jsonObject
+        assertEquals(response.id.toString(), block["originalId"]!!.jsonPrimitive.content)
+        assertEquals("0", block["block"]!!.jsonPrimitive.content)
+        assertEquals("2", block["index"]!!.jsonPrimitive.content)
+        val version = view["context"]!!.jsonObject["version"]!!.jsonPrimitive.content
+        val request = args("\"action\":\"select\",\"nodeId\":\"${node.id}\",\"index\":0,\"version\":\"$version\"")
+        assertTrue(parseDebugCommand(request, stored) { null }.action is ConversationAction.Select)
+        val switched = stored.addCandidate(node.id, HistoryCandidate.answer(opening.id))
+        assertTrue(runCatching { parseDebugCommand(request, switched) { null } }.isFailure)
+        val hidden = stored.copy(contextState = stored.contextState.copy(excludedMessages = setOf(extra.id)))
+        val redacted = read("\"view\":\"messages\"", hidden).toString()
+        assertTrue("constraint" !in redacted && "provider" !in redacted)
+        assertTrue(runCatching { read("\"view\":\"message\",\"messageId\":\"${candidate.id}\"", hidden) }.isFailure)
+    }
 
     @Test
     fun `diagnostic config and Web use selections only even after the role is frozen`() = runTest {

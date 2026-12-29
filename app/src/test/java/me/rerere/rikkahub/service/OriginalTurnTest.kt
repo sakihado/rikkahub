@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.ui.pages.chat.TimelineProjection
+import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.ai.context.displayCard
@@ -410,6 +412,9 @@ class OriginalTurnTest {
         assertTrue(saved.originals.none { it is ModelResponse })
         assertNull(saved.settlement!!.interruptedText)
         assertTrue(chat.currentMessages.last().parts.isEmpty())
+        val timeline = TimelineProjection.project(ConversationDisplay(chat, null), ContextHistory(chat), MarkdownDocumentCache())
+        assertTrue(timeline.items.none { it.messageId == saved.id })
+        assertTrue(chat.toDto().messages.last().messages.single().attemptOnly)
         assertEquals(1, requests.size)
     }
 

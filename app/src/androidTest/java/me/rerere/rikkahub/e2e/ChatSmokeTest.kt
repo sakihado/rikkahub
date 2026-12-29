@@ -67,6 +67,12 @@ class ChatSmokeTest {
     private val phase = InstrumentationRegistry.getArguments().getString("smokePhase")
     private val originals = instrumentation is OriginalHistoryRunner
     private val submitted = CountDownLatch(1)
+
+    // Only the UI can release a scripted stream. The instrumentation deadline owns the
+    // timeout; closing this socket early would simulate an unrelated EOF and retry.
+    private fun CountDownLatch.awaitUi() {
+        check(await(240, TimeUnit.SECONDS)) { "UI never released the scripted stream" }
+    }
     private val extra = listOf("user:Check606", "assistant:Reading606", "tool:clock606", "user:Limit616",
         "assistant:Answer606", "user:Queue707", "assistant:Done707")
     private val seenErrors = CopyOnWriteArrayList<ChatError>()
@@ -147,13 +153,13 @@ class ChatSmokeTest {
         )
         if (!valid) return MockOpenAIServer.Stream("UnexpectedRequest")
         if (phase == "supplement") return when (turn) {
-            0 -> MockOpenAIServer.TimeCall { check(submitted.await(60, TimeUnit.SECONDS)) }
+            0 -> MockOpenAIServer.TimeCall { submitted.awaitUi() }
             1 -> MockOpenAIServer.Stream("Answer606")
             else -> MockOpenAIServer.Stream("Done707")
         }
         if (phase == "gateway") return MockOpenAIServer.BadGateway
         if (phase == "disconnect") return MockOpenAIServer.Reset("Broken505") {
-            check(partialVisible.await(45, TimeUnit.SECONDS))
+            partialVisible.awaitUi()
         }
         val (question, answer) = turns[turn]
         return if (question == "Hold202") MockOpenAIServer.Stream(answer) { disconnected.countDown() }
@@ -275,6 +281,7 @@ class ChatSmokeTest {
         node(By.textContains("等待下次推理"))
         send("Queue707")
         node(By.text("1. Queue707"))
+        step("queue confirmed; release tool call")
         submitted.countDown()
         node(By.textContains("Done707"))
         node(By.res("chat_send_button").enabled(false))
@@ -309,6 +316,13 @@ class ChatSmokeTest {
         val binding = "$id:${answer.id}:${input.id}:${adopted.last().id}"
         val file = File(evidence, "binding")
         if (phase == "supplement") file.writeText(binding) else assertEquals(file.readText(), binding)
+        // Check real rendered content too. A waiting/returned tray cannot satisfy both selectors.
+        if (!device.hasObject(By.textContains("Limit616"))) {
+            val x = device.displayWidth / 2
+            device.swipe(x, device.displayHeight / 3, x, device.displayHeight * 2 / 3, 20)
+        }
+        node(By.textContains("用户补充"))
+        node(By.textContains("Limit616"))
         step("originals $binding")
     }
 
@@ -321,6 +335,7 @@ class ChatSmokeTest {
         if (reset) {
             node(By.textContains("Broken505"))
             node(By.res("chat_send_button").hasDescendant(By.desc(context.getString(R.string.stop))))
+            step("partial visible; release TCP reset")
             partialVisible.countDown()
         }
         val origin = if (reset) R.string.error_origin_network else R.string.error_origin_server

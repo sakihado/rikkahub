@@ -63,6 +63,7 @@ export interface ConversationListInvalidateEventDto {
  */
 export interface MessageDto {
   supplementIndices?: number[];
+  attemptOnly?: boolean;
   id: string;
   role: string;
   parts: UIMessagePart[];
