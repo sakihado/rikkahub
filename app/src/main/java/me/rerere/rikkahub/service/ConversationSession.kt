@@ -30,7 +30,9 @@ import me.rerere.rikkahub.data.ai.owns
 import me.rerere.rikkahub.data.ai.settle
 import me.rerere.rikkahub.data.ai.startOriginalTurn
 import me.rerere.rikkahub.data.model.AttemptFailure
-import me.rerere.rikkahub.data.model.CallDispatch
+import me.rerere.rikkahub.data.model.ExecutionEnd
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.selectedCandidate
@@ -377,45 +379,80 @@ class ConversationSession(
         return chat
     }
 
+    /** Never freeze an inbox revision while its write is still reversible. */
+    internal suspend fun stepSnapshot(turn: ReplyTurn): Conversation = writeMutex.withLock { currentOriginal(turn) }
+
+    /** Serialize the change, acknowledgement and any rollback with every other flush. The session
+     * monitor is held only to publish, never across IO. Keep unrelated edits made during SQL. */
+    internal suspend fun commitOriginal(
+        target: SupplementTarget,
+        turn: ReplyTurn? = null,
+        clearPreview: Boolean = false,
+        change: (Conversation) -> Conversation?,
+    ): Conversation? = writeMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        val baseline = written.value
+        val position = target.run.position
+        val (before, staged) = synchronized(this) {
+            val latest = if (turn == null) committed.value else currentOriginal(turn)
+            val next = change(latest) ?: return@withLock null
+            val old = checkNotNull(latest.messageNodes[position].selectedCandidate)
+            check(old.id == target.replyId && old.execution == target.run)
+            old to publishCommitted(next, clearPreview)
+        }
+        val candidate = checkNotNull(staged.messageNodes[position].selectedCandidate)
+        try {
+            flushLocked(ConversationWriteReason.CHECKPOINT, {
+                if (turn != null) check(currentOriginal(turn).messageNodes[position].selectedCandidate == candidate)
+            })
+        } catch (failure: Throwable) {
+            // Post-commit cancellation or validation failure must never rewind an acknowledged write.
+            if (written.value === baseline) synchronized(this) { rollbackOriginal(target, before, candidate) }
+            throw failure
+        }
+        staged
+    }
+
+    private fun rollbackOriginal(target: SupplementTarget, before: HistoryCandidate, staged: HistoryCandidate) {
+        val latest = committed.value
+        val nodes = latest.messageNodes.toMutableList()
+        val index = nodes.indexOfFirst { it.id == target.nodeId }
+        val node = nodes.getOrNull(index) ?: return
+        val candidates = node.candidates?.toMutableList() ?: return
+        val slot = candidates.indexOfFirst { it.id == target.replyId }
+        val current = candidates.getOrNull(slot) ?: return
+        if (current.execution != target.run || current.originals.take(staged.originals.size) != staged.originals) return
+        // A branch change may already have detached this exact run; preserve its end or a
+        // concurrent approval, without carrying the failed delta into the next terminal flush.
+        val suffix = current.originals.drop(staged.originals.size)
+        val ended = suffix.filterIsInstance<ExecutionEnd>().singleOrNull()
+        val returned = ended != null && ended.reason != AssistantStopReason.AWAITING_APPROVAL &&
+            ended.reason != AssistantStopReason.RUNNING
+        candidates[slot] = before.copy(
+            originals = before.originals + suffix,
+            pending = if (returned) before.pending.map { it.copy(returned = true) } else before.pending,
+        )
+        nodes[index] = node.copy(candidates = candidates)
+        publishCommitted(latest.copy(messageNodes = nodes), clearPreview = false)
+    }
+
     /** Never reduce the display message back into history. Only deltas cross the write barrier. */
     internal suspend fun checkpoint(
         turn: ReplyTurn,
         checkpoint: OriginalCheckpoint,
         onDurableStep: suspend (UIMessage) -> Unit,
     ) {
-        currentCoroutineContext().ensureActive()
         val target = checkNotNull(turn.target)
         val facts = checkpoint.originals
-        val confirmed = synchronized(this) {
-            val latest = currentOriginal(turn)
-            val next = latest.changeCandidate(turn.nodeId) { it.confirm(checkpoint) }
-            // Failure evidence must not erase the visible text before terminal settlement.
-            publishCommitted(next, clearPreview = facts.last() !is AttemptFailure)
-            next.messageNodes[target.run.position]
-        }
-        fun validate() {
-            val current = currentOriginal(turn).messageNodes[target.run.position]
-            check(current.selectedCandidate?.originals == confirmed.selectedCandidate?.originals)
-        }
-        try {
-            flush(ConversationWriteReason.CHECKPOINT, { validate() })
-        } catch (failure: Throwable) {
-            // A failed write-ahead fence cannot become an unknown operation on terminal flush.
-            val dispatch = facts.singleOrNull() as? CallDispatch
-            if (dispatch != null) synchronized(this) {
-                val saved = lastWritten.getMessageNodeByMessageId(target.replyId)?.selectedCandidate
-                if (activeReply === turn && saved?.originals?.contains(dispatch) != true) {
-                    publishCommitted(committed.value.changeCandidate(turn.nodeId) {
-                        check(it.originals.last() == dispatch)
-                        it.copy(originals = it.originals.dropLast(1))
-                    }, clearPreview = true)
-                }
-            }
-            throw failure
-        }
+        // Failure evidence must not erase visible text before terminal settlement.
+        val saved = checkNotNull(commitOriginal(target, turn, clearPreview = facts.last() !is AttemptFailure) { latest ->
+            latest.changeCandidate(turn.nodeId) { it.confirm(checkpoint) }
+        })
+        val confirmed = saved.messageNodes[target.run.position]
         if (facts.any { it is LocalResult || it is ModelResponse }) onDurableStep(confirmed.currentMessage)
         currentCoroutineContext().ensureActive()
-        validate()
+        val current = currentOriginal(turn).messageNodes[target.run.position]
+        check(current.selectedCandidate?.originals == confirmed.selectedCandidate?.originals)
     }
 
     @Synchronized
@@ -519,109 +556,116 @@ class ConversationSession(
         retainDraft: Boolean = false,
         expectedDraft: Int = incarnation,
     ): Conversation {
+        return writeMutex.withLock { flushLocked(reason, validate, retainDraft, expectedDraft) }
+    }
+
+    private suspend fun flushLocked(
+        reason: ConversationWriteReason,
+        validate: (Conversation) -> Unit,
+        retainDraft: Boolean = false,
+        expectedDraft: Int = incarnation,
+    ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
             check(!checkpoint) { "Cannot checkpoint an unloaded conversation" }
             return committed.value
         }
-        return writeMutex.withLock {
-            val latest = committed.value
-            if (retainDraft && (expectedDraft != incarnation || existsInDatabase)) return@withLock latest
-            // A preset on a new chat is not a committed baseline for the agent.
-            if (latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
-                val drained = synchronized(this@ConversationSession) {
-                    inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
-                }
-                if (!drained.isEmpty) {
-                    val existing = pendingMaintenance
-                    pendingMaintenance = PendingMaintenance(
-                        firstBaseline = if (existing != null) existing.firstBaseline else lastWritten.takeIf { existsInDatabase },
-                        removed = (existing?.removed ?: RemovedConversationReferences()) + drained,
-                    )
-                }
-                validate(latest)
-                if (!checkpoint) finishMaintenance(reason)
-                return@withLock latest
-            }
-            if (!retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
-                check(!checkpoint) { "Cannot checkpoint an empty draft" }
-                return@withLock latest
-            }
-            val current = update(store.prepareWrite())
-            validate(current)
-            val previous = lastWritten.takeIf { existsInDatabase }
-            val drained = synchronized(this@ConversationSession) {
+        val latest = committed.value
+        if (retainDraft && (expectedDraft != incarnation || existsInDatabase)) return latest
+        // A preset on a new chat is not a committed baseline for the agent.
+        if (latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
+            val drained = synchronized(this) {
                 inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
             }
-            val existing = pendingMaintenance
-            val combinedRemoved = (existing?.removed ?: RemovedConversationReferences()) +
-                drained + diffRemovedReferences(previous, current)
-            try {
-                currentCoroutineContext().ensureActive()
-            } catch (e: CancellationException) {
-                synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
-                throw e
+            if (!drained.isEmpty) {
+                val existing = pendingMaintenance
+                pendingMaintenance = PendingMaintenance(
+                    firstBaseline = if (existing != null) existing.firstBaseline else lastWritten.takeIf { existsInDatabase },
+                    removed = (existing?.removed ?: RemovedConversationReferences()) + drained,
+                )
             }
-            val stageToken = if (!combinedRemoved.isEmpty) {
+            validate(latest)
+            if (!checkpoint) finishMaintenance(reason)
+            return latest
+        }
+        if (!retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
+            check(!checkpoint) { "Cannot checkpoint an empty draft" }
+            return latest
+        }
+        val current = update(store.prepareWrite())
+        validate(current)
+        val previous = lastWritten.takeIf { existsInDatabase }
+        val drained = synchronized(this) {
+            inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
+        }
+        val existing = pendingMaintenance
+        val combinedRemoved = (existing?.removed ?: RemovedConversationReferences()) +
+            drained + diffRemovedReferences(previous, current)
+        try {
+            currentCoroutineContext().ensureActive()
+        } catch (e: CancellationException) {
+            synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
+            throw e
+        }
+        val stageToken = if (!combinedRemoved.isEmpty) {
+            try {
+                store.beforeWrite(id, combinedRemoved, reason)
+            } catch (e: CancellationException) {
+                synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
+                throw e
+            } catch (e: Exception) {
                 try {
-                    store.beforeWrite(id, combinedRemoved, reason)
-                } catch (e: CancellationException) {
-                    synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
-                    throw e
-                } catch (e: Exception) {
-                    try {
-                        Log.w(TAG, "Cleanup staging deferred before commit: ${e.javaClass.simpleName}")
-                    } catch (_: Exception) {
-                    }
-                    null
+                    Log.w(TAG, "Cleanup staging deferred before commit: ${e.javaClass.simpleName}")
+                } catch (_: Exception) {
                 }
-            } else {
                 null
             }
-            // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
-            // Carry failures across the context boundary without copying the original exception.
-            val commitResult = withContext(NonCancellable) {
+        } else {
+            null
+        }
+        // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
+        // Carry failures across the context boundary without copying the original exception.
+        val commitResult = withContext(NonCancellable) {
+            try {
+                runCatching { store.write(previous, current, reason) }
+            } finally {
                 try {
-                    runCatching { store.write(previous, current, reason) }
-                } finally {
-                    try {
-                        store.endWrite(stageToken)
-                    } catch (_: Exception) {
-                    }
+                    store.endWrite(stageToken)
+                } catch (_: Exception) {
                 }
             }
-            val persisted = commitResult.onFailure {
-                synchronized(this@ConversationSession) { inMemoryRemoved = drained + inMemoryRemoved }
-            }.getOrThrow()
-            synchronized(this@ConversationSession) {
-                val acknowledged = if (persisted.folderId != current.folderId) {
-                    val latestAfterWrite = _committed.value
-                    if (latestAfterWrite === current) {
-                        _committed.value = persisted
-                        committed.value
-                    } else {
-                        if (latestAfterWrite.folderId == current.folderId) {
-                            _committed.value = latestAfterWrite.copy(folderId = persisted.folderId)
-                        }
-                        persisted
-                    }
+        }
+        val persisted = commitResult.onFailure {
+            synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
+        }.getOrThrow()
+        synchronized(this) {
+            val acknowledged = if (persisted.folderId != current.folderId) {
+                val latestAfterWrite = _committed.value
+                if (latestAfterWrite === current) {
+                    _committed.value = persisted
+                    committed.value
                 } else {
+                    if (latestAfterWrite.folderId == current.folderId) {
+                        _committed.value = latestAfterWrite.copy(folderId = persisted.folderId)
+                    }
                     persisted
                 }
-                existsInDatabase = true
-                lastFlushedAt = System.currentTimeMillis()
-                acknowledge(acknowledged)
+            } else {
+                persisted
             }
-            pendingMaintenance = PendingMaintenance(
-                firstBaseline = if (existing != null) existing.firstBaseline else previous,
-                removed = combinedRemoved,
-            )
-            // A branch switch during SQL must stop continuation without rewinding the commit.
-            validate(committed.value)
-            currentCoroutineContext().ensureActive()
-            if (!checkpoint) finishMaintenance(reason)
-            persisted
+            existsInDatabase = true
+            lastFlushedAt = System.currentTimeMillis()
+            acknowledge(acknowledged)
         }
+        pendingMaintenance = PendingMaintenance(
+            firstBaseline = if (existing != null) existing.firstBaseline else previous,
+            removed = combinedRemoved,
+        )
+        // A branch switch during SQL must stop continuation without rewinding the commit.
+        validate(committed.value)
+        currentCoroutineContext().ensureActive()
+        if (!checkpoint) finishMaintenance(reason)
+        return persisted
     }
 
     private suspend fun finishMaintenance(reason: ConversationWriteReason) {

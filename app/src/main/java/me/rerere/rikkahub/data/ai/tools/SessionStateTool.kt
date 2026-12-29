@@ -12,6 +12,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolFailure
+import me.rerere.ai.core.beforeToolEffect
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -34,7 +36,7 @@ private const val MISSING = "Unavailable or ambiguous ref"
 private const val DECISION = "Use a user decision source, or proposed instead"
 private const val INVALID = "No confirmed session change. Check action, short fields and visible source refs."
 
-// The executor stores errors with a stack trace. Forward only known validation hints, never the
+// Accept both structured negative receipts and old errors with a trace. Never forward the
 // raw error, arguments or prior note contents. Unknown and interrupted operations stay uncertain.
 private fun rejectionHint(text: String?): String {
     if (text == null || !text.startsWith('{')) return INVALID
@@ -142,7 +144,7 @@ internal class SessionStateTool {
         execute = { input ->
             val (history, replyId) = current()
             val call = SessionCall(history, replyId, SESSION_STATE, binding, input, currentCoroutineContext()[LocalInvocation])
-            val patch = history.patch(input.jsonObject)
+            val patch = beforeToolEffect(INVALID) { history.patch(input.jsonObject) }
             if (patch == null) {
                 // The actual view is supplied once by the next measured request, never duplicated into history.
                 listOf(UIMessagePart.Text(if (history.work.prompt() == null) EMPTY else VIEW))
@@ -175,8 +177,8 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         val ref = if (value == "last_user") modelBranch.lastOrNull {
             it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
         }?.bodyRef() else value
-        require(!ref.isNullOrBlank()) { "An evidence ref is required" }
-        val item = requireNotNull(modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull {
+        if (ref.isNullOrBlank()) throw ToolFailure(MISSING)
+        val item = modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull {
             when {
                 !decision && ref.startsWith("call:") && ref.length > 5 -> {
                     val source = it.source()
@@ -186,15 +188,15 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
                 !decision && ref.startsWith("path:") -> it.name == "workspace_read_file" && it.path == ref.drop(5)
                 else -> it.matches(ref)
             }
-        }) { MISSING }
+        } ?: throw ToolFailure(MISSING)
         val source = item.source()
         val message = byId.getValue(source.messageId)
         val part = source.partIndex?.let { message.parts[it] }
         require(item.name !in setOf(SESSION_STATE, "conversation_history"))
         require(part?.lacksFinalResult != true || item.userAnswer != null)
-        if (decision) require(part == null && message.role == MessageRole.USER && !message.isNoticeOnly ||
-            item.userAnswer != null
-        ) { DECISION }
+        if (decision && item.userAnswer == null && (part != null || message.role != MessageRole.USER || message.isNoticeOnly)) {
+            throw ToolFailure(DECISION)
+        }
         return item.ref
     }
     return when (field("action")) {
@@ -209,12 +211,12 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
             ).also { require(it != WorkPatch()) { "No state fields" } }
         }
         "activate", "release" -> {
-            val refs = requireNotNull(field("ref")) { MISSING }.split(',')
-            require(refs.size <= ACTIVE_LIMIT) { FULL }
+            val refs = field("ref")?.split(',') ?: throw ToolFailure(MISSING)
+            if (refs.size > ACTIVE_LIMIT) throw ToolFailure(FULL)
             val canonical = refs.map { resolve(it.trim()) }.distinct()
             val value = canonical.joinToString(",")
             if (field("action") == "release") WorkPatch(release = value) else {
-                require((work.active + canonical).size <= ACTIVE_LIMIT) { FULL }
+                if ((work.active + canonical).size > ACTIVE_LIMIT) throw ToolFailure(FULL)
                 WorkPatch(activate = value)
             }
         }

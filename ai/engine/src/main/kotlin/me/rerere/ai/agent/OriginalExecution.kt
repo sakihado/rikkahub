@@ -27,7 +27,7 @@ interface AgentExecution {
     val start: ExecutionStart
     val replyId: Uuid
     fun candidate(): HistoryCandidate
-    fun selectInput(): StepInput
+    suspend fun selectInput(): StepInput
     fun display(): UIMessage
 }
 

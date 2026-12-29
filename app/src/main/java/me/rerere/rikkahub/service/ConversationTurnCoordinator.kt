@@ -89,14 +89,19 @@ internal class ConversationTurnCoordinator(
     /** Local user only. No conversion from queued, delegated or approval commands. */
     suspend fun supplement(
         target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
-    ): PendingSupplement? {
-        val session = sessionManager.get(target.run.conversationId) ?: return null
-        val chat = session.committed.value
-        if (chat.isAwaitingToolApproval && parts != null) {
-            val destination = settingsStore.settingsFlow.value.selectedSource(chat) ?: return null
-            if (!target.run.source.sameTarget(destination)) return null
+    ): PendingSupplement? = supplement(sessionManager, { settingsStore.settingsFlow.value }, target, parts, previous)
+
+    companion object {
+        suspend fun supplement(
+            sessions: ConversationSessionManager, settings: () -> Settings,
+            target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+        ): PendingSupplement? {
+            val session = sessions.get(target.run.conversationId) ?: return null
+            return session.commitSupplement(target, parts, previous) { chat ->
+                parts == null || !chat.isAwaitingToolApproval ||
+                    settings().selectedSource(chat)?.let(target.run.source::sameTarget) == true
+            }
         }
-        return session.commitSupplement(target, parts, previous)
     }
 
     fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
@@ -592,17 +597,18 @@ private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>, orig
 /** The returned revision (or the withdrawn entry) acknowledges storage, not sending. */
 internal suspend fun ConversationSession.commitSupplement(
     target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+    allowed: (Conversation) -> Boolean = { true },
 ): PendingSupplement? {
     if (!usesOriginals) return null
-    val saved = tryUpdate { inbox.supplement(it, target, previous, parts) } ?: return null
+    val saved = commitOriginal(target) { chat ->
+        if (allowed(chat)) inbox.supplement(chat, target, previous, parts) else null
+    } ?: return null
     val pending = checkNotNull(saved.replyNode?.selectedCandidate).pending
-    val receipt = when {
+    return when {
         previous == null -> pending.last()
         parts == null -> previous
         else -> pending.single { it.input.id == previous.input.id }
     }
-    flush(ConversationWriteReason.CHECKPOINT)
-    return receipt
 }
 
 /** Initial local send shares the same persistence barrier for immediate and queued turns. */

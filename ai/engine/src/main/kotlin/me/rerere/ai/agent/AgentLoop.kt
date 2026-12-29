@@ -392,7 +392,8 @@ internal class AgentLoop(
             }))
             val denied = plan.rejection
             if (denied != null) {
-                hooks.onCheckpoint(OriginalCheckpoint(listOf(LocalResult(call.declaration.id, LocalResult.Outcome.DENIED,
+                val outcome = if (denied.invalidInput) LocalResult.Outcome.FAILED else LocalResult.Outcome.DENIED
+                hooks.onCheckpoint(OriginalCheckpoint(listOf(LocalResult(call.declaration.id, outcome,
                     denied.output ?: errorOutput(denied.reason)))))
                 null
             } else {

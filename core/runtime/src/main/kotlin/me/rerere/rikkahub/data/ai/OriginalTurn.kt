@@ -19,14 +19,12 @@ import me.rerere.rikkahub.data.model.ExecutionEnd
 import me.rerere.rikkahub.data.model.ExecutionStart
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
-import me.rerere.rikkahub.data.model.InputDelivery
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.ModelStep
 import me.rerere.rikkahub.data.model.RetiredCall
 import me.rerere.rikkahub.data.model.addCandidate
-import me.rerere.rikkahub.data.model.delivery
 import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.model.settlement
@@ -63,7 +61,7 @@ fun Conversation.changeCandidate(nodeId: Uuid, change: (HistoryCandidate) -> His
     return copy(messageNodes = nodes)
 }
 
-/** Only an exact, ordinary approval continuation may carry pending input across a new loop. */
+/** Only a same-target approval or deliberate pause may carry pending input across a new loop. */
 fun Conversation.startOriginalTurn(
     nodeId: Uuid,
     continuedId: Uuid?,
@@ -83,13 +81,15 @@ fun Conversation.startOriginalTurn(
         val origin = checkNotNull(old.execution)
         check(old.id == continuedId && owns(SupplementTarget(nodeId, old.id, origin)))
         val same = origin.source.sameTarget(destination)
-        val waiting = old.settlement?.reason == AssistantStopReason.AWAITING_APPROVAL
-        check(approval && waiting && same && old.calls.values.none { it.isPending } || breakpoint && old.canResumeOriginal())
+        val reason = old.settlement?.reason
+        val approved = approval && reason == AssistantStopReason.AWAITING_APPROVAL && same && old.calls.values.none { it.isPending }
+        check(approved || breakpoint && old.canResumeOriginal())
+        val carry = approved || same && reason == AssistantStopReason.RUNNING
         val retire = old.calls.values.filter { it.open && !same || it.unknown && !it.retired }
         old.copy(
             originals = old.originals + retire.map { RetiredCall(it.declaration.id) } + run,
             pending = old.pending.map {
-                if (it.returned) it else if (approval && it.executionId == origin.id) it.copy(executionId = run.id)
+                if (it.returned) it else if (carry && it.executionId == origin.id) it.copy(executionId = run.id)
                 else it.copy(returned = true)
             },
         )
@@ -103,6 +103,8 @@ fun Conversation.startOriginalTurn(
 
 fun HistoryCandidate.canResumeOriginal(): Boolean = when (settlement?.reason) {
     AssistantStopReason.AWAITING_APPROVAL -> calls.values.any { it.open }
+    // shouldPause ends this run after the batch. A live or crashed run has no ExecutionEnd.
+    AssistantStopReason.RUNNING -> calls.isNotEmpty() && calls.values.none { it.open || it.unknown && !it.retired }
     AssistantStopReason.ERROR, AssistantStopReason.CANCELLED, AssistantStopReason.STEP_LIMIT, AssistantStopReason.TRUNCATED ->
         settlement?.interruptedText == null && (calls.isNotEmpty() || originals.any { it is HistoryInput && it.origin == InputOrigin.Runtime })
     else -> false
@@ -142,7 +144,7 @@ fun HistoryCandidate.confirm(checkpoint: OriginalCheckpoint): HistoryCandidate {
 fun HistoryCandidate.settle(reason: AssistantStopReason, preview: UIMessage? = null): HistoryCandidate {
     val run = checkNotNull(execution)
     check(settlement == null)
-    val waiting = reason == AssistantStopReason.AWAITING_APPROVAL
+    val waiting = reason == AssistantStopReason.AWAITING_APPROVAL || reason == AssistantStopReason.RUNNING
     val failure = originals.lastOrNull() as? AttemptFailure
     val interrupted = if ((reason == AssistantStopReason.CANCELLED || reason == AssistantStopReason.ERROR) &&
         failure?.progress == AttemptFailure.Progress.OUTPUT_RECEIVED && originals.none { it is ModelResponse }) {
@@ -183,13 +185,15 @@ private fun HistoryInput.asUserInput() = UIMessage(id, MessageRole.USER, parts,
  * No uncertain or returned input enters the next run. H03 replaces the remaining aggregate projection. */
 private fun HistoryCandidate.supplementsByResponse(): Map<Int, List<UIMessage>> {
     val inputs = originals.filterIsInstance<HistoryInput>().associateBy { it.id }
+    val steps = originals.filterIsInstance<ModelStep>().associateBy { it.id }
     var position = 0
     val groups = mutableMapOf<Int, MutableList<UIMessage>>()
     for (item in originals) when (item) {
-        is ModelStep -> if (item.supplements.isNotEmpty() && delivery(item) == InputDelivery.SENT) {
-            groups.getOrPut(position) { mutableListOf() }.addAll(item.supplements.map { inputs.getValue(it).asUserInput() })
+        is ModelResponse -> {
+            val ids = steps.getValue(item.stepId).supplements
+            if (ids.isNotEmpty()) ids.mapTo(groups.getOrPut(position) { mutableListOf() }) { inputs.getValue(it).asUserInput() }
+            position += item.blocks.size
         }
-        is ModelResponse -> position += item.blocks.size
         is HistoryInput -> if (item.origin == InputOrigin.Runtime) position += item.parts.size
         else -> Unit
     }

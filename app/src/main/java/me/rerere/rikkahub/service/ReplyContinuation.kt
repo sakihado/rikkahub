@@ -32,7 +32,10 @@ internal fun Conversation.continuation(destination: ExecutionSource?): ReplyCont
     node.selectedCandidate?.let { candidate ->
         val run = candidate.execution ?: return ReplyContinuation.NONE
         if (!candidate.canResumeOriginal()) return ReplyContinuation.NONE
-        if (!owns(SupplementTarget(node.id, candidate.id, run))) return ReplyContinuation.EXCLUDED
+        if (candidate.id in contextState.excludedMessages || candidate.questionId in contextState.excludedMessages) {
+            return ReplyContinuation.EXCLUDED
+        }
+        if (!owns(SupplementTarget(node.id, candidate.id, run))) return ReplyContinuation.NONE
         if (destination == null) return ReplyContinuation.SELECT_MODEL
         if (!isAwaitingToolApproval) return ReplyContinuation.CONTINUE
         return if (run.source.sameTarget(destination)) ReplyContinuation.APPROVAL else ReplyContinuation.HANDOVER

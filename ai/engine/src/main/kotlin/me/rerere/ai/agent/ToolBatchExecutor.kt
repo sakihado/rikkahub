@@ -10,6 +10,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.ApprovalGate.LocalCall
+import me.rerere.ai.core.ToolFailure
+import me.rerere.ai.core.beforeToolEffect
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.json
@@ -101,22 +103,39 @@ internal class ToolBatchExecutor(
     }
 
     private suspend fun runTool(plan: LocalCall): Result = try {
+        if (originals) runOriginal(plan) else runLegacy(plan)
+    } catch (e: ToolFailure) {
+        currentCoroutineContext().ensureActive()
+        Result(errorOutput(e.hint), AgentProgress.TOOL_FAILED, Clock.System.now())
+    }
+
+    private suspend fun runOriginal(plan: LocalCall): Result {
+        val definition = checkNotNull(plan.definition)
+        val args = beforeToolEffect("Invalid tool arguments; provide a JSON object") {
+            json.parseToJsonElement(plan.call.input.ifBlank { "{}" })
+        }
+        val output = withContext(LocalInvocation(parentId, Uuid.parse(plan.call.approvalId))) {
+            // A writer must explicitly report a negative receipt. Any interruption in the opaque
+            // effect or receipt path escapes, leaving the durable dispatch open for reconciliation.
+            if (definition.isReadOnly) beforeToolEffect("Read failed; check the requested resource and arguments") {
+                definition.execute(args)
+            } else definition.execute(args)
+        }
+        return Result(output, AgentProgress.TOOL_RETURNED, Clock.System.now())
+    }
+
+    private suspend fun runLegacy(plan: LocalCall): Result = try {
         val definition = checkNotNull(plan.definition) { "Tool ${plan.call.toolName} not found" }
         val args = json.parseToJsonElement(plan.call.input.ifBlank { "{}" })
-        val raw = if (originals) {
-            withContext(LocalInvocation(parentId, Uuid.parse(plan.call.approvalId))) { definition.execute(args) }
-        } else definition.execute(args)
-        val output = raw.let {
-            if (originals || it.isNotEmpty()) it else listOf(UIMessagePart.Text("(no output)"))
-        }
+        val output = definition.execute(args).ifEmpty { listOf(UIMessagePart.Text("(no output)")) }
         Result(output, AgentProgress.TOOL_RETURNED, Clock.System.now())
     } catch (e: CancellationException) {
         throw e
+    } catch (e: ToolFailure) {
+        throw e
     } catch (e: Throwable) {
         currentCoroutineContext().ensureActive()
-        // A lost reply after a possible write is not a negative receipt. Keep its fence open.
-        if (originals && plan.definition?.isReadOnly == false) throw e
-        Result(errorOutput(if (originals) "Tool execution failed" else "[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}"),
+        Result(errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}"),
             AgentProgress.TOOL_FAILED, Clock.System.now())
     }
 }

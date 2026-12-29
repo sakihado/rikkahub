@@ -10,7 +10,9 @@ object ApprovalGate {
         data object Allow : Requirement
         data object Confirm : Requirement
         data object Answer : Requirement
-        data class Reject(val reason: String, val output: List<UIMessagePart>? = null) : Requirement
+        data class Reject(
+            val reason: String, val output: List<UIMessagePart>? = null, val invalidInput: Boolean = false,
+        ) : Requirement
     }
 
     enum class Interaction { CONFIRM, ANSWER, LOCAL_PROPOSAL }

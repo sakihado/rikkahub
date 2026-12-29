@@ -52,6 +52,12 @@ import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.canResumeOriginal
 import me.rerere.rikkahub.data.ai.tools.local.buildAskUserTool
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.SessionStateTool
+import me.rerere.rikkahub.data.ai.tools.createEditFileTool
+import me.rerere.rikkahub.data.ai.tools.createReadFileTool
+import me.rerere.rikkahub.data.ai.tools.createWriteFileTool
+import me.rerere.rikkahub.data.ai.context.ACTIVE_LIMIT
+import me.rerere.workspace.WorkspaceLayout
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -79,12 +85,14 @@ class OriginalTurnTest {
     private val answered = ToolApprovalState.Answered("Android")
     private val requests = mutableListOf<List<UIMessage>>()
     private val Conversation.answer get() = checkNotNull(replyNode?.selectedCandidate)
+    private lateinit var sessions: ConversationSessionManager
     private lateinit var live: ConversationSession
     private lateinit var database: HistoryDatabase
     private lateinit var scope: CoroutineScope
     private val chat get() = live.committed.value
     private val target get() = checkNotNull(chat.supplementTarget())
-    private var fault: (Conversation) -> Unit = {}
+    private var fault: suspend (Conversation) -> Unit = {}
+    private var pause = false
     private var after: (Conversation) -> Boolean = { true }
     private var beforeRequest: suspend (StepInput) -> Unit = {}
     private var validate: suspend () -> Unit = {}
@@ -127,7 +135,8 @@ class OriginalTurnTest {
             override suspend fun afterWrite(previous: Conversation?, current: Conversation, removed: RemovedConversationReferences,
                 reason: ConversationWriteReason) = after(current)
         }
-        live = ConversationSession(initial.id, initial, scope, store, {})
+        sessions = ConversationSessionManager(scope, store, { initial }, { _, _ -> })
+        live = sessions.getOrCreate(initial.id)
         live.initialize(load = { value }, create = { initial })
         live.tryUpdate { it.recoverInterruptedTurn().takeIf { recovered -> recovered !== it } }?.let { live.flush() }
     }
@@ -157,6 +166,7 @@ class OriginalTurnTest {
                 return StepRequest(context + input.project(input.history), TextGenerationParams(model))
             }
             override suspend fun pendingParts() = live.inbox.takeNotices()
+            override suspend fun shouldPause(message: UIMessage) = pause
         }
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
             AgentRequest(recorded, setting, messages, tools, stream = stream != null, maxSteps = limit,
@@ -351,6 +361,82 @@ class OriginalTurnTest {
         assertTrue(saved.canResumeOriginal())
     }
 
+    @Test fun sessionValidationReturnsSafeHints() = scenario {
+        val notes = SessionStateTool()
+        tools = listOf(notes.definition("note") { ContextHistory(chat) to live.replyMessageId.value }.boundTo("note") { true })
+        fun activate(ref: String) = writeCall.copy(toolName = SESSION_STATE, input = """{"action":"activate","ref":"$ref"}""")
+        send = { if (it == 1) listOf(activate("private-draft"), activate(List(ACTIVE_LIMIT + 1) { "x" }.joinToString(",")))
+            else text("corrected") }
+        completed(turn())
+        val calls = reopen().calls.values
+        assertEquals(2, requests.size)
+        assertEquals(2, calls.size)
+        assertTrue(calls.all { !it.unknown && it.result?.outcome == LocalResult.Outcome.FAILED })
+        assertFalse(notes.awaitingResult)
+        assertTrue(chat.contextState.work.isEmpty())
+        val receipts = ContextHistory(chat).active.last().getTools()
+        assertTrue("search conversation_history" in receipts.first().output.toString())
+        assertTrue("limit $ACTIVE_LIMIT" in receipts.last().output.toString())
+        assertFalse("private-draft" in receipts.toString())
+        assertFalse("Exception" in calls.map { it.result }.toString())
+    }
+
+    private val layout = WorkspaceLayout("/workspace", listOf("/workspace"), readOnlyRoots = listOf("/upload"))
+    private val editCall = writeCall.copy(toolName = "workspace_edit_file",
+        input = """{"path":"/workspace/a","old_text":"before","new_text":"after"}""")
+
+    @Test fun workspaceValidationFailsBeforeWriting() = scenario {
+        tools = listOf(
+            createEditFileTool(layout, { false }, { "private file contents" }) { _, _ -> error("must not write") },
+            createWriteFileTool(layout, { false }) { _, _, _ -> error("must not write") },
+            createReadFileTool(layout, { false }, { error("must not read") }, { error("must not load image") }),
+        )
+        send = { if (it == 1) listOf(
+            editCall,
+            writeCall.copy(toolName = "workspace_write_file", input = """{"path":"/workspace/a"}"""),
+            writeCall.copy(toolName = "workspace_write_file", input = """{"path":"/upload/a","text":"x"}"""),
+            writeCall.copy(toolName = "workspace_read_file", input = """{"path":"/workspace/a","limit":0}"""),
+        ) else text("fix arguments") }
+        completed(turn())
+        val calls = reopen().calls.values.toList()
+        assertEquals(2, requests.size)
+        assertEquals(4, calls.size)
+        assertNull(calls[2].dispatch)
+        val hints = listOf("old_text was not found", "text is required", "read-only", "limit must be a positive integer")
+        val sent = requests.last().flatMap { it.getTools() }
+        for ((i, call) in calls.withIndex()) {
+            val result = checkNotNull(call.result)
+            assertEquals(LocalResult.Outcome.FAILED, result.outcome)
+            assertEquals(result.output, sent[i].output)
+            val receipt = (result.output.single() as UIMessagePart.Text).text
+            assertTrue(receipt.startsWith("{\"error\":") && hints[i] in receipt)
+            assertFalse("private" in receipt || "Exception" in receipt || "\\n" in receipt)
+        }
+    }
+
+    @Test fun lostEditReceiptAfterFileChangeStaysUnknown() = scenario {
+        val file = java.nio.file.Files.createTempFile("history", ".txt").toFile()
+        try {
+            file.writeText("before")
+            tools = listOf(createEditFileTool(layout, { false }, { file.readText() }) { _, updated ->
+                file.writeText(updated)
+                writes++
+                throw IllegalArgumentException("invalid backend receipt")
+            })
+            send = { if (it == 1) listOf(editCall) else text("check file") }
+            assertTrue(turn() is TurnOutcome.Failed)
+            assertEquals("after", file.readText())
+            assertTrue(reopen().calls.values.single().unknown)
+            completed(turn(resume = true))
+            val call = reopen().calls.values.single()
+            assertTrue(call.unknown && call.retired)
+            assertNull(call.result)
+            assertEquals(1, writes)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun `failed write fence dispatches nothing and is not an unknown receipt`() = scenario {
         tools = listOf(write())
         send = { listOf(writeCall) }
@@ -390,6 +476,192 @@ class OriginalTurnTest {
         assertTrue(turn(resume = true) is TurnOutcome.Failed)
         assertEquals(1, writes)
         assertEquals(2, requests.size)
+    }
+
+    @Test fun responseWriteFailureRollsBack() = failedResponse(false)
+    @Test fun persistentResponseWriteFailureRollsBack() = failedResponse(true)
+
+    private fun failedResponse(persistent: Boolean) = scenario {
+        tools = listOf(write())
+        send = { listOf(writeCall) }
+        var failures = 0
+        fault = { value ->
+            if (value.replyNode?.selectedCandidate?.originals?.any { it is ModelResponse } == true) {
+                failures++
+                if (!persistent) fault = {}
+                throw IOException("cannot save response")
+            }
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        val memory = chat.answer
+        assertEquals(1, failures)
+        assertEquals(0, writes)
+        assertEquals(1, requests.size)
+        assertTrue(memory.originals.none { it is ModelResponse })
+        val failure = memory.originals.filterIsInstance<AttemptFailure>().single()
+        assertEquals(AttemptFailure.Progress.OUTPUT_RECEIVED, failure.progress)
+        assertEquals(memory.originals.filterIsInstance<ModelAttempt>().single().id, failure.attemptId)
+        assertEquals(AssistantStopReason.ERROR, memory.settlement!!.reason)
+        assertEquals(memory, live.revisions.value.conversation.answer)
+        assertEquals(memory, reopen())
+    }
+
+    @Test fun cancellationAfterSqlAckKeepsResponse() = scenario {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fault = { value ->
+            if (value.replyNode?.selectedCandidate?.originals?.lastOrNull() is ModelResponse) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val worker = launch { turn() }
+        entered.await()
+        worker.cancel()
+        release.complete(Unit)
+        worker.join()
+        val memory = chat.answer
+        assertEquals(1, memory.originals.filterIsInstance<ModelResponse>().size)
+        assertTrue(memory.originals.none { it is AttemptFailure })
+        assertEquals(AssistantStopReason.CANCELLED, memory.settlement!!.reason)
+        assertEquals(memory, reopen())
+    }
+
+    @Test fun fullOutageLeavesOnlyTheDurableAttemptForRecovery() = scenario {
+        tools = listOf(write())
+        send = { listOf(writeCall) }
+        val rejected = mutableListOf<HistoryCandidate>()
+        fault = { value ->
+            val current = value.replyNode?.selectedCandidate
+            if (current != null && (rejected.isNotEmpty() || current.originals.last() is ModelResponse)) {
+                rejected += current
+                throw IOException("disk offline")
+            }
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        val baseline = live.revisions.value.conversation.answer
+        val durable = baseline.originals.last() as ModelAttempt
+        assertEquals(baseline, database.repo.getConversationById(chat.id)!!.answer)
+        assertEquals(0, writes)
+        assertEquals(1, requests.size)
+        assertTrue(rejected.first().originals.last() is ModelResponse)
+        val failure = rejected[1].originals.last() as AttemptFailure
+        assertEquals(durable.id, failure.attemptId)
+        assertEquals(AttemptFailure.Progress.OUTPUT_RECEIVED, failure.progress)
+        assertTrue(rejected.drop(1).all { candidate -> candidate.originals.none { it is ModelResponse } })
+        val memory = chat.answer
+        assertEquals(baseline.originals, memory.originals.dropLast(1))
+        fault = {}
+        val recovered = reopen()
+        assertEquals(memory.originals.dropLast(1), recovered.originals.dropLast(1))
+        assertEquals(AssistantStopReason.ERROR, recovered.settlement!!.reason)
+        assertEquals(InputDelivery.UNKNOWN, recovered.delivery(recovered.originals.filterIsInstance<ModelStep>().single()))
+        assertFalse(recovered.canResumeOriginal())
+    }
+
+    @Test fun failedBeginRestoresInboxBeforeRecordingFailure() = scenario {
+        tools = listOf(write())
+        send = {
+            live.commitSupplement(target, text("keep") + log)!!
+            listOf(writeCall)
+        }
+        beforeRequest = { input -> if (input.selected.isNotEmpty()) {
+            fault = { value ->
+                if (value.answer.originals.last() is ModelAttempt) {
+                    fault = {}
+                    throw IOException("input commit failed")
+                }
+            }
+        } }
+        assertTrue(turn() is TurnOutcome.Failed)
+        val memory = chat.answer
+        assertEquals(1, requests.size)
+        assertTrue(memory.originals.none { it is HistoryInput })
+        assertTrue(memory.originals.filterIsInstance<ModelStep>().last().supplements.isEmpty())
+        assertEquals(text("keep") + log, memory.pending.single().input.parts)
+        assertTrue(memory.pending.single().returned)
+        assertEquals(AttemptFailure.Progress.NOT_SENT, memory.originals.filterIsInstance<AttemptFailure>().single().progress)
+        assertEquals(memory, reopen())
+    }
+
+    @Test fun uncommittedLocalResultCannotCloseDispatch() = scenario {
+        tools = listOf(write())
+        send = { if (it == 1) listOf(writeCall) else text("inspect") }
+        fault = { value ->
+            if (value.replyNode?.selectedCandidate?.originals?.lastOrNull() is LocalResult) {
+                fault = {}
+                throw IOException("lost result")
+            }
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        assertTrue(chat.answer.calls.values.single().unknown)
+        assertEquals(chat.answer, reopen())
+        completed(turn(resume = true))
+        assertTrue(reopen().calls.values.single().unknown)
+        assertEquals(1, writes)
+    }
+
+    @Test fun stepWaitsForFailedInboxEditBeforeSelectingInputs() = scenario {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val selected = mutableListOf<String>()
+        tools = listOf(write())
+        send = { if (it == 1) {
+            live.commitSupplement(target, text("original"))!!
+            listOf(writeCall)
+        } else text("done") }
+        beforeRequest = { input -> selected += input.selected.map { (it.input.parts.single() as UIMessagePart.Text).text } }
+        durable = {
+            if (chat.answer.originals.last() is LocalResult) {
+                val original = chat.answer.pending.single()
+                fault = {
+                    fault = {}
+                    entered.complete(Unit)
+                    release.await()
+                    throw IOException("edit not saved")
+                }
+                launch {
+                    val result = runCatching { live.commitSupplement(target, text("unconfirmed"), original) }
+                    assertTrue(result.exceptionOrNull() is IOException)
+                }
+                entered.await()
+            }
+        }
+        val worker = async { turn() }
+        entered.await()
+        runCurrent()
+        assertTrue(selected.isEmpty())
+        release.complete(Unit)
+        completed(worker.await())
+        assertEquals(listOf("original"), selected)
+        assertEquals("original", requests.last().last().toText())
+        assertEquals(text("original"), reopen().originals.filterIsInstance<HistoryInput>().single().parts)
+    }
+
+    @Test fun failedInboxChangesNeverReachNextRequest() = scenario {
+        tools = listOf(write(true))
+        send = { if (it == 1) listOf(writeCall) else text("done") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val kept = live.commitSupplement(target, text("keep") + log)!!
+        val saved = chat.answer
+        fault = {
+            live.update { current -> current.copy(title = "concurrent edit") }
+            throw IOException("disk full")
+        }
+        for ((parts, previous) in listOf(text("extra") to null, text("changed") to kept, null to kept)) {
+            assertTrue(runCatching { live.commitSupplement(target, parts, previous) }.exceptionOrNull() is IOException)
+            assertEquals("concurrent edit", chat.title)
+            assertEquals(saved, chat.answer)
+            assertEquals(saved, database.repo.getConversationById(chat.id)!!.answer)
+        }
+        fault = {}
+        live.flush()
+        assertEquals(saved, reopen())
+        assertTrue(database.repo.hasFileReference(log.url))
+        val card = chat.pendingToolCalls.single()
+        assertTrue(engine.resolveToolApproval(live, card.approvalId, approve) { completed(turn(claim = it)) })
+        assertEquals(kept.input.parts, requests.last().last().parts)
+        assertEquals(listOf(kept.input), reopen().originals.filterIsInstance<HistoryInput>())
     }
 
     @Test fun `approval waits for all siblings and transfers supplements only to the exact successor`() = scenario {
@@ -449,6 +721,105 @@ class OriginalTurnTest {
         assertTrue(final.calls.values.all { it.retired })
         assertEquals(0, writes)
         assertFalse(requests.drop(1).flatten().any { it.toText() == "for A" })
+    }
+
+    @Test fun coordinatorChecksApprovalDestinationUnderLock() = scenario {
+        val other = model.copy(id = Uuid.random(), modelId = "other")
+        val assistant = Assistant(id = chat.assistantId, chatModelId = model.id)
+        val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id,
+            providers = listOf(a.copy(models = listOf(model)), b.copy(models = listOf(other))))
+        live.update { it.bindConfig(settings) }
+        tools = listOf(write(true))
+        send = { listOf(writeCall) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val waiting = target
+        suspend fun receive(value: String?, previous: PendingSupplement? = null) = ConversationTurnCoordinator.supplement(
+            sessions, { check(Thread.holdsLock(live)); settings }, waiting, value?.let(::text), previous,
+        )
+        val kept = checkNotNull(receive("for A"))
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fault = { writing.complete(Unit); release.await() }
+        live.update { it.copy(title = "flush") }
+        val saving = async { live.flush() }
+        writing.await()
+        val add = async { receive("stale") }
+        runCurrent()
+        live.update { it.copy(config = it.config!!.copy(chatModelId = other.id)) }
+        release.complete(Unit)
+        saving.await()
+        assertNull(add.await())
+        assertNull(receive("extra"))
+        assertNull(receive("changed", kept))
+        assertEquals(listOf(kept), chat.answer.pending)
+        assertEquals(kept, receive(null, kept))
+        assertTrue(reopen().pending.isEmpty())
+        assertTrue(chat.isAwaitingToolApproval)
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun continuationDistinguishesExclusionFromLostOwnership() = scenario {
+        tools = listOf(write(true))
+        send = { listOf(writeCall) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val answer = reopen()
+        val source = a.executionSource(model)
+        assertEquals(ReplyContinuation.APPROVAL, chat.continuation(source))
+        for (id in listOf(answer.id, answer.questionId!!)) {
+            val excluded = chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(id)))
+            assertEquals(ReplyContinuation.EXCLUDED, excluded.continuation(source))
+        }
+        val fork = chat.fork(answer.id, emptySet()) { it }!!
+        assertEquals(ReplyContinuation.NONE, fork.continuation(source))
+        val changed = chat.addCandidate(chat.messageNodes.first().id, HistoryCandidate.input(HistoryInput(InputOrigin.User, text("changed"))))
+        assertEquals(ReplyContinuation.NONE, changed.continuation(source))
+    }
+
+    @Test fun pauseResumesEarlyCandidateAfterReopen() = scenario {
+        completed(turn())
+        val node = chat.replyNode!!.id
+        submit("suffix")
+        completed(turn())
+        val tail = chat.answer
+        tools = listOf(write())
+        pause = true
+        send = {
+            live.commitSupplement(target, text("after pause"))!!
+            listOf(writeCall)
+        }
+        assertEquals(TurnOutcome.Paused, turn(regenerate = node))
+        val id = chat.answer.id
+        val paused = reopen()
+        assertEquals(id, chat.contextState.regeneratingReplyId)
+        assertEquals(id, paused.id)
+        assertTrue(paused.canResumeOriginal())
+        assertEquals(ReplyContinuation.CONTINUE, chat.continuation(a.executionSource(model)))
+        send = { text("resumed") }
+        completed(turn(resume = true))
+        assertEquals(tail, reopen())
+        assertNull(chat.contextState.regeneratingReplyId)
+        assertEquals("after pause", requests.last().last().toText())
+        assertFalse(requests.last().any { it.toText() == "suffix" })
+        assertEquals(1, writes)
+        assertEquals(4, requests.size)
+    }
+
+    @Test fun forkDoesNotCopyUnsentSupplementOrItsAttachment() = scenario {
+        tools = listOf(write())
+        send = {
+            live.commitSupplement(target, text("for source") + log)!!
+            listOf(writeCall)
+        }
+        beforeRequest = { if (it.selected.isNotEmpty()) validate = { error("revoked") } }
+        assertTrue(turn() is TurnOutcome.Failed)
+        val source = reopen()
+        assertTrue(source.pending.isEmpty())
+        assertEquals(text("for source") + log, source.returnedInputs.single().parts)
+        val branch = chat.fork(source.id, emptySet()) { error("must not copy unsent file") }!!
+        assertTrue(branch.answer.returnedInputs.isEmpty())
+        assertTrue(branch.answer.originals.filterIsInstance<ModelStep>().last().supplements.isEmpty())
+        assertEquals(source.calls, branch.answer.calls)
+        assertEquals(source, reopen())
     }
 
     @Test fun `regenerate early node approve after reopen without consuming later messages or old inputs`() = scenario {
@@ -599,6 +970,49 @@ class OriginalTurnTest {
         assertEquals(1, writes)
     }
 
+    @Test fun gatewayDoesNotAdoptSupplement() = notAdopted(502)
+    @Test fun repeatedInputRejectionDoesNotAdoptSupplement() = notAdopted(400)
+    @Test fun partialStreamDoesNotAdoptSupplement() = notAdopted(null)
+
+    private fun notAdopted(status: Int?) = scenario {
+        tools = listOf(write())
+        stream = {
+            if (requests.size == 1) {
+                live.commitSupplement(target, text("not adopted") + log)!!
+                emit(StreamChunk.ToolCallStart("first", "write"))
+                emit(StreamChunk.ToolCallDelta("first", inputDelta = "{}"))
+                emit(StreamChunk.ToolCallEnd("first"))
+                emit(StreamChunk.Finish("tool_calls"))
+            } else if (status != null) {
+                throw HttpException("rejected", "context_length_exceeded", status)
+            } else {
+                emit(StreamChunk.TextStart("t"))
+                emit(StreamChunk.TextDelta("t", "unfinished"))
+                throw IOException("stream reset")
+            }
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        val saved = reopen()
+        val count = if (status == 400) 3 else 2
+        assertEquals(count, requests.size)
+        assertTrue(requests.drop(1).all { it.last().parts == text("not adopted") + log })
+        val step = saved.originals.filterIsInstance<ModelStep>().last()
+        assertEquals(InputDelivery.SENT, saved.delivery(step))
+        assertEquals(listOf(saved.originals.filterIsInstance<HistoryInput>().single().id), step.supplements)
+        assertEquals(1, saved.originals.filterIsInstance<ModelResponse>().size)
+        assertTrue(saved.returnedInputs.isEmpty())
+        val progress = if (status == null) AttemptFailure.Progress.OUTPUT_RECEIVED else AttemptFailure.Progress.REJECTED
+        assertEquals(List(count - 1) { progress }, saved.originals.filterIsInstance<AttemptFailure>().map { it.progress })
+        stream = null
+        completed(turn(b, resume = true))
+        assertTrue(reopen().returnedInputs.isEmpty())
+        submit("next")
+        completed(turn())
+        assertEquals(count + 2, requests.size)
+        assertFalse(requests.drop(count).flatten().any { "not adopted" in it.toText() || log in it.parts })
+        assertEquals(1, writes)
+    }
+
     @Test fun `explicit rejection recompiles the same step without draining new supplements`() = scenario {
         tools = listOf(write())
         var checks = 0
@@ -620,6 +1034,10 @@ class OriginalTurnTest {
         assertEquals(1, saved.originals.filterIsInstance<HistoryInput>().size)
         assertEquals(2, saved.originals.filterIsInstance<ModelStep>().size)
         assertEquals(3, saved.originals.filterIsInstance<ModelAttempt>().size)
+        submit("another question")
+        completed(turn(b))
+        assertEquals(1, requests.last().count { it.toText() == "first" })
+        assertFalse(requests.last().any { it.toText() == "late" })
     }
 
     @Test fun `real compiler transforms and meters a supplement without publishing it to maintenance`() = scenario {

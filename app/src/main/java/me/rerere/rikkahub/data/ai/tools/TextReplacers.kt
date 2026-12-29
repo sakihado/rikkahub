@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.ai.core.ToolFailure
+
 /**
  * workspace_edit_file 使用的文本替换器, 按 [WorkspaceEditReplacers] 顺序逐级尝试,
  * 前一级找不到任何匹配时才会降级到下一级更宽松的匹配策略。
@@ -44,11 +46,11 @@ fun replaceText(
     for (replacer in replacers) {
         val matches = replacer.findMatches(content, oldText, newText)
         if (matches.isEmpty()) continue
-        if (!replaceAll) {
-            require(matches.size == 1) {
+        if (!replaceAll && matches.size != 1) {
+            throw ToolFailure(
                 "old_text matches ${matches.size} locations (strategy: ${replacer.name}); " +
                     "add more surrounding context to make it unique, or set replace_all=true"
-            }
+            )
         }
         val applied = if (replaceAll) matches.sortedBy { it.start } else listOf(matches.minBy { it.start })
         val builder = StringBuilder(content.length)
@@ -66,7 +68,7 @@ fun replaceText(
             strategy = replacer.name,
         )
     }
-    throw IllegalArgumentException(
+    throw ToolFailure(
         "old_text was not found, even with whitespace-tolerant matching; " +
             "read the file again and copy old_text exactly from its current content"
     )

@@ -28,6 +28,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolFailure
+import me.rerere.ai.core.beforeToolEffect
 import me.rerere.ai.ui.DiffMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
@@ -97,10 +99,12 @@ internal fun createWorkspaceTools(
             })
         }
         if (workspace.capabilities().fileWriteTools) {
-            add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
+            add(createWriteFileTool(layout, ::needsApproval) { path, text, overwrite ->
+                workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite, hostAccess)
+            })
             add(createEditFileTool(layout, ::needsApproval, ::readText) { path, text ->
                 // Reading and preparing a batch can suspend before the only write.
-                check(bindingIsCurrent()) { revoked }
+                if (!bindingIsCurrent()) throw ToolFailure(revoked)
                 workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite = true, hostAccess)
             })
         }
@@ -122,7 +126,7 @@ internal fun createWorkspaceTools(
                 }
             },
             execute = { args ->
-                check(bindingIsCurrent()) { revoked }
+                if (!bindingIsCurrent()) throw ToolFailure(revoked)
                 tool.execute(args)
             },
         )
@@ -192,15 +196,13 @@ internal fun createReadFileTool(
 
 private fun JsonObject.positiveInt(name: String, default: Int): Int {
     val value = this[name] ?: return default
-    return requireNotNull(value.jsonPrimitive.intOrNull?.takeIf { it > 0 }) { "$name must be a positive integer" }
+    return (value as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: throw ToolFailure("$name must be a positive integer")
 }
 
-private fun createWriteFileTool(
-    workspaceId: String,
+internal fun createWriteFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
-    workspaceRepository: WorkspaceRepository,
-    hostAccess: Boolean,
+    writeAbsoluteText: suspend (String, String, Boolean) -> WorkspaceFileEntry,
 ) = Tool(
     name = "workspace_write_file",
     description = """
@@ -227,9 +229,12 @@ private fun createWriteFileTool(
     execute = {
         val params = it.jsonObject
         val path = workspaceFilePath(layout, params, "path", writing = true)
-        val text = params.string("text") ?: error("text is required")
-        val overwrite = params["overwrite"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-        val entry = workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite, hostAccess)
+        val text = (params["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ToolFailure("text is required and must be a string")
+        val overwrite = params["overwrite"]?.let { value ->
+            (value as? JsonPrimitive)?.booleanOrNull ?: throw ToolFailure("overwrite must be a boolean")
+        } ?: true
+        val entry = writeAbsoluteText(path, text, overwrite)
         listOf(UIMessagePart.Text(entry.toJson().toString()))
     },
 )
@@ -312,8 +317,10 @@ internal fun createEditFileTool(
     execute = editFile@{ input ->
         val params = input.jsonObject
         val path = workspaceFilePath(layout, params, "path", writing = true)
-        val edits = params.workspaceEdits()
-        val original = readText(path)
+        val edits = beforeToolEffect("Provide old_text and new_text strings or a non-empty edits array, not both") {
+            params.workspaceEdits()
+        }
+        val original = beforeToolEffect("Cannot read the file for editing; check the path and read access") { readText(path) }
         var updated = original
         var replacements = 0
         val strategies = linkedSetOf<String>()
@@ -321,8 +328,8 @@ internal fun createEditFileTool(
             currentCoroutineContext().ensureActive()
             val result = try {
                 replaceText(updated, edit.oldText, edit.newText, edit.replaceAll)
-            } catch (e: IllegalArgumentException) {
-                error("Edit ${index + 1} of ${edits.size}: ${e.message} (path: $path)")
+            } catch (failure: ToolFailure) {
+                throw ToolFailure("Edit ${index + 1} of ${edits.size}: ${failure.hint}")
             }
             // Validate every edit, but never rewrite a fuzzy match for an identical pair.
             if (edit.oldText == edit.newText || result.updated == updated) return@forEachIndexed
@@ -338,7 +345,9 @@ internal fun createEditFileTool(
             }.toString()))
         }
         // One diff against the original, never an intermediate result or a second write.
-        val metadata = generateUnifiedDiff(original, updated, path)?.let { DiffMetadata(diff = it).toMetadata() }
+        val metadata = beforeToolEffect("Cannot prepare the edit diff; check the file and reduce the edit size") {
+            generateUnifiedDiff(original, updated, path)?.let { DiffMetadata(diff = it).toMetadata() }
+        }
         currentCoroutineContext().ensureActive()
         val entry = writeAbsoluteText(path, updated)
         listOf(
@@ -778,13 +787,13 @@ private suspend fun WorkspaceRepository.readImageInRootfs(
 }
 
 private fun workspaceFilePath(layout: WorkspaceLayout, args: JsonObject, key: String, writing: Boolean = false): String {
-    val path = args.string(key)?.replace('\\', '/')?.trim()?.takeIf { it.isNotEmpty() }
-        ?: throw IllegalArgumentException("$key is required")
+    val path = (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.replace('\\', '/')?.trim()?.takeIf { it.isNotEmpty() } ?: throw ToolFailure("$key is required")
     val normalized = requireNotNull(layout.normalizeToolPath(path)) {
         "Path is outside the accessible workspace mounts: $path"
     }
-    require(!writing || !layout.isReadOnly(normalized)) {
-        "Path is mounted strictly read-only: $path. Write files inside ${layout.workspaceDir} instead, or use $WORKSPACE_EXPORT_FILE_TOOL_NAME."
+    if (writing && layout.isReadOnly(normalized)) {
+        throw ToolFailure("Path is mounted strictly read-only. Write files inside ${layout.workspaceDir} instead.")
     }
     return normalized
 }
@@ -798,8 +807,10 @@ internal fun workspaceFileApproval(
 ): Requirement = try {
     val path = workspaceFilePath(layout, input.jsonObject, key, writing)
     confirmation(requiresConfirmation || writing && !layout.isWritable(path))
-} catch (e: IllegalArgumentException) {
-    Requirement.Reject(e.message ?: "Invalid workspace path")
+} catch (e: ToolFailure) {
+    Requirement.Reject(e.hint, invalidInput = true)
+} catch (_: IllegalArgumentException) {
+    Requirement.Reject("Path is outside the accessible workspace mounts")
 }
 
 private inline fun workspacePathApproval(validate: () -> Unit): Requirement.Reject? = try {

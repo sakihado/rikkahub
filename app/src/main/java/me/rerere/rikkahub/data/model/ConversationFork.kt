@@ -35,7 +35,14 @@ internal fun Conversation.fork(
         val candidates = node.candidates
         if (candidates != null) node.copy(id = Uuid.random(), candidates = candidates.map { candidate ->
             // Copy evidence, never the original session's inbox or authority to run a call.
-            candidate.copy(pending = emptyList(), originals = candidate.originals.map { it.forkFiles(copyFile) })
+            val returned = candidate.returnedInputs.mapTo(mutableSetOf()) { it.id }
+            candidate.copy(pending = emptyList(), originals = candidate.originals.mapNotNull { item ->
+                when {
+                    item.id in returned -> null
+                    item is ModelStep && item.supplements.any(returned::contains) -> item.copy(supplements = emptyList())
+                    else -> item.forkFiles(copyFile)
+                }
+            })
         }) else node.copy(id = Uuid.random(), messages = node.messages.map { message ->
             message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
         })

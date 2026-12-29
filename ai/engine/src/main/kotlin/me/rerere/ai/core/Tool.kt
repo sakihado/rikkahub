@@ -1,5 +1,6 @@
 package me.rerere.ai.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -8,6 +9,20 @@ import me.rerere.ai.agent.DelegationPolicy
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+
+/** An explicit negative receipt. Only supply a model-safe hint, never a backend exception or request. */
+class ToolFailure(val hint: String) : IllegalArgumentException(hint)
+
+/** Only for validation, preparation and reads. Never wrap a write or its receipt processing. */
+inline fun <T> beforeToolEffect(hint: String, block: () -> T): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: ToolFailure) {
+    throw e
+} catch (_: Exception) {
+    throw ToolFailure(hint)
+}
 
 @Serializable
 data class Tool(

@@ -258,7 +258,7 @@ internal class TurnEngine {
                             override val replyId = site.replyId
                             private fun node() = session.currentOriginal(reply).messageNodes[start.position]
                             override fun candidate() = checkNotNull(node().selectedCandidate)
-                            override fun selectInput() = session.currentOriginal(reply).selectStep(site)
+                            override suspend fun selectInput() = session.stepSnapshot(reply).selectStep(site)
                             override fun display() = node().currentMessage
                         }
                     } else null

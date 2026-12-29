@@ -98,7 +98,7 @@ val MessageNode.selectedCandidate get() = candidates?.get(selectIndex)
 val HistoryCandidate.execution get() = originals.lastOrNull { it is ExecutionStart } as? ExecutionStart
 val HistoryCandidate.settlement get() = originals.lastOrNull { it is ExecutionEnd || it is ExecutionStart } as? ExecutionEnd
 
-/** No result inference from the ledger, presence in storage, or a later step's success. */
+/** Transport only. SENT includes rejections and incomplete streams; only a ModelResponse adopts inputs. */
 enum class InputDelivery { NOT_SENT, UNKNOWN, SENT }
 
 fun HistoryCandidate.delivery(step: ModelStep): InputDelivery {
