@@ -78,10 +78,7 @@ class ChatCompletionsAPI(
         val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
 
         val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
-        val finishReason = choice["finish_reason"]
-            ?.jsonPrimitive
-            ?.content
-            ?: "unknown"
+        val finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
         val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
 
         TextGenerationResult(

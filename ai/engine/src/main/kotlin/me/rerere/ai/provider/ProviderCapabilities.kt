@@ -11,6 +11,26 @@ enum class ProviderProtocol(val wireId: String, val builtIns: Set<BuiltInTools> 
     CLAUDE_MESSAGES("claude_messages", setOf(BuiltInTools.Search)),
 }
 
+/** Transport completion (including a gateway's bare DONE) is checked separately.
+ * Preserve compatible Chat stops, but do not give an unknown explicit stop local execution rights. */
+enum class ToolTermination { COMPLETE, TRUNCATED, REJECTED }
+
+fun ProviderProtocol.toolTermination(reason: String?): ToolTermination {
+    val end = reason?.lowercase() ?: return ToolTermination.COMPLETE
+    if (end == "incomplete:content_filter") return ToolTermination.REJECTED
+    if (end.startsWith("incomplete")) return ToolTermination.TRUNCATED
+    val complete = when (end) {
+        "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded",
+        "continuation", "requires_continuation", "pause_turn" -> return ToolTermination.TRUNCATED
+        "stop", "tool_calls", "function_call" -> true
+        "tool_use", "end_turn" -> this == ProviderProtocol.CLAUDE_MESSAGES
+        "completed" -> this == ProviderProtocol.OPENAI_RESPONSES || this == ProviderProtocol.GOOGLE_INTERACTIONS
+        "requires_action" -> this == ProviderProtocol.GOOGLE_INTERACTIONS
+        else -> false
+    }
+    return if (complete) ToolTermination.COMPLETE else ToolTermination.REJECTED
+}
+
 /** Request policy only. Rendering, upload and wire formats stay with their existing owners. */
 class ProviderCapabilities private constructor(provider: ProviderSetting?, model: Model) {
     enum class Pdf {

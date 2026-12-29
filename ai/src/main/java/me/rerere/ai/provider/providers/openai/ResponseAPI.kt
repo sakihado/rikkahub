@@ -493,6 +493,7 @@ class ResponseAPI(
 
     internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
+        var unfinishedCall: String? = null
         val parts = arrayListOf<UIMessagePart>()
 
         outputs.forEach { outputItem ->
@@ -549,6 +550,7 @@ class ResponseAPI(
                 }
 
                 "function_call" -> {
+                    unfinishedCall = unfinishedCall ?: output.unfinishedCall()
                     val callId = output["call_id"]?.jsonPrimitive?.content ?: error("call_id not found")
                     val name = output["name"]?.jsonPrimitive?.content ?: error("name not found")
                     val arguments =
@@ -605,7 +607,7 @@ class ResponseAPI(
                 role = MessageRole.ASSISTANT,
                 parts = parts,
             ),
-            finishReason = jsonObject["status"]?.jsonPrimitive?.contentOrNull,
+            finishReason = jsonObject.responseFinish(unfinishedCall),
             usage = parseTokenUsage(jsonObject["usage"]?.jsonObject)
         )
     }
@@ -729,4 +731,18 @@ internal fun resolveResponseProviderCapabilities(
         alwaysIncludeEncryptedContent = true,
         reserved = STATELESS_RESPONSES_FIELDS,
     )
+}
+
+/** Only a final output item is authoritative; an added item normally starts in_progress. */
+internal fun JsonObject.unfinishedCall(): String? =
+    this["status"]?.jsonPrimitive?.contentOrNull?.takeUnless { it == "completed" }
+
+internal fun JsonObject?.responseFinish(unfinishedCall: String?, event: String? = null): String? {
+    if (event == "cancelled") return event
+    val status = this?.get("status")?.jsonPrimitive?.contentOrNull ?: event
+    if (status == "incomplete" || event == "incomplete") {
+        val details = this?.get("incomplete_details") as? JsonObject
+        return details?.get("reason")?.jsonPrimitive?.contentOrNull?.let { "incomplete:$it" } ?: "incomplete"
+    }
+    return if (status == null || status == "completed") unfinishedCall ?: status else status
 }

@@ -216,7 +216,7 @@ internal class ContextHistory(
 
     // Only the resolved snapshot can supply note text. Obsolete updates and view results are not
     // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
-    fun requestDisplay(message: UIMessage): UIMessage {
+    private fun requestDisplay(message: UIMessage): UIMessage {
         val marked = display(message)
         if (marked.parts.none { it.isDerivedReceipt }) return marked
         return marked.copy(parts = marked.parts.map { part ->
@@ -225,17 +225,28 @@ internal class ContextHistory(
         })
     }
 
+    /** Only markers and batch boundaries use the original coordinates. The protocol
+     * payload and the user group come from the same active view as a real request. */
+    fun trimOriginal(visible: UIMessage): UIMessage {
+        val row = byId.getValue(visible.id)
+        return if (row === visible) row else requestDisplay(row)
+    }
+
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
         if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
         val replace = selected.lastOrNull { it.representation == Representation.SUMMARY }
+        val replacement = replace?.let { checkNotNull(summary(message)) }
         val site = message.originalSite
         // A summary, partial slice or omitted attachment keeps the same input ID. It
         // must not certify private output generated against the complete question.
         val marked = if (site != null && message.role == MessageRole.USER &&
             (replace != null || selected.size != message.parts.size || selected.any { it.part.isOmitted() })) {
-            val view = selected.joinToString { "${it.index}:${it.part.isOmitted()}" } + ":" + replace?.let { summary(message)?.id }
+            // The UUID owns edits and trims; only a content-bound witness can certify
+            // this rendition. Older UUID-only summary witnesses cannot match it.
+            val view = selected.joinToString { "${it.index}:${it.part.isOmitted()}" } + ":" +
+                replacement?.let { "${it.id}:${fingerprint(it.text)}" }
             message.copy(originalSite = site.copy(inputView = fingerprint(view)))
         } else requestDisplay(message)
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
@@ -250,7 +261,9 @@ internal class ContextHistory(
         val origins = mutableListOf<Int?>()
         val parts = selected.mapNotNull { unit ->
             val projected = when {
-                unit === replace -> UIMessagePart.Text("[Historical ${message.role.name} summary, not a new request]\n" + summary(message)!!.text).verbatim().from(ProjectedText.SUMMARY)
+                unit === replace -> UIMessagePart.Text(
+                    "[Historical ${message.role.name} summary, not a new request]\n" + checkNotNull(replacement).text,
+                ).verbatim().from(ProjectedText.SUMMARY)
                 verbatim && unit.part is UIMessagePart.Text && unit.representation != Representation.SUMMARY -> unit.part.verbatim()
                 unit.representation == Representation.SUMMARY -> null
                 (unsafeReplay || unit.batch in absentBatches) && unit.firstCoverage != null &&

@@ -163,6 +163,7 @@ fun UIMessage.inspectToolPayloads(
     include: (Int) -> Boolean = { true },
     allowFold: (Int) -> Boolean = { true },
     user: ReplayQuestion? = null,
+    visible: UIMessage = this,
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
     val prefixLimit = localPrefixLimit()
@@ -224,12 +225,14 @@ fun UIMessage.inspectToolPayloads(
             is UIMessagePart.ServerTool -> {
                 if (!canReferenceServer()) continue
                 output = if (replay == null) part.serverCost() else {
-                    // A foreign server item's raw blocks do not fund a trim. Only its
-                    // visible evidence can. The marked result is always a single marker.
-                    val projected = replay.projectMessage(this, user) ?: continue
-                    when (val sent = projected.parts.getOrNull(i)) {
+                    // canReferenceServer guarantees exactly one server item among plain
+                    // text. A summary can move that item AND invalidate its native segment.
+                    val slot = if (this === visible) i else visible.parts.indexOfFirst { it is UIMessagePart.ServerTool }
+                    if (slot < 0) continue
+                    val projected = replay.projectMessage(visible, user) ?: continue
+                    when (val sent = projected.parts.getOrNull(slot)) {
                         is UIMessagePart.ServerTool -> sent.serverCost()
-                        is UIMessagePart.Text -> projected.parts.drop(parts.size).fold(sent.text.cost()) { sum, extra ->
+                        is UIMessagePart.Text -> projected.parts.drop(visible.parts.size).fold(sent.text.cost()) { sum, extra ->
                             sum + (extra as UIMessagePart.Text).text.cost()
                         }
                         else -> continue
@@ -257,6 +260,7 @@ fun UIMessage.inspectToolPayloads(
 
 suspend fun List<UIMessage>.inspectHistoryTrim(
     replay: ReplayTarget?,
+    original: (UIMessage) -> UIMessage = { it },
     allowFold: (Uuid, Int) -> Boolean = { _, _ -> true },
     include: (Uuid, Int) -> Boolean = { _, _ -> true },
 ): HistoryTrimStats = withContext(Dispatchers.Default) {
@@ -265,8 +269,9 @@ suspend fun List<UIMessage>.inspectHistoryTrim(
     var user: ReplayQuestion? = null
     this@inspectHistoryTrim.forEachIndexed { index, message ->
         user = message.advanceQuestion(user)
-        val stats = message.inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
-            { include(message.id, it) }, { allowFold(message.id, it) }, user)
+        if (message.role != MessageRole.ASSISTANT) return@forEachIndexed
+        val stats = original(message).inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
+            { include(message.id, it) }, { allowFold(message.id, it) }, user, visible = message)
         active += stats.activeBytes
         steps += stats.steps
     }

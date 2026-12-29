@@ -1,5 +1,7 @@
 package me.rerere.ai.provider.providers.openai
 
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.stream.mergeFinish
 import me.rerere.ai.provider.providers.openAiUsage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -79,7 +81,9 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                             ))
                         }
                     }
-                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
+                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let {
+                        finishReason = ProviderProtocol.OPENAI_CHAT_COMPLETIONS.mergeFinish(finishReason, it)
+                    }
                 }
                 parseUsage(payload["usage"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             }

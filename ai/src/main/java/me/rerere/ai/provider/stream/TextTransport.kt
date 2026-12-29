@@ -1,5 +1,8 @@
 package me.rerere.ai.provider.stream
 
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.ToolTermination
+import me.rerere.ai.provider.toolTermination
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -35,6 +38,10 @@ internal fun Request.Builder.postJson(tag: String, body: JsonObject): Request {
     logRequestBody(tag, "post") { text }
     return post(text.toRequestBody("application/json".toMediaType())).build()
 }
+
+/** Keep draining usage snapshots, but never let a trailing success undo a failed candidate. */
+internal fun ProviderProtocol.mergeFinish(previous: String?, next: String): String =
+    if (previous == null || toolTermination(previous) == ToolTermination.COMPLETE) next else previous
 
 /** Gateways can send a plain JSON refusal instead of the protocol's typed SSE event.
  * Inspect the envelope only: errors inside a tool result are not generation failures. */

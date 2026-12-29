@@ -1,5 +1,7 @@
 package me.rerere.ai.provider.providers.claude
 
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.stream.mergeFinish
 import me.rerere.ai.provider.providers.claudeUsage
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.provider.providers.UsageSnapshots
@@ -40,7 +42,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
             responseModel = message["model"]?.jsonPrimitive?.contentOrNull ?: responseModel
         }
         dataJson["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let {
-            finishReason = it
+            finishReason = ProviderProtocol.CLAUDE_MESSAGES.mergeFinish(finishReason, it)
         }
 
         val chunks = buildList {

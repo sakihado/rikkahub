@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.ReplayQuestion
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -185,6 +186,158 @@ class OriginalContextTest {
         val redacted = wire(excluded, google)
         assertFalse("later-constraint" in redacted || "signed-empty" in redacted)
         assertTrue("android-constraint" in redacted)
+    }
+
+    private fun settled(step: ModelStep, response: ModelResponse): Array<HistoryOriginal> {
+        val start = ExecutionStart(chat.id, step.source, 1, "fixture", id = step.executionId)
+        val attempt = ModelAttempt(step.id)
+        return arrayOf(start, step, attempt, response.copy(attemptId = attempt.id),
+            ExecutionEnd(start.id, AssistantStopReason.COMPLETED))
+    }
+
+    @Test fun releaseWithSummarizedQuestionUsesOnlyVisibleSearchEvidence() = isolated {
+        fun search(id: String, query: String, result: String) = ResponseBlock.Content(
+            ContextBaselineWorkloads.responsesServerSearch(id, query, result))
+        val first = step()
+        val short = ModelResponse(first.id, listOf(search("srv-first", "private-" + "x".repeat(1500), "brief")))
+        val second = step().copy(executionId = Uuid.random())
+        val long = ModelResponse(second.id, listOf(search("srv-second", "public", "evidence-" + "y".repeat(5000))))
+        val middle = HistoryInput(InputOrigin.User, text("second question"))
+        val tail = HistoryInput(InputOrigin.User, text("next"))
+        val saved = repo.insertConversation(chat.append(*settled(first, short))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(middle))
+            .addCandidate(Uuid.random(), HistoryCandidate.answer(middle.id).append(*settled(second, long)))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(tail)))
+        val original = ContextHistory(reopen(saved.id))
+        val replaced = original.command(question.id, ContextAction.SUMMARY, value = "summary")
+        suspend fun checkPlan(view: ContextHistory, label: String, route: ProviderSetting = a, native: Boolean = false) {
+            val wire = wire(view, route)
+            assertEquals(native, "private-" in wire)
+            assertTrue("brief" in wire && "evidence-" in wire)
+            val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+                goal = MaintenanceGoal.RELEASE, tokens = 300)
+            val plan = view.planMaintenance(MaintenanceOrigin.USER, options.intent, route, model = model,
+                options = options, params = params, meter = AppRequestMeter)
+            val preview = plan.preview(model, null)
+            val result = ContextManager(route, manualModel = model, manualParams = params, meter = AppRequestMeter) { _, _ ->
+                error("trim must never pay for a summary")
+            }.applyManual(plan, System.nanoTime())
+            val record = result.state.records.single()
+            val after = wire(result, route)
+            val chosen = plan.targets.map { it.toolCallId }
+            val estimate = plan.stats.steps.firstOrNull { it.messageId == short.id }?.savedTokens ?: 0L
+            println("$label estimate=$estimate selected=$chosen before=${record.before} after=${record.after} " +
+                "net=${preview.estimatedNetTokens} shortfall=${preview.shortfall}")
+            assertEquals(ContextProjection(view).historyTokens(route, params, AppRequestMeter), record.before)
+            assertEquals(ContextProjection(result).historyTokens(route, params, AppRequestMeter), record.after)
+            assertEquals(preview.estimatedNetTokens, (record.before - record.after).toLong())
+            assertEquals(preview.shortfall, record.shortfall)
+            assertFalse(preview.requiresModel || "private-" in after)
+            assertEquals(label, native, estimate >= 300)
+            assertEquals(label, 0L, preview.shortfall)
+            assertTrue(label, preview.estimatedNetTokens >= 300)
+            assertEquals(label, native, "evidence-" in after)
+            assertEquals(label, listOf(if (native) "srv-first" else "srv-second"), chosen)
+        }
+        checkPlan(original, "original", native = true)
+        checkPlan(replaced.command(short.id, ContextAction.PIN_TOOL, 0), "protected")
+        checkPlan(original, "foreign", a.copy(apiKey = "foreign"))
+        checkPlan(replaced, "summary")
+        checkPlan(replaced.command(question.id, ContextAction.RESTORE), "restored", native = true)
+        checkPlan(replaced.command(question.id, ContextAction.PIN_BODY), "original pinned", native = true)
+        val covered = original.compacted(1, "historical task")
+        checkPlan(covered, "fully covered question")
+        val hidden = original.command(question.id, ContextAction.EXCLUDE)
+        checkPlan(hidden, "excluded")
+        checkPlan(hidden.command(question.id, ContextAction.INCLUDE), "included", native = true)
+    }
+
+    @Test fun releaseMeasuresProjectedSearchButKeepsItsOriginalSlot() = isolated {
+        val opening = question.copy(parts = text("opening") + text("detail"))
+        val start = step()
+        val search = ContextBaselineWorkloads.responsesServerSearch("srv", "private-" + "x".repeat(36000), "brief")
+        val response = ModelResponse(start.id, (text("first") + text("next") + search).map { ResponseBlock.Content(it) })
+        val source = Conversation.ofId(chat.id).addCandidate(Uuid.random(), HistoryCandidate.input(opening))
+            .addCandidate(node, answer.append(*settled(start, response)))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("next"))))
+        val h = ContextHistory(reopen(repo.insertConversation(source).id))
+        val stats = h.trimStats(a, params = params, meter = AppRequestMeter)
+        assertTrue(stats.steps.single().savedTokens > 8900)
+        assertEquals(2, stats.steps.single().partIndex)
+        val collapsed = h.command(response.id, ContextAction.SUMMARY, value = "response summary")
+        val partial = h.compacted(1, "earlier detail", slices = listOf(CoveredSlice(question.id, listOf(1))))
+        for (history in listOf(partial, collapsed, h.command(question.id, ContextAction.SUMMARY, value = "question summary"))) {
+            val actual = wire(history)
+            val candidate = history.trimStats(a, params = params, meter = AppRequestMeter)
+            println("large search wire=${actual.length} active=${candidate.activeBytes} candidates=${candidate.steps.map { it.savedTokens }}")
+            assertTrue("brief" in actual && "private-" !in actual)
+            assertTrue(candidate.steps.isEmpty() && candidate.activeBytes < 512)
+        }
+        // Price a slice containing only the assistant row, using the question *outside* the slice.
+        for (history in listOf(h, partial, collapsed)) {
+            val plan = history.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, a,
+                model = model, range = HandoffRange.Messages(response.id, response.id), params = params, meter = AppRequestMeter)
+            val handoff = checkNotNull(plan.handoff)
+            assertEquals(response.id, handoff.slices.single().messageId)
+            assertEquals(history === h, handoff.estimatedTokens > 8900)
+        }
+        val reference = h.command(response.id, ContextAction.TRIM, 2).state.trimmed.single()
+        assertEquals(response.id, reference.messageId)
+        assertEquals(2, reference.partIndex)
+        assertEquals(h.byId.getValue(response.id).blockVersion(2), reference.version)
+    }
+
+    @Test fun legacySummaryIdentityDoesNotProveItsContent() = isolated {
+        val summary = BodySummary(ContextHistory(chat).byId.getValue(question.id).bodySource(), "summary-A")
+        val oldGroup = ReplayQuestion.input(question.id, view = fingerprint("0:false:${summary.id}")).group
+        val sent = step(route = google)
+        val signature = GoogleThoughtMetadata("old-signature", "google:${google.id}:generativelanguage.googleapis.com").toMetadata()
+        val response = ModelResponse(sent.id, listOf(ResponseBlock.Content(UIMessagePart.Text("old answer", metadata = signature))),
+            replayInput = question.id, replayGroup = oldGroup)
+        val saved = repo.insertConversation(chat.append(sent, response).copy(contextState =
+            ConversationContext(summaries = listOf(summary))))
+        val h = ContextHistory(reopen(saved.id))
+        for (view in listOf(h, h.command(question.id, ContextAction.SUMMARY, value = "summary-B"),
+            h.command(question.id, ContextAction.RESTORE))) {
+            val actual = wire(view, google)
+            assertTrue("old answer" in actual && "old-signature" !in actual)
+            assertEquals(oldGroup, view.byId.getValue(response.id).originalSite?.replayGroup)
+        }
+    }
+
+    @Test fun releaseRespectsTheVisibleSupplementGroupAndMixedReplayBoundary() = isolated {
+        val other = input.copy(id = Uuid.random(), parts = text("also check logs"))
+        val first = step(input, other)
+        val search = ContextBaselineWorkloads.responsesServerSearch("srv", "private-" + "x".repeat(36000), "brief")
+        val response = ModelResponse(first.id, listOf(ResponseBlock.Content(search)))
+        val start = ExecutionStart(chat.id, first.source, 1, "fixture", id = first.executionId)
+        val attempt = ModelAttempt(first.id)
+        val after = step(route = google).copy(executionId = Uuid.random())
+        val signature = GoogleThoughtMetadata("partial-group", "google:${google.id}:generativelanguage.googleapis.com").toMetadata()
+        // This later response saw the opening and only the second supplement.
+        val partial = ModelResponse(after.id, listOf(ResponseBlock.Content(UIMessagePart.Text("later answer", metadata = signature))),
+            replayInput = other.id, replayGroup = ReplayQuestion.input(other.id, ReplayQuestion(question.id)).group)
+        val saved = repo.insertConversation(chat.append(start, input, other, first, attempt,
+            response.copy(attemptId = attempt.id), ExecutionEnd(start.id, AssistantStopReason.COMPLETED), *settled(after, partial))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("next")))))
+        val h = ContextHistory(reopen(saved.id))
+        val hidden = h.command(input.id, ContextAction.EXCLUDE)
+        val summary = hidden.command(other.id, ContextAction.SUMMARY, value = "logs")
+        for (view in listOf(h, hidden, summary, hidden.command(input.id, ContextAction.INCLUDE))) {
+            val body = wire(view)
+            assertEquals(!view.excluded(input.id), "private-" in body)
+            assertTrue("brief" in body)
+            val googleBody = wire(view, google)
+            assertTrue("later answer" in googleBody)
+            assertEquals(view === hidden, "partial-group" in googleBody)
+            // The existing mixed-transcript rule still protects a server item among supplements.
+            val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+                goal = MaintenanceGoal.RELEASE, tokens = 300)
+            val plan = view.planMaintenance(MaintenanceOrigin.USER, options.intent, a, model = model,
+                options = options, params = params, meter = AppRequestMeter)
+            assertTrue(plan.targets.isEmpty() && plan.stats.steps.isEmpty())
+            assertEquals(plan.window.before, plan.afterTrim)
+        }
     }
 
     @Test fun delegatedQuestionIsAProtocolInputButNeverAPersonalDecision() = isolated {

@@ -251,7 +251,8 @@ internal suspend fun ContextHistory.trimStats(
     params: TextGenerationParams? = null,
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
 ) = meter.inspectTrim(
-    messages = modelBranch.map(::requestDisplay),
+    messages = active,
+    original = ::trimOriginal,
     provider = provider,
     params = params,
     allowFold = { id, index -> limits[id]?.fold != false && units(id)[index].canTrim && (single == null || index == single) },

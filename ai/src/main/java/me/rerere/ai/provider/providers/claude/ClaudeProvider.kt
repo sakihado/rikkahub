@@ -95,6 +95,11 @@ internal val ProviderSetting.Claude.messagesReservedFields: Set<String>
 private const val CLAUDE_PAUSE_TURN = "pause_turn"
 private const val MAX_PAUSE_TURN_CONTINUATIONS = 5
 
+// Only provider-side work can continue automatically. A paused local batch must
+// reach the engine as unfinished, not be replayed and blessed by a later success.
+private fun UIMessage.canContinuePause(reason: String?, remaining: Int) =
+    reason == CLAUDE_PAUSE_TURN && remaining > 0 && parts.none { it is UIMessagePart.Tool && it.needsLocalHandling }
+
 // A pause can finish a server call from this step, never a historical call with a reused id.
 // Keep the prefill and its tool boundaries, but merge deltas only in the fresh response buffer.
 private fun List<UIMessage>.withClaudeResponse(response: UIMessage): List<UIMessage> {
@@ -130,7 +135,7 @@ internal suspend fun generateClaudeWithPauseTurn(
             if (result.usage == null || continuationCount > 0 && combinedUsage == null) total.copy(partial = true) else total
         }
 
-        if (result.finishReason != CLAUDE_PAUSE_TURN || continuationCount == maxContinuations) {
+        if (!combinedMessage.canContinuePause(result.finishReason, maxContinuations - continuationCount)) {
             return result.copy(
                 message = combinedMessage.copy(usage = combinedUsage),
                 usage = combinedUsage,
@@ -162,7 +167,7 @@ internal fun streamClaudeWithPauseTurn(
     repeat(maxContinuations + 1) { continuationCount ->
         val handler = StreamChunkHandler(model)
         var passUsage: TokenUsage? = null
-        var finish: StreamChunk.Finish? = null
+        var continuePause = false
         val responseIndexOffset = nextServerToolBlockIndex
 
         request(requestMessages, continuationCount > 0).collect { rawChunk ->
@@ -178,14 +183,13 @@ internal fun streamClaudeWithPauseTurn(
                 }
 
                 is StreamChunk.Finish -> {
-                    finish = chunk
+                    continuePause = chunk.protocolCompleted && responseMessages.single()
+                        .canContinuePause(chunk.finishReason, maxContinuations - continuationCount)
                     if (passUsage == null) {
                         missingReport = true
                         completedUsage?.let { emit(StreamChunk.Usage(it.copy(partial = true))) }
                     }
-                    if (!chunk.protocolCompleted || chunk.finishReason != CLAUDE_PAUSE_TURN ||
-                        continuationCount == maxContinuations
-                    ) {
+                    if (!continuePause) {
                         emit(if (continuationCount == 0) chunk else chunk.copy(continuation = ContinuationUsage(passUsage)))
                     }
                 }
@@ -194,9 +198,7 @@ internal fun streamClaudeWithPauseTurn(
             }
         }
 
-        if (finish?.protocolCompleted != true || finish?.finishReason != CLAUDE_PAUSE_TURN || continuationCount == maxContinuations) {
-            return@flow
-        }
+        if (!continuePause) return@flow
 
         completedUsage = completedUsage.sum(passUsage)
         requestMessages = messages.withClaudeResponse(responseMessages.single())
@@ -319,7 +321,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
         val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
         val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
-        val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+        val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull
         val usage = parseTokenUsage(bodyJson)
 
         return TextGenerationResult(

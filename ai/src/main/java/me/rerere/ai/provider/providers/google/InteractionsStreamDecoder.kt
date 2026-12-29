@@ -1,5 +1,7 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.stream.mergeFinish
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -45,33 +47,22 @@ internal class InteractionsStreamDecoder(
             throw failure
         }
         return when (eventType) {
-            "interaction.created" -> {
-                captureInteraction(interaction)
-                DecodeResult()
-            }
-
             "step.start" -> DecodeResult(startStep(payload))
             "step.delta" -> DecodeResult(stepDelta(payload))
             "step.stop" -> DecodeResult(stopStep(payload))
-
-            "interaction.completed" -> {
+            "interaction.created", "interaction.status_update", "interaction.completed" -> {
                 captureInteraction(interaction)
-                DecodeResult(
-                    chunks = buildList {
-                        parseInteractionsUsage(interaction?.get("usage")?.jsonObjectOrNull)?.let {
-                            add(StreamChunk.Usage(it))
-                        }
-                        addAll(finish())
-                    },
-                    completed = true,
-                )
+                payload.stringOrNull("status")?.let(::updateStatus)
+                val completed = eventType == "interaction.completed"
+                // A checkpoint can be the only report for a stopped generation. These
+                // are snapshots of the same attempt, not additional billable steps.
+                val usage = interaction?.get("usage")?.jsonObjectOrNull ?: payload["usage"]?.jsonObjectOrNull
+                DecodeResult(buildList {
+                    parseInteractionsUsage(usage)?.let { add(StreamChunk.Usage(it)) }
+                    if (completed) addAll(finish())
+                }, completed)
             }
-
-            else -> {
-                // interaction.status_update 等状态事件；未知事件按文档要求直接跳过
-                payload.stringOrNull("status")?.let { status = it }
-                DecodeResult()
-            }
+            else -> DecodeResult()
         }
     }
 
@@ -81,7 +72,12 @@ internal class InteractionsStreamDecoder(
         if (interaction == null) return
         interaction.stringOrNull("id")?.let { interactionId = it }
         interaction.stringOrNull("model")?.let { model = it }
-        interaction.stringOrNull("status")?.let { status = it }
+        interaction.stringOrNull("status")?.let(::updateStatus)
+    }
+
+    private fun updateStatus(next: String) {
+        // in_progress is provisional; a terminal cancellation or incomplete result is not.
+        status = ProviderProtocol.GOOGLE_INTERACTIONS.mergeFinish(status?.takeUnless { it == "in_progress" }, next)
     }
 
     private fun startStep(payload: JsonObject): List<StreamChunk> {

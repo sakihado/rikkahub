@@ -190,6 +190,7 @@ interface RequestMeter {
         messages: List<UIMessage>,
         provider: ProviderSetting?,
         params: TextGenerationParams? = null,
+        original: (UIMessage) -> UIMessage = { it },
         allowFold: (Uuid, Int) -> Boolean = { _, _ -> true },
         include: (Uuid, Int) -> Boolean = { _, _ -> true },
     ): HistoryTrimStats
@@ -340,10 +341,12 @@ private class EngineRequestMeter(
         messages: List<UIMessage>,
         provider: ProviderSetting?,
         params: TextGenerationParams?,
+        original: (UIMessage) -> UIMessage,
         allowFold: (Uuid, Int) -> Boolean,
         include: (Uuid, Int) -> Boolean,
     ): HistoryTrimStats = messages.inspectHistoryTrim(
         replay = provider?.let { replayTarget(it, params) },
+        original = original,
         allowFold = allowFold,
         include = include,
     )

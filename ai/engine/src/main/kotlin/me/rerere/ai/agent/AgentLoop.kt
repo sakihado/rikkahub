@@ -25,7 +25,10 @@ import me.rerere.ai.core.ApprovalGate
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.GenerationBinding
+import me.rerere.ai.provider.ToolTermination
 import me.rerere.ai.provider.executionSource
+import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.provider.toolTermination
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.CitationScope
 import me.rerere.ai.ui.ContinuationUsage
@@ -173,11 +176,14 @@ internal class AgentLoop(
             val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
             val outbound = step.copy(messages = step.messages.withoutToolMirrors(), params = params)
             val source = request.providerSetting.executionSource(params.model, params.customHeaders)
-            val output = if (request.stream) {
+            val (output, reason) = if (request.stream) {
                 stream(outbound, base, source, retry) { received = true }
             } else {
                 generate(outbound, base, source, retry) { received = true }
             }
+            // A terminal refusal is not a network failure. Do this outside the network
+            // retry, before finishStep can save media or the step can acquire local calls.
+            checkToolTermination(output, base, reason)
             return output to source
         }
         val (generated, source) = try {
@@ -285,7 +291,7 @@ internal class AgentLoop(
         source: ExecutionSource,
         retry: RetryPolicy,
         received: () -> Unit,
-    ): UIMessage {
+    ): Pair<UIMessage, String?> {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val stepStart = UIMessage(id = base.id, role = MessageRole.ASSISTANT, parts = emptyList(), annotations = base.annotations)
@@ -327,8 +333,7 @@ internal class AgentLoop(
                 }
                 if (finish?.protocolCompleted != true) throw java.io.EOFException("Incomplete model response")
                 val result = combined().withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO, step, finish.continuation)
-                checkToolTermination(result, base, finish.finishReason)
-                result
+                result to finish.finishReason
             }
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
@@ -341,7 +346,7 @@ internal class AgentLoop(
         source: ExecutionSource,
         retry: RetryPolicy,
         received: () -> Unit,
-    ): UIMessage {
+    ): Pair<UIMessage, String?> {
         // 非流式拿不到首 token 时间，只能统计最后一次尝试的整个请求耗时
         var requestMark = TimeSource.Monotonic.markNow()
         val result = withRetry(retry, onRetry = ::retryNetwork) {
@@ -360,8 +365,7 @@ internal class AgentLoop(
             usage = result.usage,
         ).withStepStats(base, requestTime, step, result.continuation)
         preview(generated, base, source)
-        checkToolTermination(generated, base, result.finishReason)
-        return generated
+        return generated to result.finishReason
     }
 
     private suspend fun beforeDispatch(source: ExecutionSource): GenerationBinding {
@@ -374,13 +378,14 @@ internal class AgentLoop(
     }
 
     private fun checkToolTermination(result: UIMessage, base: UIMessage, reason: String?) {
-        if (result.parts.drop(base.parts.size).none { it.needsLocalHandling() }) return
-        val stop = reason?.lowercase()
-        if (stop in setOf("length", "max_tokens", "max_output_tokens", "model_context_window_exceeded") ||
-            stop?.startsWith("incomplete") == true) throw TruncatedToolStep(base.copy(
-                parts = result.parts, finishedAt = result.finishedAt,
-                committedPartCount = base.parts.size,
+        if (result.parts.subList(base.parts.size, result.parts.size).none { it.needsLocalHandling() }) return
+        when (request.providerSetting.requestProtocol().toolTermination(reason)) {
+            ToolTermination.COMPLETE -> Unit
+            ToolTermination.REJECTED -> error("Model did not complete tool generation: ${reason?.take(80)}")
+            ToolTermination.TRUNCATED -> throw TruncatedToolStep(base.copy(
+                parts = result.parts, finishedAt = result.finishedAt, committedPartCount = base.parts.size,
             ))
+        }
     }
 
     /** Batch slots are transient. All durable joins, including reverse-order receipts, use local IDs. */

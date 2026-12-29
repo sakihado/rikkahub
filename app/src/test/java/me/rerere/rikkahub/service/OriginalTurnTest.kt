@@ -185,6 +185,7 @@ class OriginalTurnTest {
 
     private suspend fun turn(
         setting: ProviderSetting = a, resume: Boolean = false, claim: ReplyClaim? = null, regenerate: Uuid? = null,
+        streaming: Boolean = transport != null || stream != null,
     ): TurnOutcome = engine.runTurn(live, Uuid.random().toString(), regenerate,
         breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim,
     ) {
@@ -200,7 +201,7 @@ class OriginalTurnTest {
             override suspend fun shouldPause(message: UIMessage) = pause
         }
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
-            AgentRequest(recorded, setting, messages, tools, stream = transport != null || stream != null, maxSteps = limit,
+            AgentRequest(recorded, setting, messages, tools, stream = streaming, maxSteps = limit,
                 retry = retry, checkBinding = { validate() }) to hooks
         }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) })
     }
@@ -1085,10 +1086,11 @@ class OriginalTurnTest {
         settings: Settings,
         prompt: String = "system",
         notes: Boolean = false,
+        regenerate: Uuid? = null,
         observe: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     ): List<RequestBudget> {
         val budgets = mutableListOf<RequestBudget>()
-        completed(engine.runTurn(live, Uuid.random().toString()) { source ->
+        completed(engine.runTurn(live, Uuid.random().toString(), regenerate) { source ->
             val local = LocalTurnScope(settings.localResources(source), source)
             val compiler = PromptCompiler(prompt, null, null, TurnAttachments(local.binding.target.capabilities,
                 render = { _, _, _, _ -> error("unexpected render") }, ocr = { error("unexpected OCR") },
@@ -1110,7 +1112,7 @@ class OriginalTurnTest {
                     maintenance.prepare(input.history, rejected) { projection -> project(projection.forStep(input)) }
                 }) { _, _ -> error("unexpected aggregate") }
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
-                AgentRequest(provider, context.providerSetting, messages, executors, stream = false,
+                AgentRequest(transport ?: provider, context.providerSetting, messages, executors, stream = transport != null,
                     checkBinding = { maintenance.validateBudget() }) to hooks
             }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
         })
@@ -1260,16 +1262,232 @@ class OriginalTurnTest {
     private val done = "data: [DONE]\n\n"
     private val refused = """data: {"error":{"code":"context_length_exceeded","message":"too large"}}""" + "\n\n"
 
-    private fun googleFixture(respond: (Int) -> Pair<Int, String>): MutableList<String> {
+    private fun googleFixture(respond: (Int) -> Pair<Int, String>) = httpFixture(google, true, respond)
+
+    private fun httpFixture(route: ProviderSetting, streaming: Boolean, respond: (Int) -> Pair<Int, String>): MutableList<String> {
         val bodies = mutableListOf<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
             val (code, response) = respond(bodies.size)
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
-                .body(response.toResponseBody("text/event-stream".toMediaType())).build()
+                .body(response.toResponseBody((if (streaming) "text/event-stream" else "application/json").toMediaType())).build()
         }.build()
-        transport = ProviderManager(client, null) { _, _ -> error("unexpected account") }.getProviderByType(google)
+        transport = ProviderManager(client, null) { _, _ -> error("unexpected account") }.getProviderByType(route)
         return bodies
+    }
+
+    @Test fun googleCandidateStop() = candidate("STOP", AssistantStopReason.COMPLETED)
+    @Test fun googleCandidateLimit() = candidate("MAX_TOKENS", AssistantStopReason.TRUNCATED)
+    @Test fun googleCandidateMalformed() = candidate("MALFORMED_FUNCTION_CALL")
+    @Test fun googleCandidateUnexpected() = candidate("UNEXPECTED_TOOL_CALL")
+    @Test fun googleCandidateSafety() = candidate("SAFETY")
+    @Test fun googleCandidateContinuation() = candidate("CONTINUATION", AssistantStopReason.TRUNCATED)
+
+    private fun candidate(reason: String, stop: AssistantStopReason = AssistantStopReason.ERROR) = scenario {
+        tools = listOf(write())
+        val call = """{"functionCall":{"id":"one","name":"write","args":{}}}"""
+        val usage = """"usageMetadata":{"promptTokenCount":23,"candidatesTokenCount":2,"totalTokenCount":25}"""
+        val finish = "\"finishReason\":\"$reason\""
+        val next = """{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}"""
+        for (mode in listOf("json", "sse", "split-eof", "parallel", "late-stop")) {
+            if (mode != "json") submit(mode)
+            val count = if (mode == "parallel") 2 else 1
+            val calls = if (count == 1) call else "$call,${call.replace("one", "two")}"
+            val content = """"content":{"parts":[$calls]}"""
+            val body = """{"candidates":[{$content,$finish}],$usage}"""
+            val streaming = mode != "json"
+            val bodies = httpFixture(google, streaming) { request ->
+                200 to when {
+                    request > 1 -> if (streaming) "data: $next\n\n$done" else next
+                    !streaming -> body
+                    mode == "sse" -> "data: $body\n\n$done"
+                    mode == "late-stop" -> "data: $body\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n$done"
+                    else -> """data: {"candidates":[{$content}]}
+
+                        |data: {"candidates":[{$finish}],$usage}
+                    """.trimMargin() + "\n\n" + if (mode == "parallel") done else ""
+                }
+            }
+            val before = writes
+            val outcome = turn(google, streaming = streaming)
+            runCurrent()
+            val saved = reopen()
+            val facts = saved.originals
+            val attempts = facts.filterIsInstance<ModelAttempt>()
+            val failures = facts.filterIsInstance<AttemptFailure>()
+            val accepted = facts.filterIsInstance<ModelResponse>()
+            val dispatches = facts.filterIsInstance<CallDispatch>()
+            val results = facts.filterIsInstance<LocalResult>()
+            val end = saved.settlement?.reason
+            val observed = "$mode: $end requests=${bodies.size} attempts=${attempts.size} failures=${failures.size} " +
+                "responses=${accepted.size} writes=${writes - before} dispatches=${dispatches.size} receipts=${results.map { it.outcome }}"
+            println("$reason $observed")
+            assertEquals(bodies.size, attempts.size)
+            assertEquals(attempts.map { it.stepId }, facts.filterIsInstance<ModelStep>().map { it.id })
+            val record = ledger.records.single { it.id == attempts.first().usageRecordId }
+            assertEquals(23, record.promptTokens)
+            assertEquals(2, record.completionTokens)
+            assertEquals("$reason $observed", stop, end)
+            if (stop == AssistantStopReason.COMPLETED) {
+                completed(outcome)
+                assertEquals(2, attempts.size)
+                assertEquals(attempts.map { it.id }, accepted.map { it.attemptId })
+                assertTrue(failures.isEmpty())
+                assertEquals(count, writes - before)
+                assertEquals(count, saved.calls.size)
+                assertEquals(saved.calls.keys, dispatches.map { it.callId }.toSet())
+                assertEquals(saved.calls.keys, results.map { it.callId }.toSet())
+                assertTrue(results.all { it.outcome == LocalResult.Outcome.SUCCESS })
+            } else {
+                if (stop == AssistantStopReason.TRUNCATED) assertEquals(TurnOutcome.Truncated, outcome)
+                else assertTrue(outcome is TurnOutcome.Failed)
+                assertEquals(attempts.single().id, failures.single().attemptId)
+                assertEquals(AttemptFailure.Progress.OUTPUT_RECEIVED, failures.single().progress)
+                assertNull(failures.single().serviceCode)
+                assertEquals(0, writes - before)
+                assertTrue(accepted.isEmpty() && dispatches.isEmpty() && results.isEmpty() && saved.calls.isEmpty())
+            }
+        }
+    }
+
+    @Test fun interactionStatusReportBelongsToTheUnfinishedAttempt() = scenario {
+        val route = (google as ProviderSetting.Google).copy(useInteractionsApi = true)
+        val body = listOf(
+            """{"event_type":"interaction.created","interaction":{"status":"in_progress"}}""",
+            """{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"write","arguments":{}}}""",
+            """{"event_type":"step.stop","index":0}""",
+            """{"event_type":"interaction.status_update","status":"requires_continuation","usage":{"total_input_tokens":23,"total_output_tokens":2}}""",
+            """{"event_type":"interaction.completed","interaction":{"status":"completed"}}""",
+        ).joinToString("") { "data: $it\n\n" }
+        val requests = httpFixture(route, true) { 200 to body }
+        tools = listOf(write())
+        assertEquals(TurnOutcome.Truncated, turn(route))
+        runCurrent()
+        val saved = reopen()
+        val attempt = saved.originals.filterIsInstance<ModelAttempt>().single()
+        assertEquals(1, requests.size)
+        assertEquals(0, writes)
+        assertEquals(AssistantStopReason.TRUNCATED, saved.settlement?.reason)
+        assertEquals(attempt.id, saved.originals.filterIsInstance<AttemptFailure>().single().attemptId)
+        assertTrue(saved.originals.none { it is ModelResponse || it is CallDispatch || it is LocalResult })
+        val usage = ledger.records.single { it.id == attempt.usageRecordId }
+        assertEquals(23, usage.promptTokens)
+        assertEquals(2, usage.completionTokens)
+    }
+
+    @Test fun adjacentProtocolToolEndings() = scenario {
+        val chat = ProviderSetting.OpenAI(apiKey = "fixture", useResponseApi = false)
+        val responses = chat.copy(useResponseApi = true)
+        val interactions = (google as ProviderSetting.Google).copy(useInteractionsApi = true)
+        val claude = ProviderSetting.Claude(apiKey = "fixture")
+        tools = listOf(write())
+        // Stop at the first committed tool batch, without a second model generation.
+        limit = 1
+        var first = true
+        suspend fun check(route: ProviderSetting, reason: String, expected: AssistantStopReason, body: String, stream: Boolean = false) {
+            if (first) first = false else submit(reason)
+            val before = writes
+            val requests = httpFixture(route, stream) { 200 to body }
+            turn(route, streaming = stream)
+            val saved = reopen()
+            val facts = saved.originals
+            val attempt = facts.filterIsInstance<ModelAttempt>().single()
+            val actual = saved.settlement?.reason
+            val valid = expected == AssistantStopReason.STEP_LIMIT
+            val count = if (valid) 1 else 0
+            assertEquals(reason, 1, requests.size)
+            assertEquals(reason, expected, actual)
+            assertEquals(reason, count, writes - before)
+            assertEquals(count, facts.filterIsInstance<ModelResponse>().size)
+            assertEquals(count, facts.filterIsInstance<CallDispatch>().size)
+            assertEquals(count, facts.filterIsInstance<LocalResult>().size)
+            val failures = facts.filterIsInstance<AttemptFailure>()
+            if (valid) {
+                assertTrue(failures.isEmpty())
+                assertEquals(attempt.id, facts.filterIsInstance<ModelResponse>().single().attemptId)
+            } else {
+                assertEquals(attempt.id, failures.single().attemptId)
+                assertEquals(AttemptFailure.Progress.OUTPUT_RECEIVED, failures.single().progress)
+                assertNull(failures.single().serviceCode)
+            }
+        }
+        val ok = AssistantStopReason.STEP_LIMIT
+        val failed = AssistantStopReason.ERROR
+        val cut = AssistantStopReason.TRUNCATED
+        for (end in listOf("tool_calls", "content_filter")) check(chat, end, if (end == "tool_calls") ok else failed,
+            """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"write","arguments":"{}"}}]},"finish_reason":"$end"}]}""")
+        for (end in listOf("tool_use", "refusal")) check(claude, end, if (end == "tool_use") ok else failed,
+            """{"content":[{"type":"tool_use","id":"b","name":"write","input":{}}],"stop_reason":"$end"}""")
+        for (end in listOf("requires_action", "cancelled")) check(interactions, end, if (end == "requires_action") ok else failed,
+            """{"status":"$end","steps":[{"type":"function_call","id":"c","name":"write","arguments":{}}]}""")
+        val item = """{"type":"function_call","call_id":"d","name":"write","arguments":"{}"}"""
+        for (end in listOf("completed", "cancelled", "in_progress", "incomplete")) {
+            val expected = when (end) { "completed" -> ok; "incomplete" -> cut; else -> failed }
+            check(responses, end, expected, """{"status":"$end","output":[$item]}""")
+        }
+        val partial = item.dropLast(1) + """, "status":"incomplete"}"""
+        check(responses, "partial item", cut, """{"status":"completed","output":[$partial]}""")
+        val added = """data: {"type":"response.output_item.added","item":$item}""" + "\n\n"
+        check(responses, "partial stream item", cut, added +
+            """data: {"type":"response.output_item.done","item":$partial}""" + "\n\n$done", stream = true)
+        check(responses, "partial final snapshot", cut, added +
+            """data: {"type":"response.completed","response":{"status":"completed","output":[$partial]}}""" + "\n\n", stream = true)
+        check(interactions, "requires_continuation", cut,
+            """{"status":"requires_continuation","steps":[{"type":"function_call","id":"c","name":"write","arguments":{}}]}""")
+        check(claude, "pause with local tool", cut,
+            """{"content":[{"type":"tool_use","id":"b","name":"write","input":{}}],"stop_reason":"pause_turn"}""")
+        fun message(end: String) = """
+            event: content_block_start
+            data: {"index":0,"content_block":{"type":"tool_use","id":"p","name":"write","input":{}}}
+
+            event: content_block_stop
+            data: {"index":0}
+
+            event: message_delta
+            data: {"delta":{"stop_reason":"$end"}}
+
+            event: message_stop
+            data: {}
+        """.trimIndent() + "\n\n"
+        check(claude, "paused stream with local tool", cut, message("pause_turn"), stream = true)
+        check(claude, "complete stream with local tool", ok, message("tool_use"), stream = true)
+    }
+
+    @Test fun editedQuestionSummaryCannotLendItsPreviousSignatureToTheNextRequest() = scenario {
+        val settings = bindSettings().copy(providers = listOf((google as ProviderSetting.Google).copy(models = listOf(model))))
+        live.update { it.bindConfig(settings) }
+        val bodies = googleFixture { index ->
+            200 to """data: {"candidates":[{"content":{"parts":[{"text":"public-$index","thoughtSignature":"signature-$index"}]},"finishReason":"STOP"}]}""" + "\n\n$done"
+        }
+        val question = chat.messageNodes.first().selectedId
+        suspend fun summary(value: String): Uuid {
+            val h = ContextHistory(chat)
+            val changed = h.applyCommand(ContextCommand(question, h.statusFor(question)!!.version, ContextAction.SUMMARY,
+                text = value), google)
+            live.commitContext(h, changed.state, requireIdle = true)
+            return changed.state.summaries.single().id
+        }
+        preparedTurn(settings)
+        val original = reopen()
+        val id = summary("summary-A")
+        preparedTurn(settings, regenerate = chat.replyNode!!.id)
+        val regenerated = reopen()
+        assertNotEquals(original.id, regenerated.id)
+        assertTrue("summary-A" in bodies[1] && "signature-1" !in bodies[1])
+        assertEquals(id, summary("summary-B"))
+        assertEquals(regenerated, reopen())
+        submit("next")
+        preparedTurn(settings)
+        val edited = bodies[2]
+        assertTrue("summary-B" in edited && "summary-A" !in edited && "public-2" in edited)
+        assertFalse("signature-2" in edited)
+        reopen()
+        assertEquals(id, summary("summary-A"))
+        reopen()
+        submit("again")
+        preparedTurn(settings)
+        assertTrue("signature-2" in bodies[3] && "signature-3" in bodies[3])
+        assertEquals(4, bodies.size)
     }
 
     @Test fun googleErrorThenClose() = googleRejection(false, false)

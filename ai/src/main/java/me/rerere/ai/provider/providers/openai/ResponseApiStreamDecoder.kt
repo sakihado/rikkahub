@@ -1,6 +1,7 @@
 package me.rerere.ai.provider.providers.openai
 
 import me.rerere.ai.provider.providers.openAiUsage
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -18,7 +19,6 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
-import me.rerere.common.http.jsonObjectOrNull
 
 internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private val state = ResponseStreamState()
@@ -37,10 +37,14 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             state.abort()
             throw failure
         }
-        val chunks = parseEvent(payload)
-        val completed = eventType == "response.completed" || eventType == "response.incomplete" ||
-            event.event == "response.completed" || event.event == "response.incomplete"
-        return DecodeResult(chunks, completed)
+        val terminal = when {
+            eventType == "response.cancelled" || event.event == "response.cancelled" -> "cancelled"
+            eventType == "response.incomplete" || event.event == "response.incomplete" -> "incomplete"
+            eventType == "response.completed" || event.event == "response.completed" -> "completed"
+            else -> null
+        }
+        return if (terminal != null) DecodeResult(parseTerminalResponse(response, terminal), completed = true)
+        else DecodeResult(parseEvent(payload))
     }
 
     override fun onClosed(): List<StreamChunk> = state.finish(protocolCompleted = false)
@@ -141,7 +145,10 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         }
                         addAll(state.endImage(id))
                     }
-                    "function_call" -> state.endTool(state.toolCallIdsByItemId.remove(id) ?: id)
+                    "function_call" -> {
+                        state.unfinishedCall = state.unfinishedCall ?: item.unfinishedCall()
+                        state.endTool(state.toolCallIdsByItemId.remove(id) ?: id)
+                    }
                     "function_call_output" -> functionCallOutput(item)
                     else -> if (isOpenAIServerToolCall(type)) {
                         val tool = item.toOpenAIServerTool()
@@ -184,7 +191,6 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                     ))
                 }
             }
-            "response.completed", "response.incomplete" -> parseTerminalResponse(payload)
             else -> parseServerToolStatusEvent(chunkType, itemId)
         }
     }
@@ -206,18 +212,13 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private fun JsonObject.itemIdOrCallId(): String? =
         this["id"]?.jsonPrimitive?.contentOrNull ?: this["call_id"]?.jsonPrimitive?.contentOrNull
 
-    private fun parseTerminalResponse(payload: JsonObject): List<StreamChunk> {
-        val response = payload["response"]?.jsonObject
-        val status = response?.get("status")?.jsonPrimitive?.contentOrNull
-            ?: payload["type"]?.jsonPrimitive?.contentOrNull?.removePrefix("response.")
-        val incompleteReason = response?.get("incomplete_details")?.jsonObjectOrNull
-            ?.get("reason")?.jsonPrimitive?.contentOrNull
-        val finishReason = if (status == "incomplete" && incompleteReason != null) {
-            "$status:$incompleteReason"
-        } else {
-            status
+    private fun parseTerminalResponse(response: JsonObject?, event: String): List<StreamChunk> {
+        // Some gateways send the final item status only in response.output.
+        val unfinished = state.unfinishedCall ?: (response?.get("output") as? JsonArray)?.firstNotNullOfOrNull {
+            val item = it as? JsonObject
+            if (item?.get("type")?.jsonPrimitive?.contentOrNull == "function_call") item.unfinishedCall() else null
         }
-
+        val finishReason = response.responseFinish(unfinished, event)
         return buildList {
             parseUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             addAll(state.finish(
@@ -247,6 +248,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     }
 
     private class ResponseStreamState {
+        var unfinishedCall: String? = null
         val toolCallIdsByItemId = mutableMapOf<String, String>()
         val toolCallIdsByOutputIndex = mutableMapOf<Int, String>()
         val toolIdsWithInput = mutableSetOf<String>()
@@ -379,7 +381,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
         fun finish(
             protocolCompleted: Boolean = true,
-            finishReason: String? = null,
+            finishReason: String? = unfinishedCall,
             responseId: String? = null,
             model: String? = null,
         ): List<StreamChunk> {

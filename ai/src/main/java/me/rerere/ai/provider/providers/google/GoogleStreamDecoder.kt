@@ -1,5 +1,7 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.stream.mergeFinish
 import me.rerere.ai.provider.providers.googleUsage
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.provider.providers.UsageSnapshots
@@ -51,7 +53,9 @@ internal class GoogleStreamDecoder(
         val chunks = buildList {
             parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             val candidate = jsonData["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@buildList
-            candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
+            candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let {
+                finishReason = ProviderProtocol.GOOGLE_GENERATE_CONTENT.mergeFinish(finishReason, it)
+            }
             val content = candidate["content"]?.jsonObject ?: return@buildList
             val message = parseMessage(content, candidate["groundingMetadata"] as? JsonObject)
             addAll(streamState.append(message, responseId))
