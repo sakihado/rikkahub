@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.stream.DecodeResult
+import me.rerere.ai.provider.stream.generationError
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -42,7 +43,9 @@ internal class GoogleStreamDecoder(
         if (finished) return DecodeResult(completed = true)
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
-        val jsonData = json.parseToJsonElement(event.data).jsonObject
+        val payload = json.parseToJsonElement(event.data)
+        payload.generationError(event.event)?.let { finished = true; throw it }
+        val jsonData = payload.jsonObject
         jsonData.checkPromptFeedback()
 
         val chunks = buildList {

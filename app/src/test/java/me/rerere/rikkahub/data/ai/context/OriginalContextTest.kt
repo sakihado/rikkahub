@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.service.hiddenFromDebug
 import me.rerere.rikkahub.service.ConversationDisplay
@@ -171,10 +174,131 @@ class OriginalContextTest {
         assertEquals(reopened.messageNodes, ignore.messageNodes)
         assertFalse("signed-empty" in wire(ContextHistory(ignore), google))
         assertTrue("signed-empty" in wire(ContextHistory(ignore.withGoogleThoughtSignaturesIgnored(answer.id, false)), google))
+        for (id in listOf(input.id, question.id)) {
+            val missing = wire(history.command(id, ContextAction.EXCLUDE), google)
+            assertFalse("signed-empty" in missing)
+            assertTrue("final-result" in missing)
+        }
+        val withoutNotice = wire(history.command(notice.id, ContextAction.EXCLUDE), google)
+        assertTrue("signed-empty" in withoutNotice && "runtime-finished" !in withoutNotice)
         val excluded = history.command(other.id, ContextAction.EXCLUDE)
         val redacted = wire(excluded, google)
         assertFalse("later-constraint" in redacted || "signed-empty" in redacted)
         assertTrue("android-constraint" in redacted)
+    }
+
+    @Test fun delegatedQuestionIsAProtocolInputButNeverAPersonalDecision() = isolated {
+        val prompt = HistoryInput(InputOrigin.Delegated("task"), text("delegated prompt"))
+        val reply = HistoryCandidate.answer(prompt.id)
+        val sent = step(route = google)
+        val signature = GoogleThoughtMetadata("delegated-signature", "google:${google.id}:generativelanguage.googleapis.com",
+            signatureOnly = true).toMetadata()
+        val response = ModelResponse(sent.id, listOf(ResponseBlock.Content(UIMessagePart.Text("", metadata = signature)),
+            ResponseBlock.Content(UIMessagePart.Text("public result"))), replayInput = prompt.id)
+        val copy = Conversation.ofId(Uuid.random()).addCandidate(Uuid.random(), HistoryCandidate.input(prompt))
+            .addCandidate(node, reply.append(sent, response))
+        val h = ContextHistory(reopen(repo.insertConversation(copy).id))
+        assertFalse(h.modelBranch.any { it.personalInput })
+        assertTrue("delegated-signature" in wire(h, google))
+        val hidden = wire(h.command(prompt.id, ContextAction.EXCLUDE), google)
+        assertTrue("public result" in hidden && "delegated-signature" !in hidden && "delegated prompt" !in hidden)
+    }
+
+    @Test fun forkRebindsOnlyMatchingWorkUnderTheSameGrantEvenOnAnInactiveCandidate() = isolated {
+        val file = UIMessagePart.Document("file:///original.txt", "log.txt")
+        val query = call(name = "conversation_read")
+        val first = step()
+        val start = ExecutionStart(chat.id, first.source, 1, "opening", id = first.executionId)
+        val sent = ModelAttempt(first.id)
+        val source = chat.append(start, first, sent, ModelResponse(first.id, listOf(query), attemptId = sent.id),
+            CallDispatch(start.id, query.id), result(query, "scoped result"), ExecutionEnd(start.id, AssistantStopReason.COMPLETED))
+        val next = HistoryInput(InputOrigin.User, text("new decision") + file)
+        val current = HistoryCandidate.answer(next.id)
+        val end = step()
+        val reply = ModelResponse(end.id, listOf(ResponseBlock.Content(UIMessagePart.Text("confirmed"))))
+        val chatWithFile = source.addCandidate(Uuid.random(), HistoryCandidate.input(next))
+            .addCandidate(Uuid.random(), current.append(end, reply))
+        val grant = DataAccess(historyScope = source.assistantId)
+        val denied = DataAccess()
+        for (access in listOf(grant, denied)) {
+            val state = chatWithFile.contextState
+            val h = ContextHistory(chatWithFile, access)
+            fun work(patch: WorkPatch) = WorkChange(h.ids, 1, checkNotNull(h.workSources.version(1)), patch)
+            val ref = h.byId.getValue(next.id).bodyRef()
+            val work = listOf(work(WorkPatch(endPhase = true)), work(WorkPatch(confirmed = "new note", source = ref, activate = ref)))
+            val alt = source.messageNodes.last().id
+            val switched = chatWithFile.copy(contextState = state.copy(work = work))
+                .addCandidate(alt, HistoryCandidate.answer(question.id))
+            val copy = switched.fork(current.id, emptySet(), access) { "file:///forked.txt" }!!
+            val saved = reopen(repo.insertConversation(copy).id)
+            val copiedNode = saved.messageNodes[1].id
+            val selected = saved.selectBranch(copiedNode, 0)
+            val allowed = ContextHistory(selected, access)
+            assertTrue("forked.txt" in allowed.byId.getValue(next.id).parts.toString())
+            assertEquals("new note", allowed.work.task.confirmed)
+            assertEquals(setOf(ref), allowed.work.active)
+            assertEquals(setOf(reply.id), allowed.work.boundaries)
+            val other = if (access == denied) grant else denied
+            val excluded = allowed.command(answer.id, ContextAction.EXCLUDE)
+            val invalidFork = switched.fork(current.id, emptySet(), other) { "file:///other.txt" }!!
+            for (invalid in listOf(ContextHistory(saved, access), ContextHistory(selected, other), excluded,
+                ContextHistory(invalidFork.selectBranch(invalidFork.messageNodes[1].id, 0), access))) {
+                assertNull(invalid.work.task.confirmed)
+                assertTrue(invalid.work.active.isEmpty())
+                assertTrue(invalid.work.boundaries.isEmpty())
+            }
+        }
+    }
+
+    @Test fun lookupCopiesNeverBecomeTrimOrReplayReferences() = isolated {
+        val original = input.copy(parts = text("archived-source" + "x".repeat(9000)))
+        val first = step(original)
+        val source = repo.insertConversation(chat.append(original, first, ModelResponse(first.id, listOf(
+            ResponseBlock.Content(UIMessagePart.Text("response"))))))
+        val ref = ContextHistory(source).byId.getValue(original.id).bodyRef()
+        val reader = ConversationHistoryReader(archives, source.id) { ContextHistory(source).modelBranch }
+        val args = """{"action":"read","ref":"$ref"}"""
+        val page = createConversationHistoryTool(reader).execute(JsonInstant.parseToJsonElement(args))
+        assertEquals(8000, reader.read(ref).content.length)
+        val lookup = call(name = "conversation_history").copy(arguments = args)
+        val second = step()
+        val response = ModelResponse(second.id, listOf(lookup))
+        val third = step()
+        repo.commitConversation(source, source.append(second, response, LocalResult(lookup.id, LocalResult.Outcome.SUCCESS, page),
+            third, ModelResponse(third.id, listOf(ResponseBlock.Content(UIMessagePart.Text("conclusion"))))))
+        val loaded = reopen(source.id)
+        val fork = repo.insertConversation(loaded.fork(answer.id, emptySet()) { error("not a file") }!!)
+        for (conversation in listOf(loaded, reopen(fork.id))) {
+            val h = ContextHistory(conversation)
+            val receipt = h.byId.getValue(response.id)
+            val alias = receipt.historyRef(0)
+            val result = runCatching { h.command(response.id, ContextAction.TRIM, 0) }
+            assertEquals("NO_TRIMMABLE_TOOLS", (result.exceptionOrNull() as? ContextArgumentException)?.errorCode)
+            val status = h.statusFor(response.id)!!.tools.single()
+            assertFalse(status.canTrim)
+            assertTrue(status.ref.isEmpty())
+            assertTrue(runCatching { h.command(response.id, ContextAction.TRIM) }.exceptionOrNull() is ContextArgumentException)
+            val auto = h.planMaintenance(MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.TRIM_ONLY, a,
+                model = model, params = params, meter = AppRequestMeter)
+            assertTrue(auto.targets.isEmpty())
+            assertTrue(h.trimStats(a, params = params, meter = AppRequestMeter).steps.none { it.messageId == response.id })
+            assertTrue(h.manualTrim(a, 0, meter = AppRequestMeter).state.trimmed.isEmpty())
+            var view = h
+            val recall = ConversationHistoryReader(archives, conversation.id) { view.modelBranch }
+            assertTrue(runCatching { recall.read(alias) }.isFailure)
+            assertTrue("archived-source" in recall.read(ref).content)
+            for (fold in listOf(false, true)) {
+                val stale = TrimmedOutput(response.id, lookup.protocolId, 0, 8000, receipt.blockVersion(0), foldCall = fold)
+                view = h.copy(state = h.state.copy(trimmed = setOf(stale)))
+                assertFalse(view.units(response.id).single().representation == Representation.REFERENCE)
+                val body = wire(view)
+                assertTrue(ref in body && alias !in body)
+                view = view.command(original.id, ContextAction.EXCLUDE)
+                assertTrue(runCatching { recall.read(ref) }.isFailure)
+                val hidden = wire(view)
+                assertFalse("archived-source" in hidden || alias in hidden || ref in hidden)
+            }
+        }
     }
 
     @Test fun `manual marker resolves an archived version across append reopen and fork but not removal or revoked access`() = isolated {

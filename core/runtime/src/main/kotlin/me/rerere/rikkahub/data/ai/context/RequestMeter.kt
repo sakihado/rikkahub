@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.ReplayQuestion
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.ReasoningLevel
@@ -204,7 +205,7 @@ interface RequestMeter {
     suspend fun measureSlice(
         slice: List<UIMessage>,
         replay: ReplayTarget,
-        precedingUser: Uuid?,
+        precedingUser: ReplayQuestion?,
         partial: Boolean,
         includeBytes: Boolean,
     ): SliceMeasurement?
@@ -361,7 +362,7 @@ private class EngineRequestMeter(
     override suspend fun measureSlice(
         slice: List<UIMessage>,
         replay: ReplayTarget,
-        precedingUser: Uuid?,
+        precedingUser: ReplayQuestion?,
         partial: Boolean,
         includeBytes: Boolean,
     ): SliceMeasurement? {

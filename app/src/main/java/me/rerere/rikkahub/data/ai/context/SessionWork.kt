@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.history.committedForRecall
@@ -15,6 +17,10 @@ internal const val AGREEMENT_LIMIT = 1600
 internal const val ACTIVE_LIMIT = 12
 
 internal fun List<Uuid>.hasPrefix(prefix: List<Uuid>) = size >= prefix.size && subList(0, prefix.size) == prefix
+
+internal fun ConversationContext.workSources(authorized: List<UIMessage>) = WorkSources(
+    authorized, authorized.mapNotNullTo(mutableSetOf()) { if (excludes(it)) it.id else null },
+)
 
 /** Hash each preceding message once per snapshot. The growing reply is only bound through its result. */
 internal class WorkSources(
@@ -127,10 +133,18 @@ internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version
 }
 
 /** Forked local attachments have new URLs. Validate originals before rebinding even inactive alternatives. */
-internal fun ConversationContext.forkWork(originals: Map<Uuid, UIMessage>, copies: Map<Uuid, UIMessage>) =
-    work.mapNotNull { change ->
-        val source = change.branch.map { originals[it] ?: return@mapNotNull null }
-        if (!WorkSources(source, excludedMessages).matches(change)) return@mapNotNull null
-        val copied = change.branch.map { copies.getValue(it) }
-        change.copy(version = WorkSources(copied, excludedMessages).version(change.throughParts) ?: return@mapNotNull null)
+internal fun ConversationContext.forkWork(
+    originals: Map<Uuid, UIMessage>,
+    copies: Map<Uuid, UIMessage>,
+    access: DataAccess?,
+): List<WorkChange> {
+    // Compare both URL sets under the same grant. Never bless a formerly visible prefix
+    // by hashing the unrestricted copy after validating a restricted source (or vice versa).
+    fun UIMessage.authorized() = withoutUncommittedPreview().let { access?.projectTools(it) ?: it }
+    return work.mapNotNull { change ->
+        val source = change.branch.map { originals[it]?.authorized() ?: return@mapNotNull null }
+        if (!workSources(source).matches(change)) return@mapNotNull null
+        val copied = change.branch.map { copies[it]?.authorized() ?: return@mapNotNull null }
+        change.copy(version = workSources(copied).version(change.throughParts) ?: return@mapNotNull null)
     }
+}

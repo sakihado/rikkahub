@@ -382,7 +382,7 @@
         "controlTokens": 2358,
         "treatmentTokens": 10522,
         "controlWireBytes": 9654,
-        "treatmentWireBytes": 42828,
+        "treatmentWireBytes": 42863,
         "controlOldPayloadInWire": false,
         "treatmentOldPayloadInWire": true
     },

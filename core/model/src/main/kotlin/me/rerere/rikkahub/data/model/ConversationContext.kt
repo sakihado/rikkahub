@@ -155,13 +155,16 @@ data class ConversationContext(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val regeneratingReplyId: Uuid? = null,
 ) {
+    /** Candidate exclusions cover all its rows. Supplements also depend on the opening question. */
+    fun excludes(message: UIMessage): Boolean {
+        val site = message.originalSite
+        return message.id in excludedMessages || site != null && (site.candidateId in excludedMessages ||
+            site.supplement && site.questionId in excludedMessages)
+    }
+
     /** Keep the original list for UI, persistence and cursor validation. Filter before model-side slicing. */
     fun modelHistory(messages: List<UIMessage>): List<UIMessage> =
-        if (excludedMessages.isEmpty()) messages else messages.filterNot { message ->
-            val site = message.originalSite
-            message.id in excludedMessages || site != null && (site.candidateId in excludedMessages ||
-                site.supplement && site.questionId in excludedMessages)
-        }
+        if (excludedMessages.isEmpty()) messages else messages.filterNot(::excludes)
 
     // Editing a parent invalidates all summaries derived from it, not unrelated branches.
     fun revise(id: Uuid, text: String?): ConversationContext {

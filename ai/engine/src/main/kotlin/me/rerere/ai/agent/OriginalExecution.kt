@@ -1,5 +1,6 @@
 package me.rerere.ai.agent
 
+import me.rerere.ai.ui.ReplayQuestion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -117,7 +118,9 @@ internal class OriginalStep(
         hooks.onCheckpoint(OriginalCheckpoint(records))
     }
 
-    suspend fun accept(response: UIMessage) {
+    suspend fun accept(response: UIMessage, sent: List<UIMessage>) {
+        var question: ReplayQuestion? = null
+        for (message in sent) question = message.advanceQuestion(question)
         val budget = DelegationBudget(execution.candidate(), currentCoroutineContext()[DelegatedRun] != null)
         val blocks = response.parts.map { part ->
             when {
@@ -135,8 +138,8 @@ internal class OriginalStep(
         val accepted = ModelResponse(
             step.id, blocks, response.usage, response.annotations, protocolId, checkNotNull(attempt).id,
             response.lastUsage, response.windowKey, response.estimatedInput, response.newInputMedia,
-            replayInput = response.executionSegments.singleOrNull()?.userAnchor,
-            withoutInput = response.executionSegments.singleOrNull()?.noUserAnchor == true,
+            replayInput = question?.last, withoutInput = question == null,
+            replayGroup = question?.group,
         )
         hooks.onCheckpoint(OriginalCheckpoint(listOf(accepted)))
     }

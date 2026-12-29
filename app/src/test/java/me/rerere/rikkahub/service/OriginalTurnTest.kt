@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.ai.provider.Modality
+import me.rerere.rikkahub.data.ai.context.omitting
+import me.rerere.ai.util.AttachmentSize
 import me.rerere.rikkahub.ui.pages.chat.TimelineProjection
 import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
 import me.rerere.rikkahub.utils.JsonInstant
@@ -32,11 +35,23 @@ import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepInput
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.ApprovalGate
+import me.rerere.rikkahub.data.ai.context.RequestBudget
+import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.ai.context.usageSummary
+import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
+import me.rerere.ai.core.TokenDetails
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderManager
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
@@ -124,13 +139,15 @@ class OriginalTurnTest {
         emptyList()
     }
 
+    private var report: (Int) -> TokenUsage? = { TokenUsage(20, 2) }
+    private var transport: Provider<ProviderSetting>? = null
     private val provider = object : Provider<ProviderSetting> {
         override suspend fun listModels(providerSetting: ProviderSetting) = listOf(model)
         override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): TextGenerationResult {
             requests += messages
             val parts = send(requests.size)
             return TextGenerationResult("resp-${requests.size}", model.modelId, UIMessage.assistant("").copy(parts = parts),
-                usage = TokenUsage(20, 2))
+                usage = report(requests.size))
         }
         override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams) = flow {
             requests += messages
@@ -171,7 +188,7 @@ class OriginalTurnTest {
     ): TurnOutcome = engine.runTurn(live, Uuid.random().toString(), regenerate,
         breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim,
     ) {
-        val recorded = UsageRecorder(ledger, scope).wrap(provider, UsageTag(UsageSource.CHAT, conversationId = chat.id))
+        val recorded = UsageRecorder(ledger, scope).wrap(transport ?: provider, UsageTag(UsageSource.CHAT, conversationId = chat.id))
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>) = error("Aggregate execution")
             override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest {
@@ -183,7 +200,7 @@ class OriginalTurnTest {
             override suspend fun shouldPause(message: UIMessage) = pause
         }
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
-            AgentRequest(recorded, setting, messages, tools, stream = stream != null, maxSteps = limit,
+            AgentRequest(recorded, setting, messages, tools, stream = transport != null || stream != null, maxSteps = limit,
                 retry = retry, checkBinding = { validate() }) to hooks
         }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) })
     }
@@ -1058,6 +1075,329 @@ class OriginalTurnTest {
         assertEquals(1, writes)
     }
 
+    private fun bindSettings(target: Model = model): Settings {
+        val assistant = Assistant(id = chat.assistantId, chatModelId = target.id)
+        return Settings(assistants = listOf(assistant), assistantId = assistant.id,
+            providers = listOf(a.copy(models = listOf(target))))
+    }
+
+    private suspend fun preparedTurn(
+        settings: Settings,
+        prompt: String = "system",
+        notes: Boolean = false,
+        observe: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
+    ): List<RequestBudget> {
+        val budgets = mutableListOf<RequestBudget>()
+        completed(engine.runTurn(live, Uuid.random().toString()) { source ->
+            val local = LocalTurnScope(settings.localResources(source), source)
+            val compiler = PromptCompiler(prompt, null, null, TurnAttachments(local.binding.target.capabilities,
+                render = { _, _, _, _ -> error("unexpected render") }, ocr = { error("unexpected OCR") },
+                read = { _, input -> input.readText() }))
+            val executors = if (!notes) tools else {
+                fun current() = ContextHistory(chat, local.binding.access) to live.replyMessageId.value
+                val note = local.toolBinding(SESSION_STATE)
+                val compact = local.toolBinding(REQUEST_COMPACTION, local.compaction.execution)
+                tools + local.sessionState.definition(note, ::current).boundTo(note) { true } +
+                    local.compaction.definition(compact, ::current).boundTo(compact) { true }
+            }
+            val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
+                { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
+            val maintenance = SessionContext(live, context, { _, _, _, _ -> error("unexpected summary") }, "summary",
+                onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
+            val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
+                prepareOriginal = { input, rejected ->
+                    val project = compiler.preparation(context.providerSetting, context.chatParams(executors), null, context.meter)
+                    maintenance.prepare(input.history, rejected) { projection -> project(projection.forStep(input)) }
+                }) { _, _ -> error("unexpected aggregate") }
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
+                AgentRequest(provider, context.providerSetting, messages, executors, stream = false,
+                    checkBinding = { maintenance.validateBudget() }) to hooks
+            }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
+        })
+        return budgets
+    }
+
+    @Test fun restoredObservationSurvivesOnlyTheNewAnswerCursor() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        val prompt = "abcd".repeat(12000)
+        report = { if (it == 2) null else TokenUsage(6000, 3) }
+        val first = preparedTurn(settings, prompt).single()
+        assertNotNull(reopen().originals.filterIsInstance<ModelResponse>().single().windowKey)
+        submit("again")
+        val next = preparedTurn(settings, prompt).single()
+        assertEquals(6000, next.reportedBase)
+        assertTrue(next.restored)
+        assertEquals(6000 + next.localTokens - first.localTokens, next.inputTokens)
+        assertNull(reopen().originals.filterIsInstance<ModelResponse>().single().lastUsage)
+        submit("after missing")
+        assertFalse(preparedTurn(settings, prompt).single().restored)
+        reopen()
+        submit("after prefix edit")
+        send = { emptyList() }
+        assertFalse(preparedTurn(settings, "edited $prompt").single().restored)
+        val empty = reopen().originals.filterIsInstance<ModelResponse>().single()
+        assertTrue(empty.blocks.isEmpty())
+        assertEquals(6000, empty.lastUsage?.reportedInput)
+        assertNull(empty.windowKey)
+        assertEquals(empty.lastUsage, chat.usageSummary(null).lastRequest)
+        submit("after empty")
+        send = { text("ok") }
+        report = { TokenUsage(89000, 1) }
+        assertFalse(preparedTurn(settings, "edited $prompt").single().restored)
+        reopen()
+        submit("after outlier")
+        val after = preparedTurn(settings, "edited $prompt").single()
+        assertFalse(after.restored)
+        assertEquals(89000, after.ignoredInput)
+    }
+
+    @Test fun newTurnNeverRestoresAnExcludedResponseChangedModelOrMediaPrefix() = scenario {
+        val imageModel = model.copy(inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
+        val settings = bindSettings(imageModel)
+        live.update { it.bindConfig(settings) }
+        preparedTurn(settings)
+        val answer = reopen()
+        val h = ContextHistory(chat)
+        val hidden = h.applyCommand(ContextCommand(answer.id, h.statusFor(answer.id)!!.version, ContextAction.EXCLUDE), null)
+        live.commitContext(h, hidden.state, requireIdle = true)
+        submit("after exclusion")
+        assertFalse(preparedTurn(settings).single().restored)
+        reopen()
+        val changed = bindSettings(imageModel.copy(modelId = "other-model"))
+        submit("after model change")
+        assertFalse(preparedTurn(changed).single().restored)
+        reopen()
+        val file = java.nio.file.Files.createTempFile("calibration", ".png").toFile()
+        try {
+            file.writeBytes(java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            live.inbox.enqueue(text("compare") + UIMessagePart.Image(file.toPath().toUri().toString()))
+            live.commitQueuedMessage((live.inbox.takeNext() as InboxTurn.Message).message)
+            val media = preparedTurn(changed).single()
+            assertFalse(media.restored)
+            val version = checkNotNull(media.prefix).media.single()
+            reopen()
+            file.writeBytes(java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="))
+            submit("after replacement")
+            val replaced = preparedTurn(changed).single()
+            assertNotEquals(version, checkNotNull(replaced.prefix).media.single())
+            assertFalse(replaced.restored)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun restoredToolSuffixAndSupplementKeepOnePartialTurnAndTheActualLastReport() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = it.contextState.withRecord(
+            MaintenanceRecord(1, "manual", "trimmed", 1, 1, 1, 1, 1, 1, 1, 1))) }
+        val last = TokenUsage(200, 3, 90, details = TokenDetails(input = 200, cacheRead = 90, output = 3))
+        report = { if (it == 1) null else last }
+        tools = listOf(write())
+        send = { if (it == 1) { live.commitSupplement(target, text("android"))!!; listOf(writeCall) } else text("ok") }
+        preparedTurn(settings)
+        val saved = reopen()
+        val responses = saved.originals.filterIsInstance<ModelResponse>()
+        assertEquals(listOf(null, last), responses.map { it.usage })
+        val summary = chat.usageSummary(null)
+        assertEquals(last, summary.lastRequest)
+        for (total in listOf(summary.turn, summary.branch, chat.replyNode!!.currentMessage.usage)) {
+            assertEquals(200, checkNotNull(total).promptTokens)
+            assertTrue(total.partial)
+            assertNull(total.cacheHitRate)
+        }
+        assertEquals(90, ContextHistory(chat).maintenanceFollowUp()?.cacheRead)
+        val record = chat.contextState.records.last().copy(time = responses.last().at.toEpochMilliseconds())
+        val later = chat.copy(contextState = chat.contextState.withRecord(record))
+        assertNull(ContextHistory(later).maintenanceFollowUp()?.cacheRead)
+        submit("next")
+        val budget = preparedTurn(settings).single()
+        assertEquals(200, budget.reportedBase)
+        assertTrue(budget.restored)
+        assertEquals(1, writes)
+        assertEquals(1, requests.last().count { it.toText() == "android" })
+    }
+
+    @Test fun forkAfterImplicitExclusionKeepsOnlyTheNewPersonalDecision() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        val opening = ContextHistory(chat).branch.single().id
+        tools = listOf(write())
+        fun note(value: String) = writeCall.copy(toolName = SESSION_STATE,
+            input = """{"action":"update","confirmed":"$value","source":"last_user"}""")
+        send = { when (it) {
+            1 -> { live.commitSupplement(target, text("obsolete") + log)!!; listOf(writeCall) }
+            2 -> listOf(note("old note"))
+            4 -> listOf(note("new note"))
+            else -> text("ok")
+        } }
+        preparedTurn(settings, notes = true)
+        val old = reopen()
+        assertEquals("old note", ContextHistory(chat).work.task.confirmed)
+        val h = ContextHistory(chat)
+        val hidden = h.applyCommand(ContextCommand(opening, h.statusFor(opening)!!.version, ContextAction.EXCLUDE), null)
+        live.commitContext(h, hidden.state, requireIdle = true)
+        submit("new decision")
+        preparedTurn(settings, notes = true)
+        val current = reopen()
+        val newUser = ContextHistory(chat).modelBranch.last { it.personalInput }
+        assertEquals("new decision", newUser.toText())
+        assertEquals("new note", ContextHistory(chat).work.task.confirmed)
+        val copied = database.repo.insertConversation(chat.fork(current.id, emptySet()) { "file:///copied.txt" }!!)
+        val fork = ContextHistory(database.reopen(copied.id))
+        assertTrue(fork.excluded(opening))
+        assertTrue(fork.excluded(old.originals.filterIsInstance<HistoryInput>().single().id))
+        assertEquals("new note", fork.work.task.confirmed)
+        assertEquals(newUser.bodyRef(), fork.work.task.source)
+        assertEquals(1, fork.state.work.size)
+        assertFalse("obsolete" in ContextProjection(fork).render().requestHistory().toString())
+    }
+
+    private val google: ProviderSetting = ProviderSetting.Google(apiKey = "fixture", useInteractionsApi = false)
+    private val googleCall = """data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"write","args":{}}}]}}]}""" + "\n\n"
+    private val done = "data: [DONE]\n\n"
+    private val refused = """data: {"error":{"code":"context_length_exceeded","message":"too large"}}""" + "\n\n"
+
+    private fun googleFixture(respond: (Int) -> Pair<Int, String>): MutableList<String> {
+        val bodies = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val (code, response) = respond(bodies.size)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                .body(response.toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        transport = ProviderManager(client, null) { _, _ -> error("unexpected account") }.getProviderByType(google)
+        return bodies
+    }
+
+    @Test fun googleErrorThenClose() = googleRejection(false, false)
+    @Test fun googleErrorThenDone() = googleRejection(false, true)
+    @Test fun googleCallThenErrorThenDone() = googleRejection(true, true)
+
+    private fun googleRejection(output: Boolean, terminator: Boolean) = scenario {
+        tools = listOf(write())
+        val bodies = googleFixture { number ->
+            200 to if (number > 2 || output && number > 1) done else (if (output) googleCall else "") + refused + (if (terminator) done else "")
+        }
+        val result = turn(google)
+        val facts = reopen().originals
+        assertEquals(0, writes)
+        assertTrue(result is TurnOutcome.Failed)
+        assertTrue(facts.none { it is ModelResponse || it is LocalResult || it is CallDispatch })
+        val failures = facts.filterIsInstance<AttemptFailure>()
+        assertEquals(facts.filterIsInstance<ModelAttempt>().map { it.id }, failures.map { it.attemptId })
+        assertEquals(if (output) 1 else 2, bodies.size)
+        assertEquals(bodies.size, failures.size)
+        failures.forEach {
+            assertEquals(200, it.httpStatus)
+            assertEquals("context_length_exceeded", it.serviceCode)
+            assertEquals(if (output) AttemptFailure.Progress.OUTPUT_RECEIVED else AttemptFailure.Progress.REJECTED, it.progress)
+        }
+    }
+
+    @Test fun googleEmptyAndInterruptedAreDifferent() = scenario {
+        val bodies = googleFixture { 200 to if (it == 1) done else "" }
+        completed(turn(google))
+        assertTrue(reopen().originals.filterIsInstance<ModelResponse>().single().blocks.isEmpty())
+        submit("next")
+        assertTrue(turn(google) is TurnOutcome.Failed)
+        val failure = reopen().originals.filterIsInstance<AttemptFailure>().single()
+        assertNull(failure.httpStatus)
+        assertNull(failure.serviceCode)
+        assertEquals(AttemptFailure.Progress.OUTCOME_UNKNOWN, failure.progress)
+        assertEquals(2, bodies.size)
+    }
+
+    @Test fun googleHttpStatusControlsRecoveryNotTheIdenticalServiceCode() = scenario {
+        for (code in listOf(400, 422, 429, 502)) {
+            if (code != 400) submit("status $code")
+            val bodies = googleFixture { code to refused.removePrefix("data: ").trim() }
+            assertTrue(turn(google) is TurnOutcome.Failed)
+            val facts = reopen().originals
+            val attempts = facts.filterIsInstance<ModelAttempt>()
+            assertEquals(if (code in setOf(400, 422)) 2 else 1, bodies.size)
+            assertEquals(bodies.size, attempts.size)
+            assertEquals(1, attempts.map { it.stepId }.distinct().size)
+            assertEquals(attempts.map { it.id }, facts.filterIsInstance<AttemptFailure>().map {
+                assertEquals(code, it.httpStatus)
+                assertEquals("context_length_exceeded", it.serviceCode)
+                assertEquals(AttemptFailure.Progress.REJECTED, it.progress)
+                it.attemptId
+            })
+            assertTrue(facts.none { it is ModelResponse || it is CallDispatch || it is LocalResult })
+        }
+    }
+
+    @Test fun googleSignedResponseBindsAllActualInputsButNotEarlierResponsesOrNotes() = scenario {
+        tools = listOf(Tool("write", "write") {
+            writes++
+            live.commitSupplement(target, text("supplement-A") + log)!!
+            live.commitSupplement(target, text("supplement-B"))!!
+            text("returned")
+        })
+        fun signed(tag: String) = """data: {"candidates":[{"content":{"parts":[{"text":"answer-$tag","thoughtSignature":"sig-$tag"}]}}]}""" + "\n\n"
+        val bodies = googleFixture { 200 to when (it) {
+            1 -> signed("before") + googleCall + done
+            2 -> refused + done
+            else -> signed("after") + done
+        } }
+        completed(turn(google))
+        assertEquals(3, bodies.size)
+        assertEquals(1, writes)
+        val facts = reopen().originals
+        val (first, second) = facts.filterIsInstance<HistoryInput>()
+        assertEquals(listOf(first.id, second.id), facts.filterIsInstance<ModelStep>().last().supplements)
+        val responses = facts.filterIsInstance<ModelResponse>()
+        assertEquals(second.id, responses.last().replayInput)
+        assertNotNull(responses.last().replayGroup)
+        assertTrue(bodies.drop(1).all { "sig-before" in it && "supplement-A" in it && "supplement-B" in it })
+        val h = ContextHistory(chat)
+        suspend fun wire(view: ContextHistory) = ContextBaselineWorkloads.captureWireBody(google,
+            StepRequest(ContextProjection(view).render().requestHistory(), TextGenerationParams(model)))
+        suspend fun ContextHistory.action(id: Uuid, action: ContextAction) =
+            applyCommand(ContextCommand(id, statusFor(id)!!.version, action), google)
+        val full = wire(h)
+        assertTrue("sig-after" in full && "sig-before" in full)
+        for (id in listOf(first.id, second.id)) {
+            val excluded = h.action(id, ContextAction.EXCLUDE)
+            val body = wire(excluded)
+            assertTrue("sig-after" !in body && "sig-before" in body && "returned" in body && "answer-after" in body)
+            assertEquals(full, wire(excluded.action(id, ContextAction.INCLUDE)))
+        }
+        val omitted = h.omitting(listOf(AttachmentSize(first.id, 1, 1, log.fileName, 500, false)))
+        assertFalse("sig-after" in wire(omitted))
+        val alternate = chat.addCandidate(chat.messageNodes.first().id, HistoryCandidate.input(HistoryInput(InputOrigin.User, text("edited"))))
+        val changed = wire(ContextHistory(alternate))
+        assertFalse("sig-before" in changed || "sig-after" in changed || "supplement-B" in changed)
+        assertEquals(full, wire(ContextHistory(alternate.selectBranch(alternate.messageNodes.first().id, 0))))
+    }
+
+    @Test fun googleRejectionWithSupplement() = scenario {
+        tools = listOf(Tool("write", "write") {
+            writes++
+            live.commitSupplement(target, text("constraint"))!!
+            text("receipt")
+        })
+        val bodies = googleFixture { 200 to when (it) {
+            1 -> googleCall + done
+            2 -> refused + done
+            else -> done
+        } }
+        completed(turn(google))
+        val facts = reopen().originals
+        assertEquals(3, bodies.size)
+        assertEquals(1, writes)
+        assertEquals(1, facts.filterIsInstance<HistoryInput>().size)
+        assertEquals(2, facts.filterIsInstance<ModelResponse>().size)
+        val attempts = facts.filterIsInstance<ModelAttempt>()
+        assertEquals(attempts[1].stepId, attempts[2].stepId)
+        assertEquals(attempts[1].id, facts.filterIsInstance<AttemptFailure>().single().attemptId)
+        assertTrue(bodies[2].length < bodies[1].length)
+        assertTrue(bodies.drop(1).all { it.split("constraint").size == 2 && "receipt" in it })
+    }
+
     @Test fun gatewayDoesNotAdoptSupplement() = notAdopted(502)
     @Test fun repeatedInputRejectionDoesNotAdoptSupplement() = notAdopted(400)
     @Test fun partialStreamDoesNotAdoptSupplement() = notAdopted(null)
@@ -1129,9 +1469,7 @@ class OriginalTurnTest {
     }
 
     @Test fun `real compiler transforms and meters a supplement without publishing it to maintenance`() = scenario {
-        val assistant = Assistant(id = chat.assistantId, chatModelId = model.id)
-        val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id,
-            providers = listOf(a.copy(models = listOf(model))))
+        val settings = bindSettings()
         live.update { it.bindConfig(settings) }
         val before = ContextHistory(chat)
         val opening = before.statusFor(before.branch.single().id)!!
@@ -1155,37 +1493,15 @@ class OriginalTurnTest {
             ) else if (it == 2) listOf(writeCall.copy(toolName = SESSION_STATE,
                 input = """{"action":"update","confirmed":"constraint applied","source":"last_user"}"""))
             else text("summary") }
-            completed(engine.runTurn(live, "measured") { source ->
-                val local = LocalTurnScope(settings.localResources(source), source)
-                val compiler = PromptCompiler("system", null, null, TurnAttachments(local.binding.target.capabilities,
-                    render = { _, _, _, _ -> error("unexpected render") }, ocr = { error("unexpected OCR") },
-                    read = { _, input -> input.readText() }))
-                fun current() = ContextHistory(chat) to live.replyMessageId.value
-                val note = local.toolBinding(SESSION_STATE)
-                val compact = local.toolBinding(REQUEST_COMPACTION, local.compaction.execution)
-                val executors = listOf(read, local.sessionState.definition(note, ::current).boundTo(note) { true },
-                    local.compaction.definition(compact, ::current).boundTo(compact) { true })
-                val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
-                    { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
-                val maintenance = SessionContext(live, context, { _, _, _, _ -> error("unexpected summary") }, "summary",
-                    onPrepared = { step, budget, history ->
-                        assertEquals(delivered.size >= 2, history.branch.any { "Android 16" in it.toText() })
-                        assertTrue(history.units(opening.messageId).single().temporary)
-                        val bound = history.liveRetain.single().replyId
-                        assertEquals(if (delivered.isEmpty()) null else chat.answer.id, bound)
-                        measured += budget.localTokens
-                        delivered += step.messages
-                    })
-                val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
-                    prepareOriginal = { input, rejected ->
-                        val project = compiler.preparation(context.providerSetting, context.chatParams(executors), null, context.meter)
-                        maintenance.prepare(input.history, rejected) { projection -> project(projection.forStep(input)) }
-                    }) { _, _ -> error("unexpected aggregate") }
-                PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
-                    AgentRequest(provider, context.providerSetting, messages, executors, stream = false,
-                        checkBinding = { maintenance.validateBudget() }) to hooks
-                }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
-            })
+            tools = listOf(read)
+            preparedTurn(settings, notes = true) { step, budget, history ->
+                assertEquals(delivered.size >= 2, history.branch.any { "Android 16" in it.toText() })
+                assertTrue(history.units(opening.messageId).single().temporary)
+                val bound = history.liveRetain.single().replyId
+                assertEquals(if (delivered.isEmpty()) null else chat.answer.id, bound)
+                measured += budget.localTokens
+                delivered += step.messages
+            }
             assertEquals(3, delivered.size)
             assertEquals(delivered, requests)
             for (request in delivered.drop(1)) {

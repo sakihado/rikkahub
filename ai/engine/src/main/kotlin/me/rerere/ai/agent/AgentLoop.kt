@@ -252,7 +252,7 @@ internal class AgentLoop(
             stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
         )
         if (selected == null) checkpoint(accepted) else {
-            selected.accept(accepted)
+            selected.accept(accepted, step.messages)
             message = checkNotNull(execution).display()
         }
     }
@@ -307,6 +307,8 @@ internal class AgentLoop(
                     request.provider.streamText(request.providerSetting, step.messages, step.params)
                 }.flowOn(attemptBinding).collect { chunk ->
                     try {
+                        // EOF may synthesize an incomplete Finish even on an entirely empty socket.
+                        if (firstChunk == null && chunk is StreamChunk.Finish && !chunk.protocolCompleted) return@collect
                         if (firstChunk == null) {
                             received()
                             hooks.onProgress(AgentProgress.FIRST_CHUNK)

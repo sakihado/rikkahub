@@ -28,7 +28,6 @@ internal class HistoryReceipts(private val history: ContextHistory) {
         val refs = mutableSetOf<String>()
         val ambiguous = mutableSetOf<String>()
         for (item in history.modelBranch.evidence(textParts = true)) {
-            if (item.name == "conversation_history") continue
             if (!refs.add(item.ref)) ambiguous += item.ref
             item.outputRef?.let { if (!refs.add(it)) ambiguous += it }
         }
@@ -43,6 +42,7 @@ internal class HistoryReceipts(private val history: ContextHistory) {
         if (!hasStage(row.field("stage"))) return false
         row.field("ref")?.let { if (it !in visible) return false }
         row.field("call_ref")?.let { if (it !in visible) return false }
+        row.field("output_ref")?.let { if (it !in visible) return false }
         // These handoff excerpts have no versioned ref of their own.
         fun message() = history.modelBranch.firstOrNull { it.id.toString() == row.field("message") }
         fun matches(value: String?, key: String = "text"): Boolean {
@@ -61,11 +61,15 @@ internal class HistoryReceipts(private val history: ContextHistory) {
 
     fun project(call: UIMessagePart.Tool): UIMessagePart.Tool {
         if (!call.isExecuted || !call.isLocallyOwned) return call
-        val stage = (call.inputAsJson() as? JsonObject)?.field("stage")
+        val args = call.inputAsJson() as? JsonObject
+        val stage = args?.field("stage")
         val text = (call.output.singleOrNull() as? UIMessagePart.Text)?.text
         val page = text?.let { runCatching { JsonInstant.parseToJsonElement(it) as? JsonObject }.getOrNull() }
         val rows = page?.let { (it["records"] ?: it["results"]) as? JsonArray }
-        if (hasStage(stage) && (page == null || valid(page)) &&
+        // A read must identify the current version in its receipt. Its input can be a
+        // legacy address, never use that alone to certify an old copied page.
+        val read = args?.field("action") == "read" || page?.field("action") == "read"
+        if ((!read || page?.field("ref") != null) && hasStage(stage) && (page == null || valid(page)) &&
             rows.orEmpty().all { it is JsonObject && valid(it) }) return call
         return call.copy(input = "{}", output = listOf(UIMessagePart.Text("[Historical lookup no longer available.]")))
     }

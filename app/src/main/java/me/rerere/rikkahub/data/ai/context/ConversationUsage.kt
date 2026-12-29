@@ -5,7 +5,7 @@ import kotlinx.datetime.toInstant
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.core.sum
+import me.rerere.rikkahub.data.model.reportedUsage
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
@@ -74,20 +74,14 @@ internal fun Conversation.usageSummary(
     } else estimateHistory()
     val measured = report?.takeIf { input == it.reportedInput }
     val window = measured?.let { it.promptTokens + it.completionTokens } ?: estimate
-    val total = replies.fold(null as TokenUsage?) { sum, message -> sum.sum(message.usage) }
-    val missing = replies.any { message ->
-        (message.usage == null && (message.stepCount ?: 0) > 0) ||
-            (message.usage == null && message.stopReason !in TERMINAL_INTERRUPTED_STOPS && message.parts.isNotEmpty())
-    }
     // The last committed report is a fact even when it cannot calibrate the *next* request.
     val latest = replies.lastOrNull { (it.stepCount ?: 0) > 0 || it.usage != null || it.lastUsage != null }
     return ConversationUsage(
         window, measured != null, limit?.takeIf { it > 0 && config?.acp == null },
-        history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { latest ->
-            replies.takeLastWhile { it.answerOrInput == latest.answerOrInput }
-                .fold(null as TokenUsage?) { sum, response -> sum.sum(response.usage) }
+        history.branch.lastOrNull()?.let { tail ->
+            replies.takeLastWhile { it.answerOrInput == tail.answerOrInput }.reportedUsage()
         },
-        if (missing) total?.copy(partial = true, details = null) else total,
+        replies.reportedUsage(),
         latest?.lastUsage ?: latest?.lastRequestUsage(), latest?.lastRequestSource?.label(), estimate,
     )
 }
@@ -98,8 +92,11 @@ data class MaintenanceFollowUp(val cacheRead: Int?, val historyReads: Int?)
 
 internal fun ContextHistory.maintenanceFollowUp(): MaintenanceFollowUp? {
     val since = state.records.lastOrNull()?.time ?: return null
-    val reply = modelBranch.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isSynthetic }
-    val finished = reply?.finishedAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds()
+    val reply = modelBranch.lastOrNull {
+        it.role == MessageRole.ASSISTANT && !it.isSynthetic && it.originalSite?.answerCursor != true
+    }
+    val finished = (reply?.originalSite?.responseAt ?: reply?.finishedAt?.toInstant(TimeZone.currentSystemDefault()))
+        ?.toEpochMilliseconds()
     val usage = reply?.lastUsage?.takeIf { finished != null && finished > since && !it.partial }
     var reads = 0
     for (message in modelBranch) {

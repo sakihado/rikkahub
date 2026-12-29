@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.stream.DecodeResult
+import me.rerere.ai.provider.stream.generationError
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.ClaudeReasoningMetadata
@@ -18,7 +19,6 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
-import me.rerere.ai.util.parseErrorDetail
 
 internal class ClaudeStreamDecoder : StreamChunkDecoder {
     private val blocks = mutableMapOf<Int, ClaudeStreamBlock>()
@@ -33,9 +33,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val dataJson = json.parseToJsonElement(event.data).jsonObject
-        if (event.event == "error") {
-            throw (dataJson["error"] ?: dataJson).parseErrorDetail()
-        }
+        dataJson.generationError(event.event)?.let { finished = true; throw it }
 
         dataJson["message"]?.jsonObject?.let { message ->
             responseId = message["id"]?.jsonPrimitive?.contentOrNull ?: responseId

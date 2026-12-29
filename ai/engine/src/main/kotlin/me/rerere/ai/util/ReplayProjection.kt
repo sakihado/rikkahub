@@ -1,7 +1,7 @@
 package me.rerere.ai.util
 
-import me.rerere.ai.agent.isReplayInput
-import kotlin.uuid.Uuid
+import me.rerere.ai.agent.advanceQuestion
+import me.rerere.ai.ui.ReplayQuestion
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.agent.requestNote
@@ -32,13 +32,13 @@ private class ProjectedHistory(val key: ReplayKey, private val values: List<UIMe
     override fun get(index: Int) = values[index]
 }
 
-fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: Uuid? = null): List<UIMessage> {
+fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: ReplayQuestion? = null): List<UIMessage> {
     if (provider == null || messages is ProjectedHistory && messages.key == key) return messages
     var user = precedingUser
     var changed: MutableList<UIMessage>? = null
     for ((i, input) in messages.withIndex()) {
         val message = input.withoutUncommittedPreview()
-        if (message.isReplayInput) user = message.id
+        user = message.advanceQuestion(user)
         val view = projectMessage(message, user)
         if (changed == null && view !== input) changed = messages.subList(0, i).toMutableList()
         if (view != null) changed?.add(view)
@@ -153,7 +153,7 @@ internal fun UIMessage.toolReference(index: Int): String? {
     return if (call.isBlank()) null else "history://message/$id/tool/$call"
 }
 
-internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMessage? = with(message) {
+internal fun ReplayTarget.projectMessage(message: UIMessage, user: ReplayQuestion?): UIMessage? = with(message) {
     if (parts.none { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool || it is UIMessagePart.Reasoning ||
             !it.metadata.isNullOrEmpty() || it.isAttachmentPart() }) return message
     val rejected = evidenceCalls(message)
@@ -162,7 +162,8 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: Uuid?): UIMes
     fun compatible(i: Int): Boolean {
         val segment = executionSegmentAt(i) ?: return false
         return segment.intact && key.source?.sameTarget(segment.source) == true &&
-            segment.matchesAnchor(user)
+            segment.matchesAnchor(user?.last) &&
+            (originalSite?.replayGroup == null || originalSite?.replayGroup == user?.group)
     }
     // A bad local batch also invalidates thinking leading up to it, and any signed tail.
     val broken = if (rejected.isEmpty()) emptySet() else buildSet {

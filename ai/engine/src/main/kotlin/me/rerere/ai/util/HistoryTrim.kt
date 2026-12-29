@@ -1,6 +1,7 @@
 package me.rerere.ai.util
 
-import me.rerere.ai.agent.isReplayInput
+import me.rerere.ai.agent.advanceQuestion
+import me.rerere.ai.ui.ReplayQuestion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
@@ -17,6 +18,11 @@ import kotlin.uuid.Uuid
 const val MIN_TRIMMABLE_TOOL_OUTPUT_BYTES = 512L
 
 private const val ASK_USER_TOOL_NAME = "ask_user"
+
+/** Derived receipts keep their protocol slot, but are not separately readable originals. */
+val UIMessagePart.isDerivedReceipt: Boolean
+    get() = this is UIMessagePart.Tool && (toolName == "conversation_history" || toolName == "session_state" ||
+        toolName == "request_compaction")
 
 /** 单个可裁剪工具/搜索步骤的体积信息，供「裁剪历史」统计与预览使用 */
 data class TrimmableStepSize(
@@ -99,7 +105,7 @@ fun UIMessagePart.hasSideEffectTool(): Boolean {
  */
 fun UIMessagePart.Tool.canTrimClientTool(): Boolean {
     if (!isLocallyOwned || !isExecuted || isInterrupted || outcomeUnknown || output.any { it !is UIMessagePart.Text }) return false
-    if (toolName == ASK_USER_TOOL_NAME) return false
+    if (toolName == ASK_USER_TOOL_NAME || isDerivedReceipt) return false
     return when (approvalState) {
         ToolApprovalState.Auto,
         ToolApprovalState.Approved -> true
@@ -156,7 +162,7 @@ fun UIMessage.inspectToolPayloads(
     tail: Boolean,
     include: (Int) -> Boolean = { true },
     allowFold: (Int) -> Boolean = { true },
-    user: Uuid? = null,
+    user: ReplayQuestion? = null,
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
     val prefixLimit = localPrefixLimit()
@@ -256,9 +262,9 @@ suspend fun List<UIMessage>.inspectHistoryTrim(
 ): HistoryTrimStats = withContext(Dispatchers.Default) {
     val steps = mutableListOf<TrimmableStepSize>()
     var active = 0L
-    var user: Uuid? = null
+    var user: ReplayQuestion? = null
     this@inspectHistoryTrim.forEachIndexed { index, message ->
-        if (message.isReplayInput) user = message.id
+        user = message.advanceQuestion(user)
         val stats = message.inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
             { include(message.id, it) }, { allowFold(message.id, it) }, user)
         active += stats.activeBytes

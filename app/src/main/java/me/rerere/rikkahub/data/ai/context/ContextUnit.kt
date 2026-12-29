@@ -9,7 +9,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.canTrimClientTool
 import me.rerere.ai.util.canTrimServerTool
 import me.rerere.rikkahub.data.ai.history.archive
-import me.rerere.rikkahub.data.ai.tools.isSessionTool
+import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.rikkahub.data.model.ContextSource
 import kotlin.uuid.Uuid
 
@@ -91,10 +91,9 @@ internal data class ContextUnit(
     }
     // A request placeholder is not new evidence to trim or summarize into a persistent record.
     val hard get() = withheld || pinned || temporary || part.decision || part.lacksFinalResult ||
-        (part.callId != null && !part.recoverable)
+        (part.callId != null && !part.recoverable && !part.isDerivedReceipt)
     val covered get() = representation == Representation.COVERED
-    val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable &&
-        !(part is UIMessagePart.Tool && part.isSessionTool)
+    val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable
     val tokens get() = estimateParts(listOf(part)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 

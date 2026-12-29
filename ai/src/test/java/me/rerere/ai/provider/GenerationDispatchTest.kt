@@ -54,6 +54,35 @@ class GenerationDispatchTest {
         }.build()
 
     @Test
+    fun `error envelopes and typed failures cannot be completed by DONE in any text protocol`() = runTest {
+        val google = ProviderSetting.Google(apiKey = "fixture", useInteractionsApi = false)
+        val responses = ProviderSetting.OpenAI(apiKey = "fixture", useResponseApi = true)
+        val routes = listOf(google, google.copy(useInteractionsApi = true), ProviderSetting.Claude(apiKey = "fixture"),
+            responses, responses.copy(useResponseApi = false))
+        val error = """{"code":"input_too_long","message":"too large"}"""
+        val envelope = """{"error":$error}"""
+        for (route in routes) {
+            val cases = buildList {
+                add("data: $envelope")
+                add("event: error\ndata: $error")
+                if (route == google) add("data: [$envelope]")
+                if (route == responses) add("event: response.failed\ndata: {\"response\":$envelope}")
+                if (route is ProviderSetting.Google && route.useInteractionsApi) {
+                    add("data: {\"event_type\":\"interaction.failed\",\"interaction\":$envelope}")
+                }
+            }
+            for (event in cases) {
+                val io = client("$event\n\ndata: [DONE]\n\n", "text/event-stream") { _, _ -> }
+                val provider = ProviderManager(io, null) { _, _ -> error("unexpected account") }.getProviderByType(route)
+                val failure = runCatching { provider.streamText(route, input, TextGenerationParams(model)).toList() }.exceptionOrNull()
+                assertTrue("${route.name}: $event: $failure", failure is HttpException)
+                assertEquals(200, (failure as HttpException).rawHttpStatus)
+                assertEquals("input_too_long", failure.code)
+            }
+        }
+    }
+
+    @Test
     fun `streaming JSON input rejection only triggers recovery on 200 400 or 422 not 429 or 502`() = runTest {
         for (code in listOf(200, 400, 422, 429, 502)) {
             val bodies = mutableListOf<String>()
@@ -225,6 +254,8 @@ class GenerationDispatchTest {
         val failure = runCatching { provider.generateText(route, input, TextGenerationParams(model)) }.exceptionOrNull()
         assertTrue(failure is HttpException)
         assertEquals("Prompt feedback: SAFETY", failure?.message)
+        assertEquals(200, (failure as HttpException).rawHttpStatus)
+        assertEquals("SAFETY", failure.code)
     }
 
     @Test

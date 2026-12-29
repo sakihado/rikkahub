@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
-import me.rerere.ai.agent.isReplayInput
+import me.rerere.ai.agent.advanceQuestion
+import me.rerere.ai.ui.ReplayQuestion
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -90,11 +91,11 @@ internal suspend fun ContextHistory.handoffPlan(
     val source = mutableListOf<UIMessage>()
     val cuts = mutableListOf<TurnCut>()
     // Selection prices a slice of the chat, not an isolated request without its question.
-    val preceding = mutableMapOf<Uuid, Uuid?>()
-    var previousUser: Uuid? = null
+    val preceding = mutableMapOf<Uuid, ReplayQuestion?>()
+    var previousUser: ReplayQuestion? = null
     for (activeMessage in active) {
-        if (activeMessage.isReplayInput) previousUser = activeMessage.id
-        else preceding[activeMessage.id] = previousUser
+        preceding[activeMessage.id] = previousUser
+        previousUser = activeMessage.advanceQuestion(previousUser)
     }
     var tokens = 0L
     var bytes = 0L

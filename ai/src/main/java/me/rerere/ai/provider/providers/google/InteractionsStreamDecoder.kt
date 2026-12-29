@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.stream.DecodeResult
+import me.rerere.ai.provider.stream.generationError
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.ServerToolMetadata
@@ -36,9 +37,16 @@ internal class InteractionsStreamDecoder(
 
         val payload = json.parseToJsonElement(event.data).jsonObject
         val eventType = payload.stringOrNull("event_type") ?: event.event ?: payload.stringOrNull("type")
+        val interaction = payload["interaction"]?.jsonObjectOrNull
+        val failure = payload.generationError(event.event) ?: interaction?.generationError()
+            ?: if (eventType == "interaction.failed") (interaction ?: payload).parseErrorDetail() else null
+        if (failure != null) {
+            finished = true
+            throw failure
+        }
         return when (eventType) {
             "interaction.created" -> {
-                captureInteraction(payload["interaction"]?.jsonObjectOrNull)
+                captureInteraction(interaction)
                 DecodeResult()
             }
 
@@ -47,7 +55,6 @@ internal class InteractionsStreamDecoder(
             "step.stop" -> DecodeResult(stopStep(payload))
 
             "interaction.completed" -> {
-                val interaction = payload["interaction"]?.jsonObjectOrNull
                 captureInteraction(interaction)
                 DecodeResult(
                     chunks = buildList {
@@ -58,11 +65,6 @@ internal class InteractionsStreamDecoder(
                     },
                     completed = true,
                 )
-            }
-
-            "error" -> {
-                finished = true
-                throw payload.parseErrorDetail()
             }
 
             else -> {

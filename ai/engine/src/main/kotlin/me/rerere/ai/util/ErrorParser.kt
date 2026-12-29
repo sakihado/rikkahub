@@ -3,8 +3,10 @@ package me.rerere.ai.util
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 class HttpException(
@@ -40,16 +42,16 @@ fun JsonElement.parseErrorDetail(): HttpException {
             val errorFields = listOf("error", "detail", "message", "description")
 
             // 查找第一个存在的错误字段
-            val foundField = errorFields.firstOrNull { this[it] != null }
+            val foundField = errorFields.firstOrNull { this[it] != null && this[it] !is JsonNull }
+            val code = (this["code"] as? JsonPrimitive)?.contentOrNull
 
             if (foundField != null) {
                 // 递归解析找到的字段值
                 val detail = this[foundField]!!.parseErrorDetail()
-                val code = (this["code"] as? JsonPrimitive)?.content
                 if (code == null || detail.code != null) detail else HttpException(detail.message.orEmpty(), code)
             } else {
                 // 如果没有找到任何错误字段，序列化整个对象
-                HttpException(Json.encodeToString(JsonElement.serializer(), this))
+                HttpException(Json.encodeToString(JsonElement.serializer(), this), code)
             }
         }
 

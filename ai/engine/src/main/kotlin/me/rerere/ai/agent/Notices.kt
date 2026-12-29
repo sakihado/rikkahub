@@ -1,5 +1,6 @@
 package me.rerere.ai.agent
 
+import me.rerere.ai.ui.ReplayQuestion
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -49,3 +50,10 @@ fun UIMessage.requestNote(kind: String, text: String, role: MessageRole = Messag
  * A delegated prompt is a real protocol input; a notification, workspace note or summary isn't. */
 val UIMessage.isReplayInput: Boolean
     get() = role == MessageRole.USER && !isSynthetic && !isNoticeOnly
+
+/** Shared by adoption, replay, trim sizing and handoff slices. */
+fun UIMessage.advanceQuestion(previous: ReplayQuestion?): ReplayQuestion? {
+    if (!isReplayInput) return previous
+    val site = originalSite
+    return ReplayQuestion.input(id, previous.takeIf { site?.supplement == true }, site?.inputView)
+}

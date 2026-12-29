@@ -86,7 +86,7 @@
 
 **验收**：按[基线使用规则](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)在 v2 重建 C01 同一业务负载，比较实际模拟出站、计量、调用次数和提交，不覆盖原基线。覆盖多协议往返、签名空块、服务端搜索、并行逆序、通知与跨模型接续。旧目标私有材料不外发，外部操作不变本地调用。手动整理后按引用回读指定版本，再追加、分叉、重开、撤权或排除，确认该读的仍可读、失效的不能借摘要或回读副本复活。另验新格式自身的检查点、工作笔记和恢复；不能用旧库允许重置的例外绕过。参考 `ProtocolReplayBudgetTest`、`ConversationHistoryReaderTest`、`SessionWorkTest`、`StageHandoffTest`。
 
-**H03 实现入口。** 隔离 v2 的 `selectStep`、空闲 `ContextHistory` 和 `LocalTurnScope.currentHistory` 共用 Runtime 的 `contextMaterials`。`UIMessage` 在这里是输入、响应或中断正文的只读投影，ID 是原件 ID；`OriginalSite` 保留候选、提问、步骤和本地回执关联，块号只在该原件内有效。`ModelResponse.replayInput` 记录实际采纳请求的协议锚点，区别于保护窗口的起始提问和 `last_user` 的最近本人输入。`ConversationSession.checkpoint` 按已确认的响应和结果通知维护，不用展示卡确认笔记。轮内交接的补充按实际位置作为只读证据，不计入被替换的工具材料。
+**H03 实现入口。** 隔离 v2 的 `selectStep`、空闲 `ContextHistory` 和 `LocalTurnScope.currentHistory` 共用 Runtime 的 `contextMaterials`。`UIMessage` 在这里是输入、响应或中断正文的只读投影，ID 是原件 ID；`OriginalSite` 保留候选、提问、步骤和本地回执关联，块号只在该原件内有效。`ModelResponse.replayInput` 记录实际采纳请求的最后一个真实协议输入，`replayGroup` 校验[当时的问题及按序纳入的补充](mechanisms/provider-rationale.md)，区别于保护窗口的起始提问和 `last_user` 的最近本人输入。旧记录缺少组凭据时仅按原件的完整顺序核对，不按今天的排除状态倒推当时发过什么。`ConversationSession.checkpoint` 按已确认的响应和结果通知维护，不用展示卡确认笔记。轮内交接的补充按实际位置作为只读证据，不计入被替换的工具材料。
 
 `OriginalTurnTest` 从真实执行验证中断后新开轮、有效断点、补充附件、一次保留与笔记；`OriginalContextTest` 对照隔离 SQLite 重开、手动交接、不同目标的实际模拟出站、归档与失效。`ContextBaselineTest` 同跑[原版与 v2 快照](../app/src/test/resources/context-c01-baseline/README.md#h03-originals-replay)。不据此宣称页面、Web、诊断动作已改用原件，也不提前放宽 C03.1 的精简限制。
 

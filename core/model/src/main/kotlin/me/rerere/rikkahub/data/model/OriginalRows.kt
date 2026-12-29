@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.ai.ui.ReplayQuestion
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.core.MessageRole
@@ -29,7 +30,7 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
     val steps = originals.filterIsInstance<ModelStep>().associateBy { it.id }
     val inputs = originals.filterIsInstance<HistoryInput>().associateBy { it.id }
     val last = originals.lastOrNull { it is ModelResponse }
-    var anchor = questionId
+    var question = questionId?.let { ReplayQuestion(it) }
     var number = 0
     val end = settlement
     val site = OriginalSite(id, questionId)
@@ -42,7 +43,7 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
                 // Only adoption makes a step's own supplements effective, in their original order.
                 for (input in step.supplements) {
                     if (questionSelected) add(inputs.getValue(input).material(this@originalRows, step))
-                    anchor = input
+                    question = ReplayQuestion.input(input, question)
                 }
                 number++
                 val joins = mutableMapOf<Int, String>()
@@ -60,12 +61,15 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
                 } }
                 add(UIMessage(
                     fact.id, MessageRole.ASSISTANT, parts, fact.annotations, createdAt = fact.at.local(),
-                    originalSite = site.copy(stepId = step.id, receipts = joins),
+                    // Older rows can only attest to the intact original group. Never infer
+                    // a smaller signed group from today's exclusions.
+                    originalSite = site.copy(stepId = step.id, receipts = joins, responseAt = fact.at,
+                        replayGroup = if (fact.withoutInput) null else fact.replayGroup ?: question?.group),
                     stepCount = number, committedPartCount = parts.size,
                     stopReason = if (fact === last) reason else AssistantStopReason.COMPLETED,
                     executionSegments = if (parts.isEmpty()) emptyList() else listOf(
                         ExecutionSegment(0, parts.size, step.source,
-                            userAnchor = if (fact.withoutInput) null else fact.replayInput ?: anchor,
+                            userAnchor = if (fact.withoutInput) null else fact.replayInput ?: question?.last,
                             noUserAnchor = fact.withoutInput, intact = questionSelected),
                     ),
                     emptyRequestSource = step.source.takeIf { parts.isEmpty() },
@@ -80,7 +84,8 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
                 createdAt = end.at.local(), originalSite = site, committedPartCount = 0, stopReason = reason))
         }
         // Preserve the branch cursor before the first response, never invent a model message.
-        if (isEmpty()) add(UIMessage(id, MessageRole.ASSISTANT, emptyList(), originalSite = site,
+        if (isEmpty()) add(UIMessage(id, MessageRole.ASSISTANT, emptyList(),
+            originalSite = site.copy(answerCursor = originals.lastOrNull() is ExecutionStart && originals.none { it is ModelAttempt }),
             createdAt = (originals.firstOrNull()?.at ?: Instant.fromEpochMilliseconds(0)).local(),
             committedPartCount = 0, stopReason = reason))
     }

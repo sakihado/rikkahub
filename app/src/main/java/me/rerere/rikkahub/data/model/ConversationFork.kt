@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.rikkahub.data.ai.context.withOmissions
 import me.rerere.rikkahub.data.ai.context.forkStage
@@ -28,6 +29,7 @@ internal fun forkConversationTitle(sourceTitle: String, existingTitles: Set<Stri
 internal fun Conversation.fork(
     messageId: Uuid,
     existingTitles: Set<String>,
+    access: DataAccess? = null,
     copyFile: (url: String) -> String,
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.candidates?.any { it.id == messageId } ?: node.messages.any { it.id == messageId } }
@@ -114,7 +116,7 @@ internal fun Conversation.fork(
             excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),
             retain = emptySet(), // A one-answer request never transfers to a new conversation.
             agreements = contextState.agreements.filter { it.branch.all(copiedIds::contains) },
-            work = contextState.forkWork(originals, copies),
+            work = contextState.forkWork(originals, copies, access),
             records = emptyList(),
             lastUnproductiveSource = null,
             trimmed = contextState.trimmed.mapNotNullTo(mutableSetOf()) { item ->

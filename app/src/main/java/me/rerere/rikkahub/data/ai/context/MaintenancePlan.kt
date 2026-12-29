@@ -11,7 +11,7 @@ import me.rerere.ai.util.AttachmentSize
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
 import me.rerere.rikkahub.data.ai.UnmeasuredAttachment
-import me.rerere.rikkahub.data.ai.tools.isSessionTool
+import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.rikkahub.data.model.ContextSource
 
 /** Opaque, in-memory binding of a confirmation to its actual inputs. Kept out of context_state. */
@@ -45,7 +45,7 @@ internal class AgentCompaction(reason: String, focus: String, val range: Handoff
 private fun HandoffPlan.agentSource(): String? {
     val evidence = projection.messages.drop(if (batch == null) 0 else 1).mapNotNull { message ->
         val parts = message.parts.filterNot { part ->
-            part is UIMessagePart.Tool && (part.isSessionTool || part.toolName == "conversation_history") ||
+            part.isDerivedReceipt ||
                 part is UIMessagePart.Reasoning || part is UIMessagePart.Text && part.text.isBlank()
         }
         if (parts.isEmpty()) null else "${message.id}:${message.copy(parts = parts).version()}"

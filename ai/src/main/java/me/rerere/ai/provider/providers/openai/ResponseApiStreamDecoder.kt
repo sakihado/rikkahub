@@ -1,8 +1,6 @@
 package me.rerere.ai.provider.providers.openai
 
 import me.rerere.ai.provider.providers.openAiUsage
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -10,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.stream.DecodeResult
+import me.rerere.ai.provider.stream.generationError
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.OpenAIReasoningMetadata
@@ -30,6 +29,14 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
         val payload = json.parseToJsonElement(event.data).jsonObject
         val eventType = payload["type"]?.jsonPrimitive?.contentOrNull
+        val response = payload["response"] as? JsonObject
+        val failed = event.event == "response.failed" || eventType == "response.failed"
+        val failure = payload.generationError(event.event) ?: response?.generationError()
+            ?: if (failed) (response ?: payload).parseErrorDetail() else null
+        if (failure != null) {
+            state.abort()
+            throw failure
+        }
         val chunks = parseEvent(payload)
         val completed = eventType == "response.completed" || eventType == "response.incomplete" ||
             event.event == "response.completed" || event.event == "response.incomplete"
@@ -178,8 +185,6 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 }
             }
             "response.completed", "response.incomplete" -> parseTerminalResponse(payload)
-            "response.failed" -> failWithResponseError(payload)
-            "error" -> failWithError(payload)
             else -> parseServerToolStatusEvent(chunkType, itemId)
         }
     }
@@ -221,20 +226,6 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 model = response?.get("model")?.jsonPrimitive?.contentOrNull,
             ))
         }
-    }
-
-    private fun failWithResponseError(payload: JsonObject): Nothing {
-        val response = payload["response"]?.jsonObject
-        return failWithError(
-            response?.get("error")?.takeUnless { it is JsonNull }
-                ?: response
-                ?: payload
-        )
-    }
-
-    private fun failWithError(error: JsonElement): Nothing {
-        state.abort()
-        throw error.parseErrorDetail()
     }
 
     private fun parseServerToolStatusEvent(chunkType: String, itemId: String?): List<StreamChunk> {

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.dataAccess
 import android.app.Application
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
@@ -288,6 +289,7 @@ internal class DatabaseConversationStore(
             val fork = source.fork(
                 messageId,
                 existingTitles,
+                access = settingsStore.awaitLoaded().dataAccess(source),
                 copyFile = { url ->
                     copyChatFile(url).also { copied ->
                         if (copied != url) copiedUploadUrls.add(copied)

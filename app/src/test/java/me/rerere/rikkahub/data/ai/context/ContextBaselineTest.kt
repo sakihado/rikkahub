@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ExecutionSegment
+import me.rerere.rikkahub.data.model.AttemptFailure
+import me.rerere.rikkahub.data.model.CallDispatch
 import me.rerere.ai.agent.StepInput
 import me.rerere.rikkahub.data.ai.forStep
 import me.rerere.rikkahub.data.model.selectedCandidate
@@ -92,6 +96,11 @@ import kotlin.coroutines.EmptyCoroutineContext
  */
 class ContextBaselineTest {
     private var originals = false
+    // Hash the actual bodies in dispatch order. Never retain or normalize the payloads.
+    private val outboundDigests = mutableListOf<String>()
+    private suspend fun capture(provider: ProviderSetting, step: StepRequest) =
+        ContextBaselineWorkloads.captureWireBody(provider, step).also { outboundDigests += fingerprint(it) }
+
     private fun ContextHistory.sample() = if (originals) originalWorkload(original, state) else this
     private fun Conversation.sample() = if (originals) originalWorkload() else this
 
@@ -273,6 +282,7 @@ class ContextBaselineTest {
                 val messages = baseMessages + reply
                 val history = if (originals) originalWorkload(messages, state) else ContextHistory(messages, state)
 
+                lateinit var chosen: StepRequest
                 val stepResult = runCatching {
                     if (!fixedWatermarkOnly) {
                         val prepared = manager.prepare(history, { throw it }, previous = observation) { projection ->
@@ -288,6 +298,7 @@ class ContextBaselineTest {
                             }
                             state = prepared.state
                         }
+                        chosen = prepared.request
                         prepared.budget
                     } else {
                         // Test-only simple fixed-watermark comparator using the same real protection & measurement boundary.
@@ -318,6 +329,7 @@ class ContextBaselineTest {
                                 state = nextHistory.state
                             }
                         }
+                        chosen = compiled.step
                         budget.requireChatFits()
                         budget
                     }
@@ -334,6 +346,7 @@ class ContextBaselineTest {
                 }
 
                 val budget = stepResult.getOrThrow()
+                capture(provider, chosen)
                 val currentPrefix = budget.prefix
                 if (lastPrefix != null && currentPrefix != null && !currentPrefix.extends(lastPrefix)) {
                     prefixRewrites++
@@ -410,7 +423,7 @@ class ContextBaselineTest {
         val compiled = compiler.compile(ContextProjection(history), params, null)
             .measure(fixture.provider, trackPrefix = true, meter = AppRequestMeter)
         val costs = checkNotNull(compiled.budget.costs)
-        val wire = ContextBaselineWorkloads.captureWireBody(fixture.provider, compiled.step)
+        val wire = capture(fixture.provider, compiled.step)
 
         // Idle preview counts history only; compiled chat request includes system prompt + tool schemas + framing.
         assertTrue(compiled.budget.inputTokens > preview.before)
@@ -442,7 +455,8 @@ class ContextBaselineTest {
     private suspend fun runC031MixedServerAndThoughtBaseline(): Map<String, MixedTrimMetrics> {
         val provider = ContextBaselineWorkloads.defaultChatProvider()
         val model = ContextBaselineWorkloads.defaultModel()
-        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools(),
+            sessionId = ContextBaselineWorkloads.fixedUuid(400).toString())
         val options = MaintenanceOptions(
             intent = MaintenanceIntent.TRIM_ONLY,
             scope = MaintenanceScope.ALL,
@@ -459,13 +473,13 @@ class ContextBaselineTest {
         for ((name, sample) in cases) {
             val history = sample.sample()
             val beforeStep = StepRequest(ContextProjection(history).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val beforeWire = ContextBaselineWorkloads.captureWireBody(provider, beforeStep.step)
+            val beforeWire = capture(provider, beforeStep.step)
             val plan = history.planMaintenance(
                 MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider,
                 model = model, options = options, params = params, meter = AppRequestMeter,
             )
             val afterStep = StepRequest(ContextProjection(plan.candidate).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val afterWire = ContextBaselineWorkloads.captureWireBody(provider, afterStep.step)
+            val afterWire = capture(provider, afterStep.step)
             out[name] = MixedTrimMetrics(
                 trimCount = plan.targets.size,
                 beforeTokens = beforeStep.budget.inputTokens,
@@ -491,14 +505,15 @@ class ContextBaselineTest {
     private suspend fun runC031StagedParallelTrimBaseline(): StagedTrimMetrics {
         val provider = ContextBaselineWorkloads.defaultResponsesProvider()
         val model = ContextBaselineWorkloads.defaultModel()
-        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools(),
+            sessionId = ContextBaselineWorkloads.fixedUuid(410).toString())
         val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().sample()
         val reply = base.branch[1]
         val maxTrim = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
 
         suspend fun measureHistory(h: ContextHistory): Pair<Int, Int> {
             val step = StepRequest(ContextProjection(h).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val wire = ContextBaselineWorkloads.captureWireBody(provider, step.step)
+            val wire = capture(provider, step.step)
             return step.budget.inputTokens to wire.toByteArray().size
         }
 
@@ -546,18 +561,55 @@ class ContextBaselineTest {
         )
     }
 
+    @Test
+    fun `append replay eligibility comes only from the recorded source`() = runTest {
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools(),
+            sessionId = ContextBaselineWorkloads.fixedUuid(420).toString())
+        val sample = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(true)
+        val (question, row) = sample.original
+        for (origin in listOf(null, provider, provider.copy(apiKey = "foreign"))) {
+            val source = origin?.executionSource(model)
+            val segments = listOfNotNull(source?.let { ExecutionSegment(0, row.parts.size, it, userAnchor = question.id) })
+            val original = sample.copy(original = listOf(question, row.copy(executionSegments = segments)))
+            val converted = originalWorkload(original.original, original.state)
+            val pairs = listOf(original, converted).map { history ->
+                val step = StepRequest(ContextProjection(history).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+                val wire = ContextBaselineWorkloads.captureWireBody(provider, step.step)
+                assertEquals(origin == provider, "web_search_call" in wire)
+                assertEquals(origin == provider, "late query" in wire)
+                assertTrue("late snippet" in wire && "fold-1-out" in wire && "fold-2-out" in wire)
+                step.budget.inputTokens to wire
+            }
+            if (origin == provider) assertEquals(pairs.first(), pairs.last()) else {
+                val (oldCost, oldBody) = pairs.first()
+                val (newCost, newBody) = pairs.last()
+                val search = converted.branch.single { it.parts.any { part -> part is UIMessagePart.ServerTool } }
+                val oldAddress = if (source == null) "history://message/${row.id}/tool/srv-late"
+                    else "history://message/${row.id}/part/3"
+                val newAddress = "history://message/${search.id}/part/0"
+                assertTrue(oldAddress in oldBody && newAddress in newBody)
+                assertEquals(oldBody.replace(oldAddress, newAddress), newBody)
+                assertEquals(if (source == null) 10524 else 10522, oldCost)
+                assertEquals(10522, newCost)
+            }
+        }
+    }
+
     private suspend fun runC031AppendAfterFoldedBaseline(): AppendFoldMetrics {
         val provider = ContextBaselineWorkloads.defaultResponsesProvider()
         val model = ContextBaselineWorkloads.defaultModel()
-        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools(),
+            sessionId = ContextBaselineWorkloads.fixedUuid(420).toString())
 
         val control = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = false).sample()
         val treatment = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = true).sample()
 
         val controlStep = StepRequest(ContextProjection(control).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
         val treatmentStep = StepRequest(ContextProjection(treatment).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-        val controlWire = ContextBaselineWorkloads.captureWireBody(provider, controlStep.step)
-        val treatmentWire = ContextBaselineWorkloads.captureWireBody(provider, treatmentStep.step)
+        val controlWire = capture(provider, controlStep.step)
+        val treatmentWire = capture(provider, treatmentStep.step)
 
         val controlHasOld = "fold-1-out" in controlWire || "fold-2-out" in controlWire
         val treatmentHasOld = "fold-1-out" in treatmentWire && "fold-2-out" in treatmentWire
@@ -566,6 +618,7 @@ class ContextBaselineTest {
         assertEquals(2, treatment.state.trimmed.size)
         assertFalse(controlHasOld)
         assertTrue(treatmentHasOld)
+        assertFalse("web_search_call" in treatmentWire || "late query" in treatmentWire)
         assertTrue(treatmentStep.budget.inputTokens > controlStep.budget.inputTokens + 6_000)
 
         return AppendFoldMetrics(
@@ -583,14 +636,15 @@ class ContextBaselineTest {
     private suspend fun runPerItemReferenceScalingBaseline(): List<ReferenceScaleMetrics> {
         val provider = ContextBaselineWorkloads.defaultResponsesProvider()
         val model = ContextBaselineWorkloads.defaultModel(providerInputLimit = 500_000)
-        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
+        val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools(),
+            sessionId = ContextBaselineWorkloads.fixedUuid(500).toString())
 
         return listOf(10, 50, 200).map { count ->
             val base = ContextBaselineWorkloads.designDiscussionWithRoutineReads(count).sample()
 
             // 1. Full replay
             val fullStep = StepRequest(ContextProjection(base).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val fullWire = ContextBaselineWorkloads.captureWireBody(provider, fullStep.step)
+            val fullWire = capture(provider, fullStep.step)
 
             // 2. Output-only trim on routine reads (keep call inputs, replace each output with per-item ref)
             val outputOnlyRefs = (0 until count).mapTo(mutableSetOf()) { idx ->
@@ -601,14 +655,14 @@ class ContextBaselineTest {
             }
             val outputOnly = base.copy(state = base.state.copy(trimmed = outputOnlyRefs))
             val outStep = StepRequest(ContextProjection(outputOnly).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val outWire = ContextBaselineWorkloads.captureWireBody(provider, outStep.step)
+            val outWire = capture(provider, outStep.step)
             val outCosts = checkNotNull(outStep.budget.costs)
 
             // 3. Per-item folded short records (foldCall = true on each routine read)
             val foldedRefs = outputOnlyRefs.mapTo(mutableSetOf()) { it.copy(foldCall = true) }
             val folded = base.copy(state = base.state.copy(trimmed = foldedRefs))
             val foldStep = StepRequest(ContextProjection(folded).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-            val foldWire = ContextBaselineWorkloads.captureWireBody(provider, foldStep.step)
+            val foldWire = capture(provider, foldStep.step)
             val foldCosts = checkNotNull(foldStep.budget.costs)
 
             // Necessary facts (write, failed test, ask_user decision) and prose stay intact in all representations.
@@ -714,8 +768,18 @@ class ContextBaselineTest {
             assertEquals(1, providerCalls)
             assertEquals(0, summaryCalls)
             assertEquals(0, toolDispatches)
+            val saved = checkNotNull(store.persisted)
+            assertEquals(interrupted.id, saved.currentMessages.last().id)
+            assertTrue("Root cause confirmed" in saved.currentMessages.last().toText())
+            if (originals) {
+                val before = fixture.conversation.messageNodes.last().selectedCandidate!!.originals
+                val after = saved.messageNodes.last().selectedCandidate!!.originals
+                assertEquals(before, after.take(before.size))
+                assertEquals(1, after.drop(before.size).count { it is ModelResponse })
+                assertTrue(after.drop(before.size).none { it is CallDispatch || it is LocalResult })
+            }
 
-            val wire = ContextBaselineWorkloads.captureWireBody(fixture.providerB, firstResumedStep)
+            val wire = capture(fixture.providerB, firstResumedStep)
             val privateLeaked = fixture.privateThoughtText in wire
             val encryptedLeaked = fixture.privateEncryptedPayload in wire
             val evidencePresent = fixture.disprovingEvidence in wire
@@ -778,8 +842,10 @@ class ContextBaselineTest {
         val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
         session.initialize(load = { initial })
 
+        var toolDispatches = 0
         val tools = listOf(
             me.rerere.ai.core.Tool("inspect_mod", "Inspect a module", isReadOnly = true) {
+                toolDispatches++
                 listOf(UIMessagePart.Text(ContextBaselineWorkloads.asciiBlock("mod3-result", 600)))
             },
         )
@@ -802,7 +868,7 @@ class ContextBaselineTest {
                 params: TextGenerationParams,
             ): TextGenerationResult {
                 providerCalls++
-                val wire = ContextBaselineWorkloads.captureWireBody(providerSetting, StepRequest(messages, params))
+                val wire = capture(providerSetting, StepRequest(messages, params))
                 wireDigests += fingerprint(wire).take(16)
                 return when (providerCalls) {
                     1 -> TextGenerationResult(
@@ -872,6 +938,7 @@ class ContextBaselineTest {
         assertEquals(TurnOutcome.Completed, outcome)
         assertEquals(3, providerCalls)
         assertEquals(1, retries)
+        assertEquals(1, toolDispatches)
         assertEquals(0, summaryCalls)
 
         val committed = checkNotNull(store.persisted)
@@ -881,6 +948,13 @@ class ContextBaselineTest {
             assertEquals(3, facts.count { it is ModelAttempt })
             assertEquals(2, facts.count { it is ModelResponse })
             assertEquals(1, facts.count { it is LocalResult })
+            assertEquals(1, facts.count { it is CallDispatch })
+            val attempts = facts.filterIsInstance<ModelAttempt>()
+            assertEquals(attempts[1].id, facts.filterIsInstance<AttemptFailure>().single().attemptId)
+            assertEquals(attempts[1].stepId, attempts[2].stepId)
+            assertEquals(listOf(attempts[0].id, attempts[2].id), facts.filterIsInstance<ModelResponse>().map { it.attemptId })
+            assertEquals(listOf(3500, 1200), facts.filterIsInstance<ModelResponse>().map { it.usage?.reportedInput })
+            assertEquals(LocalResult.Outcome.SUCCESS, facts.filterIsInstance<LocalResult>().single().outcome)
         }
 
         // Idle preview + ContextCommands + toolless compression wire check on the committed state
@@ -920,7 +994,7 @@ class ContextBaselineTest {
         compTurn.dispatchCompression(hUntrimmed.branch.takeWhile { it.id != q2.id }, "Summarize prior module log inspection.") {
             manager.getProviderByType(compTurn.providerSetting)
         }
-        val compWire = compressionBodies.single()
+        val compWire = compressionBodies.single().also { outboundDigests += fingerprint(it) }
         val hasChatTools = "\"inspect_mod\"" in compWire || "\"tools\"" in compWire
         assertFalse(hasChatTools)
 
@@ -989,5 +1063,8 @@ class ContextBaselineTest {
         }
         val expectedJson = resource.readText().trim()
         assertEquals("C01 deterministic baseline diverged from recorded snapshot", expectedJson, actualJson.trim())
+        assertEquals(190, outboundDigests.size)
+        val expectedWire = if (originals) "6a6f844bd7f7c51df4e88ba1ebaf11cd" else "8b2ef654b25b56e987370e4c83ad19d6"
+        assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))
     }
 }

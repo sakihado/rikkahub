@@ -7,7 +7,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.util.HttpException
@@ -32,10 +36,22 @@ internal fun Request.Builder.postJson(tag: String, body: JsonObject): Request {
     return post(text.toRequestBody("application/json".toMediaType())).build()
 }
 
+/** Gateways can send a plain JSON refusal instead of the protocol's typed SSE event.
+ * Inspect the envelope only: errors inside a tool result are not generation failures. */
+internal fun JsonElement.generationError(event: String? = null): HttpException? {
+    if (this is JsonArray) return firstNotNullOfOrNull { it.generationError(event) }
+    val body = this as? JsonObject ?: return if (event == "error") parseErrorDetail() else null
+    fun field(name: String) = (body[name] as? JsonPrimitive)?.content
+    val failed = body["error"]?.let { it !is JsonNull } == true || field("status") == "failed" ||
+        event == "error" || field("type") == "error" || field("event_type") == "error"
+    return if (failed) parseErrorDetail() else null
+}
+
 /** Only text generation. Preserve both the original diagnostic and the HTTP status. */
 internal suspend fun OkHttpClient.generateJson(
     request: Request,
     errorMessage: (String) -> String = { it },
+    validate: (JsonObject) -> Unit = {},
 ): JsonObject = newCall(request).await().use { response ->
     val text = response.body.string()
     if (!response.isSuccessful) throw HttpException(
@@ -43,13 +59,13 @@ internal suspend fun OkHttpClient.generateJson(
         code = runCatching { json.parseToJsonElement(text).parseErrorDetail().code }.getOrNull(),
         rawHttpStatus = response.code,
     )
-    val payload = json.parseToJsonElement(text).jsonObject
-    val failure = payload["error"]
-    if (failure != null && failure !is kotlinx.serialization.json.JsonNull) {
-        val detail = payload.parseErrorDetail()
+    val payload = json.parseToJsonElement(text)
+    try {
+        payload.generationError()?.let { throw it }
+        payload.jsonObject.also(validate)
+    } catch (detail: HttpException) {
         throw HttpException(errorMessage(detail.message.orEmpty()), detail.code, response.code)
     }
-    payload
 }
 
 /** Each collection (including a retry) creates a fresh request, credential and decoder. */
@@ -62,25 +78,32 @@ internal fun OkHttpClient.streamChunks(
     val state = decoder()
     val source = newEventSource(request(), object : EventSourceListener() {
         private var status: Int? = null
+        // The SSE reader may drain buffered frames before awaitClose cancels the source.
+        private var terminal = false
 
         override fun onOpen(eventSource: EventSource, response: Response) {
             status = response.code
         }
 
         override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+            if (terminal) return
             logResponseContent(tag) { "onEvent: $id/$type $data" }
             try {
                 val result = state.accept(SseEvent(id, type, data))
                 result.chunks.forEach { trySend(it) }
-                if (result.completed) close()
-            } catch (e: HttpException) {
-                close(HttpException(e.message.orEmpty(), e.code, e.rawHttpStatus ?: status))
+                if (result.completed) {
+                    terminal = true
+                    close()
+                }
             } catch (e: Exception) {
-                close(e)
+                terminal = true
+                close(if (e is HttpException) HttpException(e.message.orEmpty(), e.code, status ?: e.rawHttpStatus) else e)
             }
         }
 
         override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+            if (terminal) return
+            terminal = true
             val detail = response?.sseFailureBody?.let { body ->
                 runCatching { body.string().takeIf { it.isNotBlank() }?.let(parseFailure) }.getOrNull()
             }
@@ -97,6 +120,8 @@ internal fun OkHttpClient.streamChunks(
         }
 
         override fun onClosed(eventSource: EventSource) {
+            if (terminal) return
+            terminal = true
             try {
                 state.onClosed().forEach { trySend(it) }
                 close()

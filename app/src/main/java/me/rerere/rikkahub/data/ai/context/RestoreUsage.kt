@@ -14,10 +14,12 @@ internal fun PreparedModelRequest.restoreUsage(
 ): RequestBudget {
     val prefix = budget.prefix ?: return budget
     if (prefix.media.isNotEmpty() || chat.config?.acp != null) return budget
-    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
+    // Only the reserved answer at the current tip is transparent. A genuine empty,
+    // unreported or interrupted response must stop recovery, not expose an older bill.
+    val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT && it.originalSite?.answerCursor != true }
     val reply = history.branch.getOrNull(index) ?: return budget
     val source = reply.lastRequestSource ?: return budget
-    if (history.excluded(reply.id) || reply.isSynthetic || reply.hasUncommittedParts ||
+    if (history.excluded(reply.id) || reply.isSynthetic || reply.hasUncommittedParts || reply.emptyRequestSource != null ||
         reply.stopReason in TERMINAL_INTERRUPTED_STOPS ||
         !source.sameTarget(provider.executionSource(step.params.model, step.params.customHeaders))) return budget
     val input = reply.lastUsage?.reportedInput ?: return budget

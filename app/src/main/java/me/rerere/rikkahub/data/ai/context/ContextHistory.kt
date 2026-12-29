@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.ai.util.originalReplayLimits
 import me.rerere.rikkahub.data.ai.contextMaterials
 import me.rerere.rikkahub.data.ai.DataAccess
@@ -130,7 +132,7 @@ internal class ContextHistory(
         val visited = checkpoints.filter { it.applied }.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
     }
-    val workSources by lazy { WorkSources(authorized, ids.filterTo(mutableSetOf(), ::excluded)) }
+    val workSources by lazy { state.workSources(authorized) }
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
         if (once.replyId != null) nodeIds == once.branch && nodeIds.lastOrNull() == once.replyId
@@ -216,7 +218,7 @@ internal class ContextHistory(
     // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
     fun requestDisplay(message: UIMessage): UIMessage {
         val marked = display(message)
-        if (marked.getTools().none { it.isSessionTool || it.toolName == "conversation_history" }) return marked
+        if (marked.parts.none { it.isDerivedReceipt }) return marked
         return marked.copy(parts = marked.parts.map { part ->
             if (part is UIMessagePart.Tool && part.toolName == "conversation_history") receipts.project(part)
             else part.sessionReceipt()
@@ -227,8 +229,15 @@ internal class ContextHistory(
         if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
-        val marked = requestDisplay(message)
         val replace = selected.lastOrNull { it.representation == Representation.SUMMARY }
+        val site = message.originalSite
+        // A summary, partial slice or omitted attachment keeps the same input ID. It
+        // must not certify private output generated against the complete question.
+        val marked = if (site != null && message.role == MessageRole.USER &&
+            (replace != null || selected.size != message.parts.size || selected.any { it.part.isOmitted() })) {
+            val view = selected.joinToString { "${it.index}:${it.part.isOmitted()}" } + ":" + replace?.let { summary(message)?.id }
+            message.copy(originalSite = site.copy(inputView = fingerprint(view)))
+        } else requestDisplay(message)
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
         if (replace == null && selected.size == message.parts.size && !verbatim) return marked
         val fragment = selected.size != message.parts.size && units(message.id).any { it.covered }
@@ -261,7 +270,7 @@ internal class ContextHistory(
             projected
         }
         if (parts.isEmpty()) return null
-        return message.projectParts(parts, origins::get)
+        return marked.projectParts(parts, origins::get)
     }
 
     val active by lazy { modelBranch.mapNotNull { message -> project(message) { true } } }
@@ -346,7 +355,9 @@ internal class ContextHistory(
                 }
                 ToolContextStatus(unit.index, name, if (excluded) "EXCLUDED" else unit.representation.name,
                     unit.pinned && !excluded, unit.temporary && !excluded,
-                    unit.index in trimmable, unit.tokens, message.historyRef(unit.index), unit.part.executionFacts())
+                    unit.index in trimmable, unit.tokens,
+                    if (excluded || unit.withheld || unit.part.isDerivedReceipt) "" else message.historyRef(unit.index),
+                    unit.part.executionFacts())
             },
             covered.mapNotNull { last[it.messageId to it.index] }.maxByOrNull { order.getValue(it) }?.let { owner ->
                 if (checkpoints[order.getValue(owner)].evidence == null) baseline?.id else owner

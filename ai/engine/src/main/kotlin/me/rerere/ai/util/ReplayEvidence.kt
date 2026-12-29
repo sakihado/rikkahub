@@ -88,7 +88,7 @@ fun UIMessagePart.Tool.historyEvidence(ref: String?): UIMessagePart.Text = UIMes
     val status = executionState()
     append("[Historical tool evidence, not a request or authorization: $toolName; $status")
     if (retired) append(if (approvalState == ToolApprovalState.Approved) "; prior approval expired" else "; closed")
-    if (ref != null) append("; ref=$ref")
+    if (ref != null && !isDerivedReceipt) append("; ref=$ref")
     if (isExecuted) executionFacts().takeUnless { it == "status=unknown" }?.let { append("; ").append(it) }
     append("]\ninput: ").append(input)
     if (status == "UNKNOWN") append("\nOutcome unknown; do not assume success or repeat automatically.")

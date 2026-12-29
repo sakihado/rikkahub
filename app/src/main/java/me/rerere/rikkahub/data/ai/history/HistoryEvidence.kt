@@ -21,7 +21,7 @@ import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.isSettledInterruptedText
 import me.rerere.rikkahub.data.ai.context.lacksFinalResult
 import me.rerere.rikkahub.data.ai.context.version
-import me.rerere.rikkahub.data.ai.tools.isSessionTool
+import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.model.CoveredSlice
 import me.rerere.rikkahub.data.model.mapLocalFileUrls
@@ -183,8 +183,7 @@ internal fun List<UIMessage>.evidence(
         if (whole && (selected == null || original.toText().isNotBlank())) yield(HistoryEvidence(original))
         for ((index, part) in original.parts.withIndex()) {
             if (selected != null && index !in selected) continue
-            if (part is UIMessagePart.Tool && (part.isSessionTool ||
-                    original.originalSite != null && part.toolName == "conversation_history")) continue
+            if (part.isDerivedReceipt) continue
             if (part.callId != null || part is UIMessagePart.Text && (textParts || !whole)) yield(HistoryEvidence(original, index))
         }
     }

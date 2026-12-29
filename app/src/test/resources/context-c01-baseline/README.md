@@ -65,12 +65,32 @@ receipts using the fixture's explicit step numbers, not an importer for real con
 `originals.json` records that second run. The investigation and rejection cases enter the
 originals path in `TurnEngine` and `SessionContext`, not just a final prompt conversion.
 
+The converter accepts a complete recorded segment or uses a non-routable `unknown-c01`
+source. It never uses the destination to infer history. It checks the ordered parts and
+local batches after projection. Zero `followingPartCount` places a conclusion after the
+results: the separate response slot represents that existing prose, not another dispatch.
+`ask_user` answers have a decision and no executor dispatch. A returned shell receipt is
+not a thrown tool error: its `success=false`, exit code and output must survive verbatim.
+
+Alongside both whole 402-field snapshots the test checks the ordered digest of all 190
+mock HTTP bodies per variant, including successful long-loop steps (not blocked steps).
+The comparison fixes otherwise random session IDs, retaining the UUID width. The pairwise
+audit found 76 byte-identical bodies, 103 differing only by versioned aliases, seven with
+server evidence addresses and four with adjacent marker splitting and aliases. Aliases
+mapped one-to-one; no fields are stripped from the regression digests.
+
 - Both complete 24-step trajectories, hard stops (8/9), compilation and commit counts,
   composite costs, staged parallel trim and foreign-model handover match. Adjacent responses
   in one answer do not each incur the history framing allowance. A supplement is a real input.
 - Downgraded server evidence points to `history://message/<response>/part/<block>` instead
   of an answer and provider call ID. The `srv-mix` reference is six bytes shorter (two
   estimated tokens). The mixed-transcript trim counts remain 10/3/0/0.
+- In `c031AppendRestoresFolded`, substituting a default Responses source incorrectly sent
+  `web_search_call` and `late query` (42,828 bytes). With unknown provenance both versions
+  send just evidence for `srv-late`: 10,524 tokens / 42,870 bytes versus 10,522 / 42,863.
+  Replacing only the seven-byte-longer `/tool/srv-late` address with the response-local
+  `/part/0` address makes the bodies identical. The foreign-source control also downgrades;
+  the explicitly compatible control sends the same native query byte for byte.
 - The Responses adapter serializes adjacent folded markers from separate responses as
   separate assistant items instead of multiple blocks of one item. For 10/50/200 reads,
   marker costs remain 330/1650/6600; folded wire bytes change by −23/+17/+167. Appending a

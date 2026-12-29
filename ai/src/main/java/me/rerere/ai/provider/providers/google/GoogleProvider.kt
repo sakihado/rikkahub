@@ -93,7 +93,7 @@ internal val ProviderSetting.Google?.googleReservedFields: Set<String>
 
 internal fun JsonObject.checkPromptFeedback() {
     val reason = (this["promptFeedback"] as? JsonObject)?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
-    if (reason != null) throw HttpException("Prompt feedback: $reason")
+    if (reason != null) throw HttpException("Prompt feedback: $reason", reason)
 }
 
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
@@ -268,8 +268,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val request = contentRequest(providerSetting, messages, params, stream = false)
-        val bodyJson = client.generateJson(request, ::enhanceGoogleErrorMessage)
-        bodyJson.checkPromptFeedback()
+        val bodyJson = client.generateJson(request, ::enhanceGoogleErrorMessage, JsonObject::checkPromptFeedback)
         val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: error("No candidates in response")
         TextGenerationResult(

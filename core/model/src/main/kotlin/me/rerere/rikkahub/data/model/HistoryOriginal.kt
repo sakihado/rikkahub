@@ -109,6 +109,10 @@ data class ModelResponse(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val withoutInput: Boolean = false,
+    // The last USER alone cannot attest to other supplements in the same question.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val replayGroup: String? = null,
 ) : HistoryOriginal
 
 /** A human decision is already evidence before a tool produces any output. Never an execution grant. */

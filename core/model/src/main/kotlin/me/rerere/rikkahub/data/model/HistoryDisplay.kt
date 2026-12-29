@@ -51,16 +51,12 @@ internal fun HistoryCandidate.displayMessage(): UIMessage {
     val segments = mutableListOf<ExecutionSegment>()
     var last: UIMessage? = null
     var outputStart = 0
-    var usage: TokenUsage? = null
     for ((row, start) in rows.transcriptRows()) {
         if (row.originalSite?.supplement == true) parts += UIMessagePart.Text("**用户补充** · 已随请求发出")
         parts.addAll(row.parts)
         if (row.role != MessageRole.ASSISTANT || row.stepCount == null) continue
         outputStart = start
         segments += row.executionSegments.map { it.copy(start = start, endExclusive = parts.size, originalStart = start) }
-        usage = usage.sum(row.usage)?.let {
-            if (row.usage == null || (usage == null && last != null)) it.copy(partial = true, details = null) else it
-        }
         last = row
     }
     val end = settlement
@@ -68,9 +64,23 @@ internal fun HistoryCandidate.displayMessage(): UIMessage {
         id, MessageRole.ASSISTANT, parts, createdAt = created, executionSegments = segments,
         finishedAt = end?.at?.toLocalDateTime(TimeZone.currentSystemDefault()), translation = translation,
         annotations = rows.flatMap { it.annotations }, stepCount = last?.stepCount ?: 0, outputStart = outputStart,
-        lastUsage = last?.lastUsage, usage = usage, committedPartCount = if (end?.interruptedText != null) 0 else parts.size,
+        lastUsage = last?.lastUsage, usage = rows.reportedUsage(), committedPartCount = if (end?.interruptedText != null) 0 else parts.size,
         stopReason = end?.reason ?: AssistantStopReason.RUNNING, windowKey = last?.windowKey,
         estimatedInput = last?.estimatedInput, newInputMedia = last?.newInputMedia == true,
         emptyRequestSource = last?.emptyRequestSource,
     )
+}
+
+private val interrupted = setOf(AssistantStopReason.ERROR, AssistantStopReason.CANCELLED, AssistantStopReason.TRUNCATED)
+
+/** Sum adopted steps, never retry attempts or intervening supplements. Missing is not zero. */
+fun Iterable<UIMessage>.reportedUsage(): TokenUsage? {
+    var total: TokenUsage? = null
+    var missing = false
+    for (row in this) {
+        if (row.role != MessageRole.ASSISTANT) continue
+        if (row.usage != null) total = total.sum(row.usage)
+        else if ((row.stepCount ?: 0) > 0 || row.parts.isNotEmpty() && row.stopReason !in interrupted) missing = true
+    }
+    return if (missing) total?.copy(partial = true, details = null) else total
 }
