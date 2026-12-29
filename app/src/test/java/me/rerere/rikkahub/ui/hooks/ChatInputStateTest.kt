@@ -102,9 +102,12 @@ class ChatInputStateTest {
     @Test
     fun `retrieving unsent supplement into empty composer creates normal draft without editingParts`() {
         val image = UIMessagePart.Image("file:///upload/supp.png")
-        val state = ChatInputState().apply {
-            setContents(listOf(UIMessagePart.Text("follow up"), image))
-        }
+        val state = ChatInputState()
+        state.takeBackIfEmpty(listOf(UIMessagePart.Text("follow up"), image))
+        state.takeBackIfEmpty(listOf(UIMessagePart.Text("cannot overwrite")))
+        val existing = editing(listOf(UIMessagePart.Text("")))
+        existing.takeBackIfEmpty(listOf(image))
+        assertTrue(existing.isEmpty())
 
         val draft = state.toDraft()
         assertFalse(state.isEditing())

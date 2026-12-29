@@ -108,6 +108,7 @@
     "partial": "Partly covered",
     "trimmed": "Tools trimmed",
     "once": "Keep for next request",
+    "authored": "Preset or authored text",
     "debug": "Debug message",
     "protect": "Protect or adjust original",
     "compress": "Summarize message",

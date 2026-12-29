@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import me.rerere.rikkahub.data.ai.context.ContextHistory
-import me.rerere.rikkahub.data.ai.context.isDebugDelegated
-import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.ai.context.userOrigin
+import me.rerere.ai.ui.UserOrigin
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -178,8 +178,8 @@ internal fun createMemoryConversationTools(
                             add(buildJsonObject {
                                 put("position", position)
                                 put("role", message.role.name)
-                                if (message.role == MessageRole.USER && !message.personalInput) {
-                                    put("origin", if (message.isDebugDelegated) "delegated" else "runtime")
+                                message.userOrigin?.takeUnless { it == UserOrigin.USER }?.let {
+                                    put("origin", it.name.lowercase())
                                 }
                                 put("date", message.createdAt.date.toString())
                                 put("text", message.toText().take(READ_MESSAGE_LENGTH))

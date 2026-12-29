@@ -406,7 +406,7 @@ test("stream reducer preserves delegated status, selectionStateVersion, prefixVe
     ...question,
     prefixVersion: "pref-q",
     regenerateScope: "scope-q",
-    contextStatus: { ...status("m-q", "v1"), delegated: true },
+    contextStatus: { ...status("m-q", "v1"), origin: "DELEGATED", delegated: true },
   };
   const orphanAnswer: MessageNodeDto = {
     ...answer,
@@ -427,4 +427,13 @@ test("stream reducer preserves delegated status, selectionStateVersion, prefixVe
   assert.equal(state.conversation.messages[0].prefixVersion, "pref-q");
   assert.equal(state.conversation.messages[0].regenerateScope, "scope-q");
   assert.equal(state.conversation.messages[1].regenerateScope, null);
+  // A pending-only commit need not replace the visible body or its context version.
+  const confirmed = state.conversation.selectionStateVersion;
+  const next = apply(state, {
+    ...rename,
+    delta: { ...initial, selectionStateVersion: "sel-v2", messages: [] },
+  });
+  assert.equal(next.conversation.selectionStateVersion, "sel-v2");
+  assert.equal(confirmed, "sel-v1");
+  assert.equal(next.conversation.messages[0].contextStatus?.origin, "DELEGATED");
 });

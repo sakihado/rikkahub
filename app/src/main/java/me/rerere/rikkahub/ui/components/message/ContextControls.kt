@@ -18,8 +18,8 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonPrimitive
-import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UserOrigin
+import me.rerere.rikkahub.data.ai.context.userOrigin
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
@@ -65,11 +65,12 @@ internal fun MessageContextStatus.labels(): List<String> = buildList {
 internal fun ContextLabel(message: UIMessage) {
     val controls = LocalContextControls.current
     val status = controls?.history?.statusFor(message.id)
-    val debug = status?.delegated == true || (message.role == MessageRole.USER && message.parts.any {
-        it.metadata?.get("source") == JsonPrimitive("debug_send")
-    })
-    val labels = listOfNotNull(if (debug) stringResource(R.string.chat_message_debug_send_source) else null) +
-        status?.labels().orEmpty()
+    val source = when (status?.origin ?: message.userOrigin) {
+        UserOrigin.DELEGATED -> stringResource(R.string.chat_message_debug_send_source)
+        UserOrigin.AUTHORED -> stringResource(R.string.chat_message_authored_source)
+        else -> null
+    }
+    val labels = listOfNotNull(source) + status?.labels().orEmpty()
     if (labels.isEmpty()) return
     val full = labels.joinToString(" · ")
     BoxWithConstraints {

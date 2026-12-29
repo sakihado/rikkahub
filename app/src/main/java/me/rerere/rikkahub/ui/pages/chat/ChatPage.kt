@@ -420,9 +420,9 @@ private fun ChatPageContent(
                             }
                         }
                     },
-                    onDelete = {
+                    onDelete = { id, scope ->
                         if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
-                        else vm.deleteMessage(it)
+                        else vm.deleteMessage(id, scope)
                     },
                     onUpdateMessage = { newNode, version ->
                         vm.selectMessageNode(newNode.id, newNode.selectIndex, version)

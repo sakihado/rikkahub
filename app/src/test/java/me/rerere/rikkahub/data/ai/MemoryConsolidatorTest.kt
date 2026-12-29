@@ -5,6 +5,11 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.originalRows
+import me.rerere.rikkahub.data.model.AuthoredText
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
@@ -218,12 +223,12 @@ class MemoryConsolidatorTest {
 
     @Test
     fun `delegated and runtime inputs are excluded from personal user memory turns and labeled distinctly`() {
-        val v2Delegated = UIMessage(
-            role = MessageRole.USER,
-            parts = listOf(UIMessagePart.Text("delegated v2 instruction")),
-            createdAt = minute(1),
-            originalSite = me.rerere.ai.ui.OriginalSite(Uuid.random(), null, personal = false),
-        )
+        val v2Delegated = HistoryCandidate.input(HistoryInput(
+            InputOrigin.Delegated("private"), listOf(UIMessagePart.Text("delegated v2 instruction")),
+        )).originalRows().single().copy(createdAt = minute(1))
+        val preset = AuthoredText(MessageRole.USER, listOf(UIMessagePart.Text("sample preference")))
+        val authored = HistoryCandidate(preset.id, null, listOf(preset)).originalRows().single().copy(createdAt = minute(1))
+        assertTrue(pending(listOf(authored, assistant(2)), consolidatedAt = 0).turns.isEmpty())
         val v1Delegated = UIMessage(
             role = MessageRole.USER,
             parts = listOf(UIMessagePart.Text(
@@ -250,9 +255,12 @@ class MemoryConsolidatorTest {
             IndexedValue(1, v1Delegated),
             IndexedValue(2, notice(4)),
             IndexedValue(3, personal),
+            IndexedValue(4, authored),
         ).toMemoryTranscript(userLength = 100, assistantLength = 100)
         assertTrue(labeled.contains("[DELEGATED_USER #0]: delegated v2 instruction"))
         assertTrue(labeled.contains("[DELEGATED_USER #1]: delegated v1 instruction"))
         assertTrue(labeled.contains("[USER #3]: my real preference"))
+        assertTrue(labeled.contains("[AUTHORED #4]: sample preference"))
+        assertTrue("private" !in labeled)
     }
 }

@@ -170,13 +170,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         val summary = unit.representation == Representation.SUMMARY
         put("kind", if (summary) "summary" else "message")
         put("role", message.role.name)
-        if (message.role == MessageRole.USER) {
-            put("origin", when {
-                message.isNoticeOnly -> "runtime"
-                message.isDebugDelegated -> "delegated"
-                else -> "user"
-            })
-        }
+        message.userOrigin?.let { put("origin", it.name.lowercase()) }
         put("message", message.id.toString())
         put("ref", message.bodyRef())
         message.stopReason?.takeIf { it in TERMINAL_INTERRUPTED_STOPS }?.let { put("interrupted", it.name) }

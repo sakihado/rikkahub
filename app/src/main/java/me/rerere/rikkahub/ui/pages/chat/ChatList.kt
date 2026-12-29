@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.HistoryActionScopes
 import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.ai.selectedSource
@@ -127,7 +128,7 @@ internal fun ChatList(
     onContinue: (Uuid) -> Unit = {},
     onEdit: (UIMessage, version: String?, readOnlyIndices: Set<Int>) -> Unit = { _, _, _ -> },
     onForkMessage: (UIMessage, expectedPrefix: String?) -> Unit = { _, _ -> },
-    onDelete: (UIMessage) -> Unit = {},
+    onDelete: (Uuid, String) -> Unit = { _, _ -> },
     onUpdateMessage: (MessageNode, version: String?) -> Unit = { _, _ -> },
     onRestoreAttachment: ((Uuid, Int, version: String?) -> Unit)? = null,
     onSetGoogleThoughtSignaturesIgnored: ((Uuid, Boolean) -> Unit)? = null,
@@ -307,7 +308,7 @@ private fun ChatListNormal(
     onContinue: (Uuid) -> Unit,
     onEdit: (UIMessage, String?, Set<Int>) -> Unit,
     onForkMessage: (UIMessage, String?) -> Unit,
-    onDelete: (UIMessage) -> Unit,
+    onDelete: (Uuid, String) -> Unit,
     onUpdateMessage: (MessageNode, String?) -> Unit,
     onRestoreAttachment: ((Uuid, Int, String?) -> Unit)?,
     onSetGoogleThoughtSignaturesIgnored: ((Uuid, Boolean) -> Unit)?,
@@ -549,7 +550,8 @@ private fun ChatListNormal(
                                         captureEditVersion = { snapshotVersion(item.messageId) },
                                         onFork = { prefix -> stored?.currentMessage?.let { onForkMessage(it, prefix) } },
                                         captureForkPrefix = { snapshot.prefixKey(item.messageId) },
-                                        onDelete = { stored?.currentMessage?.let(onDelete) },
+                                        captureDeleteScope = { HistoryActionScopes(snapshot).truncation },
+                                        onDelete = { scope -> if (stored != null) onDelete(item.messageId, scope) },
                                         onShare = {
                                             if (stored != null) selectionState.start(indexMap.through(item.nodeId).filter { it in selectable })
                                         },

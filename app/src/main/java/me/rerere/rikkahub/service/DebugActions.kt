@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.HistoryActionScopes
 import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.model.originalRows
@@ -148,7 +149,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
         }
         DebugOperation.CONTINUE -> ConversationAction.Continue(message().id)
         DebugOperation.EDIT -> message().let { ConversationAction.Edit(it.id, parts(), version = version(it.id)) }
-        DebugOperation.DELETE -> ConversationAction.Delete(message().id)
+        DebugOperation.DELETE -> ConversationAction.Delete(message().id, HistoryActionScopes(chat).truncation)
         DebugOperation.SELECT -> {
             val nodeId = id("nodeId")
             val node = chat.messageNodes.single { it.id == nodeId }
@@ -286,8 +287,7 @@ internal fun ActionResult.debugResult(): JsonObject? = when {
 }
 
 /** Preserve the existing in-chat audit label without changing the input text or adding a synthetic part. */
-internal fun List<UIMessagePart>.markDebugSource(requestId: String?): List<UIMessagePart> {
-    if (requestId == null) return this
+internal fun List<UIMessagePart>.markDebugSource(): List<UIMessagePart> {
     return mapIndexed { index, part ->
         if (index != 0) return@mapIndexed part
         val metadata = JsonObject(part.metadata.orEmpty() + ("source" to JsonPrimitive("debug_send")))

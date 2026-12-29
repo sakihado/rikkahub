@@ -49,7 +49,7 @@ internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputSta
     if (items.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 132.dp)) {
         items(items, key = { it.input.id.toString() }) { item ->
             val status = when (item.state) {
-                SupplementState.WAITING -> "等待下次推理"
+                SupplementState.WAITING -> if (item.recall == null) "等待下次推理" else "当前无法发送"
                 SupplementState.PREPARING -> "正在准备"
                 SupplementState.SENDING -> "请求进行中"
                 SupplementState.SENT -> "已随请求发出，未采纳"
@@ -64,7 +64,12 @@ internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputSta
                     TextButton(enabled = !saving, onClick = {
                         submit(ConversationAction.Supplement(target, null, item.editable))
                     }) { Text("撤回") }
-                } else TextButton(onClick = { editing = item }) { Text("查看") }
+                } else {
+                    TextButton(onClick = { editing = item }) { Text("查看") }
+                    item.recall?.let { recall ->
+                        TextButton(enabled = !saving, onClick = { submit(recall) }) { Text("撤回为未发") }
+                    }
+                }
             }
         }
     }
@@ -83,7 +88,7 @@ internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputSta
                 if (canEdit) {
                     submit(ConversationAction.Supplement(checkNotNull(target), editor.getContents(), item.editable)) { editing = null }
                 } else {
-                    if (canReturn && input.isEmpty() && !input.isEditing()) input.setContents(editor.getContents())
+                    if (canReturn) input.takeBackIfEmpty(item.input.parts)
                     editing = null
                 }
             },

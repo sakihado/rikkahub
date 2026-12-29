@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.UserOrigin
 import me.rerere.ai.ui.ReplayQuestion
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -66,6 +69,25 @@ class OriginalContextTest {
         val body = ContextBaselineWorkloads.captureWireBody(route, measured.step)
         assertEquals(body, ContextBaselineWorkloads.captureWireBody(route, request))
         return body
+    }
+
+    @Test fun `preset USER material is neither delegated nor personal in the active context and Web`() {
+        val role = Assistant(presetMessages = listOf(UIMessage.user("sample instruction")))
+        val preset = Settings(assistants = listOf(role), assistantId = role.id)
+            .newConversation(Uuid.random(), role.id, null, originals = true)
+        val id = preset.messageNodes.single().selectedId
+        val view = ContextHistory(preset)
+        assertFalse(checkNotNull(view.statusFor(id)).delegated)
+        assertFalse(view.byId.getValue(id).personalInput)
+        val status = checkNotNull(preset.toDto().messages.single().contextStatus)
+        assertFalse(status.delegated)
+        assertEquals(UserOrigin.AUTHORED, status.origin)
+        assertTrue(preset.conversationHandoff().toString().contains("\"origin\":\"authored\""))
+        val edited = preset.editMessage(id, text("revised"))
+        assertEquals(UserOrigin.AUTHORED, ContextHistory(edited).branch.single().userOrigin)
+        val delegated = preset.editMessage(id, text("diagnostic replacement"), delegatedBy = "private-request")
+        assertEquals(UserOrigin.DELEGATED, ContextHistory(delegated).branch.single().userOrigin)
+        assertFalse(delegated.conversationHandoff().toString().contains("private-request"))
     }
 
     @Test fun `answer operations resolve local rows irrespective of paragraph layout or reused tool id`() = isolated {

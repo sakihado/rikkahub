@@ -9,6 +9,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.routes.commitSince
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -91,6 +92,7 @@ import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import kotlinx.coroutines.CoroutineStart
+import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.ai.startOriginalTurn
@@ -124,6 +126,9 @@ class OriginalTurnTest {
     private lateinit var scope: CoroutineScope
     private val chat get() = live.committed.value
     private val target get() = checkNotNull(chat.supplementTarget())
+    private suspend fun ConversationSession.commitSupplement(
+        target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+    ) = commitSupplement(ConversationAction.Supplement(target, parts, previous))
     private var fault: suspend (Conversation) -> Unit = {}
     private var pause = false
     private var after: (Conversation) -> Boolean = { true }
@@ -844,7 +849,7 @@ class OriginalTurnTest {
         assertTrue(turn() is TurnOutcome.AwaitingApproval)
         val waiting = target
         suspend fun receive(value: String?, previous: PendingSupplement? = null) = ConversationTurnCoordinator.supplement(
-            sessions, { check(Thread.holdsLock(live)); settings }, waiting, value?.let(::text), previous,
+            sessions, { check(Thread.holdsLock(live)); settings }, ConversationAction.Supplement(waiting, value?.let(::text), previous),
         )
         val kept = checkNotNull(receive("for A"))
         val writing = CompletableDeferred<Unit>()
@@ -1002,6 +1007,7 @@ class OriginalTurnTest {
     }
 
     @Test fun `withdrawal while preparing defeats a frozen snapshot`() = unsent("withdraw")
+    @Test fun `recall during preparation defeats a frozen snapshot and retains the original`() = unsent("recall")
     @Test fun `edit while preparing cannot dispatch the previous revision`() = unsent("edit")
     @Test fun `local input failure never dispatches and returns attachment`() = unsent("blocked")
     @Test fun `stop during input preparation leaves original user material retrievable`() = unsent("stop")
@@ -1023,6 +1029,7 @@ class OriginalTurnTest {
                 val previous = input.selected.single()
                 when (mode) {
                     "withdraw" -> live.commitSupplement(target, null, previous)!!
+                    "recall" -> live.commitSupplement(ConversationAction.Supplement(target, null, previous, recall = true))!!
                     "edit" -> live.commitSupplement(target, text("changed"), previous)!!
                     "stop" -> { preparing.complete(Unit); awaitCancellation() }
                     "blocked" -> error("blocked locally")
@@ -1859,6 +1866,177 @@ class OriginalTurnTest {
         submit("next")
         completed(turn())
         assertEquals(listOf("extra 0", "extra 1"), requests.last().map { it.toText() }.filter { it.startsWith("extra") })
+    }
+
+    private fun deleteProposal(id: Uuid): ConversationAction.Delete {
+        val args = kotlinx.serialization.json.buildJsonObject {
+            put("action", kotlinx.serialization.json.JsonPrimitive("delete"))
+            put("messageId", kotlinx.serialization.json.JsonPrimitive(id.toString()))
+        }
+        return parseDebugCommand(args, chat) { null }.action as ConversationAction.Delete
+    }
+
+    @Test fun `delete confirmation cannot erase later approval continuation or shared material`() = scenario {
+        tools = listOf(write(true))
+        send = { if (it == 1) listOf(writeCall) else text("adopted") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val id = chat.answer.id
+        val proposal = deleteProposal(id)
+        val web = ConversationAction.Delete(id, chat.toDto().selectionStateVersion)
+        assertEquals(proposal, web)
+        val extra = live.commitSupplement(target, text("attached") + log)!!
+        val beforeApproval = deleteProposal(id)
+        val card = chat.pendingToolCalls.single()
+        assertTrue(engine.resolveToolApproval(live, card.approvalId, approve) {
+            assertFalse(live.deleteMessage(beforeApproval))
+            completed(turn(claim = it))
+        })
+        val done = reopen()
+        assertEquals(id, done.id)
+        assertTrue(extra.input in done.originals)
+        assertEquals(2, done.originals.filterIsInstance<ModelResponse>().size)
+        assertNotEquals(proposal, deleteProposal(id))
+        fault = { error("stale delete must not reach storage") }
+        assertFalse(live.deleteMessage(web))
+        assertFalse(live.deleteMessage(beforeApproval))
+        assertEquals(done, chat.answer)
+        assertEquals(done, database.repo.getConversationById(chat.id)!!.answer)
+        fault = {}
+        assertEquals(done, reopen())
+        assertEquals(2, requests.size)
+        assertEquals(1, writes)
+        assertTrue(database.repo.hasFileReference(log.url))
+    }
+
+    @Test fun `pending add edit and withdrawal invalidate delete without context changes`() = scenario {
+        tools = listOf(buildAskUserTool())
+        send = { listOf(ask) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val id = chat.answer.id
+        val revision = live.revisions.value
+        val before = revision.conversation.toDto()
+        val empty = deleteProposal(id)
+        val added = live.commitSupplement(target, text("draft") + log)!!
+        assertEquals(before.messages.last().contextStatus?.version, chat.toDto().messages.last().contextStatus?.version)
+        val committed = ConversationStreamState(live.revisions.value, null, false, false, false)
+        val delta = checkNotNull(committed.commitSince(revision, keepPreview = false)).delta
+        assertNotEquals(before.selectionStateVersion, delta.selectionStateVersion)
+        assertEquals(chat.toDto().selectionStateVersion, delta.selectionStateVersion)
+        assertNotEquals(empty, deleteProposal(id))
+        assertFalse(live.deleteMessage(empty))
+        assertFalse(live.deleteMessage(ConversationAction.Delete(id, before.selectionStateVersion)))
+        val original = deleteProposal(id)
+        val edited = live.commitSupplement(target, text("changed") + log, added)!!
+        assertNotEquals(original, deleteProposal(id))
+        assertFalse(live.deleteMessage(original))
+        assertEquals(edited, database.repo.getConversationById(chat.id)!!.answer.pending.single())
+        assertTrue(database.repo.hasFileReference(log.url))
+        val latest = deleteProposal(id)
+        assertNotNull(live.commitSupplement(target, null, edited))
+        assertNotEquals(latest, deleteProposal(id))
+        assertFalse(live.deleteMessage(latest))
+        assertTrue(reopen().pending.isEmpty())
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun `displaced prefix allows explicit recall of only the owned pending revision after restart`() = scenario {
+        completed(turn())
+        submit("Q2")
+        completed(turn())
+        submit("Q3")
+        tools = listOf(buildAskUserTool())
+        send = { listOf(ask) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val owner = target
+        val saved = live.commitSupplement(owner, text("draft") + log)!!
+        val current = live.commitSupplement(owner, text("updated") + log, saved)!!
+        val q1 = chat.messageNodes[0]
+        val q2 = chat.messageNodes[2]
+        live.update { it.editMessage(q1.selectedId, text("Q1b")).selectBranch(q1.id, 0) }
+        live.update { it.editMessage(q2.selectedId, text("Q2b")) }
+        assertNull(chat.supplementTarget())
+        live.update { checkNotNull(it.deleteMessage(q1.selectedId)).selectBranch(q2.id, 0) }
+        live.flush()
+        reopen()
+        assertNull(chat.supplementTarget())
+        val item = chat.supplements().single()
+        assertEquals(SupplementState.WAITING, item.state)
+        assertNull(item.editable)
+        assertNull(live.commitSupplement(owner, text("cannot edit"), current))
+        assertNull(live.commitSupplement(owner, null, saved))
+        val recall = checkNotNull(item.recall)
+        suspend fun applyRecall(action: ConversationAction.Supplement) =
+            ConversationTurnCoordinator.supplement(sessions, { error("no dispatch") }, action)
+        assertNull(applyRecall(recall.copy(previous = saved)))
+        assertNull(applyRecall(recall.copy(target = owner.copy(replyId = Uuid.random()))))
+        assertNull(applyRecall(recall.copy(parts = text("not an edit"))))
+        assertEquals(current, applyRecall(recall))
+        assertNull(applyRecall(recall))
+        assertTrue(reopen().pending.single().returned)
+        val returned = chat.supplements().single()
+        assertEquals(SupplementState.UNSENT, returned.state)
+        assertEquals(text("updated") + log, returned.input.parts)
+        assertTrue(database.repo.hasFileReference(log.url))
+        assertTrue(live.inbox.state.value.items.isEmpty())
+        assertEquals(3, requests.size)
+    }
+
+    @Test fun `delete targets the confirmed candidate and leaves sibling attachment references intact`() = scenario {
+        completed(turn())
+        val node = chat.messageNodes.first()
+        live.update { it.editMessage(node.selectedId, text("one") + log) }
+        val first = chat.messageNodes.first().selectedId
+        val before = deleteProposal(first)
+        live.update { it.editMessage(first, text("two") + log) }
+        val second = chat.messageNodes.first().selectedId
+        live.flush()
+        assertFalse(live.deleteMessage(before))
+        live.update { it.selectBranch(node.id, 1) }
+        live.flush()
+        assertFalse(live.deleteMessage(before))
+        val fresh = deleteProposal(first)
+        val active = launch(start = CoroutineStart.UNDISPATCHED) { awaitCancellation() }
+        live.setJob(active)
+        try {
+            assertFalse(live.deleteMessage(before))
+            assertFalse(live.deleteMessage(fresh))
+            assertTrue(active.isActive)
+        } finally {
+            active.cancelAndJoin()
+            live.setJob(null)
+        }
+        live.update { it.copy(title = "unrelated title") }
+        assertTrue(live.deleteMessage(fresh))
+        assertFalse(live.deleteMessage(fresh))
+        reopen()
+        assertEquals(listOf(node.selectedId, second), chat.messageNodes.first().candidates!!.map { it.id })
+        assertTrue(database.repo.hasFileReference(log.url))
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun `explicit recall defeats later branch restoration and cannot withdraw a committed step`() = scenario {
+        tools = listOf(write(true))
+        send = { if (it == 1) listOf(writeCall) else text("continued") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val node = chat.messageNodes.first()
+        val owner = target
+        val keep = live.commitSupplement(owner, text("keep"))!!
+        val pending = live.commitSupplement(owner, text("recall") + log)!!
+        live.update { it.editMessage(node.selectedId, text("temporarily hidden")) }
+        val held = chat.supplements().map { checkNotNull(it.recall) }
+        assertEquals(pending, live.commitSupplement(held.last()))
+        live.update { it.selectBranch(node.id, 0) }
+        live.flush()
+        assertEquals(keep, chat.supplements().first().editable)
+        assertTrue(engine.resolveToolApproval(live, chat.pendingToolCalls.single().approvalId, approve) {
+            completed(turn(claim = it))
+        })
+        assertEquals(2, requests.size)
+        assertEquals(1, requests.last().count { it.toText() == "keep" })
+        assertFalse(requests.last().any { it.toText() == "recall" })
+        assertNull(live.commitSupplement(held.first()))
+        assertEquals(listOf(keep.input), reopen().originals.filterIsInstance<HistoryInput>())
+        assertEquals(SupplementState.UNSENT, chat.supplements().single().state)
     }
 
     @Test fun `truncation confirms hidden candidates and pending revisions even after switching back`() = scenario {

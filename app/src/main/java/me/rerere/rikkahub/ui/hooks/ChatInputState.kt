@@ -58,6 +58,10 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd(text)
     }
 
+    internal fun takeBackIfEmpty(contents: List<UIMessagePart>) {
+        if (isEmpty() && !isEditing()) setContents(contents)
+    }
+
     fun setContents(contents: List<UIMessagePart>) {
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
         val text = if (lastTextIndex >= 0) {

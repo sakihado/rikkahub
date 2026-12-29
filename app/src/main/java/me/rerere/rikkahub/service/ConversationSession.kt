@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.HistoryActionScopes
+import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.acp.observeRemote
 import me.rerere.rikkahub.data.model.originalRows
@@ -31,6 +33,7 @@ import me.rerere.rikkahub.data.ai.detachOriginal
 import me.rerere.rikkahub.data.ai.canResumeOriginal
 import me.rerere.rikkahub.data.ai.subagent.SubagentOwnership
 import me.rerere.rikkahub.data.ai.owns
+import me.rerere.rikkahub.data.ai.pendingOwner
 import me.rerere.rikkahub.data.ai.settle
 import me.rerere.rikkahub.data.ai.startOriginalTurn
 import me.rerere.rikkahub.data.model.AttemptFailure
@@ -321,6 +324,18 @@ class ConversationSession(
         }
     }
 
+    /** Deleting even a single candidate can detach later answers and return their inputs.
+     * Check the same committed range as a destructive retry, before publishing or flushing. */
+    internal suspend fun deleteMessage(action: ConversationAction.Delete): Boolean {
+        tryUpdate { current ->
+            if (isGenerating || submittingMessage != null ||
+                action.expectedScope != HistoryActionScopes(current).truncation) return@tryUpdate null
+            current.deleteMessage(action.messageId)
+        } ?: return false
+        flush()
+        return true
+    }
+
     /** 在最新状态上修改会话，只改内存；需要落库时之后调用 [flush] */
     fun update(transform: (Conversation) -> Conversation): Conversation = checkNotNull(tryUpdate(transform))
 
@@ -466,9 +481,8 @@ class ConversationSession(
         val position = target.run.position
         val (before, staged) = synchronized(this) {
             val latest = if (turn == null) committed.value else currentOriginal(turn)
+            val old = latest.pendingOwner(target) ?: return@withLock null
             val next = change(latest) ?: return@withLock null
-            val old = checkNotNull(latest.messageNodes[position].selectedCandidate)
-            check(old.id == target.replyId && old.execution == target.run)
             old to publishCommitted(next, clearPreview)
         }
         val candidate = checkNotNull(staged.messageNodes[position].selectedCandidate)

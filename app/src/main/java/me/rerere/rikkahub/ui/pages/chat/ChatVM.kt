@@ -430,10 +430,10 @@ class ChatVM(
         }
     }
 
-    fun deleteMessage(message: UIMessage) {
+    fun deleteMessage(messageId: Uuid, expectedScope: String) {
         viewModelScope.launch {
             try {
-                chatService.perform(_conversationId, ConversationAction.Delete(message.id, failIfMissing = false))
+                chatService.perform(_conversationId, ConversationAction.Delete(messageId, expectedScope))
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

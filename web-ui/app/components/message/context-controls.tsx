@@ -59,11 +59,8 @@ export function ContextLabel({ status, message }: { status: Status; message: Mes
   const controls = React.useContext(Open);
   const tr = useText();
   const items = status ? labels(status, tr) : [];
-  if (
-    status?.delegated ||
-    (message.role === "USER" &&
-      message.parts.some((p) => p.type === "text" && p.metadata?.source === "debug_send"))
-  )
+  if (status?.origin === "AUTHORED") items.unshift(tr("authored"));
+  else if (status?.origin === "DELEGATED" || (!status?.origin && status?.delegated))
     items.unshift(tr("debug"));
   if (!items.length) return null;
   return (

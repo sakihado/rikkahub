@@ -9,6 +9,7 @@ import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.context.version
 import me.rerere.rikkahub.data.model.AttemptFailure
 import me.rerere.rikkahub.data.model.CallDispatch
 import me.rerere.rikkahub.data.model.Conversation
@@ -53,16 +54,18 @@ class HistoryActionScopes(private val chat: Conversation) {
         return prefixes[index]
     }
 
-    // A user retry deletes whole nodes, not just the visible answer. Include hidden candidates,
-    // durable progress and uncommitted supplement revisions, never token previews or message bodies.
+    // A user retry truncates nodes; a delete can also orphan downstream inputs. Include hidden candidates,
+    // durable progress and pending revisions. Never use a preview or rebuild v2 display bodies.
     val truncation by lazy {
         fingerprint(buildString {
+            append(chat.id).append(';')
             for (node in nodes) {
                 append(node.id).append(':').append(node.selectedId)
                 val candidates = node.candidates
                 if (candidates == null) {
                     for (message in node.messages) {
-                        append('/').append(message.id).append(':').append(message.parts.size)
+                        // In v1 approval/results can change a part without adding another part.
+                        append('/').append(message.id).append(':').append(message.version())
                             .append(':').append(message.stopReason).append(':').append(message.finishedAt)
                     }
                 } else for (candidate in candidates) {
@@ -108,13 +111,18 @@ fun Conversation.prefixKey(messageId: Uuid): String? {
 fun Conversation.regenerateScope(messageId: Uuid): String? =
     HistoryActionScopes(this).regenerate(messageNodes.indexOfFirst { it.selectedId == messageId })
 
+/** Locating the original inbox grants no authority to send on the current branch. */
+fun Conversation.pendingOwner(target: SupplementTarget): HistoryCandidate? {
+    val node = messageNodes.getOrNull(target.run.position) ?: return null
+    if (target.run.conversationId != id || node.id != target.nodeId) return null
+    return node.selectedCandidate?.takeIf { it.id == target.replyId && it.execution == target.run }
+}
+
 fun Conversation.owns(target: SupplementTarget): Boolean {
     val index = target.run.position
-    if (index <= 0 || messageNodes.getOrNull(index)?.id != target.nodeId || config?.acp != null ||
-        target.run.conversationId != id || target.replyId in contextState.excludedMessages) return false
-    val current = messageNodes[index].selectedCandidate ?: return false
-    return current.id == target.replyId && !current.questionRemoved && current.execution == target.run &&
-        current.questionId !in contextState.excludedMessages &&
+    if (index <= 0 || config?.acp != null || target.replyId in contextState.excludedMessages) return false
+    val current = pendingOwner(target) ?: return false
+    return !current.questionRemoved && current.questionId !in contextState.excludedMessages &&
         current.questionId == messageNodes[index - 1].selectedId && branchKey(index) == target.run.branchKey
 }
 

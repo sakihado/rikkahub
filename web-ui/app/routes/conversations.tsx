@@ -471,7 +471,7 @@ const ConversationTimeline = React.memo(
     selectionStateVersion?: string;
     contentClassName?: string;
     onEdit: (message: MessageDto, version?: string) => void | Promise<void>;
-    onDelete: (messageId: string) => Promise<void>;
+    onDelete: (messageId: string, expectedScope: string) => Promise<void>;
     onFork: (messageId: string, expectedPrefix?: string) => Promise<void>;
     onRegenerate: (messageId: string, expectedScope?: string) => Promise<void>;
     onSelectBranch: (nodeId: string, selectIndex: number, version?: string) => Promise<void>;
@@ -743,9 +743,11 @@ function ConversationsPageInner() {
   );
 
   const handleDeleteMessage = React.useCallback(
-    async (messageId: string) => {
+    async (messageId: string, expectedScope: string) => {
       if (!activeId) return;
-      await api.delete<{ status: string }>(`conversations/${activeId}/messages/${messageId}`);
+      await api.delete<{ status: string }>(`conversations/${activeId}/messages/${messageId}`, {
+        searchParams: { expectedScope },
+      });
     },
     [activeId],
   );

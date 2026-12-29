@@ -202,6 +202,7 @@
   <string name="chat_message_remove_favorite">Remove Favorite</string>
   <string name="chat_message_tool_approve">Approve</string>
   <string name="chat_message_debug_send_title">Execute this action?</string>
+  <string name="chat_message_authored_source">Preset or authored text</string>
   <string name="chat_message_debug_send_source">Test message</string>
   <string name="chat_message_debug_send_target">%1$s · %2$s</string>
   <string name="chat_message_debug_send_input">Action and arguments</string>

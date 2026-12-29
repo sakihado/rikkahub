@@ -6,6 +6,7 @@ import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UserOrigin
 import me.rerere.ai.util.canTrimClientTool
 import me.rerere.ai.util.canTrimServerTool
 import me.rerere.rikkahub.data.ai.history.archive
@@ -34,12 +35,19 @@ internal val UIMessage.hasUncommittedParts: Boolean
 
 internal val UIMessage.answerOrInput get() = originalSite?.candidateId ?: id
 internal val UIMessage.startsTurn get() = role == MessageRole.USER && originalSite?.questionId == null
-internal val UIMessage.isDebugDelegated: Boolean
-    get() = role == MessageRole.USER && !isNoticeOnly && (
-        originalSite?.let { !it.personal } == true ||
-            parts.any { it.metadata?.get("source") == kotlinx.serialization.json.JsonPrimitive("debug_send") }
-    )
-internal val UIMessage.personalInput get() = role == MessageRole.USER && !isSynthetic && !isNoticeOnly && !isDebugDelegated
+/** Only legacy messages need part metadata. Neither a preset nor an unknown original
+ * constitutes evidence of a personal decision or a diagnostic request. */
+internal val UIMessage.userOrigin: UserOrigin?
+    get() = when {
+        role != MessageRole.USER -> null
+        isNoticeOnly || isSynthetic -> UserOrigin.RUNTIME
+        originalSite != null -> originalSite?.origin ?: UserOrigin.AUTHORED
+        parts.any { it.metadata?.get("source") == kotlinx.serialization.json.JsonPrimitive("debug_send") } -> UserOrigin.DELEGATED
+        else -> UserOrigin.USER
+    }
+
+internal val UIMessage.isDebugDelegated get() = userOrigin == UserOrigin.DELEGATED
+internal val UIMessage.personalInput get() = userOrigin == UserOrigin.USER
 
 /** A supplement is another input in the same question, not the start of a new turn. */
 internal val List<UIMessage>.questionStart get() = indexOfLast { it.startsTurn }.coerceAtLeast(0)
@@ -138,8 +146,12 @@ data class MessageContextStatus(
     val summary: String?,
     val excluded: Boolean = false,
     val exclusionHandoffs: Int = 0,
-    val delegated: Boolean = false,
+    val origin: UserOrigin? = null,
 ) {
+    // Legacy readers still consume this bit; never accept a separate source of truth.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val delegated: Boolean = origin == UserOrigin.DELEGATED
     val whole get() = !excluded && bodyPinned && tools.all { it.pinned }
     val protected get() = !excluded && (bodyPinned || tools.any { it.pinned })
 }

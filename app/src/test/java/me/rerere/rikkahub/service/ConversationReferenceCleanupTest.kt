@@ -810,15 +810,15 @@ class ConversationReferenceCleanupTest {
         harness.liveSessions[id] = session
         session.initialize(load = { harness.storedConversations[id] })
 
-        val added = checkNotNull(session.commitSupplement(
+        val added = checkNotNull(session.commitSupplement(ConversationAction.Supplement(
             target,
             listOf(UIMessagePart.Image(exclusiveUrl), UIMessagePart.Image(sharedUrl)),
-        ))
+        )))
         assertTrue(exclusiveFile.exists())
         assertTrue(sharedFile.exists())
 
         // Withdraw the supplement (turn == null => USER_EDIT triggers immediate post-write reference cleanup).
-        assertNotNull(session.commitSupplement(target, null, added))
+        assertNotNull(session.commitSupplement(ConversationAction.Supplement(target, null, added)))
         assertFalse("Unshared withdrawn supplement attachment must be physically deleted", exclusiveFile.exists())
         assertTrue("Attachment still referenced by opening question must stay on disk", sharedFile.exists())
     }

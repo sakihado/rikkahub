@@ -338,8 +338,10 @@ fun Route.conversationRoutes(
             val uuid = call.parameters["id"].toUuid("conversation id")
             val messageId = call.parameters["messageId"].toUuid("message id")
 
+            val scope = call.request.queryParameters["expectedScope"]?.takeIf(String::isNotBlank)
+                ?: throw ConflictException("Refresh the conversation before deleting")
             chatService.initializeConversation(uuid)
-            chatService.perform(uuid, ConversationAction.Delete(messageId))
+            chatService.perform(uuid, ConversationAction.Delete(messageId, scope))
 
             call.respond(HttpStatusCode.OK, mapOf("status" to "deleted"))
         }

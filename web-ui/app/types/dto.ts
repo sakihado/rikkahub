@@ -124,6 +124,7 @@ export interface MessageContextStatus {
   summary: string | null;
   excluded: boolean;
   exclusionHandoffs: number;
+  origin?: "USER" | "DELEGATED" | "RUNTIME" | "AUTHORED" | null;
   delegated?: boolean;
 }
 

@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.model
 import me.rerere.rikkahub.data.ai.branchKey
 import me.rerere.rikkahub.data.ai.canStillCarryPending
 import me.rerere.rikkahub.data.ai.context.blockVersion
+import me.rerere.rikkahub.data.ai.context.isDebugDelegated
+import me.rerere.rikkahub.service.markDebugSource
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.settle
@@ -115,9 +117,10 @@ internal fun Conversation.editMessage(
     if (candidate != null) {
         require(candidate.id == messageId) { "Candidate changed" }
         val input = candidate.originals.singleOrNull() as? HistoryInput
-        val next = if (input != null) {
-            // Do not upgrade a notice or delegated input into a personal instruction.
-            HistoryCandidate.input(HistoryInput(delegatedBy?.let { InputOrigin.Delegated(it) } ?: input.origin, parts))
+        val next = if (input != null || node.role == MessageRole.USER && delegatedBy != null) {
+            // A diagnostic replacement of a preset USER row is itself delegated, never personal.
+            val origin = delegatedBy?.let { InputOrigin.Delegated(it) } ?: checkNotNull(input).origin
+            HistoryCandidate.input(HistoryInput(origin, parts))
         } else {
             val revision = AuthoredText(node.role, parts.map { it.asQuotation() }, revised = messageId)
             HistoryCandidate(revision.id, candidate.questionId, listOf(revision), questionRemoved = candidate.questionRemoved)
@@ -149,9 +152,12 @@ internal fun Conversation.editMessage(
             ?: if (part !is UIMessagePart.Text) original.parts.indices.singleOrNull { original.parts[it] == part } else null
         old?.takeIf(used::add)
     }
+    // Legacy candidates have no HistoryInput. Preserve the same audit marker as a queued edit.
+    val delegated = node.role == MessageRole.USER && (delegatedBy != null || original.isDebugDelegated)
+    val marked = if (delegated) parts.markDebugSource() else parts
     val edited = UIMessage(
         role = node.role,
-        parts = parts.map { part ->
+        parts = marked.map { part ->
             if (part is UIMessagePart.Tool && part.needsLocalHandling) {
                 // An edit can quote an operation, not transfer its approval or execution binding.
                 part.copy(retired = true, interactionId = null, executionScope = null, delegation = null)

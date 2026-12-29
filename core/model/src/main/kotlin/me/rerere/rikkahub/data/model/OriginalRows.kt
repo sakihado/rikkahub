@@ -7,6 +7,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.OriginalSite
+import me.rerere.ai.ui.UserOrigin
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -16,12 +17,18 @@ private fun Instant.local() = toLocalDateTime(TimeZone.currentSystemDefault())
 
 fun HistoryInput.material(candidate: HistoryCandidate, step: ModelStep? = null) = UIMessage(
     id, MessageRole.USER, parts, createdAt = at.local(),
-    originalSite = OriginalSite(candidate.id, candidate.questionId, step?.id, personal = origin == InputOrigin.User),
+    originalSite = OriginalSite(candidate.id, candidate.questionId, step?.id, origin = when (origin) {
+        InputOrigin.User -> UserOrigin.USER
+        is InputOrigin.Delegated -> UserOrigin.DELEGATED
+        InputOrigin.Runtime -> UserOrigin.RUNTIME
+    }),
 )
 
 fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMessage> {
     authored?.let { entry ->
-        return listOf(UIMessage(id, entry.role, entry.parts, createdAt = entry.at.local(), originalSite = OriginalSite(id, questionId)))
+        val origin = UserOrigin.AUTHORED.takeIf { entry.role == MessageRole.USER }
+        return listOf(UIMessage(id, entry.role, entry.parts, createdAt = entry.at.local(),
+            originalSite = OriginalSite(id, questionId, origin = origin)))
     }
     if (originals.firstOrNull() is RemoteObservation) {
         return listOf(remoteTranscript().copy(translation = null, originalSite = OriginalSite(id, questionId)))

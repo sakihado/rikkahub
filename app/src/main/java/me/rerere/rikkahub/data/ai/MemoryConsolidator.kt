@@ -20,7 +20,8 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.common.android.Logging
-import me.rerere.rikkahub.data.ai.context.isDebugDelegated
+import me.rerere.rikkahub.data.ai.context.userOrigin
+import me.rerere.ai.ui.UserOrigin
 import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
@@ -446,11 +447,10 @@ internal fun List<IndexedValue<UIMessage>>.toMemoryTranscript(userLength: Int, a
         val memoryWrites = message.getTools().mapNotNull { tool ->
             tool.memoryWritePath()?.let { "[assistant updated memory: ${tool.toolName} $it]" }
         }
-        val speaker = when {
-            message.role != MessageRole.USER -> message.role.name
-            message.isDebugDelegated -> "DELEGATED_USER"
-            !message.personalInput -> "RUNTIME"
-            else -> "USER"
+        val speaker = when (val source = message.userOrigin) {
+            null -> message.role.name
+            UserOrigin.DELEGATED -> "DELEGATED_USER"
+            else -> source.name
         }
         listOfNotNull("[$speaker #$position]: $text".takeIf { text.isNotEmpty() }) + memoryWrites
     }.joinToString("\n\n")

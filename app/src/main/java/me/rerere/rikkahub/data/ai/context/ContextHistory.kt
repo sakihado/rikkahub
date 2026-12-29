@@ -378,7 +378,7 @@ internal class ContextHistory(
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
             covered.size, visible.size, texts.sumOf { it.tokens }, summary?.let { estimateText(it.text).toInt() }, summary?.text,
             excluded, if (excluded) 0 else affectedHandoffs(message.id).size,
-            delegated = message.isDebugDelegated,
+            origin = message.userOrigin,
         )
     }
 

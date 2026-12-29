@@ -26,6 +26,9 @@ import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.tools.SessionStateTool
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.WorkChange
@@ -155,6 +158,23 @@ class SessionWorkTest {
         val change = checkNotNull(host.committed(live.original.last(), live))
         assertEquals(WorkPatch(confirmed = "orange", source = page.ref), change.patch)
         assertFalse(live.original.last().getTools().first().isExecuted)
+    }
+
+    @Test fun `authored USER cannot back a confirmed decision by direct ref or last user`() = runTest {
+        val role = Assistant(presetMessages = listOf(question))
+        val chat = Settings(assistants = listOf(role)).newConversation(Uuid.random(), role.id, null, originals = true)
+        val authored = ContextHistory(chat).branch.single()
+        for (source in listOf("last_user", authored.bodyRef())) {
+            val host = SessionStateTool()
+            val call = UIMessagePart.Tool("one", SESSION_STATE,
+                """{"action":"update","confirmed":"blue","source":"$source"}""",
+                executionScope = "bound", startedAt = Clock.System.now(), outcomeUnknown = true)
+            val reply = UIMessage.assistant("").copy(parts = listOf(call), committedPartCount = 1)
+            val history = ContextHistory(listOf(authored, reply), initial.state)
+            val definition = host.definition("bound") { history to reply.id }
+            assertTrue(runCatching { definition.execute(call.inputAsJson()) }.isFailure)
+            assertFalse(host.awaitingResult)
+        }
     }
 
     @Test

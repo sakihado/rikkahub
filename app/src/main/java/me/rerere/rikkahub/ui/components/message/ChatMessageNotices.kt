@@ -42,14 +42,15 @@ import me.rerere.rikkahub.R
 fun ChatMessageNotices(
     message: UIMessage,
     onRetry: (() -> Unit)?,
-    onDelete: () -> Unit,
+    captureDeleteScope: () -> String,
+    onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var openedScope by rememberSaveable(message.id) { mutableStateOf<String?>(null) }
     val notices = remember(message.parts) { message.parts.filterIsInstance<UIMessagePart.Notice>() }
 
     Surface(
-        onClick = { expanded = !expanded },
+        onClick = { openedScope = if (openedScope == null) captureDeleteScope() else null },
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -79,7 +80,7 @@ fun ChatMessageNotices(
                 }
             }
             AnimatedVisibility(
-                visible = expanded,
+                visible = openedScope != null,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
@@ -98,7 +99,12 @@ fun ChatMessageNotices(
                         if (onRetry != null) {
                             TextButton(onClick = onRetry) { Text(stringResource(R.string.chat_page_notice_retry)) }
                         }
-                        TextButton(onClick = onDelete) { Text(stringResource(R.string.delete)) }
+                        openedScope?.let { scope ->
+                            TextButton(onClick = {
+                                openedScope = null
+                                onDelete(scope)
+                            }) { Text(stringResource(R.string.delete)) }
+                        }
                     }
                 }
             }

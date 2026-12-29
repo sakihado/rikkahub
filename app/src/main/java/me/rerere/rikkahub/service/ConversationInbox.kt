@@ -98,16 +98,22 @@ class ConversationInbox {
 
     /** Unlike a notice or queued turn this is never removed by takeNext/takeNotices. The durable
      * inbox is part of the session snapshot, not a second queue with a separate persistence race. */
-    internal fun supplement(
-        chat: Conversation, target: SupplementTarget, previous: PendingSupplement?, parts: List<UIMessagePart>?,
-    ): Conversation? {
-        if (chat.supplementTarget() != target || parts?.isEmptyInputMessage() == true) return null
-        val pending = checkNotNull(chat.replyNode?.selectedCandidate).pending
+    internal fun supplement(chat: Conversation, action: ConversationAction.Supplement): Conversation? {
+        val (target, parts, previous, recall) = action
+        if (parts?.isEmptyInputMessage() == true) return null
+        // Recall requires ownership of the exact pending revision, not authority to SEND
+        // on the active branch. A committed step has already removed it from this inbox.
+        if (recall) {
+            if (parts != null || previous == null) return null
+        } else if (chat.supplementTarget() != target) return null
+        // commitOriginal checked the exact owner under the session monitor.
+        val pending = checkNotNull(chat.messageNodes[target.run.position].selectedCandidate).pending
         val next = when {
             previous == null -> pending + PendingSupplement(
                 HistoryInput(InputOrigin.User, parts?.toList() ?: return null), target.run.id,
             )
             previous.executionId != target.run.id || previous.returned || previous !in pending -> return null
+            recall -> pending.map { if (it == previous) it.copy(returned = true) else it }
             parts == null -> pending - previous
             else -> pending.map { entry ->
                 if (entry != previous) entry else entry.copy(

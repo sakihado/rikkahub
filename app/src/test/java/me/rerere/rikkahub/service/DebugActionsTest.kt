@@ -70,6 +70,49 @@ class DebugActionsTest {
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
         debugReadView(args(fields), value.bindConfig(settings), InboxState(), settings.localOptions(value.bindConfig(settings)), null) { error("unexpected archive access") }
 
+    private fun deleteAction() = action(""""action":"delete","messageId":"${message.id}"""")
+
+    @Test fun `legacy equal sized tool decision invalidates a delete proposal`() {
+        val tool = UIMessagePart.Tool("id", "write", "{}", approvalState = ToolApprovalState.Pending)
+        val reply = UIMessage.assistant("").copy(parts = listOf(tool))
+        val original = MessageNode.of(reply)
+        fun proposal(part: UIMessagePart.Tool): ConversationAction {
+            val current = chat.copy(messageNodes = listOf(original.copy(messages = listOf(reply.copy(parts = listOf(part))))))
+            return parseDebugCommand(args(""""action":"delete","messageId":"${reply.id}""""), current) { null }.action
+        }
+        assertNotEquals(proposal(tool), proposal(tool.copy(approvalState = ToolApprovalState.Approved)))
+    }
+
+    @Test fun `legacy diagnostic history edits retain their marker through replacement and never export a request ID`() {
+        val edit = action(""""action":"edit","messageId":"${message.id}","text":"from observer"""") as ConversationAction.Edit
+        val changed = chat.editMessage(edit.messageId, edit.parts, delegatedBy = "private-request")
+        val row = changed.currentMessages.single()
+        assertTrue(row.isDebugDelegated)
+        assertFalse(row.personalInput)
+        assertFalse(JsonInstant.encodeToString(row).contains("private-request"))
+        val replaced = changed.editMessage(row.id, listOf(image))
+        assertTrue(checkNotNull(replaced.toDto().messages.single().contextStatus).delegated)
+        assertFalse(replaced.currentMessages.single().personalInput)
+    }
+
+    @Test fun `diagnostic and Web status distinguish preset USER from a diagnostic edit`() = runTest {
+        val source = settings.copy(assistants = listOf(assistant.copy(presetMessages = listOf(message))))
+            .newConversation(Uuid.random(), assistant.id, null, originals = true)
+        val id = source.messageNodes.single().selectedId
+        suspend fun origin(chat: Conversation): String {
+            val row = read("\"view\":\"messages\"", chat).getValue("messages").jsonArray
+                .map { it.jsonObject }.single { it.getValue("selected").jsonPrimitive.content == "true" }
+            assertEquals(chat.messageNodes.single().selectedId.toString(), row.getValue("messageId").jsonPrimitive.content)
+            val sourceLabel = row.getValue("context").jsonObject.getValue("origin").jsonPrimitive.content
+            assertEquals(sourceLabel, chat.toDto().messages.single().contextStatus?.origin?.name)
+            return sourceLabel
+        }
+        assertEquals("AUTHORED", origin(source))
+        val edited = source.editMessage(id, listOf(image), delegatedBy = "private-id")
+        assertEquals("DELEGATED", origin(edited))
+        assertFalse(read("\"view\":\"messages\"", edited).toString().contains("private-id"))
+    }
+
     @Test fun `v2 diagnostic card maps a shifted index to the exact receipt and respects exclusion and stale selection`() = runTest {
         val opening = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("opening")))
         val candidate = HistoryCandidate.answer(opening.id)
@@ -193,7 +236,7 @@ class DebugActionsTest {
         assertNull(card.leaseId)
         assertFalse(d.schedule(card, "scope", null) { error("no approval") })
         assertTrue(runCatching {
-            d.ensureProposal(observer, "call", "d1", "stop", "", "v", ConversationAction.Delete(message.id), "scope")
+            d.ensureProposal(observer, "call", "d1", "stop", "", "v", deleteAction(), "scope")
         }.isFailure)
         d.consumeProposal(observer, "call", true, card.requestId)
         d.revoke(observer, chat.id)
@@ -319,7 +362,7 @@ class DebugActionsTest {
         assertNotEquals(version(stop, job), version(stop, Uuid.random()))
         assertEquals(version(remove, job), version(remove, Uuid.random()))
         assertNotEquals(version(remove, job), version(remove, job, item.copy(parts = alternative.parts)))
-        assertTrue(ConversationAction.Delete(message.id).blocked(chat, true, null))
+        assertTrue(deleteAction().blocked(chat, true, null))
         assertFalse(remove.blocked(chat, true, null))
     }
 

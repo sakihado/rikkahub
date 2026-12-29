@@ -1931,6 +1931,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_session_diagnostics_title">会话诊断</string>
   <string name="assistant_page_local_tools_session_diagnostics_desc">读取已授权对话的历史、配置和事件。执行动作需要单次批准或临时执行授权。</string>
   <string name="chat_message_debug_send_title">执行此调试动作？</string>
+  <string name="chat_message_authored_source">预设或编写内容</string>
   <string name="chat_message_debug_send_source">调试消息</string>
   <string name="chat_message_debug_send_target">%1$s · %2$s</string>
   <string name="chat_message_debug_send_input">动作与参数</string>

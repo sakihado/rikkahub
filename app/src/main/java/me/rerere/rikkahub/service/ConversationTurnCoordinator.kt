@@ -54,7 +54,6 @@ import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.pendingToolCalls
-import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
 import me.rerere.rikkahub.service.acp.AcpTurnHost
@@ -91,19 +90,17 @@ internal class ConversationTurnCoordinator(
     private val clearResumeErrors: (conversationId: Uuid, resumeMessageId: Uuid) -> Unit,
 ) {
     /** Local user only. No conversion from queued, delegated or approval commands. */
-    suspend fun supplement(
-        target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
-    ): PendingSupplement? = supplement(sessionManager, { settingsStore.settingsFlow.value }, target, parts, previous)
+    suspend fun supplement(action: ConversationAction.Supplement): PendingSupplement? =
+        supplement(sessionManager, { settingsStore.settingsFlow.value }, action)
 
     companion object {
         suspend fun supplement(
-            sessions: ConversationSessionManager, settings: () -> Settings,
-            target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+            sessions: ConversationSessionManager, settings: () -> Settings, action: ConversationAction.Supplement,
         ): PendingSupplement? {
-            val session = sessions.get(target.run.conversationId) ?: return null
-            return session.commitSupplement(target, parts, previous) { chat ->
-                parts == null || !chat.isAwaitingToolApproval ||
-                    settings().selectedSource(chat)?.let(target.run.source::sameTarget) == true
+            val session = sessions.get(action.target.run.conversationId) ?: return null
+            return session.commitSupplement(action) { chat ->
+                action.parts == null || !chat.isAwaitingToolApproval ||
+                    settings().selectedSource(chat)?.let(action.target.run.source::sameTarget) == true
             }
         }
 
@@ -690,19 +687,17 @@ private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>, orig
 
 /** The returned revision (or the withdrawn entry) acknowledges storage, not sending. */
 internal suspend fun ConversationSession.commitSupplement(
-    target: SupplementTarget, parts: List<UIMessagePart>?, previous: PendingSupplement? = null,
+    action: ConversationAction.Supplement,
     allowed: (Conversation) -> Boolean = { true },
 ): PendingSupplement? {
     if (!usesOriginals) return null
+    val (target, parts, previous) = action
     val saved = commitOriginal(target) { chat ->
-        if (allowed(chat)) inbox.supplement(chat, target, previous, parts) else null
+        if (allowed(chat)) inbox.supplement(chat, action) else null
     } ?: return null
-    val pending = checkNotNull(saved.replyNode?.selectedCandidate).pending
-    return when {
-        previous == null -> pending.last()
-        parts == null -> previous
-        else -> pending.single { it.input.id == previous.input.id }
-    }
+    if (parts == null) return previous
+    val pending = checkNotNull(saved.messageNodes[target.run.position].selectedCandidate).pending
+    return if (previous == null) pending.last() else pending.single { it.input.id == previous.input.id }
 }
 
 /** Initial local send shares the same persistence barrier for immediate and queued turns. */
@@ -740,7 +735,7 @@ internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarg
 /** The diagnostic audit marker changes only metadata. Queued and immediate sends share this path. */
 internal fun QueuedMessage.asUserMessage() = UIMessage(
     role = MessageRole.USER,
-    parts = parts.markDebugSource(editedBy ?: debugRequestId),
+    parts = if (isDelegated) parts.markDebugSource() else parts,
 )
 
 internal fun ChatTurnContext.executorsForTurn(delegated: Boolean) =

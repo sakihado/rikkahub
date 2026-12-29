@@ -4,13 +4,17 @@ import java.security.MessageDigest
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
+/** Provenance only, never an execution credential. No request identifiers in projections. */
+@kotlinx.serialization.Serializable
+enum class UserOrigin { USER, DELEGATED, RUNTIME, AUTHORED }
+
 /** UIMessage.id is the immutable input, response or settlement ID, not the answer ID.
  * Block numbers are local to that original. A call's visible version also depends on its joins. */
 data class OriginalSite(
     val candidateId: Uuid,
     val questionId: Uuid?,
     val stepId: Uuid? = null,
-    val personal: Boolean = false,
+    val origin: UserOrigin? = null,
     val receipts: Map<Int, String> = emptyMap(),
     // A reservation is neither an adopted empty response nor a failed request.
     val answerCursor: Boolean = false,
@@ -18,6 +22,7 @@ data class OriginalSite(
     val replayGroup: String? = null,
     val inputView: String? = null,
 ) {
+    val personal get() = origin == UserOrigin.USER
     val supplement get() = personal && questionId != null
 }
 

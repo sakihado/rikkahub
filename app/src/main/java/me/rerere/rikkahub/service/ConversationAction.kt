@@ -24,6 +24,8 @@ sealed interface ConversationAction {
         val target: SupplementTarget,
         val parts: List<UIMessagePart>?,
         val previous: PendingSupplement? = null,
+        // Explicit recall retains the input in the tray; ordinary withdrawal discards it.
+        val recall: Boolean = false,
     ) : ConversationAction
     data class Regenerate(val messageId: Uuid, val expectedScope: String) : Immediate
     data class Continue(val messageId: Uuid) : Immediate
@@ -38,7 +40,7 @@ sealed interface ConversationAction {
         val expected: UIMessage? = null,
         val version: String? = null,
     ) : ConversationAction
-    data class Delete(val messageId: Uuid, val failIfMissing: Boolean = true) : ConversationAction
+    data class Delete(val messageId: Uuid, val expectedScope: String) : ConversationAction
     data class Fork(val messageId: Uuid, val expectedPrefix: String) : ConversationAction
     data class Select(val nodeId: Uuid, val index: Int, val version: String? = null) : ConversationAction
     data class SetTitle(val title: String) : ConversationAction

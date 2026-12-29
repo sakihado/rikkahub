@@ -53,7 +53,6 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ToolPartEditException
-import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.selectBranch
@@ -538,12 +537,17 @@ class ChatService(
             ConversationAction.Stop -> stopGeneration(id)
             is ConversationAction.Supplement -> {
                 require(requestId == null && action.target.run.conversationId == id)
-                checkNotNull(turnCoordinator.supplement(action.target, action.parts, action.previous)) {
+                checkNotNull(turnCoordinator.supplement(action)) {
                     "回答或补充已变化，未提交"
                 }
             }
             is ConversationAction.Edit -> editMessage(id, action, requestId)
-            is ConversationAction.Delete -> deleteMessage(id, action.messageId, action.failIfMissing)
+            is ConversationAction.Delete -> withLoadedSession(id) { session ->
+                if (!session.deleteMessage(action)) {
+                    throw me.rerere.rikkahub.web.ConflictException("消息、补充或执行状态已变化，请重新确认删除")
+                }
+                dispatchInbox(id)
+            }
             is ConversationAction.Select -> selectMessageNode(id, action.nodeId, action.index, action.version)
             is ConversationAction.Fork -> return ActionResult(
                 fork = conversationStore.forkConversationAtMessage(
@@ -850,23 +854,6 @@ class ChatService(
 
     override suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean) =
         metadataController.setNodeFavorite(conversationId, nodeId, favorite)
-
-    private suspend fun deleteMessage(
-        conversationId: Uuid,
-        messageId: Uuid,
-        failIfMissing: Boolean = true,
-    ) {
-        withLoadedSession(conversationId) { session ->
-            session.update { conversation ->
-                if (session.isGenerating || session.submittingMessage != null) {
-                    throw me.rerere.rikkahub.web.ConflictException("请先停止生成再删除消息")
-                }
-                conversation.deleteMessage(messageId)
-                    ?: if (failIfMissing) throw NotFoundException("Message not found") else conversation
-            }
-            session.flush().also { dispatchInbox(conversationId) }
-        }
-    }
 
     private fun stopJobs(session: ConversationSession): List<Job> = synchronized(session) {
         session.inbox.pause()

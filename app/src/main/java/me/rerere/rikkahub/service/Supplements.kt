@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.canStillCarryPending
 import me.rerere.rikkahub.data.model.*
 
@@ -12,6 +13,7 @@ internal data class SupplementItem(
     val input: HistoryInput,
     val state: SupplementState,
     val editable: PendingSupplement? = null,
+    val recall: ConversationAction.Supplement? = null,
 )
 
 internal fun Conversation.supplements(
@@ -38,15 +40,17 @@ internal fun Conversation.supplements(
             }
             step.supplements.forEach { add(SupplementItem(inputs.getValue(it), state)) }
         }
+        if (candidate.pending.isEmpty()) continue
+        val run = candidate.execution
         val canCarry = canStillCarryPending(nodeIndex, candidate)
         val transitionalApproval = generating &&
             candidate.settlement?.reason == AssistantStopReason.AWAITING_APPROVAL &&
             candidate.calls.values.none { it.isPending } &&
-            candidate.execution?.let { it.conversationId == id && it.position == nodeIndex } == true &&
+            run?.let { it.conversationId == id && it.position == nodeIndex } == true &&
             !candidate.questionRemoved
         val activeRun = target?.run?.id
         for (pending in candidate.pending) {
-            val ownsRun = !pending.returned && pending.executionId == candidate.execution?.id
+            val ownsRun = !pending.returned && pending.executionId == run?.id
             val liveOwned = ownsRun && pending.executionId == activeRun
             val editable = pending.takeIf { liveOwned && canCarry }
             val state = when {
@@ -56,7 +60,11 @@ internal fun Conversation.supplements(
                     pending.input.id in live.selectedIds -> SupplementState.PREPARING
                 else -> SupplementState.WAITING
             }
-            add(SupplementItem(pending.input, state, editable))
+            val recall = if (state == SupplementState.WAITING && !liveOwned) {
+                val owner = SupplementTarget(node.id, candidate.id, checkNotNull(run))
+                ConversationAction.Supplement(owner, null, pending, recall = true)
+            } else null
+            add(SupplementItem(pending.input, state, editable, recall))
         }
     }
 }

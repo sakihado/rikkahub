@@ -108,6 +108,8 @@ import me.rerere.ui.diagnostics.renderMeasure
 import me.rerere.ui.webview.WebViewContentCache
 import java.util.Locale
 
+private data class MessageMenuSnapshot(val forkPrefix: String?, val editVersion: String?, val deleteScope: String)
+
 @Composable
 internal fun ChatMessage(
     item: TimelineItem,
@@ -132,7 +134,8 @@ internal fun ChatMessage(
     onEdit: (editVersion: String?) -> Unit,
     captureEditVersion: () -> String?,
     onShare: () -> Unit,
-    onDelete: () -> Unit,
+    captureDeleteScope: () -> String,
+    onDelete: (String) -> Unit,
     onUpdate: (MessageNode) -> Unit,
     onRestoreAttachment: ((partIndex: Int) -> Unit)? = null,
     onSetGoogleThoughtSignaturesIgnored: ((Boolean) -> Unit)? = null,
@@ -151,6 +154,7 @@ internal fun ChatMessage(
             message = message,
             // 回复失败时这是最后一个节点，没有助手消息可以点重新生成
             onRetry = { onRegenerate(captureRegenerateScope() ?: "") }.takeIf { lastMessage && !loading },
+            captureDeleteScope = captureDeleteScope,
             onDelete = onDelete,
             modifier = modifier,
         )
@@ -163,7 +167,7 @@ internal fun ChatMessage(
         lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio,
         fontFamily = chatFontFamily
     )
-    var actionSnapshot by remember(message.id) { mutableStateOf<Pair<String?, String?>?>(null) }
+    var actionSnapshot by remember(message.id) { mutableStateOf<MessageMenuSnapshot?>(null) }
     var showSignatureRecoveryConfirm by remember(message.id) { mutableStateOf(false) }
     var showSelectCopySheet by remember(message.id) { mutableStateOf(false) }
     val navController = LocalNavController.current
@@ -253,7 +257,7 @@ internal fun ChatMessage(
                         node = actionNode,
                         onUpdate = onUpdate,
                         onOpenActionSheet = {
-                            actionSnapshot = captureForkPrefix() to captureEditVersion()
+                            actionSnapshot = MessageMenuSnapshot(captureForkPrefix(), captureEditVersion(), captureDeleteScope())
                         },
                         onTranslate = onTranslate,
                         onClearTranslation = onClearTranslation
@@ -287,13 +291,12 @@ internal fun ChatMessage(
     // The sheet dismisses before invoking its action. Capture the immutable values here.
     val opened = actionSnapshot
     if (opened != null && actionNode != null) {
-        val (sheetForkPrefix, sheetEditVersion) = opened
         ChatMessageActionsSheet(
             message = actionNode.currentMessage,
-            onEdit = { onEdit(sheetEditVersion) },
-            onDelete = onDelete,
+            onEdit = { onEdit(opened.editVersion) },
+            onDelete = { onDelete(opened.deleteScope) },
             onShare = onShare,
-            onFork = { onFork(sheetForkPrefix) },
+            onFork = { onFork(opened.forkPrefix) },
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },

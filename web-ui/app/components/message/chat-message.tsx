@@ -56,7 +56,7 @@ interface ChatMessageProps {
   onEdit?: (message: MessageDto, version?: string) => void | Promise<void>;
   onRegenerate?: (messageId: string, expectedScope?: string) => void | Promise<void>;
   onSelectBranch?: (nodeId: string, selectIndex: number, version?: string) => void | Promise<void>;
-  onDelete?: (messageId: string) => void | Promise<void>;
+  onDelete?: (messageId: string, expectedScope: string) => void | Promise<void>;
   onFork?: (messageId: string, expectedPrefix?: string) => void | Promise<void>;
   onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
 }
@@ -276,7 +276,7 @@ const ChatMessageActionsRow = React.memo(({
   onEdit?: (message: MessageDto, version?: string) => void | Promise<void>;
   onRegenerate?: (messageId: string, expectedScope?: string) => void | Promise<void>;
   onSelectBranch?: (nodeId: string, selectIndex: number, version?: string) => void | Promise<void>;
-  onDelete?: (messageId: string) => void | Promise<void>;
+  onDelete?: (messageId: string, expectedScope: string) => void | Promise<void>;
   onFork?: (messageId: string, expectedPrefix?: string) => void | Promise<void>;
 }) => {
   const { t } = useTranslation("message");
@@ -336,18 +336,19 @@ const ChatMessageActionsRow = React.memo(({
   );
 
   const handleDelete = React.useCallback(async () => {
-    if (!onDelete) return;
+    const expectedScope = selectionStateVersion;
+    if (!onDelete || !expectedScope) return;
 
     const confirmed = window.confirm(t("chat_message.delete_confirm"));
     if (!confirmed) return;
 
     setDeleting(true);
     try {
-      await onDelete(message.id);
+      await onDelete(message.id, expectedScope);
     } finally {
       setDeleting(false);
     }
-  }, [message.id, onDelete, t]);
+  }, [message.id, onDelete, selectionStateVersion, t]);
 
   const handleFork = React.useCallback(async () => {
     if (!onFork) return;
@@ -501,7 +502,7 @@ const ChatMessageActionsRow = React.memo(({
             </DropdownMenuItem>
           )}
           <ContextMenu status={node.contextStatus} />
-          {onDelete && (
+          {onDelete && selectionStateVersion && (
             <DropdownMenuItem
               variant="destructive"
               disabled={actionDisabled}
