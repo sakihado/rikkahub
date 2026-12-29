@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.branchKey
+import me.rerere.rikkahub.data.ai.canStillCarryPending
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.rikkahub.data.ai.changeCandidate
@@ -27,19 +29,45 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
 
     if (messageNodes[targetNodeIndex].candidates != null) {
         if (messageNodes[targetNodeIndex].selectedId != messageId) return null
+        val deletingWholeNode = checkNotNull(messageNodes[targetNodeIndex].candidates).size == 1
         val nodes = messageNodes.mapIndexedNotNull { index, node ->
             val candidates = checkNotNull(node.candidates)
             if (index == targetNodeIndex) {
                 val kept = candidates.filterNot { it.id == messageId }
                 if (kept.isEmpty()) null else node.copy(candidates = kept, selectIndex = minOf(node.selectIndex, kept.lastIndex))
-            } else if (candidates.any { it.questionId == messageId }) {
-                // Keep the response, not the deleted text. It cannot resume under another opening input.
-                node.copy(candidates = candidates.map {
-                    if (it.questionId == messageId) it.copy(questionRemoved = true) else it
-                })
+            } else if (index > targetNodeIndex) {
+                val prefixKey = if (deletingWholeNode) null else branchKey(index)
+                var changed = false
+                val updated = candidates.map { candidate ->
+                    val losesQuestion = candidate.questionId == messageId
+                    val altPrefixKey = if (!deletingWholeNode && targetNodeIndex < index - 1 &&
+                        candidate.questionId != null && messageNodes[index - 1].selectedId != candidate.questionId
+                    ) {
+                        me.rerere.rikkahub.data.ai.context.fingerprint(buildString {
+                            for (i in 0 until index) {
+                                val current = messageNodes[i]
+                                val selectedId = if (i == index - 1) candidate.questionId else current.selectedId
+                                append(current.id).append(':').append(selectedId).append(';')
+                            }
+                        })
+                    } else null
+                    val losesPrefix = deletingWholeNode ||
+                        (prefixKey != null && candidate.execution?.branchKey == prefixKey) ||
+                        (altPrefixKey != null && candidate.execution?.branchKey == altPrefixKey)
+                    val returnPending = (losesQuestion || losesPrefix) && candidate.pending.any { !it.returned }
+                    if (!losesQuestion && !returnPending) candidate
+                    else {
+                        changed = true
+                        candidate.copy(
+                            questionRemoved = candidate.questionRemoved || losesQuestion,
+                            pending = if (returnPending) candidate.pending.map { it.copy(returned = true) } else candidate.pending,
+                        )
+                    }
+                }
+                if (changed) node.copy(candidates = updated) else node
             } else node
         }
-        return copy(messageNodes = nodes).withRegeneration(null)
+        return copy(messageNodes = nodes).withRegeneration(null).retireOrphanedPending()
     }
     val updatedNodes = messageNodes.mapIndexedNotNull { index, node ->
         if (index != targetNodeIndex) return@mapIndexedNotNull node
@@ -48,6 +76,35 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
         node.copy(messages = nextMessages, selectIndex = node.selectIndex.coerceAtMost(nextMessages.lastIndex))
     }
     return copy(messageNodes = updatedNodes)
+}
+
+/**
+ * Mark unreturned pending supplements as returned only when their owning execution has
+ * permanently lost a reachable receiver (never for temporarily hidden or waiting candidates).
+ */
+internal fun Conversation.retireOrphanedPending(): Conversation {
+    var changed = false
+    val nodes = messageNodes.mapIndexed { nodeIndex, node ->
+        val candidates = node.candidates ?: return@mapIndexed node
+        var nodeChanged = false
+        val updated = candidates.map { candidate ->
+            if (candidate.pending.none { !it.returned }) return@map candidate
+            val canCarry = canStillCarryPending(nodeIndex, candidate)
+            val runId = candidate.execution?.id
+            val nextPending = candidate.pending.map { entry ->
+                if (!entry.returned && (!canCarry || entry.executionId != runId)) entry.copy(returned = true) else entry
+            }
+            if (nextPending != candidate.pending) {
+                nodeChanged = true
+                candidate.copy(pending = nextPending)
+            } else candidate
+        }
+        if (nodeChanged) {
+            changed = true
+            node.copy(candidates = updated)
+        } else node
+    }
+    return if (changed) copy(messageNodes = nodes) else this
 }
 
 internal class ToolPartEditException : IllegalArgumentException("Tool call parts can only be preserved unchanged")
@@ -76,7 +133,7 @@ internal fun Conversation.editMessage(
             val revision = AuthoredText(node.role, parts.map { it.asQuotation() }, revised = messageId)
             HistoryCandidate(revision.id, candidate.questionId, listOf(revision), questionRemoved = candidate.questionRemoved)
         }
-        val edited = addCandidate(node.id, next).withRegeneration(null)
+        val edited = addCandidate(node.id, next).withRegeneration(null).retireOrphanedPending()
         if (contextState.omitted.isEmpty()) return edited
         // A text edit must not re-upload retained media. Edits from both adapters retain the
         // server-side blocks; equal-looking duplicates are conservatively kept omitted.
@@ -135,7 +192,7 @@ internal fun Conversation.selectBranch(nodeId: Uuid, selectIndex: Int): Conversa
     if (index < 0 || messageNodes[index].selectIndex == selectIndex) return this
     val selected = copy(messageNodes = messageNodes.toMutableList().apply {
         this[index] = this[index].copy(selectIndex = selectIndex)
-    }).withRegeneration(null)
+    }).withRegeneration(null).retireOrphanedPending()
     // A previously hidden reply might have lost its job after a decision was saved.
     // Never apply this recovery to an ordinary upsert or a newly published checkpoint.
     return if (index == messageNodes.lastIndex && config?.acp == null) selected.recoverInterruptedTurn() else selected
@@ -215,20 +272,24 @@ internal fun Conversation.recoverInterruptedTurn(): Conversation {
     val node = replyNode
     val candidate = node?.selectedCandidate
     if (candidate != null) {
-        val run = candidate.execution ?: return this
-        if (run.conversationId != id) return this
+        val run = candidate.execution ?: return retireOrphanedPending()
+        if (run.conversationId != id) return retireOrphanedPending()
         val reason = candidate.settlement?.reason
-        if (reason == null) return changeCandidate(node.id) {
-            it.settle(if (it.calls.values.any { call -> call.isPending }) AssistantStopReason.AWAITING_APPROVAL
-                else AssistantStopReason.ERROR)
+        val settled = when {
+            reason == null -> changeCandidate(node.id) {
+                it.settle(if (it.calls.values.any { call -> call.isPending }) AssistantStopReason.AWAITING_APPROVAL
+                    else AssistantStopReason.ERROR)
+            }
+            reason == AssistantStopReason.AWAITING_APPROVAL && candidate.calls.values.none { it.isPending } -> {
+                // All decisions committed, but no successor took ownership. Do not auto-run on reopen.
+                if (candidate.pending.all { it.returned }) this
+                else changeCandidate(node.id) { it.copy(pending = it.pending.map { entry -> entry.copy(returned = true) }) }
+            }
+            else -> this
         }
-        if (reason == AssistantStopReason.AWAITING_APPROVAL && candidate.calls.values.none { it.isPending }) {
-            // All decisions committed, but no successor took ownership. Do not auto-run on reopen.
-            if (candidate.pending.all { it.returned }) return this
-            return changeCandidate(node.id) { it.copy(pending = it.pending.map { entry -> entry.copy(returned = true) }) }
-        }
-        return this
+        return settled.retireOrphanedPending()
     }
+    if (messageNodes.any { it.candidates != null }) return retireOrphanedPending()
     val message = replyNode?.currentMessage ?: return this
     val orphan = message.stopReason == AssistantStopReason.RUNNING ||
         (message.stopReason == AssistantStopReason.AWAITING_APPROVAL && message.getTools().none { it.isPending })

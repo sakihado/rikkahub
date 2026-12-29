@@ -64,11 +64,12 @@ internal fun MessageContextStatus.labels(): List<String> = buildList {
 @Composable
 internal fun ContextLabel(message: UIMessage) {
     val controls = LocalContextControls.current
-    val debug = message.role == MessageRole.USER && message.parts.any {
+    val status = controls?.history?.statusFor(message.id)
+    val debug = status?.delegated == true || (message.role == MessageRole.USER && message.parts.any {
         it.metadata?.get("source") == JsonPrimitive("debug_send")
-    }
+    })
     val labels = listOfNotNull(if (debug) stringResource(R.string.chat_message_debug_send_source) else null) +
-        controls?.history?.statusFor(message.id)?.labels().orEmpty()
+        status?.labels().orEmpty()
     if (labels.isEmpty()) return
     val full = labels.joinToString(" · ")
     BoxWithConstraints {

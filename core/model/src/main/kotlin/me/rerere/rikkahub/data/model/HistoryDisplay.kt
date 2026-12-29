@@ -49,10 +49,15 @@ internal fun HistoryCandidate.displayMessage(): UIMessage {
     val created = (originals.firstOrNull()?.at ?: Instant.fromEpochMilliseconds(0)).toLocalDateTime(TimeZone.currentSystemDefault())
     val parts = mutableListOf<UIMessagePart>()
     val segments = mutableListOf<ExecutionSegment>()
+    val supplementParts = mutableSetOf<Int>()
     var last: UIMessage? = null
     var outputStart = 0
     for ((row, start) in rows.transcriptRows()) {
-        if (row.originalSite?.supplement == true) parts += UIMessagePart.Text("**用户补充** · 已随请求发出")
+        if (row.originalSite?.supplement == true) {
+            supplementParts += parts.size
+            parts += UIMessagePart.Text("**用户补充** · 已随请求发出")
+            for (i in 0 until row.parts.size) supplementParts += parts.size + i
+        }
         parts.addAll(row.parts)
         if (row.role != MessageRole.ASSISTANT || row.stepCount == null) continue
         outputStart = start
@@ -67,7 +72,7 @@ internal fun HistoryCandidate.displayMessage(): UIMessage {
         lastUsage = last?.lastUsage, usage = rows.reportedUsage(), committedPartCount = if (end?.interruptedText != null) 0 else parts.size,
         stopReason = end?.reason ?: AssistantStopReason.RUNNING, windowKey = last?.windowKey,
         estimatedInput = last?.estimatedInput, newInputMedia = last?.newInputMedia == true,
-        emptyRequestSource = last?.emptyRequestSource,
+        emptyRequestSource = last?.emptyRequestSource, supplementPartIndices = supplementParts,
     )
 }
 

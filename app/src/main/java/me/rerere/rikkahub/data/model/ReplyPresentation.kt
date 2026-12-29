@@ -37,7 +37,7 @@ internal fun UIMessage.replyMarks(): List<ReplyMark> {
         previous = source
     }
     fun gap(until: Int) {
-        for (i in cursor until until) if (parts[i] !is UIMessagePart.Notice) {
+        for (i in cursor until until) if (parts[i] !is UIMessagePart.Notice && i !in supplementPartIndices) {
             begin(i, null)
             break
         }

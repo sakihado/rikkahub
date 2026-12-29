@@ -97,11 +97,25 @@ class ChatInputStateTest {
         assertEquals("unsent question", restored.textContent.text.toString())
         assertEquals(listOf(image, doc), restored.messageContent)
         assertEquals(false, restored.isEditing())
-        assertEquals(true, restored.shouldDeleteFileOnRemove(image))
     }
 
     @Test
-    fun `draft round-trip preserves editing context reasoning and attachment deletion rules`() {
+    fun `retrieving unsent supplement into empty composer creates normal draft without editingParts`() {
+        val image = UIMessagePart.Image("file:///upload/supp.png")
+        val state = ChatInputState().apply {
+            setContents(listOf(UIMessagePart.Text("follow up"), image))
+        }
+
+        val draft = state.toDraft()
+        assertFalse(state.isEditing())
+        assertNull(draft.editingMessage)
+        assertNull(draft.editingParts)
+        assertEquals(listOf(image), draft.attachments)
+        assertEquals("follow up", draft.text)
+    }
+
+    @Test
+    fun `draft round-trip preserves editing context and reasoning`() {
         val messageId = Uuid.random()
         val origReasoning = UIMessagePart.Reasoning("old thought")
         val origImage = UIMessagePart.Image("file:///upload/orig.png")
@@ -128,8 +142,6 @@ class ChatInputStateTest {
             restoreDraft(attachmentEditState.toDraft())
         }
         assertEquals(messageId, restoredAttachmentEdit.editingMessage)
-        assertEquals(false, restoredAttachmentEdit.shouldDeleteFileOnRemove(origImage))
-        assertEquals(true, restoredAttachmentEdit.shouldDeleteFileOnRemove(addedImage))
         assertEquals(
             listOf(origImage, UIMessagePart.Text("updated caption"), addedImage),
             restoredAttachmentEdit.getContents(),
@@ -171,6 +183,5 @@ class ChatInputStateTest {
         assertFalse(state.isEditing())
         assertEquals(listOf(UIMessagePart.Text("suggestion"), added), state.getContents())
         assertEquals(listOf(added), state.toDraft().attachments)
-        assertTrue(state.shouldDeleteFileOnRemove(added))
     }
 }

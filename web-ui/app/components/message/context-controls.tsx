@@ -60,8 +60,9 @@ export function ContextLabel({ status, message }: { status: Status; message: Mes
   const tr = useText();
   const items = status ? labels(status, tr) : [];
   if (
-    message.role === "USER" &&
-    message.parts.some((p) => p.type === "text" && p.metadata?.source === "debug_send")
+    status?.delegated ||
+    (message.role === "USER" &&
+      message.parts.some((p) => p.type === "text" && p.metadata?.source === "debug_send"))
   )
     items.unshift(tr("debug"));
   if (!items.length) return null;

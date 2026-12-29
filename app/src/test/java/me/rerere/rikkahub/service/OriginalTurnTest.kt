@@ -90,6 +90,10 @@ import me.rerere.workspace.WorkspaceLayout
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import kotlinx.coroutines.CoroutineStart
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.ai.regenerateScope
+import me.rerere.rikkahub.data.ai.startOriginalTurn
 import me.rerere.rikkahub.data.model.*
 import me.rerere.rikkahub.data.repository.HistoryDatabase
 import org.junit.Assert.*
@@ -1855,5 +1859,311 @@ class OriginalTurnTest {
         submit("next")
         completed(turn())
         assertEquals(listOf("extra 0", "extra 1"), requests.last().map { it.toText() }.filter { it.startsWith("extra") })
+    }
+
+    @Test fun `stale user regenerate cannot truncate appended turns or cancel active successor while normal regenerates work`() = scenario {
+        send = { text("A$it") }
+        completed(turn())
+        val q1Id = chat.messageNodes[0].selectedId
+        val a1Id = chat.messageNodes[1].selectedId
+        val staleScope = checkNotNull(chat.regenerateScope(q1Id))
+
+        // 1. Another client appends Q2/A2 -> old confirmation for Q1 must reject without truncating or dispatching!
+        submit("Q2")
+        completed(turn())
+        assertEquals(4, chat.messageNodes.size)
+        val beforeCalls = requests.size
+        var dispatches = 0
+        val rejectedStale = ConversationTurnCoordinator.startRegenerate(
+            session = live,
+            messageId = q1Id,
+            expectedScope = staleScope,
+            launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+        )
+        assertFalse(rejectedStale)
+        assertEquals(4, chat.messageNodes.size)
+        assertEquals(beforeCalls, requests.size)
+        assertEquals(0, dispatches)
+
+        // 2. While a successor generation job is running, even a fresh-scope regenerate MUST NOT cancel it!
+        val currentQ1Scope = checkNotNull(chat.regenerateScope(q1Id))
+        val gate = CompletableDeferred<Unit>()
+        val successor = launch(start = CoroutineStart.LAZY) { gate.await() }
+        live.setJob(successor, cancelPrevious = false)
+        assertTrue(successor.isActive)
+        val rejectedBusy = ConversationTurnCoordinator.startRegenerate(
+            session = live,
+            messageId = q1Id,
+            expectedScope = currentQ1Scope,
+            launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+        )
+        assertFalse(rejectedBusy)
+        assertTrue("Active successor job must NOT be cancelled", successor.isActive)
+        assertEquals(4, chat.messageNodes.size)
+        assertEquals(0, dispatches)
+        gate.complete(Unit)
+        successor.join()
+
+        // 3. Normal assistant regenerate at A1 creates a sibling candidate without truncating Q2/A2.
+        val a1Scope = checkNotNull(chat.regenerateScope(a1Id))
+        assertTrue(ConversationTurnCoordinator.startRegenerate(
+            session = live,
+            messageId = a1Id,
+            expectedScope = a1Scope,
+            launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+        ))
+        live.getJob()?.join()
+        assertEquals(1, dispatches)
+        assertEquals(4, chat.messageNodes.size)
+        assertEquals(2, chat.messageNodes[1].candidates!!.size)
+        assertEquals(1, chat.messageNodes[1].selectIndex)
+
+        // 4. Normal user regenerate at Q1 with fresh scope truncates Q2/A2 and generates a new reply.
+        val freshQ1Scope = checkNotNull(chat.regenerateScope(q1Id))
+        assertTrue(ConversationTurnCoordinator.startRegenerate(
+            session = live,
+            messageId = q1Id,
+            expectedScope = freshQ1Scope,
+            launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+        ))
+        live.getJob()?.join()
+        assertEquals(2, dispatches)
+        assertEquals(2, chat.messageNodes.size)
+        assertEquals("A4", chat.messageNodes[1].currentMessage.toText())
+    }
+
+    @Test fun `orphan first-node consecutive-assistant and deleted-question histories reject regenerate safely without hijacking`() = scenario {
+        send = { text("A$it") }
+        completed(turn())
+        submit("Q2")
+        completed(turn())
+        val q1Id = chat.messageNodes[0].selectedId
+        val a1Id = chat.messageNodes[1].selectedId
+        val q2Id = chat.messageNodes[2].selectedId
+        val a2Id = chat.messageNodes[3].selectedId
+
+        // 1. Delete Q2 -> consecutive assistants [Q1, A1, A2(questionRemoved=true)].
+        val afterDeleteQ2 = checkNotNull(chat.deleteMessage(q2Id))
+        assertEquals(3, afterDeleteQ2.messageNodes.size)
+        assertTrue(afterDeleteQ2.messageNodes[2].selectedCandidate!!.questionRemoved)
+        assertNull(afterDeleteQ2.regenerateScope(a2Id))
+        assertNotNull(afterDeleteQ2.regenerateScope(a1Id))
+        // replyTargetOf for regenerating A2's node must never hijack A1 as continuedMessageId!
+        val a2Target = replyTargetOf(afterDeleteQ2, afterDeleteQ2.messageNodes[2].id)
+        assertEquals(afterDeleteQ2.messageNodes[2].id, a2Target.nodeId)
+        assertNull(a2Target.continuedMessageId)
+
+        // 2. Delete Q1 -> first node is assistant [A1(questionRemoved=true), A2(questionRemoved=true)].
+        val firstAssistant = checkNotNull(afterDeleteQ2.deleteMessage(q1Id))
+        assertEquals(2, firstAssistant.messageNodes.size)
+        assertNull(firstAssistant.regenerateScope(a1Id))
+        assertNull(firstAssistant.regenerateScope(a2Id))
+        // Viewing, copying and DTO conversion continue working cleanly.
+        assertEquals("A1", firstAssistant.messageNodes[0].currentMessage.toText())
+        assertNull(firstAssistant.toDto().messages[0].regenerateScope)
+        live.update { firstAssistant }
+        live.flush()
+        var unavailableErrors = 0
+        var dispatches = 0
+        assertFalse(ConversationTurnCoordinator.startRegenerate(
+            session = live,
+            messageId = a1Id,
+            onUnavailable = { unavailableErrors++ },
+            launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+        ))
+        assertEquals(1, unavailableErrors)
+        assertEquals(0, dispatches)
+
+        // 3. Edit Q1 creating sibling Q1b, then delete original Q1a -> A1 must NOT rebind to Q1b!
+        open()
+        submit("Q1a")
+        completed(turn())
+        val origQ1a = chat.messageNodes[0].selectedId
+        val origA1 = chat.messageNodes[1].selectedId
+        val withSiblingQ1b = chat.editMessage(origQ1a, text("Q1b"))
+        // Temporarily on Q1b while Q1a still exists -> A1 is NOT questionRemoved.
+        assertFalse(withSiblingQ1b.messageNodes[1].selectedCandidate!!.questionRemoved)
+        // Switch back to Q1a and permanently delete Q1a -> Q1b remains, A1 marked questionRemoved=true!
+        val deletedQ1a = checkNotNull(withSiblingQ1b.selectBranch(withSiblingQ1b.messageNodes[0].id, 0).deleteMessage(origQ1a))
+        assertTrue(deletedQ1a.messageNodes[1].selectedCandidate!!.questionRemoved)
+        assertNull(deletedQ1a.regenerateScope(origA1))
+        live.update { deletedQ1a }
+        val beforeOrphanCalls = requests.size
+        assertTrue(turn(regenerate = deletedQ1a.messageNodes[1].id) is TurnOutcome.Failed)
+        assertEquals(beforeOrphanCalls, requests.size)
+        assertEquals(1, chat.messageNodes[1].candidates!!.size)
+    }
+
+    @Test fun `waiting supplement distinguishes permanent receiver loss from temporary hiding and never downgrades sent or unknown`() = scenario {
+        tools = listOf(buildAskUserTool())
+        send = { if (it == 1) listOf(ask) else text("final") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val q1Node = chat.messageNodes[0]
+        val q1Id = q1Node.selectedId
+        val a1Node = chat.messageNodes[1]
+        val supp = checkNotNull(live.commitSupplement(target, text("keep me") + log))
+        assertEquals(SupplementState.WAITING, chat.supplements().single().state)
+        assertNotNull(chat.supplements().single().editable)
+
+        // 1. Temporary hiding: edit Q1 creating Q1b (Q1a still exists) -> target == null, but stays WAITING (NOT UNSENT!).
+        val onQ1b = chat.editMessage(q1Id, text("Q1b"))
+        assertNull(onQ1b.supplementTarget())
+        val onQ1bItem = onQ1b.supplements().single()
+        assertEquals(SupplementState.WAITING, onQ1bItem.state)
+        assertNull(onQ1bItem.editable)
+        // Switching back to Q1a restores target and editability.
+        val backToQ1a = onQ1b.selectBranch(q1Node.id, 0)
+        assertNotNull(backToQ1a.supplementTarget())
+        assertEquals(SupplementState.WAITING, backToQ1a.supplements().single().state)
+        assertNotNull(backToQ1a.supplements().single().editable)
+
+        // 2. Temporary exclusion of Q1 -> target == null, stays WAITING (NOT UNSENT!).
+        val excludedQ1 = chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(q1Id)))
+        assertNull(excludedQ1.supplementTarget())
+        assertEquals(SupplementState.WAITING, excludedQ1.supplements().single().state)
+
+        // 3. Reopen while still waiting on ask_user -> stays WAITING (NOT wrongly retired!).
+        val reopenedWaiting = reopen()
+        assertFalse(reopenedWaiting.pending.single().returned)
+        assertEquals(SupplementState.WAITING, chat.supplements().single().state)
+
+        // 4. Permanent loss: delete Q1 -> supplementTarget == null, returned == true, state == UNSENT (retrievable with attachment!).
+        val deletedQ1 = checkNotNull(chat.deleteMessage(q1Id))
+        assertNull(deletedQ1.supplementTarget())
+        val unsent = deletedQ1.supplements().single()
+        assertEquals(SupplementState.UNSENT, unsent.state)
+        assertNull(unsent.editable)
+        assertEquals(text("keep me") + log, unsent.input.parts)
+
+        // 5. Permanent loss: edit A1 creating A1_edited then append Q2 -> A1 loses tail slot, becomes UNSENT!
+        val editedA1 = chat.editMessage(a1Node.selectedId, text("manual"))
+        val appendedQ2 = editedA1.addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("Q2"))))
+            .retireOrphanedPending()
+        val backOnA1 = appendedQ2.selectBranch(a1Node.id, 0)
+        assertEquals(SupplementState.UNSENT, backOnA1.supplements().single().state)
+
+        // 6. Transitional approval: after answering ask_user, generating=true stays WAITING; generating=false/reopen becomes UNSENT!
+        val callId = chat.answer.calls.values.single().declaration.id.toString()
+        val answeredChat = checkNotNull(chat.withToolApproval(callId, answered))
+        assertEquals(SupplementState.WAITING, answeredChat.supplements(generating = true).single().state)
+        assertEquals(SupplementState.UNSENT, answeredChat.supplements(generating = false).single().state)
+        live.update { answeredChat }
+        live.flush()
+        reopen()
+        assertTrue(chat.answer.pending.single().returned)
+        assertEquals(SupplementState.UNSENT, chat.supplements().single().state)
+
+        // 7. Already dispatched (SENT) or UNKNOWN supplement never becomes UNSENT even after Q1 is deleted.
+        open()
+        submit("Q-sent")
+        tools = listOf(write())
+        val baseSentReq = requests.size
+        send = {
+            if (it == baseSentReq + 1) {
+                live.commitSupplement(target, text("already sent"))!!
+                listOf(writeCall)
+            } else throw HttpException("rejected", "context_length_exceeded", 400)
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        assertEquals(SupplementState.SENT, chat.supplements().single().state)
+        val deletedAfterSent = checkNotNull(chat.deleteMessage(chat.messageNodes[0].selectedId))
+        assertEquals(SupplementState.SENT, deletedAfterSent.supplements().single().state)
+    }
+
+    @Test fun `live supplement step distinguishes WAITING PREPARING SENDING retry and omits Unknown source mark`() = scenario {
+        tools = listOf(write())
+        retry = RetryPolicy(maxRetries = 1, initialDelay = Duration.ZERO)
+        val observedStates = mutableListOf<Pair<String, SupplementState>>()
+        val observedEditable = mutableListOf<Boolean>()
+        var attempts = 0
+        beforeRequest = { input ->
+            if (input.selected.isNotEmpty()) {
+                val item = chat.supplements(live.liveSupplementStep.value, generating = true).single()
+                observedStates += "selectInput" to item.state
+                observedEditable += item.editable != null
+            }
+        }
+        validate = {
+            // Runs inside OriginalStep.begin() AFTER ModelStep + ModelAttempt committed, BEFORE dispatch()!
+            val step = live.liveSupplementStep.value
+            if (step != null && step.selectedIds.isNotEmpty()) {
+                val item = chat.supplements(step, generating = true).first { it.input.parts == text("extra constraint") }
+                observedStates += "afterFenceBeforeDispatch" to item.state
+            }
+        }
+        send = { callNo ->
+            when (callNo) {
+                1 -> {
+                    live.commitSupplement(target, text("extra constraint"))!!
+                    val item = chat.supplements(live.liveSupplementStep.value, generating = true).single()
+                    observedStates += "submitted" to item.state
+                    listOf(writeCall)
+                }
+                2 -> {
+                    val item = chat.supplements(live.liveSupplementStep.value, generating = true).single()
+                    observedStates += "inProviderAttempt1" to item.state
+                    // Add a late supplement during attempt 1 -> same-step retry must NOT drain it!
+                    live.commitSupplement(target, text("late during retry"))!!
+                    attempts++
+                    throw IOException("transient socket drop")
+                }
+                else -> {
+                    val items = chat.supplements(live.liveSupplementStep.value, generating = true)
+                    observedStates += "inProviderAttempt2" to items.first { it.input.parts == text("extra constraint") }.state
+                    observedStates += "lateStillWaiting" to items.first { it.input.parts == text("late during retry") }.state
+                    text("done with constraint")
+                }
+            }
+        }
+        completed(turn())
+        assertEquals(1, attempts)
+        assertNull(live.liveSupplementStep.value)
+        assertEquals(listOf(true), observedEditable)
+        assertEquals(
+            listOf(
+                "submitted" to SupplementState.WAITING,
+                "selectInput" to SupplementState.PREPARING,
+                "afterFenceBeforeDispatch" to SupplementState.PREPARING,
+                "inProviderAttempt1" to SupplementState.SENDING,
+                "afterFenceBeforeDispatch" to SupplementState.PREPARING,
+                "inProviderAttempt2" to SupplementState.SENDING,
+                "lateStillWaiting" to SupplementState.WAITING,
+            ),
+            observedStates,
+        )
+        // Late supplement missed final answer -> returned as UNSENT; adopted supplement rendered without Unknown source!
+        assertEquals(listOf(SupplementState.UNSENT), chat.supplements().map { it.state })
+        val replyMsg = chat.replyNode!!.currentMessage
+        assertTrue("Single-model reply with adopted supplement must have no visibleMarks", replyMsg.visibleMarks().isEmpty())
+        assertTrue("replyMarks must never emit Unknown source (label == null)", replyMsg.replyMarks().none { it.label == null })
+        assertTrue(replyMsg.toDto().marks.isEmpty())
+
+        // Verify handover A -> B with adopted supplement also has NO Unknown source mark before supplement!
+        val secondAnswer = chat.answer
+        val handoverStep = ModelStep(secondAnswer.execution!!.id, b.executionSource(model))
+        val handoverResponse = ModelResponse(handoverStep.id, listOf(ResponseBlock.Content(UIMessagePart.Text("from B"))))
+        val handoverMsg = MessageNode(candidates = listOf(secondAnswer.append(handoverStep, handoverResponse))).currentMessage
+        val marks = handoverMsg.replyMarks()
+        assertEquals(2, marks.size)
+        assertTrue(marks.none { it.label == null })
+        assertEquals(listOf("investigator · A", "investigator · B"), marks.map { it.label })
+
+        // Verify process crash after ModelStep+ModelAttempt fence without failure still projects UNKNOWN on reopen!
+        open()
+        submit("Q-fence")
+        val (started, tgt) = chat.startOriginalTurn(Uuid.random(), null, a.executionSource(model), approval = false, breakpoint = false)
+        val fencedInput = HistoryInput(InputOrigin.User, text("fence only"))
+        val fencedStep = ModelStep(tgt.run.id, a.executionSource(model), listOf(fencedInput.id))
+        val fencedAttempt = ModelAttempt(fencedStep.id)
+        val crashed = started.changeCandidate(tgt.nodeId) { it.append(fencedInput, fencedStep, fencedAttempt) }
+        live.update { crashed }
+        live.flush()
+        reopen()
+        assertEquals(listOf(SupplementState.UNKNOWN), chat.supplements().map { it.state })
     }
 }

@@ -30,34 +30,45 @@ internal data class SubagentTask(
 
 private val taskJson = Json { ignoreUnknownKeys = true }
 
+internal enum class SubagentOwnership { NONE, OPEN, RUNNING }
+
 /** Read only from the selected committed message. Previews, mirrors and legacy same-name tools
  * are not task handles. Never infer completion from the presence of output alone. */
-internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): SubagentTask? {
+internal fun UIMessage.subagentTask(
+    index: Int,
+    activity: RunActivity? = null,
+    ownership: SubagentOwnership = SubagentOwnership.NONE,
+): SubagentTask? {
     if (role != MessageRole.ASSISTANT || index !in 0 until (committedPartCount ?: parts.size)) return null
     val call = parts.getOrNull(index) as? UIMessagePart.Tool ?: return null
     if (!call.isLocallyOwned || call.toolName != "delegate_task") return null
     val stamp = call.delegation ?: return null
     val runId = stamp.runId
+    val answerId = originalSite?.candidateId ?: id
     val request = call.input.takeIf { it.length <= MAX_TOOL_OUTPUT_CHARS }?.let {
         runCatching { taskJson.decodeFromString<DelegateTask>(it) }.getOrNull()
     }?.takeIf { it.task.length <= 4096 && it.profile.length <= 32 && (it.path?.length ?: 0) <= 1024 }
-    val live = activity?.takeIf { it.parentId == id && it.runId == runId }
+    val live = activity?.takeIf { it.parentId == answerId && it.runId == runId }
     // Approval updates the tool, not the parent's previous AWAITING_APPROVAL stop reason.
-    val inFlight = call.needsLocalHandling && !call.isInterrupted && call.outcomeUnknown &&
-        call.approvalState == ToolApprovalState.Approved &&
+    val inFlight = (call.needsLocalHandling || ownership == SubagentOwnership.RUNNING) && !call.isInterrupted &&
+        call.outcomeUnknown && call.approvalState == ToolApprovalState.Approved &&
         (stopReason == AssistantStopReason.RUNNING || stopReason == AssistantStopReason.AWAITING_APPROVAL)
+    val openOwned = ownership == SubagentOwnership.OPEN && !call.isInterrupted && !call.outcomeUnknown &&
+        !call.isExecuted && (stopReason == AssistantStopReason.RUNNING || stopReason == AssistantStopReason.AWAITING_APPROVAL)
     var result: SubagentResult? = null
     val status = when {
         inFlight && live?.canStop == true -> TaskStatus.RUNNING
         inFlight && live?.phase == RunPhase.STOPPING -> TaskStatus.STOPPING
         inFlight && live?.phase == RunPhase.RETURNED -> TaskStatus.SETTLING
         call.outcomeUnknown -> TaskStatus.UNKNOWN
-        call.isInterrupted || call.retired -> TaskStatus.INTERRUPTED
         call.approvalState is ToolApprovalState.Denied -> TaskStatus.DENIED
+        openOwned && call.isPending -> TaskStatus.WAITING_APPROVAL
+        openOwned && !call.isExecuted -> TaskStatus.QUEUED
+        call.isInterrupted || call.retired -> TaskStatus.INTERRUPTED
         call.isPending -> TaskStatus.WAITING_APPROVAL
         !call.isExecuted -> TaskStatus.QUEUED
         else -> {
-            result = call.subagentResult(id)?.takeIf { it.profile == request?.profile }
+            result = call.subagentResult(answerId)?.takeIf { it.profile == request?.profile }
             when (result?.status) {
                 "completed" -> TaskStatus.COMPLETED
                 "blocked" -> TaskStatus.BLOCKED
@@ -71,7 +82,7 @@ internal fun UIMessage.subagentTask(index: Int, activity: RunActivity? = null): 
         }
     }
     return SubagentTask(
-        id, runId, request, status, result, live,
+        answerId, runId, request, status, result, live,
         modelLabel = stamp.modelLabel?.takeIf { it.isNotBlank() && it.length <= 204 },
         workspaceRef = stamp.workspaceRef?.takeIf { it.length == 64 },
     )

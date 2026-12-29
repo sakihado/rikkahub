@@ -449,6 +449,7 @@ const ConversationTimeline = React.memo(
     conversationAssistantId,
     replyAction,
     replyMessageId,
+    selectionStateVersion,
     contentClassName,
     onEdit,
     onDelete,
@@ -467,12 +468,13 @@ const ConversationTimeline = React.memo(
     conversationAssistantId: string | null;
     replyAction: ConversationDto["replyAction"];
     replyMessageId: ConversationDto["replyMessageId"];
+    selectionStateVersion?: string;
     contentClassName?: string;
-    onEdit: (message: MessageDto) => void | Promise<void>;
+    onEdit: (message: MessageDto, version?: string) => void | Promise<void>;
     onDelete: (messageId: string) => Promise<void>;
-    onFork: (messageId: string) => Promise<void>;
-    onRegenerate: (messageId: string) => Promise<void>;
-    onSelectBranch: (nodeId: string, selectIndex: number) => Promise<void>;
+    onFork: (messageId: string, expectedPrefix?: string) => Promise<void>;
+    onRegenerate: (messageId: string, expectedScope?: string) => Promise<void>;
+    onSelectBranch: (nodeId: string, selectIndex: number, version?: string) => Promise<void>;
     onToolApproval: (
       toolCallId: string,
       approved: boolean,
@@ -535,6 +537,7 @@ const ConversationTimeline = React.memo(
                     isLastMessage={index === selectedNodeMessages.length - 1}
                     assistant={assistant}
                     replyAction={message.id === replyMessageId ? replyAction : null}
+                    selectionStateVersion={selectionStateVersion}
                     onEdit={onEdit}
                     onDelete={onDelete}
                     onFork={onFork}
@@ -718,24 +721,25 @@ function ConversationsPageInner() {
   );
 
   const handleRegenerate = React.useCallback(
-    async (messageId: string) => {
+    async (messageId: string, expectedScope?: string) => {
       if (!activeId) return;
       await api.post<{ status: string }>(`conversations/${activeId}/regenerate`, {
         messageId,
+        ...(expectedScope !== undefined ? { expectedScope } : {}),
       });
     },
     [activeId],
   );
 
   const handleSelectBranch = React.useCallback(
-    async (nodeId: string, selectIndex: number) => {
+    async (nodeId: string, selectIndex: number, version?: string) => {
       if (!activeId) return;
       await api.post<{ status: string }>(`conversations/${activeId}/nodes/${nodeId}/select`, {
         selectIndex,
-        version: detail?.messages.find((node) => node.id === nodeId)?.contextStatus?.version,
+        version,
       });
     },
-    [activeId, detail],
+    [activeId],
   );
 
   const handleDeleteMessage = React.useCallback(
@@ -747,12 +751,13 @@ function ConversationsPageInner() {
   );
 
   const handleForkMessage = React.useCallback(
-    async (messageId: string) => {
+    async (messageId: string, expectedPrefix?: string) => {
       if (!activeId) return;
       const response = await api.post<{ conversationId: string }>(
         `conversations/${activeId}/fork`,
         {
           messageId,
+          ...(expectedPrefix !== undefined ? { expectedPrefix } : {}),
         },
       );
       navigate(`/c/${response.conversationId}`);
@@ -762,7 +767,7 @@ function ConversationsPageInner() {
   );
 
   const handleStartEdit = React.useCallback(
-    (message: MessageDto) => {
+    (message: MessageDto, version?: string) => {
       if (!activeId || (message.role !== "USER" && message.role !== "ASSISTANT")) return;
 
       const fixed = new Set(message.supplementIndices);
@@ -771,7 +776,7 @@ function ConversationsPageInner() {
 
       setEditingSession({
         messageId: message.id,
-        version: detail?.messages.find((node) => node.messages[node.selectIndex]?.id === message.id)?.contextStatus?.version,
+        version,
         sourceParts: draft.sourceParts,
         textPartIndex: draft.textPartIndex,
       });
@@ -781,7 +786,7 @@ function ConversationsPageInner() {
       store.setText(key, draft.text);
       store.addParts(key, draft.attachments);
     },
-    [activeId, detail],
+    [activeId],
   );
 
   const handleCancelEdit = React.useCallback(() => {
@@ -941,6 +946,7 @@ function ConversationsPageInner() {
             conversationAssistantId={detail?.assistantId ?? null}
             replyAction={detail?.replyAction}
             replyMessageId={detail?.replyMessageId}
+            selectionStateVersion={detail?.selectionStateVersion}
             onEdit={handleStartEdit}
             onDelete={handleDeleteMessage}
             onFork={handleForkMessage}

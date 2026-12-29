@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.*
@@ -18,8 +19,11 @@ import me.rerere.ui.components.RikkaConfirmDialog
 
 @Composable
 internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputState) {
+    val liveStep by vm.liveSupplementStep.collectAsStateWithLifecycle()
+    val job by vm.conversationJob.collectAsStateWithLifecycle()
+    val generating = job != null
     val target = remember(chat) { chat.supplementTarget() }
-    val items = remember(chat) { chat.supplements() }
+    val items = remember(chat, liveStep, generating) { chat.supplements(liveStep, generating) }
     if (target == null && items.isEmpty()) return
     var editing by remember(chat.id) { mutableStateOf<SupplementItem?>(null) }
     var saving by remember(chat.id) { mutableStateOf(false) }
@@ -47,6 +51,7 @@ internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputSta
             val status = when (item.state) {
                 SupplementState.WAITING -> "等待下次推理"
                 SupplementState.PREPARING -> "正在准备"
+                SupplementState.SENDING -> "请求进行中"
                 SupplementState.SENT -> "已随请求发出，未采纳"
                 SupplementState.UNKNOWN -> "发送结果不明"
                 SupplementState.UNSENT -> "确定未发"
@@ -85,7 +90,7 @@ internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputSta
             onDismiss = { editing = null },
         ) {
             Column {
-                if (editor.messageContent.isNotEmpty()) MediaFileInputRow(editor)
+                if (editor.messageContent.isNotEmpty()) MediaFileInputRow(editor, readOnly = !canEdit)
                 TextField(state = editor.textContent, readOnly = !canEdit, modifier = Modifier.fillMaxWidth())
                 if (!canEdit && !canReturn) Text("可在此复制文字，不会替换输入框内容。")
             }

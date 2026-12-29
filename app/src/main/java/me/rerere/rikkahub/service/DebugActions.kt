@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.prefixKey
+import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import kotlinx.serialization.json.Json
@@ -129,7 +131,12 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
         DebugOperation.RESUME_QUEUE -> ConversationAction.ResumeQueue
         DebugOperation.REMOVE_QUEUED -> ConversationAction.RemoveQueued(id("itemId"))
         DebugOperation.EDIT_QUEUED -> ConversationAction.EditQueued(id("itemId"), parts())
-        DebugOperation.REGENERATE -> ConversationAction.Regenerate(message().id)
+        DebugOperation.REGENERATE -> message().let { msg ->
+            ConversationAction.Regenerate(
+                msg.id,
+                expectedScope = requireNotNull(chat.regenerateScope(msg.id)) { "Message cannot be regenerated" },
+            )
+        }
         DebugOperation.CONTINUE -> ConversationAction.Continue(message().id)
         DebugOperation.EDIT -> message().let { ConversationAction.Edit(it.id, parts(), version = version(it.id)) }
         DebugOperation.DELETE -> ConversationAction.Delete(message().id)
@@ -140,7 +147,12 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
             require(index in node.messages.indices)
             ConversationAction.Select(nodeId, index, version(node.selectedId))
         }
-        DebugOperation.FORK -> ConversationAction.Fork(message().id)
+        DebugOperation.FORK -> message().let { msg ->
+            ConversationAction.Fork(
+                msg.id,
+                expectedPrefix = requireNotNull(chat.prefixKey(msg.id)) { "Stale selection" },
+            )
+        }
         DebugOperation.SET_TITLE -> ConversationAction.SetTitle(string("text").also { require(it.isNotBlank()) })
         DebugOperation.SET_PROMPT -> ConversationAction.SetPrompt(string("text"))
         DebugOperation.CLEAR_PROMPT -> ConversationAction.SetPrompt(null)
@@ -216,7 +228,9 @@ internal fun ConversationAction.approvalVersion(
         ConversationAction.Stop -> "stop:$jobToken"
         ConversationAction.ResumeQueue -> "resume:${inbox.paused}:${inbox.items.map(::queued)}"
         is ConversationAction.RemoveQueued -> queued(inbox.items.single { it.id == itemId })
-        is ConversationAction.EditQueued -> queued(inbox.messages.single { it.id == itemId && !it.isEditing })
+        is ConversationAction.EditQueued -> inbox.messages.single { it.id == itemId && !it.isEditing }.let { item ->
+            "${queued(item)}:$scope:${item.answer}:${item.debugRequestId}:${item.editedBy}"
+        }
         is ConversationAction.Send -> if (jobToken != null) "queue:$jobToken" else
             chat.debugApprovalKey(target?.model, preview, scope)
         is ConversationAction.SetTitle -> chat.title

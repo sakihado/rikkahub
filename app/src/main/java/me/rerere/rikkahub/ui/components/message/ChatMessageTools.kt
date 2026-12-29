@@ -193,8 +193,16 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     exposure: DebugCardExposure? = null,
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
+    val task = rememberSubagentTask(parent, partIndex, tool, interaction.showResult)
+    val activeTask = task != null && task.status in setOf(
+        me.rerere.rikkahub.data.ai.subagent.TaskStatus.WAITING_APPROVAL,
+        me.rerere.rikkahub.data.ai.subagent.TaskStatus.QUEUED,
+        me.rerere.rikkahub.data.ai.subagent.TaskStatus.RUNNING,
+        me.rerere.rikkahub.data.ai.subagent.TaskStatus.STOPPING,
+        me.rerere.rikkahub.data.ai.subagent.TaskStatus.SETTLING,
+    )
     // Retired calls are evidence, not a live question, diagnostic proposal or task.
-    if (tool.retired || tool.isInterrupted || (tool.outcomeUnknown && !tool.isPending && !loading)) {
+    if (!activeTask && (tool.retired || tool.isInterrupted || (tool.outcomeUnknown && !tool.isPending && !loading))) {
         val status = stringResource(tool.labelResource)
         ControlledChainOfThoughtStep(
             expanded = interaction.expanded == true,
@@ -227,7 +235,6 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         return
     }
 
-    val task = rememberSubagentTask(parent, partIndex, tool, interaction.showResult)
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
     val outputJson = remember(tool, task != null) {
         if (task == null && tool.isExecuted) {
@@ -256,8 +263,8 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
         )
     }
 
-    var showDenyDialog by remember(interaction, tool.isPending) { mutableStateOf(false) }
-    val isPending = tool.isPending
+    val isPending = if (task != null) task.status == me.rerere.rikkahub.data.ai.subagent.TaskStatus.WAITING_APPROVAL else tool.isPending
+    var showDenyDialog by remember(interaction, isPending) { mutableStateOf(false) }
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     val isTrimmed = tool.isHistoryTrimmed()
     // 默认仅对待审批步骤展开，常规已完成步骤保持紧凑单行进度轨迹，点击行看详情或点按展开

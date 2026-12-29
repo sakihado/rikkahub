@@ -265,9 +265,6 @@ private fun ChatPageContent(
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
     BackHandler(previewMode) { previewMode = false }
 
-    fun version(id: kotlin.uuid.Uuid) = if (conversation.messageNodes.firstOrNull()?.candidates == null) null
-        else ContextHistory(conversation).statusFor(id)?.version
-
     fun submitInput(mode: ChatSubmitMode) {
         val decision = ChatSendController.decide(
             mode = mode,
@@ -408,32 +405,30 @@ private fun ChatPageContent(
                     onDismissError = onDismissError,
                     onClearAllErrors = onClearAllErrors,
                     onContinue = vm::continueFromBreakpoint,
-                    onRegenerate = {
-                        chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
-                        vm.regenerateAtMessage(it)
+                    onRegenerate = { msg, scope ->
+                        chatScrollAnchor.anchorTurnOf(conversation.messageNodes, msg.id)
+                        vm.regenerateAtMessage(msg, scope)
                     },
-                    onEdit = {
-                        inputState.editingVersion = version(it.id)
-                        inputState.editingMessage = it.id
-                        val readOnly = conversation.getMessageNodeByMessageId(it.id)?.selectedCandidate
-                            ?.supplementIndices().orEmpty().toSet()
-                        inputState.setContents(it.parts.filterIndexed { index, _ -> index !in readOnly })
+                    onEdit = { msg, version, readOnly ->
+                        inputState.editingVersion = version
+                        inputState.editingMessage = msg.id
+                        inputState.setContents(msg.parts.filterIndexed { index, _ -> index !in readOnly })
                     },
-                    onForkMessage = {
+                    onForkMessage = { msg, prefix ->
                         scope.launch {
-                            val fork = vm.forkMessage(message = it)
-                            navigateToChatPage(navController, chatId = fork.id)
+                            vm.forkMessage(message = msg, expectedPrefix = prefix)?.let { fork ->
+                                navigateToChatPage(navController, chatId = fork.id)
+                            }
                         }
                     },
                     onDelete = {
                         if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
                         else vm.deleteMessage(it)
                     },
-                    onUpdateMessage = { newNode ->
-                        val current = conversation.messageNodes.single { it.id == newNode.id }
-                        vm.selectMessageNode(newNode.id, newNode.selectIndex, version(current.selectedId))
+                    onUpdateMessage = { newNode, version ->
+                        vm.selectMessageNode(newNode.id, newNode.selectIndex, version)
                     },
-                    onRestoreAttachment = { id, index -> vm.restoreAttachment(id, index, version(id)) },
+                    onRestoreAttachment = { id, index, version -> vm.restoreAttachment(id, index, version) },
                     onSetGoogleThoughtSignaturesIgnored = vm::setGoogleThoughtSignaturesIgnored,
                     onClickSuggestion = { suggestion ->
                         inputState.exitEditing()

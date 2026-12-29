@@ -141,7 +141,7 @@ fun Application.configureWebApi(
                     folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
                     eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                     settingsRoutes(settingsStore)
-                    filesRoutes(filesManager, context)
+                    filesRoutes(filesManager, context, chatService::releaseUploadedAttachmentUrl)
                     assetsRoutes(context)
                 }
             } else {
@@ -149,7 +149,7 @@ fun Application.configureWebApi(
                 folderRoutes(projectRepo, chatService::hasGeneratingConversationInFolder, chatService::deleteFolder)
                 eventsRoutes(chatService, conversationRepo, projectRepo, settingsStore)
                 settingsRoutes(settingsStore)
-                filesRoutes(filesManager, context)
+                filesRoutes(filesManager, context, chatService::releaseUploadedAttachmentUrl)
                 assetsRoutes(context)
             }
         }

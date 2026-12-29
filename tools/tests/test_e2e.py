@@ -48,9 +48,21 @@ class SmokeReportTest(unittest.TestCase):
             history.extend(more)
             self.requests.write_text(self.requests.read_text() + json.dumps(
                 dict(phase='supplement', history=history, valid=True)) + '\n')
+        # 9-request historical format passes only as originals_9, never as current originals!
+        check(self.root, 'abc', 'originals_9')
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'originals')
+        steps.write_text(steps.read_text() + 'followup verified\n')
+        history.extend(['assistant:Done707', 'user:Follow808'])
+        self.requests.write_text(self.requests.read_text() + json.dumps(
+            dict(phase='verify', history=history, valid=True)) + '\n')
         check(self.root, 'abc', 'originals')
         body = self.requests.read_text()
         self.requests.write_text(body.replace('Limit616', 'Queue707', 1))
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'originals')
+        # Auto-replay / duplicate verify request must also fail!
+        self.requests.write_text(body + body.splitlines()[-1] + '\n')
         with self.assertRaises(ValueError):
             check(self.root, 'abc', 'originals')
         self.requests.write_text(body)

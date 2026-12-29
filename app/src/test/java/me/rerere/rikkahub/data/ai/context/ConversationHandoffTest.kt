@@ -12,6 +12,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.DelegationStamp
 import me.rerere.ai.ui.ToolApprovalState
@@ -38,6 +39,7 @@ import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.TrimmedOutput
 import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.workspace.WorkspaceLayout
 import org.junit.Assert.assertEquals
@@ -245,5 +247,103 @@ class ConversationHandoffTest {
         val external = chat.copy(config = ConversationConfig(acp = AcpConfig()))
         assertNull(settings.localTarget(external, true))
         assertTrue(runCatching { external.conversationHandoff() }.isFailure)
+    }
+
+    @Test
+    fun `v2 original-row subagent receipt resolves by candidate id in handoff and rejects mismatched parent id`() {
+        val q1 = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.User,
+                listOf(UIMessagePart.Text("user goal")),
+            )
+        )
+        val delegated = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.Delegated("diag-1"),
+                listOf(UIMessagePart.Text("delegated check")),
+            )
+        )
+        val answerBase = me.rerere.rikkahub.data.model.HistoryCandidate.answer(q1.id)
+        val runId = Uuid.random()
+        val convId = Uuid.random()
+        val source = ProviderSetting.OpenAI(name = "A").executionSource(Model(modelId = "m", displayName = "M"))
+        val start = me.rerere.rikkahub.data.model.ExecutionStart(convId, source, 1, "bk")
+        val step = me.rerere.rikkahub.data.model.ModelStep(start.id, source)
+        val call = me.rerere.rikkahub.data.model.ResponseBlock.Call(
+            protocolId = "p1",
+            name = "delegate_task",
+            arguments = Json.encodeToString(DelegateTask("explore", "private prompt")),
+            requiresDecision = true,
+            delegation = DelegationStamp("binding", 0),
+        )
+        val response = me.rerere.rikkahub.data.model.ModelResponse(step.id, listOf(call))
+        val validReceipt = SubagentResult(
+            runId = runId,
+            parentId = answerBase.id,
+            profile = "explore",
+            model = "child",
+            status = "completed",
+            summary = "verified v2 subagent finding",
+            reason = null,
+            sources = listOf(Evidence("/workspace/Core.kt", 42)),
+            steps = 2,
+            toolCalls = 1,
+            usage = null,
+            elapsedMs = 80,
+        )
+        val answer = answerBase.append(
+            start,
+            step,
+            response,
+            me.rerere.rikkahub.data.model.CallDecision(call.id, ToolApprovalState.Approved),
+            me.rerere.rikkahub.data.model.CallDispatch(start.id, call.id, delegateRun = runId),
+            me.rerere.rikkahub.data.model.LocalResult(
+                call.id,
+                me.rerere.rikkahub.data.model.LocalResult.Outcome.SUCCESS,
+                listOf(UIMessagePart.Text(Json.encodeToString(validReceipt))),
+            ),
+        )
+        // Original row ID is ModelResponse.id != HistoryCandidate.id!
+        assertTrue(answer.originalRows().single().id != answer.id)
+        val v2Chat = Conversation.ofId(
+            convId,
+            messages = listOf(
+                MessageNode(candidates = listOf(q1)),
+                MessageNode(candidates = listOf(answer)),
+                MessageNode(candidates = listOf(delegated)),
+            ),
+        )
+        val handoff = v2Chat.conversationHandoff()
+        val snapshot = handoff.toString()
+        assertTrue("v2 original-row handoff must report COMPLETED and summary", snapshot.contains("COMPLETED") && snapshot.contains("verified v2 subagent finding"))
+        assertTrue(snapshot.contains("/workspace/Core.kt"))
+        assertFalse(snapshot.contains("private prompt"))
+        // Handoff keeps personal user input as primary question and labels delegated origin explicitly.
+        val questionRecord = handoff.records().first { it["kind"] == JsonPrimitive("question") }
+        assertEquals(JsonPrimitive("user goal"), questionRecord["text"])
+        assertEquals(JsonPrimitive("user"), questionRecord["origin"])
+        val delegatedRecord = handoff.records().first { it["text"] == JsonPrimitive("delegated check") }
+        assertEquals(JsonPrimitive("delegated"), delegatedRecord["origin"])
+
+        // Forged parentId (even matching ModelResponse.id instead of candidate.id) must fail closed as UNAVAILABLE.
+        val forgedReceipt = validReceipt.copy(parentId = response.id)
+        val forgedAnswer = answerBase.append(
+            start,
+            step,
+            response,
+            me.rerere.rikkahub.data.model.CallDecision(call.id, ToolApprovalState.Approved),
+            me.rerere.rikkahub.data.model.CallDispatch(start.id, call.id, delegateRun = runId),
+            me.rerere.rikkahub.data.model.LocalResult(
+                call.id,
+                me.rerere.rikkahub.data.model.LocalResult.Outcome.SUCCESS,
+                listOf(UIMessagePart.Text(Json.encodeToString(forgedReceipt))),
+            ),
+        )
+        val forgedHandoff = Conversation.ofId(
+            convId,
+            messages = listOf(MessageNode(candidates = listOf(q1)), MessageNode(candidates = listOf(forgedAnswer))),
+        ).conversationHandoff().toString()
+        assertTrue(forgedHandoff.contains("UNAVAILABLE"))
+        assertFalse(forgedHandoff.contains("verified v2 subagent finding"))
     }
 }

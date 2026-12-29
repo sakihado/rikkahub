@@ -21,8 +21,13 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.context.conversationHandoff
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.editMessage
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.service.ConversationSessionManager
 import me.rerere.rikkahub.service.FakeConversationStore
@@ -249,5 +254,144 @@ class SubagentActivitiesTest {
         val bad = call.copy(outcomeUnknown = false, output = listOf(UIMessagePart.Text("{not JSON")))
         assertEquals(TaskStatus.UNAVAILABLE, project(bad)?.status)
         assertFalse(checkNotNull(project(bad)).canStop)
+    }
+
+    @Test
+    fun `v2 live subagent supports stop while keeping display tool retired and rejects reopen switch fork edit and mirror`() = runBlocking {
+        withTimeout(15_000) {
+            me.rerere.rikkahub.data.repository.HistoryDatabase().use { db ->
+                db.create()
+                val id = Uuid.random()
+                val q1 = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+                    me.rerere.rikkahub.data.model.HistoryInput(
+                        me.rerere.rikkahub.data.model.InputOrigin.User,
+                        listOf(UIMessagePart.Text("ask v2")),
+                    )
+                )
+                val initial = Conversation.ofId(id, messages = listOf(me.rerere.rikkahub.data.model.MessageNode(candidates = listOf(q1))))
+                val manager = ConversationSessionManager(this, db.store, { initial }, { _, _ -> })
+                val session = manager.getOrCreate(id)
+                session.initialize(load = { null }, create = { initial })
+                session.flush()
+
+                val engine = TurnEngine()
+                val setting = ProviderSetting.OpenAI()
+                val parentModel = Model("parent")
+                val reader = CompletableDeferred<Unit>()
+                val sibling = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                var cancelled = false
+                val files = ChildFiles(
+                    discover = { error("unexpected discovery") },
+                    read = {
+                        reader.complete(Unit)
+                        try { awaitCancellation() } finally { cancelled = true }
+                    },
+                    confirmRead = false, cwd = null,
+                )
+                val child = Script { messages, _ ->
+                    if (messages[1].toText() == "explore task") {
+                        reply(UIMessagePart.Tool("internal", "workspace_read_file", """{"path":"/workspace/private.txt"}"""))
+                    } else {
+                        sibling.complete(Unit)
+                        release.await()
+                        reply(UIMessagePart.Text("v2 sibling answer"))
+                    }
+                }
+                val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true })
+                    .delegateTool("test")
+                var requests = 0
+                fun task(name: String) = UIMessagePart.Tool(name, "delegate_task", Json.encodeToString(DelegateTask(name, "$name task")))
+                val provider = Script { _, _ ->
+                    if (requests++ == 0) reply(task("explore"), task("review")) else reply(UIMessagePart.Text("v2 parent done"))
+                }
+                val hooks = object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>) = error("must use v2 StepInput")
+                    override suspend fun prepareStep(
+                        input: me.rerere.ai.agent.StepInput,
+                        rejected: StepRequest?,
+                    ) = StepRequest(input.project(input.history), TextGenerationParams(parentModel))
+                }
+                suspend fun turn(claim: me.rerere.rikkahub.service.ReplyClaim? = null) = engine.runTurn(session, "turn", claim = claim) {
+                    PreparedTurn(
+                        LocalModelBackendAdapter(session.subagents) { history ->
+                            AgentRequest(provider, setting, history, listOf(delegate), stream = false) to hooks
+                        },
+                        resumeTarget = me.rerere.ai.ui.ResumeTarget(setting.executionSource(parentModel), listOf(delegate)),
+                    )
+                }
+                try {
+                    assertTrue(turn() is TurnOutcome.AwaitingApproval)
+                    val pending = session.committed.value.currentMessages.last()
+                    val parentId = pending.id
+                    val first = manager.observeSubagentTask(id, parentId, 0)
+                    val second = manager.observeSubagentTask(id, parentId, 1)
+                    assertEquals(TaskStatus.WAITING_APPROVAL, first.first()?.status)
+                    assertTrue(engine.resolveToolApproval(session, pending.getTools()[0].approvalId, ToolApprovalState.Approved) { error("early") })
+                    assertEquals(TaskStatus.QUEUED, first.first()?.status)
+
+                    val outcome = async {
+                        engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) { claim ->
+                            assertEquals(TurnOutcome.Completed, turn(claim))
+                        }
+                    }
+                    reader.await()
+                    sibling.await()
+
+                    // Display card tool MUST stay retired/non-executable while live activity grants stop!
+                    val displayTool = session.committed.value.currentMessages.last().parts[0] as UIMessagePart.Tool
+                    assertTrue("Display tool must remain retired", displayTool.retired)
+                    assertFalse("Display tool must never regain local execution eligibility", displayTool.needsLocalHandling)
+
+                    val live = checkNotNull(first.first { it?.status == TaskStatus.RUNNING })
+                    val run = checkNotNull(live.runId)
+                    val other = checkNotNull(second.first { it?.status == TaskStatus.RUNNING }?.runId)
+                    assertTrue("Live v2 subagent must be stoppable", live.canStop)
+                    // Mid-flight persisted fork has no active ownership -> UNKNOWN, canStop=false, non-executable.
+                    val midFlightDb = checkNotNull(db.reopen(id))
+                    val midFork = checkNotNull(midFlightDb.fork(parentId, emptySet()) { it })
+                    val forkTool = midFork.currentMessages.last().parts[0] as UIMessagePart.Tool
+                    assertTrue(forkTool.retired && !forkTool.needsLocalHandling)
+                    assertEquals(TaskStatus.UNKNOWN, midFork.currentMessages.last().subagentTask(0)?.status)
+                    assertFalse(midFork.currentMessages.last().subagentTask(0)!!.canStop)
+
+                    // Stop only child 0; sibling continues and completes.
+                    assertTrue(manager.stopSubagent(id, parentId, run))
+                    assertFalse(manager.stopSubagent(id, parentId, run))
+                    val stopped = checkNotNull(first.first { it?.status == TaskStatus.CANCELLED })
+                    assertTrue(cancelled)
+                    assertFalse(stopped.canStop)
+                    release.complete(Unit)
+                    assertTrue(outcome.await())
+
+                    assertEquals(TaskStatus.COMPLETED, second.first()?.status)
+                    assertEquals("v2 sibling answer", second.first()?.result?.summary)
+                    assertFalse(manager.stopSubagent(id, parentId, other))
+
+                    // Original-row handoff reads COMPLETED + summary consistently with card!
+                    val handoff = session.committed.value.conversationHandoff().toString()
+                    assertTrue("Handoff on v2 original rows must include COMPLETED subagent summary", handoff.contains("v2 sibling answer"))
+                    assertTrue(handoff.contains("COMPLETED"))
+
+                    // Edited copy strips delegation and cannot produce a task handle or execute locally.
+                    val edited = session.committed.value.editMessage(parentId, session.committed.value.currentMessages.last().parts)
+                    val editedMsg = edited.currentMessages.last()
+                    assertNull(editedMsg.subagentTask(1))
+                    assertFalse((editedMsg.parts[1] as UIMessagePart.Tool).needsLocalHandling)
+
+                    // Cold reopen of mid-flight DB row (unknown outcome) stays UNKNOWN with canStop=false!
+                    val reopenedManager = ConversationSessionManager(this, db.store, { midFlightDb }, { _, _ -> })
+                    val reopenedSession = reopenedManager.getOrCreate(id)
+                    reopenedSession.initialize(load = { midFlightDb })
+                    reopenedSession.update { it.recoverInterruptedTurn() }
+                    assertEquals(TaskStatus.UNKNOWN, reopenedManager.observeSubagentTask(id, parentId, 0).first()?.status)
+                    assertFalse(reopenedManager.stopSubagent(id, parentId, run))
+                    reopenedManager.cleanup()
+                } finally {
+                    release.complete(Unit)
+                    manager.cleanup()
+                }
+            }
+        }
     }
 }

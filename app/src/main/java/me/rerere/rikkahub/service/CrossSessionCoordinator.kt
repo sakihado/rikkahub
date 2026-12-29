@@ -500,22 +500,24 @@ internal class CrossSessionCoordinator(
                     (action is ConversationAction.Send || action == ConversationAction.DumpRequest || target.inbox.state.value === inbox) &&
                     (action != ConversationAction.Stop && action !is ConversationAction.Send || target.jobToken == job) &&
                     (configured == null || host.picker(live).models[configured]?.displayName == inputs.models[configured]?.displayName)
+                val needsModel = action.requiresModel ||
+                    (action is ConversationAction.EditQueued && inbox.messages.firstOrNull { it.id == action.itemId }?.answer == true)
                 dispatchApprovedDebugRequest(
                     proposal = proposal,
                     actualTargetId = live.id,
                     authorized = diagnostics.isAuthorized(proposal.observerId, id),
                     persisted = target.existsInDatabase,
-                    modelAvailable = !action.requiresModel || fresh.target != null,
+                    modelAvailable = !needsModel || fresh.target != null,
                     busy = action.blocked(live, target.getJob() != null, fresh.target?.source),
                     currentVersion = version.takeIf { unchanged && observerCurrent() },
                 ) {
                     permitted = diagnostics.schedule(proposal, scope, options) {
+                        diagnostics.updateRequest(request, DebugRequestStatus.ACCEPTED, request)
                         when (action) {
                             ConversationAction.Stop -> stoppedJobs = host.stopTargetJobs(target)
                             is ConversationAction.Immediate -> host.submitTargetAction(id, action, request)
                             else -> Unit
                         }
-                        diagnostics.updateRequest(request, DebugRequestStatus.ACCEPTED, request)
                     }
                 }
             }

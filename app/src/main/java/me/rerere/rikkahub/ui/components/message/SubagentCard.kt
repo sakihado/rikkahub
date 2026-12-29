@@ -74,15 +74,28 @@ internal fun rememberSubagentTask(parent: UIMessage, index: Int, call: UIMessage
         parent.subagentTask(index)
     } ?: return null
     val controls = LocalSubagentControls.current ?: return receipt
-    val run = receipt.runId ?: return receipt
-    // Completed rows need no live subscription until the user opens their trace.
-    if (!detail && (call.isExecuted || call.isInterrupted || call.isPending)) return receipt
+    val run = receipt.runId
+    // Completed rows need no live subscription until the user opens their trace; v2 display calls
+    // stay retired while open/running and resolve live ownership via controls.observe.
+    if (!detail && (call.isExecuted || call.isInterrupted || (call.isPending && !call.retired))) return receipt
+    if (run == null && !call.retired) return receipt
     return key(controls, parent.id, index, run) {
         val updates = remember { controls.observe(receipt.parentId, index) }
         val live by updates.collectAsStateWithLifecycle(initialValue = null)
-        val activity = live?.takeIf { it.runId == run && it.parentId == receipt.parentId }?.activity
+        val matched = live?.takeIf { it.runId == run && it.parentId == receipt.parentId }
+        val activity = matched?.activity
+        val ownership = when (matched?.status) {
+            TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.SETTLING ->
+                me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING
+            TaskStatus.WAITING_APPROVAL, TaskStatus.QUEUED ->
+                me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.OPEN
+            else -> me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE
+        }
         // Never let a stale emission overwrite a newer committed receipt or revive a stop button.
-        remember(receipt, activity) { if (activity == null) receipt else parent.subagentTask(index, activity) }
+        remember(receipt, activity, ownership) {
+            if (activity == null && ownership == me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE) receipt
+            else parent.subagentTask(index, activity, ownership)
+        }
     }
 }
 

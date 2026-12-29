@@ -328,7 +328,7 @@ fun Route.conversationRoutes(
             val messageId = request.messageId.toUuid("message id")
 
             chatService.initializeConversation(uuid)
-            val fork = chatService.perform(uuid, ConversationAction.Fork(messageId)).fork!!
+            val fork = chatService.perform(uuid, ConversationAction.Fork(messageId, request.expectedPrefix)).fork!!
 
             call.respond(HttpStatusCode.Created, ForkConversationResponse(conversationId = fork.id.toString()))
         }
@@ -362,13 +362,14 @@ fun Route.conversationRoutes(
             val request = call.receive<RegenerateRequest>()
             val messageId = request.messageId.toUuid("message id")
 
+            chatService.initializeConversation(uuid)
             val conversation = chatService.getConversation(uuid)
                 ?: throw NotFoundException("Conversation not found")
             if (conversation.getMessageNodeByMessageId(messageId) == null) {
                 throw NotFoundException("Message not found")
             }
 
-            chatService.submit(uuid, ConversationAction.Regenerate(messageId))
+            chatService.perform(uuid, ConversationAction.Regenerate(messageId, request.expectedScope))
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 

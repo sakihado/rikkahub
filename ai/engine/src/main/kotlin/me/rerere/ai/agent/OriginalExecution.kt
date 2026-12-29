@@ -30,6 +30,7 @@ interface AgentExecution {
     fun candidate(): HistoryCandidate
     suspend fun selectInput(): StepInput
     fun display(): UIMessage
+    fun onStepState(stepId: Uuid?, selectedIds: Set<Uuid>, sending: Boolean) {}
 }
 
 /** The runtime applies supplements to main request projections, not to the history used for maintenance. */
@@ -54,11 +55,16 @@ internal class OriginalStep(
     private val request: AgentRequest,
     private val hooks: AgentHooks,
 ) {
+    private val selectedIds = input.selected.mapTo(linkedSetOf()) { it.input.id }
     private val step = ModelStep(execution.start.id, execution.start.source, input.selected.map { it.input.id })
     private var attempt: ModelAttempt? = null
     private var dispatched = false
     private var received = false
     private var protocolId: String? = null
+
+    init {
+        execution.onStepState(step.id, selectedIds, sending = false)
+    }
 
     suspend fun begin(source: ExecutionSource): GenerationBinding {
         val next = ModelAttempt(step.id)
@@ -67,6 +73,7 @@ internal class OriginalStep(
         dispatched = false
         received = false
         protocolId = null
+        execution.onStepState(step.id, selectedIds, sending = false)
         try {
             check(step.source.sameTarget(source)) { "Model step changed target" }
             val pending = if (first) input.selected else emptyList()
@@ -86,7 +93,10 @@ internal class OriginalStep(
         }, next.usageRecordId)
     }
 
-    fun dispatch() { dispatched = true }
+    fun dispatch() {
+        dispatched = true
+        execution.onStepState(step.id, selectedIds, sending = true)
+    }
 
     fun output(id: String? = null) {
         received = true
@@ -95,6 +105,7 @@ internal class OriginalStep(
 
     /** Even cancelled collectors can confirm the failure. No raw exception or response body is stored. */
     suspend fun failed(error: Throwable) = withContext(NonCancellable) {
+        execution.onStepState(step.id, selectedIds, sending = false)
         val current = attempt
         val http = error as? HttpException
         val progress = when {

@@ -39,6 +39,7 @@ import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.settlement
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.finishReasoning
@@ -58,6 +59,14 @@ private const val TAG = "ConversationSession"
 private const val IDLE_TIMEOUT_MS = 5_000L
 
 enum class ConversationWriteReason { USER_EDIT, CHECKPOINT, TERMINAL, RECOVERY }
+
+/** Ephemeral step-preparation / outbound-dispatch activity for the active original execution. */
+internal data class LiveSupplementStep(
+    val executionId: Uuid,
+    val stepId: Uuid,
+    val selectedIds: Set<Uuid>,
+    val sending: Boolean,
+)
 
 /** Index repair and reference checks are independent. Cancellation still stops both. */
 internal suspend fun maintainCommittedConversation(
@@ -150,12 +159,66 @@ class ConversationSession(
     internal var inputObservation: me.rerere.rikkahub.data.ai.context.InputObservation? = null
     private val _preview = MutableStateFlow<TurnPreview?>(null)
     val preview: StateFlow<TurnPreview?> = _preview.asStateFlow()
+    private val _liveSupplementStep = MutableStateFlow<LiveSupplementStep?>(null)
+    internal val liveSupplementStep: StateFlow<LiveSupplementStep?> = _liveSupplementStep.asStateFlow()
 
     // Guarded by the session monitor. Never suspend while publishing either flow.
     private var activeReply: ReplyTurn? = null
     @Volatile
     internal var baseVersion = 0L
         private set
+
+    @Synchronized
+    internal fun setSupplementStep(turn: ReplyTurn, stepId: Uuid?, selectedIds: Set<Uuid>, sending: Boolean) {
+        if (activeReply !== turn || turn.settled) return
+        val run = turn.target?.run ?: return
+        _liveSupplementStep.value = stepId?.let { LiveSupplementStep(run.id, it, selectedIds, sending) }
+    }
+
+    /** Verify real execution ownership for a delegated call without clearing display retired flags. */
+    @Synchronized
+    internal fun subagentOwnership(
+        parentId: Uuid,
+        tool: me.rerere.ai.ui.UIMessagePart.Tool,
+    ): me.rerere.rikkahub.data.ai.subagent.SubagentOwnership {
+        val none = me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE
+        val conversation = committed.value
+        val node = conversation.replyNode?.takeIf { it.selectedId == parentId } ?: return none
+        val candidate = node.selectedCandidate
+        if (candidate != null) {
+            if (candidate.id != parentId) return none
+            val owner = candidate.execution ?: return none
+            val target = SupplementTarget(node.id, candidate.id, owner)
+            if (owner.conversationId != id || !conversation.owns(target)) return none
+            val callId = runCatching { Uuid.parse(tool.approvalId) }.getOrNull() ?: return none
+            val call = candidate.calls[callId] ?: return none
+            if (call.retired || call.result != null) return none
+            val dispatch = call.dispatch
+            if (dispatch != null) {
+                val runId = tool.delegation?.runId ?: return none
+                val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
+                if (replyMessageId.value != parentId || turn.nodeId != node.id || turn.target != target) return none
+                if (candidate.settlement != null) return none
+                if (dispatch.executionId != owner.id || dispatch.delegateRun != runId ||
+                    call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
+                ) return none
+                return me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING
+            }
+            val reason = candidate.settlement?.reason
+            if (reason == null || reason == AssistantStopReason.AWAITING_APPROVAL) {
+                return me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.OPEN
+            }
+            return none
+        }
+        val runId = tool.delegation?.runId ?: return none
+        val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
+        if (replyMessageId.value != parentId || turn.nodeId != node.id) return none
+        val match = node.currentMessage.parts.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Tool>()
+            .singleOrNull { it.delegation?.runId == runId } ?: return none
+        return if (match.needsLocalHandling && !match.isInterrupted && match.outcomeUnknown &&
+            match.approvalState == me.rerere.ai.ui.ToolApprovalState.Approved
+        ) me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING else none
+    }
 
     // A collector can be behind either flow. Sample both together instead of overlaying a
     // buffered chunk on a newer checkpoint, another branch or a replaced conversation.
@@ -283,6 +346,7 @@ class ConversationSession(
         if (invalidated) {
             if (acp != null) getJob()?.cancel()
             remotePermission.value = null
+            _liveSupplementStep.value = null
             activeReply = null
         }
         val nextState = if (invalidated && target != null) updated.detachOriginal(target) else updated
@@ -407,8 +471,9 @@ class ConversationSession(
             old to publishCommitted(next, clearPreview)
         }
         val candidate = checkNotNull(staged.messageNodes[position].selectedCandidate)
+        val writeReason = if (turn == null) ConversationWriteReason.USER_EDIT else ConversationWriteReason.CHECKPOINT
         try {
-            flushLocked(ConversationWriteReason.CHECKPOINT, {
+            flushLocked(writeReason, {
                 if (turn != null) check(currentOriginal(turn).messageNodes[position].selectedCandidate == candidate)
             })
         } catch (failure: Throwable) {
@@ -478,6 +543,7 @@ class ConversationSession(
             it.settle(reason, preview.value?.message)
         }
         turn.settled = true
+        _liveSupplementStep.value = null
         val closed = !checkNotNull(next.messageNodes[target.run.position].selectedCandidate).canResumeOriginal()
         val settled = if (closed) next.copy(contextState = next.contextState.copy(
             retain = next.contextState.retain.filterNotTo(mutableSetOf()) { it.replyId == target.replyId },
@@ -836,6 +902,7 @@ class ConversationSession(
                     inMemoryRemoved = RemovedConversationReferences()
                     activeReply = null
                     remotePermission.value = null
+                    _liveSupplementStep.value = null
                     baseVersion++
                     incarnation++
                     subagents.clear()
@@ -860,6 +927,7 @@ class ConversationSession(
             if (activeReply !== turn) return@tryUpdate null
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
+            _liveSupplementStep.value = null
             // An unscoped finalization reconciles all open reasoning. A real collector
             // owns only its reply, never other candidates or the suffix of a regeneration.
             val finished = when {
@@ -1011,6 +1079,7 @@ class ConversationSession(
     @Synchronized
     fun cleanup() {
         activeReply = null
+        _liveSupplementStep.value = null
         _preview.value = null
         _generationJob.value = null
         cancelJobs()

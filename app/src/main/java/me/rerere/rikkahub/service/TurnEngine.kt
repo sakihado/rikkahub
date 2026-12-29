@@ -156,10 +156,11 @@ internal interface TurnCallbacks {
 internal object NoOpTurnCallbacks : TurnCallbacks
 
 /** Single-turn reply target: history sent to the backend and the node receiving the assistant reply. */
-internal class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
-    val continuedMessageId: Uuid?
-        get() = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id
-}
+internal class ReplyTarget(
+    val history: List<UIMessage>,
+    val nodeId: Uuid,
+    val continuedMessageId: Uuid? = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id,
+)
 
 internal fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?): ReplyTarget {
     val nodes = conversation.messageNodes
@@ -170,16 +171,14 @@ internal fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?):
             return ReplyTarget(nodes.take(end + 1).map { it.currentMessage }, owner.id)
         }
     }
-    val history = if (regenerateNodeId != null) {
+    if (regenerateNodeId != null) {
         val index = nodes.indexOfFirst { it.id == regenerateNodeId }
         check(index != -1) { "Message node $regenerateNodeId not found" }
-        conversation.currentMessages.take(index)
-    } else {
-        conversation.currentMessages
+        return ReplyTarget(conversation.currentMessages.take(index), regenerateNodeId, continuedMessageId = null)
     }
+    val history = conversation.currentMessages
     val nodeId = when {
         history.lastOrNull()?.role == MessageRole.ASSISTANT -> nodes[history.lastIndex].id
-        regenerateNodeId != null -> regenerateNodeId
         else -> Uuid.random()
     }
     return ReplyTarget(history, nodeId)
@@ -289,6 +288,8 @@ internal class TurnEngine {
                             override fun candidate() = checkNotNull(node().selectedCandidate)
                             override suspend fun selectInput() = session.stepSnapshot(reply).selectStep(site)
                             override fun display() = node().currentMessage
+                            override fun onStepState(stepId: Uuid?, selectedIds: Set<Uuid>, sending: Boolean) =
+                                session.setSupplementStep(reply, stepId, selectedIds, sending)
                         }
                     } else null
                     val sink = object : TurnEventSink {

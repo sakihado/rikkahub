@@ -125,7 +125,9 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
             if (unit.part.lacksFinalResult) add(operation(message, unit))
         }
         val question = units.firstOrNull { (message, unit) ->
-            message.role == MessageRole.USER && unit.part is UIMessagePart.Text
+            message.personalInput && unit.part is UIMessagePart.Text
+        } ?: units.firstOrNull { (message, unit) ->
+            message.role == MessageRole.USER && !message.isNoticeOnly && unit.part is UIMessagePart.Text
         }
         question?.let { (message, unit) -> addExcerpt(1024) { text(message, unit, it) } }
         (history.relevantStage() ?: history.baseline)?.let { checkpoint ->
@@ -168,6 +170,13 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
         val summary = unit.representation == Representation.SUMMARY
         put("kind", if (summary) "summary" else "message")
         put("role", message.role.name)
+        if (message.role == MessageRole.USER) {
+            put("origin", when {
+                message.isNoticeOnly -> "runtime"
+                message.isDebugDelegated -> "delegated"
+                else -> "user"
+            })
+        }
         put("message", message.id.toString())
         put("ref", message.bodyRef())
         message.stopReason?.takeIf { it in TERMINAL_INTERRUPTED_STOPS }?.let { put("interrupted", it.name) }

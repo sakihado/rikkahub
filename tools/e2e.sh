@@ -80,6 +80,8 @@ case "$mode:$blob" in
     smoke:4d3fffc160d5b96d61b16384f31b20b64837df48) format=(history) ;;  # interleaved turns
     smoke:682fb511a6b9cb0c759341697d2f57f328f653ab) format=(faults) ;;
     smoke:0d972e8b2819fa54b807d846cced7aa68ea7034c) format=(faults) ;;   # first six-request smoke
+    smoke:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(faults) ;;   # six-request smoke before originals follow-up
+    originals:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(originals_9) ;;  # nine-request originals before follow-up
     room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc) ;; # same assertions, older runner
     *)
         if [[ $blob != "$(git hash-object "$checker")" ]]; then

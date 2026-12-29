@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.dataAccess
+import me.rerere.rikkahub.data.ai.prefixKey
 import android.app.Application
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,7 @@ import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.web.ConflictException
 import me.rerere.rikkahub.web.NotFoundException
 import java.io.File
 import kotlin.uuid.Uuid
@@ -172,6 +174,16 @@ internal class DatabaseConversationStore(
         }
     }
 
+    suspend fun releaseUnreferencedAttachmentUrl(url: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            referenceCleanupStore.recordAttachments(setOf(url))
+        } catch (_: Exception) {
+        }
+        reconcilePendingReferenceCleanups()
+        val file = resolveManagedUploadFile(referenceCleanupEnv.uploadsDir, url)
+        file == null || !file.exists()
+    }
+
     override val usesOriginals get() = conversationRepo.usesOriginals
 
     override suspend fun prepareWrite(): (Conversation) -> Conversation {
@@ -270,6 +282,7 @@ internal class DatabaseConversationStore(
         messageId: Uuid,
         withLoadedSession: suspend (Uuid, suspend (ConversationSession) -> Conversation) -> Conversation,
         onForked: suspend (Conversation) -> Unit,
+        expectedPrefix: String? = null,
     ): Conversation {
         var pin: InFlightForkPin? = null
         val copiedUploadUrls = LinkedHashSet<String>()
@@ -279,6 +292,9 @@ internal class DatabaseConversationStore(
                 val current = session.committed.value
                 if (current.getMessageNodeByMessageId(messageId) == null) {
                     throw NotFoundException("Message not found")
+                }
+                if (expectedPrefix != null && current.prefixKey(messageId) != expectedPrefix) {
+                    throw ConflictException("Branch selection changed before fork")
                 }
                 val forkPin = InFlightForkPin(current.id, current.attachmentUrls())
                 synchronized(inFlightForkLock) { inFlightForks.add(forkPin) }
@@ -290,6 +306,7 @@ internal class DatabaseConversationStore(
                 messageId,
                 existingTitles,
                 access = settingsStore.awaitLoaded().dataAccess(source),
+                expectedPrefix = expectedPrefix,
                 copyFile = { url ->
                     copyChatFile(url).also { copied ->
                         if (copied != url) copiedUploadUrls.add(copied)

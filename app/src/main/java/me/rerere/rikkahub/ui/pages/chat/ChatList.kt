@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.prefixKey
+import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.ai.selectedSource
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.supplementIndices
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -120,13 +125,13 @@ internal fun ChatList(
     errors: List<ChatError> = emptyList(),
     onDismissError: (Uuid) -> Unit = {},
     onClearAllErrors: () -> Unit = {},
-    onRegenerate: (UIMessage) -> Unit = {},
+    onRegenerate: (UIMessage, expectedScope: String?) -> Unit = { _, _ -> },
     onContinue: (Uuid) -> Unit = {},
-    onEdit: (UIMessage) -> Unit = {},
-    onForkMessage: (UIMessage) -> Unit = {},
+    onEdit: (UIMessage, version: String?, readOnlyIndices: Set<Int>) -> Unit = { _, _, _ -> },
+    onForkMessage: (UIMessage, expectedPrefix: String?) -> Unit = { _, _ -> },
     onDelete: (UIMessage) -> Unit = {},
-    onUpdateMessage: (MessageNode) -> Unit = {},
-    onRestoreAttachment: ((Uuid, Int) -> Unit)? = null,
+    onUpdateMessage: (MessageNode, version: String?) -> Unit = { _, _ -> },
+    onRestoreAttachment: ((Uuid, Int, version: String?) -> Unit)? = null,
     onSetGoogleThoughtSignaturesIgnored: ((Uuid, Boolean) -> Unit)? = null,
     onClickSuggestion: (String) -> Unit = {},
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)? = null,
@@ -300,13 +305,13 @@ private fun ChatListNormal(
     errors: List<ChatError>,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
-    onRegenerate: (UIMessage) -> Unit,
+    onRegenerate: (UIMessage, String?) -> Unit,
     onContinue: (Uuid) -> Unit,
-    onEdit: (UIMessage) -> Unit,
-    onForkMessage: (UIMessage) -> Unit,
+    onEdit: (UIMessage, String?, Set<Int>) -> Unit,
+    onForkMessage: (UIMessage, String?) -> Unit,
     onDelete: (UIMessage) -> Unit,
-    onUpdateMessage: (MessageNode) -> Unit,
-    onRestoreAttachment: ((Uuid, Int) -> Unit)?,
+    onUpdateMessage: (MessageNode, String?) -> Unit,
+    onRestoreAttachment: ((Uuid, Int, String?) -> Unit)?,
     onSetGoogleThoughtSignaturesIgnored: ((Uuid, Boolean) -> Unit)?,
     onClickSuggestion: (String) -> Unit,
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)?,
@@ -514,6 +519,10 @@ private fun ChatListNormal(
                                             )
                                         }
                                     }
+                                    val snapshot = conversation
+                                    fun snapshotVersion(id: Uuid): String? =
+                                        if (snapshot.messageNodes.firstOrNull()?.candidates == null) null
+                                        else ContextHistory(snapshot).statusFor(id)?.version
                                     ChatMessage(
                                         item = item,
                                         first = first,
@@ -532,9 +541,16 @@ private fun ChatListNormal(
                                         onContinue = if (entry.canContinue) {
                                             { onContinue(item.messageId) }
                                         } else null,
-                                        onRegenerate = { stored?.currentMessage?.let(onRegenerate) },
-                                        onEdit = { stored?.currentMessage?.let(onEdit) },
-                                        onFork = { stored?.currentMessage?.let(onForkMessage) },
+                                        onRegenerate = { scope -> stored?.currentMessage?.let { onRegenerate(it, scope) } },
+                                        captureRegenerateScope = { snapshot.regenerateScope(item.messageId) },
+                                        onEdit = { version ->
+                                            stored?.let {
+                                                onEdit(it.currentMessage, version, it.selectedCandidate?.supplementIndices().orEmpty().toSet())
+                                            }
+                                        },
+                                        captureEditVersion = { snapshotVersion(item.messageId) },
+                                        onFork = { prefix -> stored?.currentMessage?.let { onForkMessage(it, prefix) } },
+                                        captureForkPrefix = { snapshot.prefixKey(item.messageId) },
                                         onDelete = { stored?.currentMessage?.let(onDelete) },
                                         onShare = {
                                             if (stored != null) selectionState.start(indexMap.through(item.nodeId).filter { it in selectable })
@@ -542,11 +558,11 @@ private fun ChatListNormal(
                                         onUpdate = { selected ->
                                             if (stored != null) {
                                                 branchTarget = selected.currentMessage.id
-                                                onUpdateMessage(selected)
+                                                onUpdateMessage(selected, snapshotVersion(stored.selectedId))
                                             }
                                         },
                                         onRestoreAttachment = onRestoreAttachment?.takeIf { stored != null }?.let { restore ->
-                                            { partIndex -> restore(item.messageId, partIndex) }
+                                            { partIndex -> restore(item.messageId, partIndex, snapshotVersion(item.messageId)) }
                                         },
                                         onSetGoogleThoughtSignaturesIgnored = onSetGoogleThoughtSignaturesIgnored
                                             ?.takeIf { !loading && stored != null }?.let { callback ->

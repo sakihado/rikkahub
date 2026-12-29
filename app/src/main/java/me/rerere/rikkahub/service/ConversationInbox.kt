@@ -37,7 +37,9 @@ data class QueuedMessage(
     val debugRequestId: String? = null,
     // Editing does not make this a newly authorized remote execution, nor a personal input.
     val editedBy: String? = null,
-) : InboxItem
+) : InboxItem {
+    val isDelegated: Boolean get() = debugRequestId != null || editedBy != null
+}
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
 internal fun QueuedMessage.asHistoryInput() = HistoryInput(

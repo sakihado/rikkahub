@@ -45,6 +45,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationSessionManager
@@ -437,5 +438,61 @@ class ConversationStreamTest {
             server.stop(0, 1000)
             scope.coroutineContext.job.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun `web DTO exposes selectionStateVersion prefixVersion regenerateScope delegated and falls back to snapshot on non-tail edit or delete`() = runTest {
+        val q1 = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.Delegated("req-web"),
+                listOf(UIMessagePart.Text("delegated Q1")),
+            )
+        )
+        val a1 = me.rerere.rikkahub.data.model.HistoryCandidate.answer(q1.id)
+        val q2 = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.User,
+                listOf(UIMessagePart.Text("Q2")),
+            )
+        )
+        val a2 = me.rerere.rikkahub.data.model.HistoryCandidate.answer(q2.id)
+        val chat = Conversation.ofId(
+            source.id,
+            messages = listOf(
+                MessageNode(candidates = listOf(q1)),
+                MessageNode(candidates = listOf(a1)),
+                MessageNode(candidates = listOf(q2)),
+                MessageNode(candidates = listOf(a2)),
+            ),
+        )
+        val dto = chat.toDto()
+        assertTrue(dto.selectionStateVersion != null)
+        assertTrue(dto.messages[0].contextStatus?.delegated == true)
+        assertTrue(dto.messages[0].prefixVersion != null)
+        assertTrue(dto.messages[0].regenerateScope != null)
+        assertTrue(dto.messages[3].regenerateScope != null)
+
+        // Deleting Q1 makes A1 an orphan first-node assistant -> regenerateScope MUST be null!
+        val deletedQ1 = checkNotNull(chat.deleteMessage(q1.id))
+        val orphanDto = deletedQ1.toDto()
+        assertNull(orphanDto.messages[0].regenerateScope)
+        assertTrue(orphanDto.messages[2].regenerateScope != null)
+
+        // Non-tail deletion or edit changes downstream prefixVersion/regenerateScope -> stream emits snapshot (not partial node_commit).
+        store.persisted = chat
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch {
+            manager.stream().conversationEvents { current, generating -> current.toDto(generating) }.toList(frames)
+        }
+        runCurrent()
+        assertEquals("snapshot", frames.single().event)
+        val session = checkNotNull(manager.get(source.id))
+        session.update { checkNotNull(it.deleteMessage(q1.id)) }
+        session.flush()
+        runCurrent()
+        assertEquals("snapshot", frames.last().event)
+        assertNull(frames.last().decode<ConversationSnapshotEvent>().conversation.messages[0].regenerateScope)
+        reader.cancelAndJoin()
     }
 }

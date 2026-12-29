@@ -154,6 +154,7 @@ internal class AgentLoop(
             throw failure
         } finally {
             originalStep = null
+            execution?.onStepState(null, emptySet(), sending = false)
         }
     }
 

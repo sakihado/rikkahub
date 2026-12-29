@@ -14,8 +14,11 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.deleteMessage
+import me.rerere.ai.provider.executionSource
+import me.rerere.rikkahub.data.ai.startOriginalTurn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -654,5 +657,154 @@ class ConversationReferenceCleanupTest {
         }
         val thrown = runCatching { damagedStore.reconcile(cancellingEnv) }.exceptionOrNull()
         assertTrue(thrown is CancellationException && (thrown === cancellation || thrown.cause === cancellation))
+    }
+
+    @Test
+    fun `retrieved unsent supplement image survives normal draft restore remove and replace until last reference ends`() = runTest {
+        val harness = Harness(temporary.root)
+        val cleanupStore = harness.newCleanupStore()
+        val convId = Uuid.random()
+        val (suppFile, suppUrl) = harness.createUploadFile("returned-supplement.png", "png-bytes")
+        val (replacementFile, replacementUrl) = harness.createUploadFile("replacement.png", "new-bytes")
+
+        val question = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.User,
+                listOf(UIMessagePart.Text("Q1")),
+            )
+        )
+        val source = me.rerere.ai.provider.ProviderSetting.OpenAI().executionSource(me.rerere.ai.provider.Model(modelId = "m"))
+        val start = me.rerere.rikkahub.data.model.ExecutionStart(convId, source, 1, "bk")
+        val returnedInput = me.rerere.rikkahub.data.model.HistoryInput(
+            me.rerere.rikkahub.data.model.InputOrigin.User,
+            listOf(UIMessagePart.Text("carry this"), UIMessagePart.Image(suppUrl)),
+        )
+        val answer = me.rerere.rikkahub.data.model.HistoryCandidate.answer(question.id)
+            .append(start)
+            .copy(pending = listOf(me.rerere.rikkahub.data.model.PendingSupplement(returnedInput, start.id, returned = true)))
+        val initial = Conversation.ofId(
+            convId,
+            messages = listOf(
+                MessageNode(candidates = listOf(question)),
+                MessageNode(candidates = listOf(answer)),
+            ),
+        )
+        harness.storedConversations[convId] = initial
+
+        val draftManager = ChatDraftManager(
+            storageFile = File(temporary.root, "drafts.json"),
+            scope = backgroundScope,
+            ioDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        draftManager.setOrphanAttachmentHandler { orphans ->
+            kotlinx.coroutines.runBlocking {
+                cleanupStore.recordAttachments(orphans)
+                cleanupStore.reconcile(harness.environment())
+            }
+        }
+        val key = DraftKey.Conversation(convId)
+        val owner1 = Uuid.random()
+        draftManager.attachAndRestore(key, owner1)
+
+        // 1. Retrieve returned supplement into empty input, leave page so it becomes a normal draft.
+        val input1 = me.rerere.rikkahub.ui.hooks.ChatInputState()
+        input1.setContents(returnedInput.parts)
+        draftManager.update(key, owner1, input1.toDraft())
+        harness.draftUrls.clear()
+        harness.draftUrls.addAll(draftManager.allReferencedLocalFileUrls())
+        draftManager.detach(key, owner1, input1.toDraft())
+        testScheduler.advanceUntilIdle()
+        assertTrue(suppFile.exists())
+
+        // 2. Reopen page as normal draft, restore into input, remove and replace the image.
+        val owner2 = Uuid.random()
+        val restored = checkNotNull(draftManager.attachAndRestore(key, owner2))
+        val input2 = me.rerere.rikkahub.ui.hooks.ChatInputState()
+        input2.restoreDraft(restored, canRestoreEditing = { false })
+        assertEquals(null, input2.editingMessage)
+        input2.setContents(listOf(UIMessagePart.Text("replaced"), UIMessagePart.Image(replacementUrl)))
+        harness.draftUrls.clear()
+        harness.draftUrls.addAll(draftManager.allReferencedLocalFileUrls())
+        draftManager.update(key, owner2, input2.toDraft())
+        harness.draftUrls.clear()
+        harness.draftUrls.addAll(draftManager.allReferencedLocalFileUrls())
+        testScheduler.advanceUntilIdle()
+
+        // Candidate still holds the returned supplement -> physical file MUST survive!
+        assertTrue("Returned supplement file must stay on disk while candidate references it", suppFile.exists())
+        assertTrue(replacementFile.exists())
+
+        // 3. Web DELETE /api/files/{id} path (releaseUnreferencedAttachmentUrl) also refuses while referenced.
+        cleanupStore.recordAttachments(setOf(suppUrl))
+        assertTrue(cleanupStore.reconcile(harness.environment()))
+        assertTrue(suppFile.exists())
+
+        // 4. Fork conversation with copied file, then delete source conversation -> copy survives, source file deleted.
+        val (forkCopyFile, forkCopyUrl) = harness.createUploadFile("fork-copy.png", "png-bytes")
+        val forkConv = Conversation.ofId(
+            Uuid.random(),
+            messages = listOf(MessageNode.of(UIMessage.user("copied").copy(parts = listOf(UIMessagePart.Image(forkCopyUrl))))),
+        )
+        harness.storedConversations[forkConv.id] = forkConv
+        harness.storedConversations.remove(convId)
+        val stageToken = cleanupStore.stageConversationDeletion(convId, setOf(suppUrl), emptySet())
+        cleanupStore.releaseCommitStage(stageToken)
+        assertTrue(cleanupStore.reconcile(harness.environment()))
+        assertFalse("Physical file must be deleted once last reference is removed", suppFile.exists())
+        assertTrue("Forked conversation's independent file must remain intact", forkCopyFile.exists())
+
+        // 5. Removing replacement from draft deletes the unshared temporary replacement file.
+        val discarded = draftManager.discard(key)
+        harness.draftUrls.clear()
+        cleanupStore.recordAttachments(discarded)
+        assertTrue(cleanupStore.reconcile(harness.environment()))
+        assertFalse(replacementFile.exists())
+    }
+
+    @Test
+    fun `withdrawing unshared vs shared pending supplement through commitOriginal cleans only unshared file`() = runTest {
+        val harness = Harness(temporary.root)
+        val cleanupStore = harness.newCleanupStore()
+        val id = Uuid.random()
+        val (exclusiveFile, exclusiveUrl) = harness.createUploadFile("pending-only.png", "only")
+        val (sharedFile, sharedUrl) = harness.createUploadFile("pending-shared.png", "shared")
+
+        val question = me.rerere.rikkahub.data.model.HistoryCandidate.input(
+            me.rerere.rikkahub.data.model.HistoryInput(
+                me.rerere.rikkahub.data.model.InputOrigin.User,
+                listOf(UIMessagePart.Text("Q1"), UIMessagePart.Image(sharedUrl)),
+            )
+        )
+        val provider = me.rerere.ai.provider.ProviderSetting.OpenAI()
+        val model = me.rerere.ai.provider.Model(modelId = "m")
+        val baseConv = Conversation.ofId(id, messages = listOf(MessageNode(candidates = listOf(question))))
+        val (started, target) = baseConv.startOriginalTurn(
+            Uuid.random(),
+            null,
+            provider.executionSource(model),
+            approval = false,
+            breakpoint = false,
+        )
+        harness.storedConversations[id] = started
+
+        val baseStore = harness.createStore(cleanupStore)
+        val originalsStore = object : ConversationStore by baseStore {
+            override val usesOriginals: Boolean = true
+        }
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, originalsStore, {})
+        harness.liveSessions[id] = session
+        session.initialize(load = { harness.storedConversations[id] })
+
+        val added = checkNotNull(session.commitSupplement(
+            target,
+            listOf(UIMessagePart.Image(exclusiveUrl), UIMessagePart.Image(sharedUrl)),
+        ))
+        assertTrue(exclusiveFile.exists())
+        assertTrue(sharedFile.exists())
+
+        // Withdraw the supplement (turn == null => USER_EDIT triggers immediate post-write reference cleanup).
+        assertNotNull(session.commitSupplement(target, null, added))
+        assertFalse("Unshared withdrawn supplement attachment must be physically deleted", exclusiveFile.exists())
+        assertTrue("Attachment still referenced by opening question must stay on disk", sharedFile.exists())
     }
 }

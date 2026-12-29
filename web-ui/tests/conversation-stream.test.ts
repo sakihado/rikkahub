@@ -400,3 +400,31 @@ test("changing an endpoint refreshes only the approval hint for the acknowledged
   assert.equal(reduceConversation(changed, { ...action, commitSeq: 2 }), null);
   assert.equal(reduceConversation(changed, { ...action, incarnation: 1 }), null);
 });
+
+test("stream reducer preserves delegated status, selectionStateVersion, prefixVersion and regenerateScope", () => {
+  const delegatedQuestion: MessageNodeDto = {
+    ...question,
+    prefixVersion: "pref-q",
+    regenerateScope: "scope-q",
+    contextStatus: { ...status("m-q", "v1"), delegated: true },
+  };
+  const orphanAnswer: MessageNodeDto = {
+    ...answer,
+    prefixVersion: "pref-a",
+    regenerateScope: null,
+    contextStatus: status("m-a", "v2"),
+  };
+  const state = apply(null, {
+    ...snapshot,
+    conversation: {
+      ...initial,
+      selectionStateVersion: "sel-v1",
+      messages: [delegatedQuestion, orphanAnswer],
+    },
+  });
+  assert.equal(state.conversation.selectionStateVersion, "sel-v1");
+  assert.equal(state.conversation.messages[0].contextStatus?.delegated, true);
+  assert.equal(state.conversation.messages[0].prefixVersion, "pref-q");
+  assert.equal(state.conversation.messages[0].regenerateScope, "scope-q");
+  assert.equal(state.conversation.messages[1].regenerateScope, null);
+});

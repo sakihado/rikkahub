@@ -5,6 +5,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.prefixKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -100,5 +101,40 @@ class ConversationForkTest {
         val source = Conversation.ofId(Uuid.random(), messages = listOf(UIMessage.user("hi").toMessageNode()))
 
         assertNull(source.fork(Uuid.random(), emptySet()) { error("Must not copy files") })
+    }
+
+    @Test
+    fun `fork rejects changed earlier candidate prefix but allows unrelated title change and later appends`() {
+        val q1a = HistoryCandidate.input(HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("Q1-A"))))
+        val q1b = HistoryCandidate.input(HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("Q1-B"))))
+        val a1 = HistoryCandidate.answer(q1a.id)
+        val q2 = HistoryCandidate.input(HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("Q2"))))
+        val a2 = HistoryCandidate.answer(q2.id)
+        val q1Node = MessageNode(candidates = listOf(q1a, q1b), selectIndex = 0)
+        val source = Conversation.ofId(
+            Uuid.random(),
+            messages = listOf(
+                q1Node,
+                MessageNode(candidates = listOf(a1)),
+                MessageNode(candidates = listOf(q2)),
+                MessageNode(candidates = listOf(a2)),
+            ),
+        ).copy(title = "Original")
+        val capturedPrefix = checkNotNull(source.prefixKey(a2.id))
+
+        // Switching an earlier candidate changes the copied prefix even though a2.id is unchanged.
+        val switched = source.selectBranch(q1Node.id, 1)
+        assertNull(switched.fork(a2.id, emptySet(), expectedPrefix = capturedPrefix) { error("Must not copy files") })
+
+        // Unrelated metadata updates or appending turns after a2 must not invalidate the fork prefix.
+        val q3 = HistoryCandidate.input(HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("Q3"))))
+        val appended = source.copy(
+            title = "Renamed",
+            messageNodes = source.messageNodes + MessageNode(candidates = listOf(q3)),
+        )
+        val forked = checkNotNull(appended.fork(a2.id, emptySet(), expectedPrefix = capturedPrefix) { it })
+        assertEquals(4, forked.messageNodes.size)
+        assertEquals(q1a.id, forked.messageNodes[0].selectedId)
+        assertEquals(a2.id, forked.messageNodes[3].selectedId)
     }
 }

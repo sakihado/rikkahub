@@ -114,6 +114,9 @@ class ConversationSessionManager(
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> =
         getOrCreate(conversationId).processingStatus
 
+    internal fun getLiveSupplementStepFlow(conversationId: Uuid): StateFlow<LiveSupplementStep?> =
+        getOrCreate(conversationId).liveSupplementStep
+
     fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?> =
         getOrCreate(conversationId).replyMessageId
 
@@ -127,22 +130,30 @@ class ConversationSessionManager(
     internal fun observeSubagentTask(conversationId: Uuid, parentId: Uuid, index: Int): Flow<SubagentTask?> =
         sessions.map { it[conversationId] }.distinctUntilChanged().flatMapLatest { session ->
             if (session == null) return@flatMapLatest flowOf(null)
-            session.committed.map { conversation ->
-                conversation.messageNodes.lastOrNull { it.currentMessage.id == parentId }?.currentMessage
-            }.distinctUntilChanged().flatMapLatest task@{ reply ->
-                val call = reply?.parts?.getOrNull(index) as? UIMessagePart.Tool ?: return@task flowOf(null)
-                val id = call.delegation?.runId ?: return@task flowOf(reply.subagentTask(index))
-                session.subagents.state.map { it[id] }.distinctUntilChanged().map { reply.subagentTask(index, it) }
+            combine(session.committed, session.replyMessageId, session.subagents.state) { _, _, activities ->
+                synchronized(session) {
+                    val reply = session.committed.value.messageNodes
+                        .lastOrNull { it.currentMessage.id == parentId }?.currentMessage ?: return@synchronized null
+                    val call = reply.parts.getOrNull(index) as? UIMessagePart.Tool ?: return@synchronized null
+                    val ownership = session.subagentOwnership(parentId, call)
+                    val runId = call.delegation?.runId
+                    reply.subagentTask(index, runId?.let(activities::get), ownership)
+                }
             }
         }.distinctUntilChanged()
 
     internal fun stopSubagent(conversationId: Uuid, parentId: Uuid, runId: Uuid): Boolean {
         val session = get(conversationId) ?: return false
-        if (session.replyMessageId.value != parentId) return false
-        val reply = session.committed.value.messageNodes.lastOrNull { it.currentMessage.id == parentId }?.currentMessage
-            ?: return false
-        val index = reply.parts.indexOfFirst { it is UIMessagePart.Tool && it.delegation?.runId == runId }
-        if (reply.subagentTask(index, session.subagents.state.value[runId])?.canStop != true) return false
+        val owned = synchronized(session) {
+            val reply = session.committed.value.messageNodes
+                .lastOrNull { it.currentMessage.id == parentId }?.currentMessage ?: return@synchronized false
+            val index = reply.parts.indexOfFirst { it is UIMessagePart.Tool && it.delegation?.runId == runId }
+            val call = reply.parts.getOrNull(index) as? UIMessagePart.Tool ?: return@synchronized false
+            val ownership = session.subagentOwnership(parentId, call)
+            ownership == me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING &&
+                reply.subagentTask(index, session.subagents.state.value[runId], ownership)?.canStop == true
+        }
+        if (!owned) return false
         return session.subagents.stop(parentId, runId)
     }
 

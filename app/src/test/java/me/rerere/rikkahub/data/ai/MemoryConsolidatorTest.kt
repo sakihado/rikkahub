@@ -215,4 +215,44 @@ class MemoryConsolidatorTest {
             transcript,
         )
     }
+
+    @Test
+    fun `delegated and runtime inputs are excluded from personal user memory turns and labeled distinctly`() {
+        val v2Delegated = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Text("delegated v2 instruction")),
+            createdAt = minute(1),
+            originalSite = me.rerere.ai.ui.OriginalSite(Uuid.random(), null, personal = false),
+        )
+        val v1Delegated = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Text(
+                "delegated v1 instruction",
+                metadata = kotlinx.serialization.json.buildJsonObject {
+                    put("source", kotlinx.serialization.json.JsonPrimitive("debug_send"))
+                },
+            )),
+            createdAt = minute(3),
+        )
+        val personal = user(5, "my real preference")
+        val messages = listOf(
+            v2Delegated, assistant(2),
+            v1Delegated, assistant(4),
+            personal, assistant(6),
+        )
+
+        val result = pending(messages, consolidatedAt = 0, updatedAt = timeOf(7))
+        assertEquals(listOf(4), result.turns.map { it.position })
+        assertEquals("my real preference", result.turns.single().messages.first().value.toText())
+
+        val labeled = listOf(
+            IndexedValue(0, v2Delegated),
+            IndexedValue(1, v1Delegated),
+            IndexedValue(2, notice(4)),
+            IndexedValue(3, personal),
+        ).toMemoryTranscript(userLength = 100, assistantLength = 100)
+        assertTrue(labeled.contains("[DELEGATED_USER #0]: delegated v2 instruction"))
+        assertTrue(labeled.contains("[DELEGATED_USER #1]: delegated v1 instruction"))
+        assertTrue(labeled.contains("[USER #3]: my real preference"))
+    }
 }

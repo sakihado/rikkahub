@@ -402,6 +402,9 @@ class ChatService(
     override fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> =
         sessionManager.getProcessingStatusFlow(conversationId)
 
+    internal fun getLiveSupplementStepFlow(conversationId: Uuid): StateFlow<LiveSupplementStep?> =
+        sessionManager.getLiveSupplementStepFlow(conversationId)
+
     override fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?> =
         sessionManager.getReplyMessageIdFlow(conversationId)
 
@@ -507,7 +510,9 @@ class ChatService(
     override fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String?) {
         when (action) {
             is ConversationAction.Send -> sendMessage(id, action.parts, action.answer, requestId)
-            is ConversationAction.Regenerate -> turnCoordinator.regenerateAtMessage(id, action.messageId, requestId)
+            is ConversationAction.Regenerate -> {
+                turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)
+            }
             is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId)
             is ConversationAction.RemoveQueued -> removeInboxItem(id, action.itemId)
             is ConversationAction.EditQueued -> {
@@ -524,6 +529,11 @@ class ChatService(
 
     override suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
         when (action) {
+            is ConversationAction.Regenerate -> {
+                if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)) {
+                    throw me.rerere.rikkahub.web.ConflictException("Conversation is busy or changed before regenerate")
+                }
+            }
             is ConversationAction.Immediate -> submit(id, action, requestId)
             ConversationAction.Stop -> stopGeneration(id)
             is ConversationAction.Supplement -> {
@@ -541,6 +551,7 @@ class ChatService(
                     messageId = action.messageId,
                     withLoadedSession = { convId, block -> withLoadedSession(convId, block = block) },
                     onForked = postTurnCoordinator::onConversationForked,
+                    expectedPrefix = action.expectedPrefix,
                 ),
             )
             is ConversationAction.SetTitle -> metadataController.updateTitle(id, action.title)
@@ -632,6 +643,9 @@ class ChatService(
 
     private fun cleanupQueuedAttachments(previous: QueuedMessage) =
         conversationStore.cleanupQueuedAttachments(previous)
+
+    override suspend fun releaseUploadedAttachmentUrl(url: String): Boolean =
+        conversationStore.releaseUnreferencedAttachmentUrl(url)
 
     private fun resumeInbox(conversationId: Uuid) {
         sessionManager.get(conversationId)?.inbox?.resume()
@@ -842,9 +856,15 @@ class ChatService(
         messageId: Uuid,
         failIfMissing: Boolean = true,
     ) {
-        mutate(conversationId) { conversation ->
-            conversation.deleteMessage(messageId)
-                ?: if (failIfMissing) throw NotFoundException("Message not found") else conversation
+        withLoadedSession(conversationId) { session ->
+            session.update { conversation ->
+                if (session.isGenerating || session.submittingMessage != null) {
+                    throw me.rerere.rikkahub.web.ConflictException("请先停止生成再删除消息")
+                }
+                conversation.deleteMessage(messageId)
+                    ?: if (failIfMissing) throw NotFoundException("Message not found") else conversation
+            }
+            session.flush().also { dispatchInbox(conversationId) }
         }
     }
 

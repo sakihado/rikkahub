@@ -52,11 +52,12 @@ interface ChatMessageProps {
   isLastMessage?: boolean;
   assistant?: AssistantProfile | null;
   replyAction?: ConversationDto["replyAction"];
-  onEdit?: (message: MessageDto) => void | Promise<void>;
-  onRegenerate?: (messageId: string) => void | Promise<void>;
-  onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
+  selectionStateVersion?: string;
+  onEdit?: (message: MessageDto, version?: string) => void | Promise<void>;
+  onRegenerate?: (messageId: string, expectedScope?: string) => void | Promise<void>;
+  onSelectBranch?: (nodeId: string, selectIndex: number, version?: string) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
-  onFork?: (messageId: string) => void | Promise<void>;
+  onFork?: (messageId: string, expectedPrefix?: string) => void | Promise<void>;
   onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
 }
 
@@ -260,6 +261,7 @@ const ChatMessageActionsRow = React.memo(({
   message,
   loading,
   alignRight,
+  selectionStateVersion,
   onEdit,
   onRegenerate,
   onSelectBranch,
@@ -270,11 +272,12 @@ const ChatMessageActionsRow = React.memo(({
   message: MessageDto;
   loading: boolean;
   alignRight: boolean;
-  onEdit?: (message: MessageDto) => void | Promise<void>;
-  onRegenerate?: (messageId: string) => void | Promise<void>;
-  onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
+  selectionStateVersion?: string;
+  onEdit?: (message: MessageDto, version?: string) => void | Promise<void>;
+  onRegenerate?: (messageId: string, expectedScope?: string) => void | Promise<void>;
+  onSelectBranch?: (nodeId: string, selectIndex: number, version?: string) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
-  onFork?: (messageId: string) => void | Promise<void>;
+  onFork?: (messageId: string, expectedPrefix?: string) => void | Promise<void>;
 }) => {
   const { t } = useTranslation("message");
   const [regenerating, setRegenerating] = React.useState(false);
@@ -295,6 +298,12 @@ const ChatMessageActionsRow = React.memo(({
 
   const handleRegenerate = React.useCallback(async () => {
     if (!onRegenerate) return;
+    const expectedScope =
+      message.role === "USER"
+        ? selectionStateVersion
+        : node.regenerateScope === undefined
+          ? undefined
+          : (node.regenerateScope ?? "");
 
     if (message.role === "USER") {
       const confirmed = window.confirm(t("chat_message.regenerate_from_user_confirm"));
@@ -303,26 +312,27 @@ const ChatMessageActionsRow = React.memo(({
 
     setRegenerating(true);
     try {
-      await onRegenerate(message.id);
+      await onRegenerate(message.id, expectedScope);
     } finally {
       setRegenerating(false);
     }
-  }, [message.id, message.role, onRegenerate, t]);
+  }, [message.id, message.role, node.regenerateScope, onRegenerate, selectionStateVersion, t]);
 
   const handleSwitchBranch = React.useCallback(
     async (selectIndex: number) => {
       if (!onSelectBranch) return;
       if (selectIndex < 0 || selectIndex > node.messages.length - 1) return;
       if (selectIndex === node.selectIndex) return;
+      const version = node.contextStatus?.version;
 
       setSwitchingBranch(true);
       try {
-        await onSelectBranch(node.id, selectIndex);
+        await onSelectBranch(node.id, selectIndex, version);
       } finally {
         setSwitchingBranch(false);
       }
     },
-    [node.id, node.messages.length, node.selectIndex, onSelectBranch],
+    [node.contextStatus?.version, node.id, node.messages.length, node.selectIndex, onSelectBranch],
   );
 
   const handleDelete = React.useCallback(async () => {
@@ -341,20 +351,23 @@ const ChatMessageActionsRow = React.memo(({
 
   const handleFork = React.useCallback(async () => {
     if (!onFork) return;
+    const expectedPrefix = node.prefixVersion;
 
     setForking(true);
     try {
-      await onFork(message.id);
+      await onFork(message.id, expectedPrefix);
     } finally {
       setForking(false);
     }
-  }, [message.id, onFork]);
+  }, [message.id, node.prefixVersion, onFork]);
 
   const canSwitchBranch = Boolean(onSelectBranch) && node.messages.length > 1;
   const canEdit =
     Boolean(onEdit) &&
     (message.role === "USER" || message.role === "ASSISTANT") &&
     hasEditableContent(message.parts);
+  const canRegenerate =
+    Boolean(onRegenerate) && !(message.role === "ASSISTANT" && node.regenerateScope === null);
   const actionDisabled = loading || switchingBranch || regenerating || deleting || forking;
 
   return (
@@ -383,7 +396,7 @@ const ChatMessageActionsRow = React.memo(({
           aria-label={t("chat_message.edit_message")}
           disabled={actionDisabled}
           onClick={() => {
-            void onEdit?.(message);
+            void onEdit?.(message, node.contextStatus?.version);
           }}
           size="icon-xs"
           title={t("chat_message.edit")}
@@ -394,7 +407,7 @@ const ChatMessageActionsRow = React.memo(({
         </Button>
       )}
 
-      {onRegenerate && (
+      {canRegenerate && (
         <Button
           aria-label={t("chat_message.regenerate")}
           disabled={actionDisabled}
@@ -547,6 +560,7 @@ export const ChatMessage = React.memo(({
   isLastMessage = false,
   assistant,
   replyAction,
+  selectionStateVersion,
   onEdit,
   onRegenerate,
   onSelectBranch,
@@ -619,6 +633,7 @@ export const ChatMessage = React.memo(({
             message={message}
             loading={loading}
             alignRight={isUser}
+            selectionStateVersion={selectionStateVersion}
             onEdit={onEdit}
             onRegenerate={onRegenerate}
             onSelectBranch={onSelectBranch}

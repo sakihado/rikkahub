@@ -74,7 +74,7 @@ class ChatSmokeTest {
         check(await(240, TimeUnit.SECONDS)) { "UI never released the scripted stream" }
     }
     private val extra = listOf("user:Check606", "assistant:Reading606", "tool:clock606", "user:Limit616",
-        "assistant:Answer606", "user:Queue707", "assistant:Done707")
+        "assistant:Answer606", "user:Queue707", "assistant:Done707", "user:Follow808", "assistant:Reply808")
     private val seenErrors = CopyOnWriteArrayList<ChatError>()
     private val partialVisible = CountDownLatch(1)
     private val original = "Draft303"
@@ -143,6 +143,7 @@ class ChatSmokeTest {
             phase == "disconnect" && turn == 0 -> interrupted.dropLast(1)
             phase == "gateway" && turn == 0 -> rejected
             phase == "supplement" && turn in 0..2 -> rejected + extra.take(listOf(1, 4, 6)[turn])
+            phase == "verify" && turn == 0 -> rejected + extra.take(8)
             else -> null
         }
         val valid = request.optBoolean("stream") && request.optString("model") == "mock-model" &&
@@ -157,6 +158,7 @@ class ChatSmokeTest {
             1 -> MockOpenAIServer.Stream("Answer606")
             else -> MockOpenAIServer.Stream("Done707")
         }
+        if (phase == "verify") return MockOpenAIServer.Stream("Reply808")
         if (phase == "gateway") return MockOpenAIServer.BadGateway
         if (phase == "disconnect") return MockOpenAIServer.Reset("Broken505") {
             partialVisible.awaitUi()
@@ -323,7 +325,23 @@ class ChatSmokeTest {
         }
         node(By.textContains("用户补充"))
         node(By.textContains("Limit616"))
+        check(!device.hasObject(By.textContains(context.getString(R.string.agent_unknown_source)))) {
+            "Unexpected Unknown source label near adopted supplement"
+        }
         step("originals $binding")
+    }
+
+    private fun verifyReopenedFollowUp() {
+        val id = Uuid.parse(checkNotNull(context.readStringPreference("lastConversationId")))
+        val chat = runBlocking { checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(id)) }
+        assertEquals(18, chat.messageNodes.size)
+        val answer = checkNotNull(chat.messageNodes[13].selectedCandidate)
+        val adopted = answer.originals.filterIsInstance<ModelResponse>()
+        val input = answer.originals.filterIsInstance<HistoryInput>().single()
+        assertEquals(File(evidence, "binding").readText(), "$id:${answer.id}:${input.id}:${adopted.last().id}")
+        check(answer.pending.isEmpty())
+        assertEquals(listOf("Follow808", "Reply808"), chat.currentMessages.takeLast(2).map { it.toText() })
+        step("followup verified")
     }
 
     private fun fault(reset: Boolean) {
@@ -410,7 +428,12 @@ class ChatSmokeTest {
                         "supplement" -> supplement()
                         "verify" -> {
                             verifySupplement()
-                            assertEquals(0, requestCount)
+                            synchronized(this) { assertEquals(0, requestCount) }
+                            send("Follow808")
+                            node(By.textContains("Reply808"))
+                            node(By.res("chat_send_button").enabled(false))
+                            synchronized(this) { assertEquals(1, requestCount) }
+                            verifyReopenedFollowUp()
                         }
                         "restart", "reopen" -> {
                             node(By.textContains(if (phase == "restart") "ReplyLast404" else "Gateway502"))

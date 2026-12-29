@@ -89,6 +89,8 @@ export interface MessageNodeDto {
   id: string;
   messages: MessageDto[];
   selectIndex: number;
+  prefixVersion?: string;
+  regenerateScope?: string | null;
 }
 
 export interface ToolContextStatus {
@@ -122,6 +124,7 @@ export interface MessageContextStatus {
   summary: string | null;
   excluded: boolean;
   exclusionHandoffs: number;
+  delegated?: boolean;
 }
 
 export interface ContextPolicy {
@@ -210,6 +213,7 @@ export interface ConversationDto {
   handoffs?: Handoff[];
   maintenance?: MaintenanceRecord[];
   maintenanceFollowUp?: { cacheRead: number | null; historyReads: number | null } | null;
+  selectionStateVersion?: string;
   id: string;
   assistantId: string;
   title: string;

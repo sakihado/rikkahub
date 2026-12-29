@@ -98,4 +98,5 @@ interface ConversationFacade {
 
     suspend fun deleteConversation(conversationId: Uuid)
     suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean)
+    suspend fun releaseUploadedAttachmentUrl(url: String): Boolean = false
 }

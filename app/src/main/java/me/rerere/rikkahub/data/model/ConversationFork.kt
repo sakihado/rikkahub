@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.branchKey
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.rikkahub.data.ai.context.withOmissions
 import me.rerere.rikkahub.data.ai.context.forkStage
@@ -30,12 +31,16 @@ internal fun Conversation.fork(
     messageId: Uuid,
     existingTitles: Set<String>,
     access: DataAccess? = null,
+    expectedPrefix: String? = null,
     copyFile: (url: String) -> String,
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.candidates?.any { it.id == messageId } ?: node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
     val target = messageNodes[nodeIndex]
     if (target.candidates != null && target.selectedId != messageId) return null
+    if (expectedPrefix != null && (target.selectedId != messageId || branchKey(nodeIndex + 1) != expectedPrefix)) {
+        return null
+    }
     val source = messageNodes.take(nodeIndex + 1)
     val nodes = source.map { node ->
         val candidates = node.candidates

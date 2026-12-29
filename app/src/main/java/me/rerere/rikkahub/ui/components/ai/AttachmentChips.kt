@@ -57,6 +57,7 @@ import org.koin.compose.koinInject
 @Composable
 internal fun MediaFileInputRow(
     state: ChatInputState,
+    readOnly: Boolean = false,
 ) {
     val filesManager: FilesManager = koinInject()
     val managedFiles by filesManager.observe().collectAsState(initial = emptyList())
@@ -67,17 +68,16 @@ internal fun MediaFileInputRow(
         managedFiles.associate { it.relativePath.substringAfterLast('/') to it.displayName }
     }
 
-    fun removePart(part: UIMessagePart, url: String) {
+    // Physical cleanup is owned by reference protection (ChatDraftManager / DatabaseConversationStore),
+    // never by local UI edit state. Only an aborted brand-new sketch that never entered any state is deleted here.
+    fun removePart(part: UIMessagePart) {
         state.messageContent = state.messageContent.filterNot { it == part }
-        if (state.shouldDeleteFileOnRemove(part)) {
-            filesManager.deleteChatFiles(listOf(url.toUri()))
-        }
     }
 
     // 正在哪张图片上画，非空时显示画板
     val scope = rememberCoroutineScope()
     var drawingOn by remember { mutableStateOf<UIMessagePart.Image?>(null) }
-    drawingOn?.let { part ->
+    if (!readOnly) drawingOn?.let { part ->
         SketchDialog(
             image = part.url.toUri(),
             onDismiss = { drawingOn = null },
@@ -93,9 +93,6 @@ internal fun MediaFileInputRow(
                     state.messageContent = state.messageContent.map {
                         if (it == part) UIMessagePart.Image(uri.toString()) else it
                     }
-                    if (state.shouldDeleteFileOnRemove(part)) {
-                        filesManager.deleteChatFiles(listOf(part.url.toUri()))
-                    }
                 }
             },
         )
@@ -110,17 +107,19 @@ internal fun MediaFileInputRow(
             initialPage = images.indexOf(start).coerceAtLeast(0),
             onDismissRequest = { previewing = null },
             actions = { page ->
-                IconButton(
-                    onClick = {
-                        previewing = null
-                        drawingOn = images.getOrNull(page)
+                if (!readOnly) {
+                    IconButton(
+                        onClick = {
+                            previewing = null
+                            drawingOn = images.getOrNull(page)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.PaintBoard,
+                            contentDescription = stringResource(R.string.sketch_draw_on_image),
+                            tint = Color.White,
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = HugeIcons.PaintBoard,
-                        contentDescription = stringResource(R.string.sketch_draw_on_image),
-                        tint = Color.White,
-                    )
                 }
             },
         )
@@ -157,7 +156,7 @@ internal fun MediaFileInputRow(
                                 )
                             }
                         },
-                        onRemove = { removePart(part, part.url) },
+                        onRemove = if (readOnly) null else ({ removePart(part) }),
                         onClick = { previewing = part },
                     )
                 }
@@ -171,7 +170,7 @@ internal fun MediaFileInputRow(
                             displayNameByFileName = displayNameByFileName
                         ),
                         leading = { AttachmentLeadingIcon(icon = HugeIcons.Video01) },
-                        onRemove = { removePart(part, part.url) }
+                        onRemove = if (readOnly) null else ({ removePart(part) }),
                     )
                 }
 
@@ -184,7 +183,7 @@ internal fun MediaFileInputRow(
                             displayNameByFileName = displayNameByFileName
                         ),
                         leading = { AttachmentLeadingIcon(icon = HugeIcons.MusicNote03) },
-                        onRemove = { removePart(part, part.url) }
+                        onRemove = if (readOnly) null else ({ removePart(part) }),
                     )
                 }
 
@@ -197,7 +196,7 @@ internal fun MediaFileInputRow(
                             displayNameByFileName = displayNameByFileName
                         ),
                         leading = { AttachmentLeadingIcon(icon = HugeIcons.Files02) },
-                        onRemove = { removePart(part, part.url) }
+                        onRemove = if (readOnly) null else ({ removePart(part) }),
                     )
                 }
 
@@ -211,7 +210,7 @@ internal fun MediaFileInputRow(
 private fun AttachmentChip(
     title: String,
     leading: @Composable () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: (() -> Unit)?,
     onClick: (() -> Unit)? = null,
 ) {
     Surface(
@@ -226,7 +225,7 @@ private fun AttachmentChip(
         Row(
             modifier = Modifier
                 .height(44.dp)
-                .padding(start = 8.dp, end = 4.dp),
+                .padding(start = 8.dp, end = if (onRemove != null) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -238,12 +237,14 @@ private fun AttachmentChip(
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.widthIn(min = 40.dp, max = 180.dp),
             )
-            CompactIconButton(
-                icon = HugeIcons.Cancel01,
-                contentDescription = stringResource(R.string.delete),
-                onClick = onRemove,
-                minimumTouchTargetSize = 32.dp,
-            )
+            if (onRemove != null) {
+                CompactIconButton(
+                    icon = HugeIcons.Cancel01,
+                    contentDescription = stringResource(R.string.delete),
+                    onClick = onRemove,
+                    minimumTouchTargetSize = 32.dp,
+                )
+            }
         }
     }
 }

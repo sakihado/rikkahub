@@ -38,6 +38,7 @@ internal fun ConversationStreamState.commitSince(
     val ids = current.messageNodes.mapTo(mutableSetOf()) { it.id }
     if (old.size != before.messageNodes.size || ids.size != current.messageNodes.size) return null
     val retained = before.messageNodes.filter { it.id in ids }
+    if (before.messageNodes.take(retained.size).map { it.id } != retained.map { it.id }) return null
     val history = ContextHistory(current)
     if (current.contextState.checkpoints.isNotEmpty() && history.checkpoints != ContextHistory(before).checkpoints) {
         return null
@@ -50,9 +51,12 @@ internal fun ConversationStreamState.commitSince(
     current.messageNodes.forEachIndexed { index, node ->
         val prior = retained.getOrNull(index)
         when {
-            prior == null -> appended += node.toDto(history)
+            prior == null -> appended += node.toDto(history, current, index)
             prior.id != node.id || prior.currentMessage.id != node.currentMessage.id -> return null
-            prior != node -> changed += node.toDto(history)
+            prior != node -> {
+                if (index < current.messageNodes.lastIndex) return null
+                changed += node.toDto(history, current, index)
+            }
             refreshVersions -> statuses += checkNotNull(history.statusFor(node.currentMessage.id))
         }
     }

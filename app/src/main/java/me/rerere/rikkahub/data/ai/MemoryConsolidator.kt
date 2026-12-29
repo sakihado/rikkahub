@@ -20,6 +20,8 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.common.android.Logging
+import me.rerere.rikkahub.data.ai.context.isDebugDelegated
+import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
@@ -368,8 +370,9 @@ private fun memoryTurnsOf(messages: List<UIMessage>): List<MemoryTurn> {
     }
 }
 
-// 只发了图片之类没有文字的轮次没有可提取的内容
-private val MemoryTurn.hasUserText: Boolean get() = userMessage.toText().isNotBlank()
+// 只发了图片之类没有文字的轮次，以及代发/通知等非本人输入，不能冒充本人确认进入长期记忆整理
+private val MemoryTurn.hasUserText: Boolean
+    get() = userMessage.personalInput && userMessage.toText().isNotBlank()
 
 /**
  * 第一次跟踪一个对话时的整理进度：只回看最近 [MAX_TURNS_PER_CONVERSATION] 轮。
@@ -443,5 +446,11 @@ internal fun List<IndexedValue<UIMessage>>.toMemoryTranscript(userLength: Int, a
         val memoryWrites = message.getTools().mapNotNull { tool ->
             tool.memoryWritePath()?.let { "[assistant updated memory: ${tool.toolName} $it]" }
         }
-        listOfNotNull("[${message.role.name} #$position]: $text".takeIf { text.isNotEmpty() }) + memoryWrites
+        val speaker = when {
+            message.role != MessageRole.USER -> message.role.name
+            message.isDebugDelegated -> "DELEGATED_USER"
+            !message.personalInput -> "RUNTIME"
+            else -> "USER"
+        }
+        listOfNotNull("[$speaker #$position]: $text".takeIf { text.isNotEmpty() }) + memoryWrites
     }.joinToString("\n\n")

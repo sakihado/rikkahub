@@ -21,7 +21,6 @@ class ChatInputState {
     var editingReasoning by mutableStateOf<TextFieldState?>(null)
         private set
     private var editingParts by mutableStateOf<List<UIMessagePart>?>(null)
-    private var editingAttachmentUrls: Set<String> = emptySet()
 
     fun clearInput() {
         textContent.setTextAndPlaceCursorAtEnd("")
@@ -30,7 +29,6 @@ class ChatInputState {
         editingVersion = null
         editingReasoning = null
         editingParts = null
-        editingAttachmentUrls = emptySet()
     }
 
     fun isEditing() = editingMessage != null
@@ -43,7 +41,6 @@ class ChatInputState {
         editingVersion = null
         editingReasoning = null
         editingParts = null
-        editingAttachmentUrls = emptySet()
     }
 
     fun setMessageText(text: String) {
@@ -73,8 +70,7 @@ class ChatInputState {
         editingReasoning = reasoning?.let { TextFieldState(it.reasoning) }
         messageContent =
             contents.filter { it !is UIMessagePart.Text && (reasoning == null || it !is UIMessagePart.Reasoning) }
-        editingParts = contents
-        editingAttachmentUrls = contents.mapNotNull { it.attachmentUrlOrNull() }.toSet()
+        editingParts = contents.takeIf { isEditing() }
     }
 
     fun getContents(): List<UIMessagePart> {
@@ -139,7 +135,7 @@ class ChatInputState {
             editingMessage = editingMessage,
             editingVersion = editingVersion,
             editingReasoning = editingReasoning?.text?.toString(),
-            editingParts = editingParts?.toList(),
+            editingParts = if (isEditing()) editingParts?.toList() else null,
         )
     }
 
@@ -153,20 +149,18 @@ class ChatInputState {
                 clearInput()
                 return
             }
+            editingMessage = targetEditingMessage
             editingVersion = draft.editingVersion
             val originalParts = draft.editingParts
             if (originalParts != null) {
                 setContents(originalParts)
-                editingMessage = targetEditingMessage
                 textContent.setTextAndPlaceCursorAtEnd(draft.text)
                 messageContent = draft.attachments
                 if (draft.editingReasoning != null) {
                     editingReasoning?.setTextAndPlaceCursorAtEnd(draft.editingReasoning)
                 }
             } else {
-                editingMessage = targetEditingMessage
                 editingParts = null
-                editingAttachmentUrls = emptySet()
                 editingReasoning = draft.editingReasoning?.let { TextFieldState(it) }
                 textContent.setTextAndPlaceCursorAtEnd(draft.text)
                 messageContent = draft.attachments
@@ -178,7 +172,6 @@ class ChatInputState {
         editingVersion = null
         editingReasoning = null
         editingParts = null
-        editingAttachmentUrls = emptySet()
         textContent.setTextAndPlaceCursorAtEnd(draft.text)
         messageContent = draft.attachments
     }
@@ -220,16 +213,6 @@ class ChatInputState {
     }
 
     /**
-     * 仅删除当前输入组件临时新增的本地文件。
-     * 编辑历史消息时，原有附件不在这里删除，由会话层统一做差异清理。
-     */
-    fun shouldDeleteFileOnRemove(part: UIMessagePart): Boolean {
-        val url = part.attachmentUrlOrNull() ?: return false
-        if (!url.startsWith("file:")) return false
-        return url !in editingAttachmentUrls
-    }
-
-    /**
      * 只有一段思考加正文的消息才允许改思考内容。
      * 带 metadata 的思考（Claude/Gemini 签名、OpenAI 加密内容等）回传时要和原文对得上，改了会失效或被拒，不允许编辑。
      */
@@ -237,15 +220,5 @@ class ChatInputState {
         if (!all { it is UIMessagePart.Text || it is UIMessagePart.Reasoning }) return null
         val reasoning = filterIsInstance<UIMessagePart.Reasoning>().singleOrNull() ?: return null
         return reasoning.takeIf { it.metadata.isNullOrEmpty() }
-    }
-
-    private fun UIMessagePart.attachmentUrlOrNull(): String? {
-        return when (this) {
-            is UIMessagePart.Image -> this.url
-            is UIMessagePart.Video -> this.url
-            is UIMessagePart.Audio -> this.url
-            is UIMessagePart.Document -> this.url
-            else -> null
-        }
     }
 }

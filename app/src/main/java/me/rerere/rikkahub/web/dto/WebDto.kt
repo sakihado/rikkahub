@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.web.dto
 
+import me.rerere.rikkahub.data.ai.branchKey
+import me.rerere.rikkahub.data.ai.branchStateKey
+import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.model.attemptOnly
 import me.rerere.rikkahub.data.model.supplementIndices
 import me.rerere.rikkahub.data.ai.context.displayCard
@@ -45,7 +48,8 @@ data class SendMessageRequest(
 
 @Serializable
 data class RegenerateRequest(
-    val messageId: String
+    val messageId: String,
+    val expectedScope: String? = null,
 )
 
 @Serializable
@@ -64,7 +68,8 @@ data class EditMessageRequest(
 
 @Serializable
 data class ForkConversationRequest(
-    val messageId: String
+    val messageId: String,
+    val expectedPrefix: String? = null,
 )
 
 @Serializable
@@ -186,6 +191,7 @@ data class ConversationDto(
     val handoffs: List<CheckpointDto> = emptyList(),
     val maintenance: List<MaintenanceRecordDto> = emptyList(),
     val maintenanceFollowUp: MaintenanceFollowUp? = null,
+    val selectionStateVersion: String = "",
 )
 
 /** Only counters and outcome codes cross the Web boundary, never planner fingerprints or sources. */
@@ -245,7 +251,9 @@ data class MessageNodeDto(
     val contextStatus: MessageContextStatus? = null,
     val id: String,
     val messages: List<MessageDto>,
-    val selectIndex: Int
+    val selectIndex: Int,
+    val prefixVersion: String = "",
+    val regenerateScope: String? = null,
 )
 
 @Serializable
@@ -396,7 +404,7 @@ fun Project.toDto() = FolderDto(
 
 fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
     val history = ContextHistory(this)
-    return webView(isGenerating, history, messageNodes.map { it.toDto(history) })
+    return webView(isGenerating, history, messageNodes.mapIndexed { index, node -> node.toDto(history, this, index) })
 }
 
 internal fun Conversation.webView(
@@ -415,6 +423,7 @@ internal fun Conversation.webView(
         replyMessageId = replyNode?.currentMessage?.id?.toString(),
         maintenance = contextState.records.map { it.toWebRecord() },
         maintenanceFollowUp = history.maintenanceFollowUp(),
+        selectionStateVersion = branchStateKey(),
         handoffs = history.checkpoints.map { entry ->
             val inputs = entry.evidence
             if (inputs == null) for (slice in entry.slices()) {
@@ -437,14 +446,20 @@ internal fun Conversation.webView(
     )
 }
 
-internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
+internal fun MessageNode.toDto(
+    history: ContextHistory,
+    conversation: Conversation? = null,
+    index: Int = -1,
+) = MessageNodeDto(
     contextStatus = history.statusFor(currentMessage.id),
     id = id.toString(),
-    messages = messages.mapIndexed { index, message ->
+    messages = messages.mapIndexed { i, message ->
         val dto = history.displayCard(message).toDto()
-        candidates?.get(index)?.let { dto.copy(supplementIndices = it.supplementIndices(), attemptOnly = attemptOnly) } ?: dto
+        candidates?.get(i)?.let { dto.copy(supplementIndices = it.supplementIndices(), attemptOnly = attemptOnly) } ?: dto
     },
-    selectIndex = selectIndex
+    selectIndex = selectIndex,
+    prefixVersion = if (conversation != null && index >= 0) conversation.branchKey(index + 1) else "",
+    regenerateScope = conversation?.regenerateScope(selectedId),
 )
 
 fun UIMessage.toDto(preview: Boolean = false): MessageDto {

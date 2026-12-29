@@ -34,8 +34,12 @@ internal val UIMessage.hasUncommittedParts: Boolean
 
 internal val UIMessage.answerOrInput get() = originalSite?.candidateId ?: id
 internal val UIMessage.startsTurn get() = role == MessageRole.USER && originalSite?.questionId == null
-internal val UIMessage.personalInput get() = role == MessageRole.USER && !isSynthetic && !isNoticeOnly &&
-    originalSite?.personal != false
+internal val UIMessage.isDebugDelegated: Boolean
+    get() = role == MessageRole.USER && !isNoticeOnly && (
+        originalSite?.let { !it.personal } == true ||
+            parts.any { it.metadata?.get("source") == kotlinx.serialization.json.JsonPrimitive("debug_send") }
+    )
+internal val UIMessage.personalInput get() = role == MessageRole.USER && !isSynthetic && !isNoticeOnly && !isDebugDelegated
 
 /** A supplement is another input in the same question, not the start of a new turn. */
 internal val List<UIMessage>.questionStart get() = indexOfLast { it.startsTurn }.coerceAtLeast(0)
@@ -134,6 +138,7 @@ data class MessageContextStatus(
     val summary: String?,
     val excluded: Boolean = false,
     val exclusionHandoffs: Int = 0,
+    val delegated: Boolean = false,
 ) {
     val whole get() = !excluded && bodyPinned && tools.all { it.pinned }
     val protected get() = !excluded && (bodyPinned || tools.any { it.pinned })

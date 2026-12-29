@@ -25,7 +25,7 @@ sealed interface ConversationAction {
         val parts: List<UIMessagePart>?,
         val previous: PendingSupplement? = null,
     ) : ConversationAction
-    data class Regenerate(val messageId: Uuid) : Immediate
+    data class Regenerate(val messageId: Uuid, val expectedScope: String? = null) : Immediate
     data class Continue(val messageId: Uuid) : Immediate
     data class RemoveQueued(val itemId: Uuid) : Immediate
     data class EditQueued(val itemId: Uuid, val parts: List<UIMessagePart>) : Immediate
@@ -39,7 +39,7 @@ sealed interface ConversationAction {
         val version: String? = null,
     ) : ConversationAction
     data class Delete(val messageId: Uuid, val failIfMissing: Boolean = true) : ConversationAction
-    data class Fork(val messageId: Uuid) : ConversationAction
+    data class Fork(val messageId: Uuid, val expectedPrefix: String? = null) : ConversationAction
     data class Select(val nodeId: Uuid, val index: Int, val version: String? = null) : ConversationAction
     data class SetTitle(val title: String) : ConversationAction
     data class SetArchived(val archived: Boolean) : ConversationAction

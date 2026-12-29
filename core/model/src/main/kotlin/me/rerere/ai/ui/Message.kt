@@ -62,6 +62,8 @@ data class UIMessage(
     val partialToolSteps: Set<Int?> = emptySet(),
     // Present only on the read-only context projection. Never a display coordinate or dispatch right.
     @Transient val originalSite: OriginalSite? = null,
+    // Display-only indices of adopted user supplement labels and parts on a v2 answer card.
+    @Transient val supplementPartIndices: Set<Int> = emptySet(),
 ) {
     // Single-label compatibility views, not proof of origin for an individual part.
     val modelId get() = executionSegments.lastOrNull()?.source?.modelId ?: legacyModelId

@@ -31,21 +31,97 @@ import kotlin.uuid.Uuid
 data class SupplementTarget(val nodeId: Uuid, val replyId: Uuid, val run: ExecutionStart)
 
 /** Keep a constant-size branch binding, not a second transcript or a growing directory in each run. */
-private fun Conversation.branchKey(position: Int): String = fingerprint(buildString {
+fun Conversation.branchKey(position: Int = messageNodes.size): String = fingerprint(buildString {
     for (i in 0 until position) {
         val node = messageNodes[i]
         append(node.id).append(':').append(node.selectedId).append(';')
     }
 })
 
+/** Selected prefix through [messageId] (inclusive), or null when [messageId] is not currently selected. */
+fun Conversation.prefixKey(messageId: Uuid): String? {
+    val index = messageNodes.indexOfFirst { it.selectedId == messageId }
+    return if (index < 0) null else branchKey(index + 1)
+}
+
+/** Selected branch identity including each node's latest durable step, for truncation/regeneration scope. */
+fun Conversation.branchStateKey(position: Int = messageNodes.size): String = fingerprint(buildString {
+    for (i in 0 until position) {
+        val current = messageNodes[i]
+        val tail = current.selectedCandidate?.originals?.lastOrNull()?.id?.toString()
+            ?: "${current.currentMessage.parts.size}:${current.currentMessage.stopReason}"
+        append(current.id).append(':').append(current.selectedId).append(':').append(tail).append(';')
+    }
+})
+
+/**
+ * Confirmation scope for regenerating [messageId], or null when [messageId] cannot be reliably
+ * regenerated from the current branch (not selected, ACP, missing/deleted opening question,
+ * or consecutive assistant replies without an opening input).
+ *
+ * USER regeneration truncates everything below the target, so it binds the full selected branch
+ * including each node's latest durable step. ASSISTANT regeneration creates a sibling candidate
+ * at the target node, so it binds the selected prefix through that node.
+ */
+fun Conversation.regenerateScope(messageId: Uuid): String? {
+    if (config?.acp != null) return null
+    val index = messageNodes.indexOfFirst { it.selectedId == messageId }
+    if (index < 0) return null
+    val node = messageNodes[index]
+    val endExclusive = when (node.role) {
+        me.rerere.ai.core.MessageRole.USER -> {
+            if (node.candidates != null && node.selectedCandidate?.isAnswer != false) return null
+            messageNodes.size
+        }
+        me.rerere.ai.core.MessageRole.ASSISTANT -> {
+            if (index == 0) return null
+            val opening = messageNodes[index - 1]
+            if (opening.role != me.rerere.ai.core.MessageRole.USER) return null
+            val existing = node.selectedCandidate
+            if (existing != null) {
+                if (!existing.isAnswer || existing.questionRemoved) return null
+                val qid = existing.questionId ?: return null
+                if (opening.selectedCandidate?.isAnswer != false) return null
+                if (opening.candidates?.none { it.id == qid } != false) return null
+            }
+            index + 1
+        }
+        else -> return null
+    }
+    return branchStateKey(endExclusive)
+}
+
 fun Conversation.owns(target: SupplementTarget): Boolean {
     val index = target.run.position
-    if (messageNodes.getOrNull(index)?.id != target.nodeId || config?.acp != null || target.run.conversationId != id ||
-        target.replyId in contextState.excludedMessages) return false
+    if (index <= 0 || messageNodes.getOrNull(index)?.id != target.nodeId || config?.acp != null ||
+        target.run.conversationId != id || target.replyId in contextState.excludedMessages) return false
     val current = messageNodes[index].selectedCandidate ?: return false
-    return current.id == target.replyId && current.execution == target.run &&
+    return current.id == target.replyId && !current.questionRemoved && current.execution == target.run &&
         current.questionId !in contextState.excludedMessages &&
         current.questionId == messageNodes[index - 1].selectedId && branchKey(index) == target.run.branchKey
+}
+
+/**
+ * True when [candidate]'s latest execution can still legitimately receive or carry unreturned
+ * pending supplements (either right now or after reverting a temporary candidate switch,
+ * exclusion, or model choice). False when its receiver is permanently lost (deleted opening
+ * question, shifted position, retired non-tail regeneration, ACP, or terminal settlement).
+ */
+fun Conversation.canStillCarryPending(nodeIndex: Int, candidate: HistoryCandidate): Boolean {
+    if (config?.acp != null || !candidate.isAnswer || candidate.questionRemoved) return false
+    val run = candidate.execution ?: return false
+    if (run.conversationId != id || run.position != nodeIndex || nodeIndex <= 0) return false
+    val opening = messageNodes.getOrNull(nodeIndex - 1) ?: return false
+    val qid = candidate.questionId ?: return false
+    if (opening.candidates?.any { it.id == qid } != true) return false
+    val isReplySlot = nodeIndex == messageNodes.lastIndex || contextState.regeneratingReplyId == candidate.id
+    if (!isReplySlot) return false
+    return when (candidate.settlement?.reason) {
+        null -> true
+        AssistantStopReason.AWAITING_APPROVAL -> candidate.calls.values.any { it.isPending }
+        AssistantStopReason.RUNNING -> candidate.canResumeOriginal()
+        else -> false
+    }
 }
 
 fun Conversation.changeCandidate(nodeId: Uuid, change: (HistoryCandidate) -> HistoryCandidate): Conversation {
@@ -68,10 +144,18 @@ fun Conversation.startOriginalTurn(
 ): Pair<Conversation, SupplementTarget> {
     check(config?.acp == null)
     val position = messageNodes.indexOfFirst { it.id == nodeId }.let { if (it < 0) messageNodes.size else it }
+    check(position > 0) { "Missing opening input" }
+    val opening = messageNodes[position - 1]
     val run = ExecutionStart(id, destination, position, branchKey(position))
-    val input = messageNodes[position - 1].selectedId
+    val input = opening.selectedId
     val candidate = if (continuedId == null) {
-        check(messageNodes[position - 1].selectedCandidate?.isAnswer == false)
+        check(opening.selectedCandidate?.isAnswer == false) { "Opening node is not a user input" }
+        if (position < messageNodes.size) {
+            val existing = checkNotNull(messageNodes[position].selectedCandidate)
+            check(existing.isAnswer && !existing.questionRemoved) { "Original question was deleted" }
+            val qid = checkNotNull(existing.questionId) { "Missing opening input" }
+            check(opening.candidates?.any { it.id == qid } == true) { "Original question no longer precedes reply" }
+        }
         HistoryCandidate.answer(input).append(run)
     } else {
         val old = checkNotNull(messageNodes[position].selectedCandidate)

@@ -71,7 +71,8 @@ import me.rerere.ui.components.RikkaConfirmDialog
 fun ColumnScope.ChatMessageActionButtons(
     node: MessageNode,
     onUpdate: (MessageNode) -> Unit,
-    onRegenerate: () -> Unit,
+    onRegenerate: (expectedScope: String?) -> Unit,
+    captureRegenerateScope: () -> String?,
     onContinue: (() -> Unit)? = null,
     onOpenActionSheet: () -> Unit,
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
@@ -80,8 +81,10 @@ fun ColumnScope.ChatMessageActionButtons(
     val message = node.currentMessage
     val context = LocalContext.current
     val settings = LocalSettings.current
+    var pendingRetryScope by remember(message.id) { mutableStateOf<String?>(null) }
     var chooseRetry by remember(message.id) { mutableStateOf(false) }
     var showTranslateDialog by remember(message.id) { mutableStateOf(false) }
+    var pendingRegenerateScope by remember(message.id) { mutableStateOf<String?>(null) }
     var showRegenerateConfirm by remember(message.id) { mutableStateOf(false) }
 
     FlowRow(
@@ -100,12 +103,15 @@ fun ColumnScope.ChatMessageActionButtons(
             contentDescription = stringResource(R.string.regenerate),
             highlighted = hasBreakpointRetry,
             onClick = {
+                val scope = captureRegenerateScope() ?: ""
                 if (message.role == MessageRole.USER) {
+                    pendingRegenerateScope = scope
                     showRegenerateConfirm = true
                 } else if (onContinue != null) {
+                    pendingRetryScope = scope
                     chooseRetry = true
                 } else {
-                    onRegenerate()
+                    onRegenerate(scope)
                 }
             },
         )
@@ -201,13 +207,19 @@ fun ColumnScope.ChatMessageActionButtons(
         RetryChoiceSheet(
             onContinue = {
                 chooseRetry = false
+                pendingRetryScope = null
                 onContinue()
             },
             onRegenerate = {
+                val scope = pendingRetryScope
                 chooseRetry = false
-                onRegenerate()
+                pendingRetryScope = null
+                onRegenerate(scope)
             },
-            onDismissRequest = { chooseRetry = false },
+            onDismissRequest = {
+                chooseRetry = false
+                pendingRetryScope = null
+            },
         )
     }
     // Regenerate confirmation dialog
@@ -217,10 +229,15 @@ fun ColumnScope.ChatMessageActionButtons(
         confirmText = stringResource(R.string.confirm),
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
+            val scope = pendingRegenerateScope
             showRegenerateConfirm = false
-            onRegenerate()
+            pendingRegenerateScope = null
+            onRegenerate(scope)
         },
-        onDismiss = { showRegenerateConfirm = false },
+        onDismiss = {
+            showRegenerateConfirm = false
+            pendingRegenerateScope = null
+        },
         text = { Text(stringResource(R.string.regenerate_confirm_message)) }
     )
 }

@@ -23,6 +23,8 @@ import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.isDebugDelegated
+import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
@@ -423,5 +425,86 @@ class DebugActionsTest {
         assertFalse(d.isAuthorized(a, b))
         assertTrue(d.isAuthorized(b, a))
         assertTrue(d.isAuthorized(chat.id, b))
+    }
+
+    @Test
+    fun `diagnostic edit of normal and delegated queued messages enforces separate grant scope observer and single use`() = runTest {
+        val observerA = Uuid.random()
+        val observerB = Uuid.random()
+        val d = ChatDiagnostics(this) { File("unused") }
+        val snap = DebugTargetSnapshot(chat.id, "")
+        val shortA = checkNotNull(d.authorize(observerA, chat.id, snap))
+        val shortB = checkNotNull(d.authorize(observerB, chat.id, snap))
+
+        fun enqueueSend(observer: Uuid, short: String, call: String, scope: String): String {
+            val proposal = d.ensureProposal(observer, call, short, "send", "", "v", ConversationAction.Send(message.parts), scope)
+            d.consumeProposal(observer, call, true, proposal.requestId)
+            assertTrue(d.schedule(proposal, scope, null) {
+                d.updateRequest(proposal.requestId, DebugRequestStatus.ACCEPTED, proposal.requestId)
+                d.progress(proposal.requestId, "queued")
+            })
+            return proposal.requestId
+        }
+        fun acceptEdit(observer: Uuid, short: String, call: String, itemId: Uuid, scope: String): String {
+            val editAction = ConversationAction.EditQueued(itemId, listOf(UIMessagePart.Text("edited")))
+            val proposal = d.ensureProposal(observer, call, short, "edit", "", "v", editAction, scope)
+            d.consumeProposal(observer, call, true, proposal.requestId)
+            assertTrue(d.schedule(proposal, scope, null) {
+                d.updateRequest(proposal.requestId, DebugRequestStatus.ACCEPTED, proposal.requestId)
+            })
+            return proposal.requestId
+        }
+
+        // 1. Normal user-queued message edited by diagnostic request `second` (debugRequestId == null, editedBy == second).
+        val inbox = ConversationInbox()
+        inbox.enqueue(listOf(UIMessagePart.Text("user normal")), answer = true, debugRequestId = null)
+        val normalId = inbox.state.value.messages.single().id
+        val editNormal = acceptEdit(observerA, shortA, "edit-normal", normalId, "scope-1")
+        inbox.finishEdit(normalId, listOf(UIMessagePart.Text("rewritten by diag")), editor = editNormal)
+        val editedNormal = (inbox.takeNext() as InboxTurn.Message).message
+        assertNull(editedNormal.debugRequestId)
+        assertEquals(editNormal, editedNormal.editedBy)
+        assertTrue(editedNormal.isDelegated)
+        assertEquals(InputOrigin.Delegated(editNormal), editedNormal.asHistoryInput().origin)
+        assertTrue(editedNormal.asUserMessage().let { it.isDebugDelegated && !it.personalInput })
+        // Scope change fails closed; matching scope passes once and cannot be replayed.
+        assertFalse(d.beginQueued(null, editNormal, chat.id, "scope-2"))
+        assertTrue(d.beginQueued(null, editNormal, chat.id, "scope-1"))
+        assertTrue(d.isQueuedAuthorized(null, editNormal, chat.id, "scope-1"))
+        assertFalse(d.isQueuedAuthorized(null, editNormal, chat.id, "scope-2"))
+        assertFalse(d.beginQueued(null, editNormal, chat.id, "scope-1"))
+
+        // 2. Delegated queued message `first` edited by another observer `observerB` -> rejected!
+        val firstSend = enqueueSend(observerA, shortA, "send-1", "scope-1")
+        inbox.enqueue(listOf(UIMessagePart.Text("from A")), answer = true, debugRequestId = firstSend)
+        val delId = inbox.state.value.messages.single().id
+        val crossObserverEdit = acceptEdit(observerB, shortB, "edit-by-B", delId, "scope-1")
+        inbox.finishEdit(delId, listOf(UIMessagePart.Text("hijacked by B")), editor = crossObserverEdit)
+        val crossEdited = (inbox.takeNext() as InboxTurn.Message).message
+        assertFalse(d.beginQueued(crossEdited.debugRequestId, crossEdited.editedBy, chat.id, "scope-1"))
+
+        // 3. Delegated queued message `first2` edited by SAME observer `edit2`: scope change or revoke+regrant rejects!
+        val firstSend2 = enqueueSend(observerA, shortA, "send-2", "scope-1")
+        val sameObserverEdit = acceptEdit(observerA, shortA, "edit-by-A", Uuid.random(), "scope-1")
+        assertFalse(d.beginQueued(firstSend2, sameObserverEdit, chat.id, "scope-changed"))
+        d.revoke(observerA, chat.id)
+        d.authorize(observerA, chat.id, snap)
+        assertFalse(d.beginQueued(firstSend2, sameObserverEdit, chat.id, "scope-1"))
+
+        // 4. EditQueued approvalVersion binds scope, answer, debugRequestId and editedBy.
+        inbox.enqueue(listOf(UIMessagePart.Text("queued")), answer = true, debugRequestId = null)
+        val qItem = inbox.state.value.messages.single()
+        val editCmd = ConversationAction.EditQueued(qItem.id, listOf(UIMessagePart.Text("new")))
+        val v1 = editCmd.approvalVersion(chat, inbox.state.value, null, null, "scope-a", "new")
+        val v2 = editCmd.approvalVersion(chat, inbox.state.value, null, null, "scope-b", "new")
+        assertNotEquals(v1, v2)
+
+        // 5. v2 InputOrigin.Delegated (including attachment-only) sets MessageContextStatus.delegated & excludes personalInput.
+        val delegatedInput = HistoryInput(InputOrigin.Delegated("req-99"), listOf(image))
+        val v2DelegatedChat = chat.copy(messageNodes = listOf(MessageNode(candidates = listOf(HistoryCandidate.input(delegatedInput)))))
+        val status = checkNotNull(ContextHistory(v2DelegatedChat).statusFor(delegatedInput.id))
+        assertTrue(status.delegated)
+        assertTrue(v2DelegatedChat.toDto().messages.single().contextStatus?.delegated == true)
+        assertFalse(ContextHistory(v2DelegatedChat).branch.single().personalInput)
     }
 }

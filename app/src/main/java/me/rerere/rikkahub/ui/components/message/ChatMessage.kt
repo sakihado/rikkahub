@@ -124,10 +124,13 @@ internal fun ChatMessage(
     model: Model? = null,
     assistant: Assistant? = null,
     lastMessage: Boolean = false,
-    onFork: () -> Unit,
-    onRegenerate: () -> Unit,
+    onFork: (expectedPrefix: String?) -> Unit,
+    captureForkPrefix: () -> String?,
+    onRegenerate: (expectedScope: String?) -> Unit,
+    captureRegenerateScope: () -> String?,
     onContinue: (() -> Unit)? = null,
-    onEdit: () -> Unit,
+    onEdit: (editVersion: String?) -> Unit,
+    captureEditVersion: () -> String?,
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onUpdate: (MessageNode) -> Unit,
@@ -147,7 +150,7 @@ internal fun ChatMessage(
         ChatMessageNotices(
             message = message,
             // 回复失败时这是最后一个节点，没有助手消息可以点重新生成
-            onRetry = onRegenerate.takeIf { lastMessage && !loading },
+            onRetry = { onRegenerate(captureRegenerateScope() ?: "") }.takeIf { lastMessage && !loading },
             onDelete = onDelete,
             modifier = modifier,
         )
@@ -161,6 +164,8 @@ internal fun ChatMessage(
         fontFamily = chatFontFamily
     )
     var showActionsSheet by remember(message.id) { mutableStateOf(false) }
+    var sheetForkPrefix by remember(message.id) { mutableStateOf<String?>(null) }
+    var sheetEditVersion by remember(message.id) { mutableStateOf<String?>(null) }
     var showSignatureRecoveryConfirm by remember(message.id) { mutableStateOf(false) }
     var showSelectCopySheet by remember(message.id) { mutableStateOf(false) }
     val navController = LocalNavController.current
@@ -209,7 +214,7 @@ internal fun ChatMessage(
                 onToolAnswer = onToolAnswer,
                 onDebugSendApproval = onDebugSendApproval,
                 exposure = exposure,
-                onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                onUserMessageClick = if (message.role == MessageRole.USER) { { onEdit(captureEditVersion()) } } else null,
                 onRestoreAttachment = onRestoreAttachment,
             )
 
@@ -245,10 +250,13 @@ internal fun ChatMessage(
                     }
                     ChatMessageActionButtons(
                         onRegenerate = onRegenerate,
+                        captureRegenerateScope = captureRegenerateScope,
                         onContinue = onContinue,
                         node = actionNode,
                         onUpdate = onUpdate,
                         onOpenActionSheet = {
+                            sheetForkPrefix = captureForkPrefix() ?: ""
+                            sheetEditVersion = captureEditVersion()
                             showActionsSheet = true
                         },
                         onTranslate = onTranslate,
@@ -283,10 +291,10 @@ internal fun ChatMessage(
     if (showActionsSheet && actionNode != null) {
         ChatMessageActionsSheet(
             message = actionNode.currentMessage,
-            onEdit = onEdit,
+            onEdit = { onEdit(sheetEditVersion) },
             onDelete = onDelete,
             onShare = onShare,
-            onFork = onFork,
+            onFork = { onFork(sheetForkPrefix) },
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },
@@ -318,6 +326,8 @@ internal fun ChatMessage(
             },
             onDismissRequest = {
                 showActionsSheet = false
+                sheetForkPrefix = null
+                sheetEditVersion = null
             }
         )
     }

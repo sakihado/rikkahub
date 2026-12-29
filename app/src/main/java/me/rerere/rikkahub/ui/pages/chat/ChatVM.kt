@@ -146,6 +146,8 @@ class ChatVM(
         chatService
             .getProcessingStatusFlow(_conversationId)
 
+    internal val liveSupplementStep = chatService.getLiveSupplementStepFlow(_conversationId)
+
     init {
         // 添加对话引用
         chatService.addConversationReference(_conversationId)
@@ -417,13 +419,26 @@ class ChatVM(
         }
     }
 
-    suspend fun forkMessage(message: UIMessage): Conversation {
-        return chatService.perform(_conversationId, ConversationAction.Fork(message.id)).fork!!
+    suspend fun forkMessage(message: UIMessage, expectedPrefix: String? = null): Conversation? {
+        return try {
+            chatService.perform(_conversationId, ConversationAction.Fork(message.id, expectedPrefix)).fork
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            chatService.addError(error, _conversationId, title = context.getString(R.string.error_title_operation))
+            null
+        }
     }
 
     fun deleteMessage(message: UIMessage) {
         viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.Delete(message.id, failIfMissing = false))
+            try {
+                chatService.perform(_conversationId, ConversationAction.Delete(message.id, failIfMissing = false))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                chatService.addError(error, _conversationId, title = context.getString(R.string.error_title_operation))
+            }
         }
     }
 
@@ -437,9 +452,9 @@ class ChatVM(
 
     fun continueFromBreakpoint(id: Uuid) = chatService.submit(_conversationId, ConversationAction.Continue(id))
 
-    fun regenerateAtMessage(message: UIMessage) {
+    fun regenerateAtMessage(message: UIMessage, expectedScope: String? = null) {
         analytics.logEvent("ai_regenerate_at_message", null)
-        chatService.submit(_conversationId, ConversationAction.Regenerate(message.id))
+        chatService.submit(_conversationId, ConversationAction.Regenerate(message.id, expectedScope))
     }
 
     fun handleToolApproval(
