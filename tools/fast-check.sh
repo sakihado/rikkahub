@@ -15,7 +15,8 @@ Scopes:
   ai         Model, engine, runtime and protocol unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
   web        Frontend typecheck and SSE tests; no Gradle or auto-fixing lint.
-  pre-push   Model + engine + runtime + AI + optional workspace tests + App compilation/resources
+  pre-push   Kotlin navigation map (Python 3), then Model + engine + runtime + AI + optional
+             workspace tests + App compilation/resources
              + AndroidTest Kotlin compilation and asset merge + core app tests; no emulator.
 
 Options:
@@ -164,6 +165,9 @@ if [[ $cpus != none ]]; then
     fi
 fi
 
+# Kotlin-only edits can invalidate the map. Reuse CI's exact check, not the
+# whole Python suite (which itself exercises this wrapper).
+nav_command=(python3 -B -m unittest tools.tests.test_code_nav.NavigationTest.test_map_resolves_in_this_tree_without_ast_grep)
 gradle_command=("${affinity[@]}" ./gradlew "${tasks[@]}" "${gradle_args[@]}" --no-daemon --console=plain)
 web_command=(pnpm --dir web-ui run typecheck)
 
@@ -174,6 +178,9 @@ print_command() {
 }
 
 printf '==> fast-check scope: %s\n' "$mode"
+if [[ $mode == pre-push ]] && ! $dry_run; then
+    print_command "${nav_command[@]}"
+fi
 $with_web && print_command "${web_command[@]}"
 [[ $mode == web ]] || print_command "${gradle_command[@]}"
 if $plan; then
@@ -235,6 +242,10 @@ run_step() {
 }
 
 run_step whitespace plain check_whitespace
+if [[ $mode == pre-push ]] && ! $dry_run; then
+    command -v python3 >/dev/null 2>&1 || die 'Python 3 is required to check docs/code-navigation.md.'
+    run_step code-navigation plain "${nav_command[@]}"
+fi
 if $with_web; then
     run_step web-typecheck plain "${web_command[@]}"
 fi
@@ -251,3 +262,6 @@ else
 fi
 printf 'status=%s\nscope=%s\nelapsed_seconds=%s\n' "$result" "$mode" "$((SECONDS - start))" > "$run_dir/result.txt"
 printf 'Logs/result: %s\n' "$run_dir"
+if [[ $mode == pre-push ]] && ! $dry_run; then
+    printf '设备验收按风险选组，不随 push 全派。收官核对同一候选 SHA；见 tools/FAST_CHECK.md「业务验收选择」。\n'
+fi

@@ -8,7 +8,9 @@
 | `ai` | Model、Engine、Runtime、AI 单测，不编译 App |
 | `resources` | App 资源链接与必要的 Manifest 处理，不打包 |
 | `web` | React Router 类型生成、TypeScript 和 SSE 测试，不运行 Gradle |
-| `pre-push` | Model、Engine、Runtime、AI、App、资源、AndroidTest Kotlin 编译与测试资产合并；桌面默认含 workspace，ARM64 默认不含 |
+| `pre-push` | 先验 Kotlin 导航表，再验 Model、Engine、Runtime、AI、App、资源、AndroidTest Kotlin 编译与测试资产合并；桌面默认含 workspace，ARM64 默认不含 |
+
+即使只改 Kotlin，删除或移动符号也会让[代码导航](../docs/code-navigation.md)失效。`pre-push` 在 Web 和 Gradle 前用 Python 3 运行 CI 同一项导航表检查；失败按 `feature`、`entry` 和文件定位，更新到实际入口。它不递归运行整套 wrapper 测试。
 
 设备组共用测试 APK。即使只改正式代码，一个回调签名变化也可能让三组在运行前一起编译失败。因此在同一次 `pre-push` 中检查设备测试源码和资产生成、合并，不按 `androidTest/` 是否改动来跳过。**不打包、不启动模拟器**，不能证明运行时能读到夹具；改动夹具或打包规则时另核对合并产物并跑对应设备组。
 
@@ -42,9 +44,10 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 ### 业务验收选择
 
-- **普通批次**：先过本地准入，再按可能破坏的行为选测，不按改动路径或推送次数全派。普通设置、独立 UI 等用常规 CI；迁移和恢复选 `room`，停止和排队选 `smoke`，原件生成和执行中补充选 `originals`。影响多条链路则组合；修改测试框架验证受影响的组。
+- **普通批次**：先过本地准入，按本批可能破坏的行为选下表对应组，可不派、单选或组合。普通设置、独立 UI 或纯算法调整优先常规 CI 和针对性回归；改设备测试框架要验证受影响的组。先按候选 SHA 和组别查已有运行；匹配的报告核对后复用，仍在跑的记下运行 ID，待结果出来再核对，不重复派发。
 - **重大里程碑**：涉及会话执行与历史存储的跨组件重构收官，在同一最终候选 SHA 上核对常规 CI 和 `room`、`smoke`、`originals` 三组结果，另补专项指定场景。中间提交可以待验；指定场景失败、跳过、缺报告都不能算通过。全套不含 `live`，也不是每次 push 或 APK 发布的门槛。
-- **结果分开报**：Actions 中 `verify` 是常规验证，`release` / `both` 含打包，`E2E / …` 是设备验收。失败先看实际停止的步骤，区分构建、业务回归、测试代码或夹具、基础设施；证据不足写待定位。相同 SHA 的同一编译错误合并说明，不把没执行的场景报成业务失败，也不靠自动重试消除失败。
+- **例如 H05**：调旧库迁移样本时先验 `room`；正式替换会话执行和存储路径、准备收官时才必须在同一候选上验三组。设备测试只覆盖列出的场景，不能替代常规 CI；常规 CI 也不证明设备升级成功。
+- **结果分开报**：Actions 中 `verify` 是常规验证，`release` / `both` 含打包，`E2E / …` 是设备验收。失败先看实际停止的步骤，区分构建、业务回归、测试代码或夹具、基础设施；证据不足写待定位。相同 SHA 的同一前置错误合并说明，不把没执行的场景报成业务失败，也不靠自动重试消除失败。
 
 行为保持型重构先在原实现固定同一场景的基线（请求、实际派发、存储、重开），验收时说明有意变化；不因改了类名就重写预期。
 
@@ -56,6 +59,8 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 | 隔离 v2 页面、生成、补充与强停重开 | `./tools/e2e.sh originals`，正式数据库装配，复用下述聊天脚本 | 不含 v1 导入、真实供应商或日用库切换 |
 | 聊天列表布局及组件交互 | Actions 的 `compose` 模式 | 不证明完整会话行为 |
 | 真实流式回复和用量 | 独立授权的 `live`，见下文 | 不替代确定性的回归 |
+
+`room`、`smoke`、`originals` 的工具预检只跑 `test_e2e.py`，仍安装依赖并随 App 构建内嵌 Web。完整工具回归与 Web 类型/SSE 检查由常规 CI 负责；设备组成功不能抵消常规 CI 失败。
 
 设备组在已推送且干净的分支手动触发，依赖已登录的 `gh`、`jq`、Python 3。`room`、`smoke`、`originals`、`live` 不运行常规 Gradle 单测或发布任务，不代替 `pre-push`。长任务放后台。复核基线、候选版本、实际用例和未验项；测试环境故障与业务失败分开处理。`room` 按类名和方法核对实际 XML，缺项、跳过、重复、失败均不通过，报告见 `build/e2e/room-<运行 ID>-*/`。
 

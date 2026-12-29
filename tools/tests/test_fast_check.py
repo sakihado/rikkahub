@@ -38,12 +38,22 @@ class FastCheckTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="fast check " )
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / "tools").mkdir()
+        (self.root / "tools/tests").mkdir(parents=True)
+        (self.root / "docs").mkdir()
+        (self.root / "app/src/test").mkdir(parents=True)
         (self.root / "bin").mkdir()
         (self.root / "web-ui").mkdir()
         self.script = self.root / "tools/fast-check.sh"
         shutil.copy2(ROOT / "tools/fast-check.sh", self.script)
         shutil.copy2(ROOT / "tools/app-core-tests.txt", self.root / "tools/app-core-tests.txt")
+        # Use the real navigation contract on a tiny worktree, including uncommitted Kotlin edits.
+        for name in ("code-nav.py", "tests/test_code_nav.py"):
+            shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
+        (self.root / "docs/code-navigation.md").write_text(
+            "| 断点接手 | 继续 | ConversationEdits#commitExecution | EditsTest |\n"
+        )
+        (self.root / "ConversationEdits.kt").write_text("fun commitExecution() {}\n")
+        (self.root / "app/src/test/EditsTest.kt").write_text("class EditsTest\n")
         for path, source in [(self.root / "gradlew", MOCK_COMMAND),
                              (self.root / "bin/pnpm", MOCK_COMMAND),
                              (self.root / "bin/taskset", MOCK_TASKSET)]:
@@ -122,6 +132,16 @@ class FastCheckTest(unittest.TestCase):
         self.assertEqual("--tests", args[app_test + 1])
         self.assertFalse(any(x.startswith((":app:connected", ":app:install", ":app:assemble")) for x in args))
 
+    def test_kotlin_rename_without_map_update_stops_pre_push_before_web_and_gradle(self):
+        (self.root / "ConversationEdits.kt").write_text("fun startOriginalTurn() {}\n")
+        result = self.run_check("pre-push", "--with-web")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("commitExecution", result.stdout + result.stderr)
+        self.assertEqual([], self.calls())
+        report, = (self.root / ".git/fast-check-logs").glob("*/result.txt")
+        self.assertIn("step=code-navigation", report.read_text())
+        self.assert_success(self.run_check("app"))
+
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
         self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
@@ -131,7 +151,9 @@ class FastCheckTest(unittest.TestCase):
         self.assert_device_preflight(args)
 
     def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
-        self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
+        result = self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0")
+        self.assert_success(result)
+        self.assertIn("业务验收选择", result.stdout)
         args = self.gradle_args()
         for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
@@ -228,8 +250,10 @@ sys.exit(23)
         self.assertIn("despite exit 0", result.stderr)
 
     def test_plan_does_not_run_checks(self):
+        (self.root / "ConversationEdits.kt").unlink()
         result = self.run_check("pre-push", "--with-web", "--plan")
         self.assert_success(result)
+        self.assertIn("test_code_nav", result.stdout)
         self.assertIn("PLAN ONLY", result.stdout)
         self.assertEqual([], self.calls())
 
