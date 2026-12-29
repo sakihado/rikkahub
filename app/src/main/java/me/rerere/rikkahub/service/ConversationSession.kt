@@ -104,7 +104,7 @@ internal suspend fun maintainCommittedConversation(
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
     /** Explicit store assembly, including for a new empty session. Never infer a format from data. */
-    val usesOriginals: Boolean get() = false
+    val usesOriginals: Boolean get() = true
 
     /**
      * 落库前对会话的补全（例如绑定配置），结果同样写回内存。

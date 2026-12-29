@@ -107,7 +107,7 @@ class MessageFtsManager(private val database: AppDatabase) {
         nodes.forEach { node ->
             val nodeId = node.id.toString()
             // Search hits address originals. An excluded supplement cannot leak through an answer snippet.
-            val rows = node.candidates?.flatMap { it.originalRows() } ?: node.messages
+            val rows = requireNotNull(node.candidates).flatMap { it.originalRows() }
             rows.forEach { message ->
                 val text = message.extractFtsText()
                 val existing = indexed.remove(message.id.toString())
@@ -172,7 +172,6 @@ class MessageFtsManager(private val database: AppDatabase) {
         // 只搜这些助手的对话，null 表示不限
         assistantIds: Collection<String>? = null,
         forModel: Boolean = false,
-        originals: Boolean = false,
         conversationIds: Collection<String>? = null,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<MessageSearchResult>()
@@ -187,7 +186,7 @@ class MessageFtsManager(private val database: AppDatabase) {
             "AND conversation.id IN (${conversationIds.joinToString { "?" }})"
         // Keep user search complete. Hide excluded matches before ranking/limiting model results.
         // Empty context_state is the v36 legacy default; fail closed for malformed records.
-        val originalVisibility = if (forModel && originals) """
+        val originalVisibility = if (forModel) """
             AND EXISTS (
                 SELECT 1 FROM message_node n
                 JOIN history_candidate c ON c.conversation_id = n.conversation_id AND c.node_id = n.id

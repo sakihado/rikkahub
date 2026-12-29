@@ -1,4 +1,4 @@
-"""Select and verify the two isolated Room suites. Building test APKs is not a pass."""
+"""Select and verify Room and upgrade suites. Building test APKs is not a pass."""
 
 import os
 from pathlib import Path
@@ -8,8 +8,14 @@ import xml.etree.ElementTree as ET
 
 
 SUITES = {
+    'me.rerere.rikkahub.data.sync.HistoryUpgradeTest': {
+        'frozenDatabaseUpgradesOnceAndRetainsOriginalBatch',
+        'restoreResumesAfterMovesAndV2BackupKeepsNewHistory',
+        'partialRestoreCannotSubstituteUnrelatedLocalFiles',
+        'brokenRowRejectsWholeCopyBeforePublication',
+    },
     'me.rerere.rikkahub.data.repository.OriginalHistoryRoomTest': {
-        'roomCheckpointAndReopenStayOutsidePublishedDatabaseAndRestore',
+        'roomCheckpointAndReopenThroughPublishedFactory',
     },
     'me.rerere.rikkahub.data.repository.ConversationRepositoryTransactionTest': {
         'onlyChangedRowsAreWrittenAndRemovedFavoritesCommitWithTheHeader',
@@ -21,6 +27,20 @@ SUITES = {
         'legacyIndexGapDoesNotMoveAppendedMessageAheadOfTheOldTail',
         'aSkippedBrokenRowIsNeverTreatedAsADeletion',
         'archiveLookupScansBranchesAndFailedForkCleansUpCopiedArchives',
+    },
+    'me.rerere.rikkahub.data.sync.DatabaseBackupTest': {
+        'legacyWalIsMergedWithoutShmAndWithoutChangingOriginalArchiveFiles',
+        'snapshotContainsWalCommitsAndFtsTablesAndNeedsNoSidecars',
+        'corruptDatabaseIsRejected',
+    },
+    'me.rerere.rikkahub.data.sync.BackupManagerTest': {
+        'settingsOnlyRestoreCannotDropAnAssistantReferencedByTheLiveDatabase',
+        'oldArchiveIgnoresShmAndLeavesLiveDatabaseUntouchedUntilStartup',
+        'newArchiveContainsStandaloneDatabaseAndNoWalOrShm',
+        'launchCountStaysInSettingsJsonThroughBackupAndStaging',
+        'archiveWithoutLaunchCountRestoresItAsZero',
+        'mediaCreationFilesKeepTheirDirectoriesAndSkipUnfinishedDownloads',
+        'unsupportedSchemaIsRejectedBeforePublishing',
     },
 }
 
@@ -75,5 +95,10 @@ if __name__ == '__main__':
         run_device(root, sha, Path('app/build/outputs/androidTest-results/connected'))
     else:
         root, sha = Path(sys.argv[1]), sys.argv[2]
+    if sys.argv[3:] == ["pre-upgrade"]:
+        SUITES = {name: methods for name, methods in SUITES.items() if ".repository." in name}
+        SUITES["me.rerere.rikkahub.data.repository.OriginalHistoryRoomTest"] = {
+            "roomCheckpointAndReopenStayOutsidePublishedDatabaseAndRestore",
+        }
     for suite, count in check(root, sha).items():
         print(f"Verified {suite} ({count} tests)")

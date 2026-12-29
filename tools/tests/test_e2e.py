@@ -239,7 +239,7 @@ class RoomReportTest(unittest.TestCase):
         self.cases = [f'<testcase classname="{suite}" name="{test}"/>'
                       for suite, names in room['SUITES'].items() for test in names]
 
-    def test_device_runs_classes_separately_and_keeps_both_same_named_reports(self):
+    def test_device_runs_classes_separately_and_keeps_all_same_named_reports(self):
         out = self.root / 'room'
         results = self.root / 'connected'
         results.mkdir()
@@ -255,15 +255,15 @@ class RoomReportTest(unittest.TestCase):
 
         with patch('subprocess.run', side_effect=gradle) as run:
             room['run_device'](out, 'abc', results)
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(sorted(room['check'](out, 'abc').values()), [1, 9])
+        self.assertEqual(run.call_count, len(room['SUITES']))
+        self.assertEqual(sorted(room['check'](out, 'abc').values()), sorted(map(len, room['SUITES'].values())))
 
     def test_successful_gradle_without_device_xml_is_not_a_pass(self):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
             with self.assertRaisesRegex(RuntimeError, 'missing device XML'):
                 room['run_device'](self.root / 'room', 'abc', self.root / 'connected')
 
-    def test_requires_both_suites_on_the_requested_commit(self):
+    def test_requires_all_suites_on_the_requested_commit(self):
         self.xml.write_text('<testsuite>' + ''.join(self.cases) + '</testsuite>')
         room['check'](self.root, 'abc')
         with self.assertRaises(ValueError):

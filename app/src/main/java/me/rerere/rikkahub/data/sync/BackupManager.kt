@@ -26,7 +26,6 @@ import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
 import me.rerere.rikkahub.service.ChatDraftManager
-import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.db.conversationReferences
 import me.rerere.rikkahub.data.files.FileFolders
@@ -148,15 +147,7 @@ class BackupManager(
                     require(!File(payload, "files/$CHAT_DRAFTS_FILE").exists() || stagedDatabase.exists()) { "Drafts require the corresponding database" }
                     require(!stagedWal.exists() || stagedDatabase.exists()) { "Backup WAL has no matching database" }
                     if (stagedDatabase.exists()) {
-                        DatabaseBackup.normalize(context, stagedDatabase)
-                        // Reject unsupported schemas before publishing; run supported old migrations on the copy.
-                        val room = AppDatabaseFactory.create(context, stagedDatabase.absolutePath)
-                        try {
-                            DatabaseBackup.checkpoint(room.openHelper.writableDatabase)
-                        } finally {
-                            room.close()
-                        }
-                        DatabaseBackup.removeSidecars(stagedDatabase)
+                        context.validateHistoryCopy(stagedDatabase, File(payload, "files"))
                     }
 
                     val references = context.conversationReferences(stagedDatabase.takeIf { it.isFile })

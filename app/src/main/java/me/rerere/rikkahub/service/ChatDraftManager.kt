@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.mapLocalFileUrls
+
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -547,6 +549,16 @@ internal fun resolveLocalFileFromUrl(url: String): File? {
 private fun defaultLocalFileExists(url: String): Boolean {
     val file = resolveLocalFileFromUrl(url) ?: return true
     return file.exists()
+}
+
+/** Rebind only managed URLs, not matching text or paths embedded in a user message. */
+internal fun relocateDraftAttachments(staged: File, relocate: (String) -> String) {
+    if (!staged.isFile) return
+    val payload = JsonInstant.decodeFromString<PersistedDraftsPayload>(staged.readText())
+    val drafts = payload.drafts.mapValues { (_, draft) ->
+        draft.copy(attachments = draft.attachments.map { it.mapLocalFileUrls(relocate) })
+    }
+    if (drafts != payload.drafts) staged.writeText(JsonInstant.encodeToString(payload.copy(drafts = drafts)))
 }
 
 /** Only the staged copy is touched. A DB backup must not silently erase newer unsent input. */

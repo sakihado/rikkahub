@@ -34,8 +34,8 @@ import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.freezeConversationBaselines
 import me.rerere.rikkahub.data.repository.conversationEntityToConversation
-import me.rerere.rikkahub.data.repository.planNodeWrites
-import me.rerere.rikkahub.data.repository.readConversationNodes
+import me.rerere.rikkahub.data.repository.planLegacyWrites
+import me.rerere.rikkahub.data.repository.readLegacyNodes
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.PendingRestore
 import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
@@ -93,7 +93,7 @@ class ConversationBaselineUpgradeTest {
                 it.setString(5, chat.customSystemPrompt.orEmpty())
                 it.executeUpdate()
             }
-            for (node in planNodeWrites(null, chat).inserts) {
+            for (node in planLegacyWrites(null, chat).inserts) {
                 prepareStatement("INSERT INTO message_node VALUES (?, ?, ?, ?, ?)").use {
                     it.setString(1, node.id)
                     it.setString(2, node.conversationId)
@@ -107,7 +107,7 @@ class ConversationBaselineUpgradeTest {
     }
 
     private suspend fun Connection.read(id: Uuid): Conversation = createStatement().use { sql ->
-        val nodes = readConversationNodes(forIndex = false) { limit, offset ->
+        val nodes = readLegacyNodes(forIndex = false) { limit, offset ->
             sql.executeQuery("SELECT * FROM message_node WHERE conversation_id = '$id' ORDER BY node_index LIMIT $limit OFFSET $offset").use { rows ->
                 buildList {
                     while (rows.next()) add(MessageNodeEntity(

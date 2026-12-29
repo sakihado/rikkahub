@@ -8,7 +8,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,8 +17,19 @@ import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
 class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
-    private val a = MessageNode.of(UIMessage.user("a"))
-    private val b = MessageNode.of(UIMessage.assistant("b"))
+    private fun candidate(message: UIMessage): HistoryCandidate {
+        val entry = AuthoredText(message.role, message.parts.map { it.asQuotation() }, id = message.id)
+        return HistoryCandidate(entry.id, null, listOf(entry))
+    }
+
+    private fun node(message: UIMessage) = MessageNode(candidates = listOf(candidate(message)))
+
+    private fun Conversation.replace(id: Uuid, message: UIMessage) = copy(messageNodes = messageNodes.map {
+        if (it.id != id) it else it.copy(candidates = listOf(candidate(message)))
+    })
+
+    private val a = node(UIMessage.user("a"))
+    private val b = node(UIMessage.assistant("b"))
     private val original = Conversation.ofId(Uuid.random(), messages = listOf(a, b))
     private val id = original.id.toString()
     private val ref = NodeFavoriteAdapter.buildRefKey(id, a.id.toString())
@@ -34,7 +45,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
             db.execSQL("CREATE TRIGGER count_$op AFTER $op ON message_node BEGIN " +
                 "INSERT INTO writes VALUES('$op', $row.id); END")
         }
-        val changed = original.upsertMessage(b.id, b.currentMessage.copy(stepCount = 2))
+        val changed = original.replace(b.id, UIMessage.assistant("changed"))
         val commit = repository.commitConversation(original, changed)
         assertEquals(setOf(b.id), commit.committedNodeIds)
         assertTrue(commit.removedNodeIds.isEmpty())
@@ -73,10 +84,10 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
     @Test
     fun pendingCheckpointIndexSurvivesRoomCloseAndIsRebuiltFromCommittedRows() = runBlocking {
         val message = UIMessage.assistant("oldbranchtoken").copy(stopReason = AssistantStopReason.COMPLETED)
-        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(message)))
+        val conversation = Conversation.ofId(Uuid.random(), messages = listOf(node(message)))
         repository.insertConversation(conversation)
-        val changedMessage = message.copy(parts = UIMessage.assistant("newbranchtoken").parts)
-        val changed = conversation.upsertMessage(conversation.messageNodes.single().id, changedMessage)
+        val changedMessage = UIMessage.assistant("newbranchtoken")
+        val changed = conversation.replace(conversation.messageNodes.single().id, changedMessage)
         repository.commitConversation(conversation, changed)
         assertTrue(repository.hasPendingIndex(changed.id.toString()))
 
@@ -97,9 +108,9 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
 
     @Test
     fun failedIndexCommitHidesStaleMatchesAndRetriesTheLatestRevision() = runBlocking {
-        val before = original.upsertMessage(a.id, a.currentMessage.copy(parts = UIMessage.user("obsoleteword").parts))
+        val before = original.replace(a.id, UIMessage.user("obsoleteword"))
         repository.insertConversation(before)
-        val next = before.upsertMessage(a.id, before.currentMessages.first().copy(parts = UIMessage.user("interimword").parts))
+        val next = before.replace(a.id, UIMessage.user("interimword"))
         repository.commitConversation(before, next)
         val db = database.openHelper.writableDatabase
         db.execSQL(
@@ -111,7 +122,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         assertTrue(repository.hasPendingIndex(id))
         assertTrue(!repository.rebuildAllIndexes())
         assertTrue(repository.hasPendingIndex(id))
-        val latest = next.upsertMessage(a.id, next.currentMessages.first().copy(parts = UIMessage.user("latestword").parts))
+        val latest = next.replace(a.id, UIMessage.user("latestword"))
         repository.commitConversation(next, latest)
         db.execSQL("DROP TRIGGER fail_index")
         reopenDatabase()
@@ -125,7 +136,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
     @Test
     fun interruptedRebuildCanResumeAndDeletionDoesNotResurrectAQueuedConversation() = runBlocking {
         repository.insertConversation(original)
-        val other = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("keptword"))))
+        val other = Conversation.ofId(Uuid.random(), messages = listOf(node(UIMessage.user("keptword"))))
         repository.insertConversation(other)
         val stopped = runCatching { repository.rebuildAllIndexes { _, _ -> error("interrupt") } }
         assertTrue(stopped.isFailure)
@@ -153,41 +164,27 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         database.openHelper.writableDatabase.execSQL(
             "UPDATE message_node SET node_index = 7 WHERE id = ?", arrayOf(b.id.toString())
         )
-        val before = checkNotNull(repository.getConversationById(original.id))
-        val after = before.copy(messageNodes = before.messageNodes + MessageNode.of(UIMessage.user("last")))
-        repository.commitConversation(before, after)
-        assertEquals(after.messageNodes, repository.getConversationById(original.id)!!.messageNodes)
-        assertEquals(listOf(0, 1, 2), database.messageNodeDao().getNodesOfConversation(id).map { it.nodeIndex })
+        assertTrue(runCatching { repository.getConversationById(original.id) }.isFailure)
+        assertEquals(listOf(0, 7), database.messageNodeDao().getNodesOfConversation(id).map { it.nodeIndex })
     }
 
     @Test
     fun aSkippedBrokenRowIsNeverTreatedAsADeletion() = runBlocking {
-        val obsolete = MessageNode.of(UIMessage.user("brokenstaletoken"))
+        val obsolete = node(UIMessage.user("brokenstaletoken"))
         val first = UIMessage.user("healthytoken")
         val alternative = UIMessage.user("alternativetoken")
-        val shared = a.copy(messages = listOf(first, alternative))
+        val shared = a.copy(candidates = listOf(candidate(first), candidate(alternative)))
         val before = original.copy(messageNodes = listOf(shared, obsolete, b))
         repository.insertConversation(before)
         assertEquals(1, repository.searchMessages("brokenstaletoken").size)
         val broken = MessageNodeEntity(obsolete.id.toString(), id, 1, "not json", 0)
         database.messageNodeDao().update(broken)
-        val loaded = checkNotNull(repository.getConversationById(original.id))
-        assertEquals(listOf(shared, b), loaded.messageNodes)
-        val updated = b.currentMessage.copy(parts = UIMessage.assistant("freshword").parts)
-        repository.commitConversation(loaded, loaded.upsertMessage(b.id, updated))
+        assertTrue(runCatching { repository.getConversationById(original.id) }.isFailure)
+        assertTrue(!repository.rebuildAllIndexes())
         assertTrue(repository.hasPendingIndex(id))
-        reopenDatabase()
-        assertEquals(updated.id.toString(), repository.searchMessages("freshword").single().messageId)
-        assertTrue(!repository.hasPendingIndex(id))
         assertTrue(repository.searchMessages("brokenstaletoken").isEmpty())
-        assertEquals(first.id.toString(), repository.searchMessages("healthytoken").single().messageId)
-        val hits = repository.searchMessagesForModel("alternativetoken", setOf(original.assistantId))
-        assertEquals(alternative.id.toString(), hits.single().messageId)
-        assertTrue(repository.rebuildAllIndexes())
-        assertTrue(!repository.hasPendingIndex(id))
-        assertEquals(updated.id.toString(), repository.searchMessages("freshword").single().messageId)
         assertEquals(broken, database.messageNodeDao().getNodesOfConversation(id).single { it.id == broken.id })
-        assertTrue(!repository.hasCompleteReadableNodes(original.id))
+        assertTrue(runCatching { repository.hasCompleteReadableNodes(original.id) }.isFailure)
     }
 
     @Test
@@ -205,8 +202,8 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         )
         val branched = original.copy(
             messageNodes = listOf(
-                a.copy(messages = listOf(a.currentMessage, toolMsg), selectIndex = 0),
-                b,
+                a,
+                b.copy(candidates = listOf(candidate(b.currentMessage), candidate(toolMsg))),
             )
         )
         repository.insertConversation(branched)

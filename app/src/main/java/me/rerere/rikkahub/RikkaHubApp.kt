@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.remote.ModelsDevUpdater
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
+import me.rerere.rikkahub.data.sync.upgradeHistory
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.RestoreFailedException
 import me.rerere.rikkahub.di.appModule
@@ -93,6 +94,8 @@ open class RikkaHubApp : Application() {
                     } catch (_: RestoreFailedException) {
                         rolledBack = true
                     }
+                    step = "核对并升级历史副本（未完成时请保留原库与备份）"
+                    this@RikkaHubApp.upgradeHistory()
                 }) {
                     step = "读取或迁移配置"
                     SettingsStore(this@RikkaHubApp, this)

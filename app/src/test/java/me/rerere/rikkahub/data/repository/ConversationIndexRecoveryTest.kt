@@ -28,7 +28,7 @@ class ConversationIndexRecoveryTest {
         val broken = rows[63].copy(messages = "not json")
         rows[63] = broken
         val offsets = mutableListOf<Int>()
-        val saved = readConversationNodes(true) { limit, offset ->
+        val saved = readLegacyNodes(true) { limit, offset ->
             offsets += offset
             rows.drop(offset).take(limit)
         }
@@ -41,7 +41,7 @@ class ConversationIndexRecoveryTest {
     fun `invalid stored identity and missing selection are isolated without inventing a new branch`() = runTest {
         val good = row(3)
         val rows = listOf(row(0).copy(id = "invalid"), row(1).copy(messages = "[]"), row(2).copy(selectIndex = 9), good)
-        val nodes = readConversationNodes(true) { limit, offset -> rows.drop(offset).take(limit) }
+        val nodes = readLegacyNodes(true) { limit, offset -> rows.drop(offset).take(limit) }
         assertEquals(good.id, nodes.single().id.toString())
         assertEquals(healthy, nodes.single().messages)
     }
@@ -53,7 +53,7 @@ class ConversationIndexRecoveryTest {
         val damaged = encodeNodeMessages(listOf(legacy)).replace("\\\"", "👜\"")
         val row = row(0).copy(messages = encodeNodeMessages(listOf(good)), selectIndex = 0)
         val rows = listOf(row, row(1).copy(messages = damaged, selectIndex = 0))
-        val nodes = readConversationNodes(false, setOf(Uuid.parse(row.id))) { limit, offset ->
+        val nodes = readLegacyNodes(false, setOf(Uuid.parse(row.id))) { limit, offset ->
             rows.drop(offset).take(limit)
         }
         assertTrue(nodes.first().isFavorite)
@@ -65,7 +65,7 @@ class ConversationIndexRecoveryTest {
     fun `a failed query is not a malformed record and never returns a partial index`() = runTest {
         for (failure in listOf(IllegalStateException("page unavailable"), CancellationException("cancelled"))) {
             val result = runCatching {
-                readConversationNodes(true) { _, offset -> if (offset == 0) listOf(row(0)) else throw failure }
+                readLegacyNodes(true) { _, offset -> if (offset == 0) listOf(row(0)) else throw failure }
             }
             assertSame(failure, result.exceptionOrNull())
         }

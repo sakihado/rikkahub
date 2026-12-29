@@ -17,7 +17,7 @@ import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.repository.applyTo
-import me.rerere.rikkahub.data.repository.planNodeWrites
+import me.rerere.rikkahub.data.repository.planLegacyWrites
 import me.rerere.rikkahub.web.dto.PreviewTarget
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.routes.toEvent
@@ -55,7 +55,7 @@ class ConversationPreviewTest {
                 current: Conversation,
                 reason: ConversationWriteReason,
             ): Conversation {
-                planNodeWrites(previous, current).applyTo(dao, current.id.toString()) { error("Unexpected removal") }
+                planLegacyWrites(previous, current).applyTo(dao, current.id.toString()) { error("Unexpected removal") }
                 return store.write(previous, current, reason)
             }
         }

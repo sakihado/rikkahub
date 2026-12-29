@@ -1,0 +1,111 @@
+package me.rerere.rikkahub.data.sync
+
+import android.content.Context
+import android.net.Uri
+import me.rerere.rikkahub.service.relocateDraftAttachments
+import me.rerere.rikkahub.service.resolveLocalFileFromUrl
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.room.withTransaction
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.ai.history.archive
+import me.rerere.rikkahub.data.datastore.SETTINGS_STORE_NAME
+import me.rerere.rikkahub.data.db.AppDatabaseFactory
+import me.rerere.rikkahub.data.db.SQLiteConfiguration
+import me.rerere.rikkahub.data.db.migrations.verifyHistory
+import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.model.forEachStoredParts
+import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
+import me.rerere.ai.ui.UIMessagePart
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+
+/** Run before settings or sessions open the live DB. No parallel writers at this point. */
+internal suspend fun Context.upgradeHistory() {
+    val live = getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
+    val root = File(noBackupFilesDir, "history-upgrade")
+    val restore = PendingRestore(root, live, filesDir)
+    // A crash between two renames can leave no live file. Always replay the journal first.
+    if (restore.apply { error("Unexpected settings in database upgrade") }) return
+    if (Files.notExists(live.toPath(), NOFOLLOW_LINKS)) return
+    check(live.length() > 0) { "Empty source database" }
+    val version = SQLiteConfiguration.openReadOnly(this, live).use { it.version }
+    check(version in 1..42) { "Unsupported source database" }
+    if (version == 42) return
+
+    val staging = restore.createStagingDirectory()
+    try {
+        val rescue = File(staging, "source").apply { check(mkdir()) }
+        val snapshot = File(rescue, live.name)
+        DatabaseBackup.createFileSnapshot(this, live, snapshot)
+        val settings = preferencesDataStoreFile(SETTINGS_STORE_NAME)
+        for (file in listOf(settings, File(filesDir, CHAT_DRAFTS_FILE), File(filesDir, FileFolders.UPLOAD),
+            File(filesDir, ToolOutputStore.DIRECTORY))) {
+            if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) {
+                check(file.copyRecursively(File(rescue, file.name)))
+            }
+        }
+        val copy = File(staging, "payload/database/${live.name}")
+        snapshot.copyTo(copy)
+        validateHistoryCopy(copy)
+        // Keep the entire pre-switch batch, even after the journal has been retired.
+        Files.move(rescue.toPath(), File(root, "v1-${staging.name}").toPath(), ATOMIC_MOVE)
+        restore.publish(staging)
+    } finally {
+        staging.deleteRecursively()
+    }
+    check(restore.apply { error("Unexpected settings in database upgrade") })
+}
+
+/** A restore cannot borrow an unrelated local archive or attachment omitted from the ZIP. */
+internal suspend fun Context.validateHistoryCopy(copy: File, incoming: File? = null) {
+    DatabaseBackup.normalize(this, copy)
+    // Room can initialize an empty, valid SQLite file. An incoming database must be an existing product schema.
+    SQLiteConfiguration.openReadOnly(this, copy).use { db ->
+        check(db.version > 0 && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)='conversationentity'").use {
+            it.moveToFirst()
+        }) { "Unrecognized backup database" }
+    }
+    fun relocate(url: String): String {
+        val source = resolveLocalFileFromUrl(url) ?: error("Invalid attachment URL")
+        if (source.parentFile?.name != FileFolders.UPLOAD || source.parentFile?.parentFile?.name != "files") {
+            check(incoming == null) { "Backup references a file outside managed uploads" }
+            return url
+        }
+        val path = "${FileFolders.UPLOAD}/${source.name}"
+        if (incoming != null) checkSupplied(incoming, path)
+        val local = PendingRestore.resolveInside(filesDir, path)
+        return if (source == local) url else Uri.fromFile(local).toString()
+    }
+    if (incoming != null) relocateDraftAttachments(incoming.resolve(CHAT_DRAFTS_FILE), ::relocate)
+    val room = AppDatabaseFactory.staged(this, copy, ::relocate)
+    try {
+        room.withTransaction {
+            room.openHelper.writableDatabase.verifyHistory { id, nodes ->
+                if (incoming != null) for (node in nodes) node.forEachStoredParts { parts ->
+                    for (url in parts.localFileUrls()) {
+                        // V2 references are immutable. Do not silently change an identity-bound input.
+                        check(relocate(url) == url) { "Backup attachment belongs to a different install path" }
+                    }
+                    for (part in parts.filterIsInstance<UIMessagePart.Tool>()) {
+                        val archive = part.archive() ?: continue
+                        checkSupplied(incoming, "${ToolOutputStore.DIRECTORY}/$id/${archive.archiveId}.txt")
+                    }
+                }
+            }
+        }
+        DatabaseBackup.checkpoint(room.openHelper.writableDatabase)
+    } finally {
+        room.close()
+    }
+    DatabaseBackup.removeSidecars(copy)
+}
+
+private fun Context.checkSupplied(incoming: File, path: String) {
+    check(PendingRestore.resolveInside(incoming, path).isFile ||
+        Files.notExists(PendingRestore.resolveInside(filesDir, path).toPath(), NOFOLLOW_LINKS)) {
+        "Missing backup file conflicts with a local file; restore with matching attachments"
+    }
+}

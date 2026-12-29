@@ -13,10 +13,11 @@
 | 空闲维护和单条摘要 | `SessionContext.kt` 中 `manualPlan` → `MaintenancePreview.requireApproval`；`compressionContext` → `dispatchCompression`，同 `HandoffBudget` 使用 `prepareCompressionStep` |
 | 保存的协议和实际报文不同 | `ProviderConfigure` → 各 API Key 类型的 `effectiveClientCompat` → `requestProtocol()` / `ProviderCapabilities`。核对[客户端标识与参数合并](../../ai/README.md#客户端兼容模式)，追到最终 URL、系统提示和正文 |
 | 选了搜索却没有工具 | `ConversationChoices.kt` 的 `choose` 在实际换模时用 `withSearchDefault` 更新默认，最终看 `ConversationOptions.exposed`。外部工具查 `ChatToolFactory` 与 `searchTools`，内置声明查 `ChatTurnContext.chatParams` 与 `allowedBuiltIns`，撤权查 `LocalTurnScope.searchCurrent` |
-| 隔离库的执行与补充 | [H02](../message-history-design.md#h02-让执行与恢复直接使用响应和调用事实)：`ConversationSession.reserveOriginal` → Runtime 的 `startOriginalTurn`、`selectStep` → Engine 的 `OriginalStep`、`AgentLoop.executeOriginals`。补充走 `commitSupplement`，不走 `takeNext`；按 `OriginalTurnTest` 对照重试、候选、审批、停止与重开。日用库未切换。 |
+| 升级与备份恢复 | `RikkaHubApp` → `upgradeHistory` / `BackupManager.stageRestore` → `validateHistoryCopy` → `AppDatabaseFactory.staged` → `Migration_41_42` → `PendingRestore`。用 `FrozenHistoryTest`、`HistoryUpgradeTest` 对照原库和备份。 |
+| 原件执行与补充 | [H02](../message-history-design.md#h02-让执行与恢复直接使用响应和调用事实)：`ConversationSession.reserveOriginal` → Runtime 的 `startOriginalTurn`、`selectStep` → Engine 的 `OriginalStep`、`AgentLoop.executeOriginals`。补充走 `commitSupplement`，不走 `takeNext`；按 `OriginalTurnTest` 对照重试、候选、审批、停止与重开。 |
 | 模型步骤和工具循环 | `service/LocalModelBackendAdapter` 驱动 `:ai:engine` 的 `runAgent`；`AgentHooks.prepareStep` 在模型步骤前做[上下文维护](../mechanisms/context.md) |
-| 隔离库的消费者 | [H04](../message-history-design.md#h04-从实际消费者撤下聚合回复的写入职责)：`originalRows` → `HistoryDisplay` / `TranscriptScope` → 时间线、Web、诊断；`SupplementPanel` 的操作经 `ChatVM` 提交到原执行，未发不转普通队列。设备验证用 `tools/e2e.sh originals`。 |
-| 隔离库的上下文与证据 | [H03](../message-history-design.md#h03-从同一批原件生成模型输入和可回读证据)：`contextMaterials` → `ContextHistory.modelBranch` → 请求投影或 `ConversationHistoryReader`；`StageEvidence`、`WorkSources`、`blockVersion` 校验原件范围。`ContextProjection.forStep` 只追加本步新选中的补充。 |
+| 原件消费者 | [H04](../message-history-design.md#h04-从实际消费者撤下聚合回复的写入职责)：`originalRows` → `HistoryDisplay` / `TranscriptScope` → 时间线、Web、诊断；`SupplementPanel` 的操作经 `ChatVM` 提交到原执行，未发不转普通队列。设备验证用 `tools/e2e.sh originals`。 |
+| 原件上下文与证据 | [H03](../message-history-design.md#h03-从同一批原件生成模型输入和可回读证据)：`contextMaterials` → `ContextHistory.modelBranch` → 请求投影或 `ConversationHistoryReader`；`StageEvidence`、`WorkSources`、`blockVersion` 校验原件范围。`ContextProjection.forStep` 只追加本步新选中的补充。 |
 | 哪些历史进了请求 | `ContextHistory` → `ContextProjection` → `PromptCompiler`。从 `ProtocolMeasurement.kt` 的 `requestHistory` 与 `replayTarget` 追到 `ReplayProjection`、`ReplayEvidence`，按原部件核对来源和整批配对 |
 | 计量是否和出站一致 | `PromptCompiler.preparation` → Runtime 的 `StepRequest.measure` / `RequestMeter` → Engine 的 `measurementPayload` / `countedHistory`。`AppRequestMeter` 装配协议回放和文件版本；对照 `generationOverrides` 和实际编码。独立摘要看 `HandoffBudget.fit` 与 `dispatchCompression`，空闲预览看 `manualPlan`。文件上传回退看 `GoogleFileManager`；连续与重开校准看 `InputObservation.kt`、`RestoreUsage.kt`，派发看 `SessionContext.validateBudget` |
 | 流式内容、审批与落盘 | `service/TurnEngine` 归约 `TurnEvent`；`ConversationSession` 分开维护已提交状态与流式预览。副作用前的 `StepCheckpointed` 不能用预览或异步保存代替 |
@@ -28,11 +29,11 @@
 
 ## 换模后继续同一条回复
 
-1. **定位回复。** `ConversationEdits.kt` 的 `replyNode` 通常指向尾部助手回复。较早节点重新生成时，`commitExecution` 随原件保存未结束的 `regeneratingReplyId`。对照 `replyTargetOf` 和 `LocalTurnScope.currentHistory`，发包、回读和审批续行都不能借用后续节点。
+1. **定位回复。** `ConversationEdits.kt` 的 `replyNode` 通常指向尾部助手回复。较早节点重新生成时，`startOriginalTurn` 随原件保存未结束的 `regeneratingReplyId`。对照 `replyTargetOf` 和 `LocalTurnScope.currentHistory`，发包、回读和审批续行都不能借用后续节点。
 2. **区分两条入口。** 显式继续看 `ReplyContinuation.kt` 的 `continuation` → `ConversationTurnCoordinator.continueFromBreakpoint` → `ConversationSession.startBreakpointJob`。审批看 `recoverInterruptedTurn`、`approvalTarget` → `TurnEngine.resolveToolApproval` → `ReplyClaim.current`。匹配 `approvalId` 而非可复用的协议调用编号；复核提交版本、选中候选、输入与排除。操作提示不授权。
-3. **在工具规划前确认归属。** `TurnEngine.runTurn` → `Breakpoint.kt` 的 `prepareForResume` / `ResumeTarget`。显式接手可关闭旧调用；普通审批或自动续行须通过 `requireOwnership`。`AgentLoop` 可能先 `planTools` 再请求模型，只改出站历史无法阻止重派。旧记录还要核对 `LocalTurnScope.toolBinding` → `UIMessagePart.Tool.executionScope`、委派绑定及 `ApprovalGate.planLocal`。
-4. **核对追加位置。** `AgentLoop.kt` 的 `segmentsThrough` 依据 `ExecutionSource.sameTarget`、用户问题和完整边界归段。`ExecutionSegment` 与 `ResumePoint` 随回复保存，`previewSource` 只供展示。`ReplyPresentation.kt` 的 `replyMarks` / `visibleMarks` 供时间线、复制导出、Web 和诊断复用；工具事实看 `executionState`，Web 公开字段看 `publicPart`。
-5. **分开核算。** `withStepStats` 累加已提交步骤的 `usage`，`lastUsage` 与 `lastRequestSource` 描述最后请求。`ConversationUsage` 另估下一次输入。未提交尝试以上报给 `UsageRecorder` 的请求为准，不从显示段拆算账单。
+3. **在工具规划前确认归属。** `TurnEngine.runTurn` → `reserveOriginal` → `startOriginalTurn`。显式接手可关闭旧调用；普通审批或自动续行须通过 `requireOwnership`。`AgentLoop` 可能先 `planTools` 再请求模型，只改出站历史无法阻止重派。旧记录还要核对 `LocalTurnScope.toolBinding` → `UIMessagePart.Tool.executionScope`、委派绑定及 `ApprovalGate.planLocal`。
+4. **核对追加位置。** `ModelStep`、`ModelResponse` 和补充输入决定 `originalRows` 里的来源与问题组。展示段由这些原件生成，`previewSource` 只供展示。`ReplyPresentation.kt` 的 `replyMarks` / `visibleMarks` 供时间线、复制导出、Web 和诊断复用；工具事实看 `executionState`，Web 公开字段看 `publicPart`。
+5. **分开核算。** `reportedUsage` 汇总已采纳响应的 `usage`，`lastUsage` 与 `lastRequestSource` 描述最后请求。`ConversationUsage` 另估下一次输入。未提交尝试以上报给 `UsageRecorder` 的请求为准，不从显示段拆算账单。
 
 ## 改协议时先判断影响范围
 

@@ -138,6 +138,7 @@ internal fun Conversation.fork(
 
 private fun HistoryOriginal.forkFiles(copy: (String) -> String): HistoryOriginal = when (this) {
     is AuthoredText -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
+    is ImportedMaterial -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
     is RemoteObservation -> copy(changes = changes.mapValues { it.value.mapLocalFileUrls(copy) })
     is HistoryInput -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
     is LocalResult -> copy(output = output.map { it.mapLocalFileUrls(copy) })

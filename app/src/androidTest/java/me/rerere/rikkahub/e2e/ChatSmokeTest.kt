@@ -234,7 +234,7 @@ class ChatSmokeTest {
         val chat = runBlocking {
             checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(Uuid.parse(id)))
         }
-        val messages = if (!originals) chat.currentMessages else {
+        val messages = run {
             val candidates = chat.messageNodes.map { checkNotNull(it.selectedCandidate) }
             val saved = File(evidence, "opening")
             val opening = candidates.take(8).joinToString { it.id.toString() }
@@ -423,7 +423,7 @@ class ChatSmokeTest {
                     when (phase) {
                         "chat" -> {
                             chat()
-                            if (originals) verifyHistory(history)
+                            verifyHistory(history)
                         }
                         "supplement" -> supplement()
                         "verify" -> {

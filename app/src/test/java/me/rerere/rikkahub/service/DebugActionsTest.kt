@@ -97,7 +97,7 @@ class DebugActionsTest {
 
     @Test fun `diagnostic and Web status distinguish preset USER from a diagnostic edit`() = runTest {
         val source = settings.copy(assistants = listOf(assistant.copy(presetMessages = listOf(message))))
-            .newConversation(Uuid.random(), assistant.id, null, originals = true)
+            .newConversation(Uuid.random(), assistant.id, null)
         val id = source.messageNodes.single().selectedId
         suspend fun origin(chat: Conversation): String {
             val row = read("\"view\":\"messages\"", chat).getValue("messages").jsonArray

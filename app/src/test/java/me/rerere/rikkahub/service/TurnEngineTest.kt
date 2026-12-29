@@ -105,8 +105,8 @@ import me.rerere.rikkahub.data.model.hasOmittedAttachments
 import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.data.repository.FakeMemoryDAO
 import me.rerere.rikkahub.data.repository.MemoryRepository
-import me.rerere.rikkahub.data.repository.planNodeWrites
-import me.rerere.rikkahub.data.repository.readConversationNodes
+import me.rerere.rikkahub.data.repository.planLegacyWrites
+import me.rerere.rikkahub.data.repository.readLegacyNodes
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.service.acp.AcpConnection
 import me.rerere.rikkahub.service.acp.AcpSessionTransport
@@ -978,10 +978,10 @@ class TurnEngineTest {
         assertEquals(node.id, store.persisted!!.messageNodes.last().id)
         assertEquals(1, store.persisted!!.messageNodes.last().messages.size)
         assertEquals(3, store.persisted!!.messageNodes.size)
-        val rows = planNodeWrites(null, store.persisted!!).inserts
+        val rows = planLegacyWrites(null, store.persisted!!).inserts
         assertFalse(rows.last().messages.contains("hidden.example"))
         assertFalse(rows.last().messages.contains("not-a-real-key"))
-        val reopened = initial.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+        val reopened = initial.copy(messageNodes = readLegacyNodes(forIndex = false) { limit, offset ->
             rows.drop(offset).take(limit)
         })
         val reply = reopened.currentMessages.last()
@@ -1405,8 +1405,8 @@ class TurnEngineTest {
         assertEquals(ReplyContinuation.APPROVAL, session.committed.value.continuation(settings.selectedSource(session.committed.value)))
         assertFalse(session.startBreakpointJob(original.id, settings::selectedSource) { error("same target must wait") })
         val saved = checkNotNull(store.persisted)
-        val rows = planNodeWrites(null, saved).inserts
-        store.persisted = saved.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+        val rows = planLegacyWrites(null, saved).inserts
+        store.persisted = saved.copy(messageNodes = readLegacyNodes(forIndex = false) { limit, offset ->
             rows.drop(offset).take(limit)
         })
         session = open()
@@ -1602,8 +1602,8 @@ class TurnEngineTest {
             val store = FakeConversationStore(initial)
             suspend fun open() = ConversationSession(initial.id, initial, backgroundScope, store, {}).also { session ->
                 val saved = checkNotNull(store.persisted)
-                val rows = planNodeWrites(null, saved).inserts
-                session.initialize(load = { saved.copy(messageNodes = readConversationNodes(forIndex = false) { limit, offset ->
+                val rows = planLegacyWrites(null, saved).inserts
+                session.initialize(load = { saved.copy(messageNodes = readLegacyNodes(forIndex = false) { limit, offset ->
                     rows.drop(offset).take(limit)
                 }) })
             }

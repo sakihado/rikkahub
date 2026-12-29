@@ -82,7 +82,7 @@ case "$mode:$blob" in
     smoke:0d972e8b2819fa54b807d846cced7aa68ea7034c) format=(faults) ;;   # first six-request smoke
     smoke:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(faults) ;;   # six-request smoke before originals follow-up
     originals:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(originals_9) ;;  # nine-request originals before follow-up
-    room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc) ;; # same assertions, older runner
+    room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc|room:6c82d111f1a27ffda1c6a6ff48d4544c958ad9a9) format=(pre-upgrade) ;;
     *)
         if [[ $blob != "$(git hash-object "$checker")" ]]; then
             echo "Unsupported $mode report version ($blob). Use a trusted checkout matching $sha to collect $id; do not redispatch." >&2
@@ -91,7 +91,7 @@ case "$mode:$blob" in
         ;;
 esac
 if [[ $mode == room ]]; then
-    python3 -I "$checker" "$out" "$sha"
+    python3 -I "$checker" "$out" "$sha" "${format[@]}"
     [[ $(jq -r .conclusion <<< "$meta") == success ]]
     exit 0
 fi

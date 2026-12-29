@@ -25,6 +25,7 @@ fun HistoryInput.material(candidate: HistoryCandidate, step: ModelStep? = null) 
 )
 
 fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMessage> {
+    imported?.let { return listOf(it.row()) }
     authored?.let { entry ->
         val origin = UserOrigin.AUTHORED.takeIf { entry.role == MessageRole.USER }
         return listOf(UIMessage(id, entry.role, entry.parts, createdAt = entry.at.local(),

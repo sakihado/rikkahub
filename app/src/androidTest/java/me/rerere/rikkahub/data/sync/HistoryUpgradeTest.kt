@@ -1,0 +1,200 @@
+package me.rerere.rikkahub.data.sync
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.room.withTransaction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.AppDatabaseFactory
+import me.rerere.rikkahub.data.db.SQLiteConfiguration
+import me.rerere.rikkahub.data.db.fts.MessageFtsManager
+import me.rerere.rikkahub.data.model.*
+import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.OriginalHistory
+import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
+import me.rerere.rikkahub.utils.JsonInstant
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipFile
+import kotlin.uuid.Uuid
+
+@RunWith(AndroidJUnit4::class)
+class HistoryUpgradeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val assets = instrumentation.context.assets
+    private val design = Uuid.parse("a32405f8-c819-4b0b-9a1c-1139d8f482c1")
+    private val work = Uuid.parse("605d4b22-142b-471d-bb4e-0f50d0f2d25c")
+    private val archiveId = "dc48794b-8fbb-46bd-970b-73a5462c8fdd"
+    private lateinit var root: File
+    private lateinit var context: Context
+    private val file get() = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
+    private val restoreRoot get() = context.noBackupFilesDir.resolve("backup-restore")
+    private lateinit var backup: File
+
+    @Before fun setUp() {
+        root = Files.createTempDirectory(instrumentation.targetContext.cacheDir.toPath(), "migration").toFile()
+        context = object : ContextWrapper(instrumentation.targetContext) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = root.resolve("files").apply { mkdirs() }
+            override fun getCacheDir() = root.resolve("cache").apply { mkdirs() }
+            override fun getNoBackupFilesDir() = root.resolve("private").apply { mkdirs() }
+            override fun getDatabasePath(name: String): File = if (File(name).isAbsolute) File(name)
+                else root.resolve("databases/$name").also { it.parentFile!!.mkdirs() }
+        }
+        backup = root.resolve("old.zip")
+        assets.open("backup.zip").use { source -> backup.outputStream().use { source.copyTo(it) } }
+    }
+
+    @After fun clean() { root.deleteRecursively() }
+
+    private fun source() {
+        GZIPInputStream(assets.open("source.sqlite.gz")).use { input -> file.outputStream().use { input.copyTo(it) } }
+        ZipFile(backup).use { zip ->
+            for (entry in zip.entries()) {
+                if (entry.name in setOf("settings.json", DatabaseBackup.ARCHIVE_DATABASE)) continue
+                val target = context.filesDir.resolve(entry.name)
+                target.parentFile!!.mkdirs()
+                zip.getInputStream(entry).use { input -> target.outputStream().use { input.copyTo(it) } }
+            }
+        }
+    }
+
+    private suspend fun <T> opened(block: suspend (AppDatabase, ConversationRepository) -> T): T {
+        val room = AppDatabaseFactory.create(context)
+        try {
+            val repository = ConversationRepository(
+                room.conversationDao(), room.messageNodeDao(), room.favoriteDao(),
+                originals = OriginalHistory(database = { room.openHelper.writableDatabase }),
+                filesManager = null, messageFtsManager = MessageFtsManager(room), toolOutputStore = ToolOutputStore(context),
+                transactionRunner = { action -> room.withTransaction { action() } },
+            )
+            return block(room, repository)
+        } finally {
+            room.close()
+        }
+    }
+
+    private fun manager(room: AppDatabase) = BackupManager(context, room, GlobalContext.get().get<SettingsStore>(), JsonInstant)
+
+    private suspend fun verifyBatch() = opened { room, repository ->
+        val db = room.openHelper.writableDatabase
+        assertEquals(42, db.version)
+        for ((table, count) in mapOf("ConversationEntity" to 2, "message_node" to 5, "history_candidate" to 6,
+            "history_original" to 6, "usage_record" to 1, "favorites" to 1, "conversation_archive" to 1)) {
+            db.query("SELECT COUNT(*) FROM $table").use { assertTrue(it.moveToFirst()); assertEquals(table, count, it.getInt(0)) }
+        }
+        val chat = repository.getConversationById(design)!!
+        assertEquals("只读调查", chat.config?.role?.systemPrompt)
+        assertEquals(listOf("备选正文", "选中正文"), chat.messageNodes.last().messages.map { it.toText() })
+        assertEquals(1, chat.messageNodes.last().selectIndex)
+        assertTrue(chat.messageNodes.any { it.isFavorite })
+        assertTrue(chat.folderId != null && chat.isPinned)
+        for (url in chat.storedFileUrls()) {
+            val referenced = File(java.net.URI(url))
+            assertEquals(context.filesDir.resolve("upload"), referenced.parentFile)
+            assertTrue(referenced.isFile)
+        }
+        val request = ContextProjection(ContextHistory(chat)).render().joinToString { it.toText() }
+        assertTrue("原文" in request && "选中正文" in request && "这段必须排除" !in request && "前缀" !in request)
+        assertEquals(1, repository.searchMessages("选中正文").size)
+        assertEquals(1, repository.searchMessages("备选正文").size)
+        assertTrue(repository.searchMessagesForModel("备选正文", setOf(chat.assistantId)).isEmpty())
+        assertTrue(repository.searchMessagesForModel("这段必须排除", setOf(chat.assistantId)).isEmpty())
+        val construction = repository.getConversationById(work)!!
+        assertFalse(construction.isAwaitingToolApproval)
+        assertTrue(construction.currentMessages.last().getTools().any { it.retired && it.outcomeUnknown })
+        assertTrue(context.filesDir.resolve(CHAT_DRAFTS_FILE).readText().contains("未发送的想法"))
+        val reader = ConversationHistoryReader(ToolOutputStore(context), design) { ContextHistory(chat).modelBranch }
+        val result = reader.read("history://archive/$archiveId", limit = 100)
+        assertEquals(ToolOutputStore(context).read(design, archiveId, limit = 100), result.content)
+        assertEquals(100, result.content.length)
+        ZipFile(backup).use { zip ->
+            for (name in listOf("spec.txt", "other.txt", "draft.txt")) {
+                val path = "upload/$name"
+                assertArrayEquals(zip.getInputStream(zip.getEntry(path)).use { it.readBytes() }, context.filesDir.resolve(path).readBytes())
+            }
+        }
+    }
+
+    @Test fun frozenDatabaseUpgradesOnceAndRetainsOriginalBatch() = runBlocking {
+        source()
+        context.upgradeHistory()
+        verifyBatch()
+        context.upgradeHistory()
+        verifyBatch()
+        val rescue = context.noBackupFilesDir.resolve("history-upgrade").listFiles()!!.single { it.name.startsWith("v1-") }
+        assertEquals(41, SQLiteConfiguration.openReadOnly(context, rescue.resolve(file.name)).use { it.version })
+        assertTrue(rescue.resolve(CHAT_DRAFTS_FILE).isFile && rescue.resolve("upload/spec.txt").isFile)
+        assertTrue(rescue.resolve("${ToolOutputStore.DIRECTORY}/$design/$archiveId.txt").isFile)
+    }
+
+    @Test fun restoreResumesAfterMovesAndV2BackupKeepsNewHistory() = runBlocking {
+        opened { room, _ -> manager(room).stageRestore(backup, true, true) }
+        val journal = PendingRestore(restoreRoot, file, context.filesDir)
+        val failure = runCatching { journal.apply(prepareConversations = { throw CancellationException("interrupt") }) {} }
+        assertTrue(failure.exceptionOrNull() is CancellationException)
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        context.upgradeHistory()
+        verifyBatch()
+        val next = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("post-upgrade")))
+        val updated = opened { room, repository ->
+            val chat = repository.getConversationById(work)!!
+            val appended = chat.addCandidate(Uuid.random(), HistoryCandidate.input(next))
+            repository.commitConversation(chat, appended)
+            val service = manager(room)
+            val zip = service.createBackup(true, true)
+            repository.commitConversation(appended, chat)
+            service.stageRestore(zip, true, true)
+            appended
+        }
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        context.upgradeHistory()
+        opened { _, repository -> assertEquals(updated.messageNodes, repository.getConversationById(work)!!.messageNodes) }
+        assertFalse(BackupManager.applyPendingRestore(context, JsonInstant))
+    }
+
+    @Test fun partialRestoreCannotSubstituteUnrelatedLocalFiles() = runBlocking {
+        val collision = context.filesDir.resolve("upload/spec.txt").apply { parentFile!!.mkdirs(); writeText("local") }
+        opened { room, _ ->
+            val service = manager(room)
+            assertTrue(runCatching { service.stageRestore(backup, true, false) }.isFailure)
+            assertFalse(restoreRoot.resolve("pending").exists())
+            service.stageRestore(backup, false, false)
+        }
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        assertEquals("local", collision.readText())
+        opened { _, repository -> assertEquals(0, repository.countConversations()) }
+        assertFalse(context.filesDir.resolve(CHAT_DRAFTS_FILE).exists())
+    }
+
+    @Test fun brokenRowRejectsWholeCopyBeforePublication() = runBlocking {
+        source()
+        val config = io.requery.android.database.sqlite.SQLiteDatabaseConfiguration(file.path,
+            io.requery.android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
+        io.requery.android.database.sqlite.SQLiteDatabase.openDatabase(SQLiteConfiguration.configure(context, config), null) {
+            error("corrupt")
+        }.use { it.execSQL(assets.open("broken-row.sql").bufferedReader().use { input -> input.readText().substringAfter('\n') }) }
+        assertTrue(runCatching { context.upgradeHistory() }.isFailure)
+        assertFalse(context.noBackupFilesDir.resolve("history-upgrade/pending").exists())
+        SQLiteConfiguration.openReadOnly(context, file).use { db ->
+            assertEquals(41, db.version)
+            db.query("SELECT COUNT(*) FROM message_node").use { assertTrue(it.moveToFirst()); assertEquals(6, it.getInt(0)) }
+        }
+    }
+}

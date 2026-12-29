@@ -32,6 +32,7 @@ fun Conversation.computePreview(): String = messageNodes.asReversed().asSequence
         selected.originals.asReversed().asSequence().mapNotNull { item ->
             val parts = when (item) {
                 is AuthoredText -> item.parts
+                is ImportedMaterial -> item.parts
                 is RemoteObservation -> item.changes.values.toList()
                 is ExecutionEnd -> item.interruptedText?.let { listOf(UIMessagePart.Text(it)) }
                 is HistoryInput -> item.parts.takeUnless { selected.isAnswer }

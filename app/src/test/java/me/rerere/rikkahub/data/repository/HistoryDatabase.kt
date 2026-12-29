@@ -2,9 +2,7 @@ package me.rerere.rikkahub.data.repository
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
-import me.rerere.rikkahub.data.ai.context.encodedOriginal
-import me.rerere.rikkahub.data.db.checkPublishedHistoryFormat
-import me.rerere.rikkahub.data.db.createOriginalHistoryTables
+import me.rerere.rikkahub.data.db.migrations.verifyHistory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.FolderMembershipConsistencyTest.SqliteFolderHarness
 import java.lang.reflect.Proxy
@@ -24,43 +22,26 @@ internal class HistoryDatabase : AutoCloseable {
     val archives get() = harness.toolOutputStore
 
     private fun open() {
-        val sqlite = bridge<SupportSQLiteDatabase> { method, args ->
-            when (method) {
-                "inTransaction" -> harness.inTransaction
-                "query", "execSQL" -> {
-                    val statement = connection.prepareStatement(args[0] as String)
-                    (args.getOrNull(1) as? Array<*>)?.forEachIndexed { i, value -> statement.setObject(i + 1, value) }
-                    if (method == "execSQL") statement.use { it.execute() } else {
-                        val rows = statement.executeQuery()
-                        bridge<Cursor> { name, params ->
-                            when (name) {
-                                "moveToFirst", "moveToNext" -> rows.next()
-                                "getInt" -> rows.getInt((params[0] as Int) + 1)
-                                "getString" -> rows.getString((params[0] as Int) + 1)
-                                "close" -> statement.close()
-                                else -> error(name)
-                            }
-                        }
-                    }
-                }
-                else -> error(method)
-            }
-        }
-        val store = OriginalHistory({ sqlite }) {
-            encoded += it.id
-            it.encodedOriginal()
-        }
-        harness = SqliteFolderHarness(directory.resolve("scratch"), file, store)
-        support = sqlite
+        harness = SqliteFolderHarness(directory.resolve("scratch"), file, encoded)
+        support = harness.sqliteBridge()
     }
 
     private lateinit var support: SupportSQLiteDatabase
 
     suspend fun create() {
         open()
-        support.checkPublishedHistoryFormat()
-        harness.runInTransaction { support.createOriginalHistoryTables() }
-        check(runCatching { support.checkPublishedHistoryFormat() }.exceptionOrNull() is IllegalStateException)
+    }
+
+    suspend fun migrateFrozen(before: String? = null) {
+        java.util.zip.GZIPInputStream(java.io.File("src/test/resources/history-v1/source.sqlite.gz").inputStream()).use { input ->
+            file.outputStream().use { input.copyTo(it) }
+        }
+        open()
+        before?.let { sql(it) }
+        harness.runInTransaction {
+            me.rerere.rikkahub.data.db.migrations.Migration_41_42 { it }.migrate(support)
+            support.verifyHistory()
+        }
     }
 
     suspend fun reopen(id: Uuid): Conversation {
@@ -88,5 +69,28 @@ internal fun Connection.rows(sql: String) = createStatement().use { query ->
         buildList {
             while (rows.next()) add((1..rows.metaData.columnCount).map { rows.getString(it) })
         }
+    }
+}
+
+internal fun SqliteFolderHarness.sqliteBridge() = bridge<SupportSQLiteDatabase> { method, args ->
+    when (method) {
+        "inTransaction" -> inTransaction
+        "query", "execSQL" -> {
+            val statement = connection.prepareStatement(args[0] as String)
+            (args.getOrNull(1) as? Array<*>)?.forEachIndexed { i, value -> statement.setObject(i + 1, value) }
+            if (method == "execSQL") statement.use { it.execute() } else {
+                val rows = statement.executeQuery()
+                bridge<Cursor> { name, params ->
+                    when (name) {
+                        "moveToFirst", "moveToNext" -> rows.next()
+                        "getInt" -> rows.getInt((params[0] as Int) + 1)
+                        "getString" -> rows.getString((params[0] as Int) + 1)
+                        "close" -> statement.close()
+                        else -> error(name)
+                    }
+                }
+            }
+        }
+        else -> error(method)
     }
 }

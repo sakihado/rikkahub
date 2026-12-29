@@ -204,7 +204,10 @@ class OriginalTurnTest {
             override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest {
                 beforeRequest(input)
                 val context = if (rejected != null) emptyList() else listOf(UIMessage.system("optional"))
-                return StepRequest(context + input.project(input.history), TextGenerationParams(model))
+                val history = if (input.history.any { it.originalSite?.imported == true }) {
+                    ContextProjection(ContextHistory(input.history, chat.contextState)).render()
+                } else input.history
+                return StepRequest(context + input.project(history), TextGenerationParams(model))
             }
             override suspend fun pendingParts() = live.inbox.takeNotices()
             override suspend fun shouldPause(message: UIMessage) = pause
@@ -229,6 +232,78 @@ class OriginalTurnTest {
     private fun completed(result: TurnOutcome) {
         if (result is TurnOutcome.Failed) throw result.error
         assertEquals(TurnOutcome.Completed, result)
+    }
+
+    @Test fun migratedDesignCompilesAnActualFirstRequestWithoutOmittedOrDerivedMaterial() = runTest {
+        scope = backgroundScope
+        HistoryDatabase().use { db ->
+            database = db
+            db.migrateFrozen("""UPDATE message_node SET messages = json_set(messages, '$[0].parts[1].metadata',
+                json('{"omitted":true,"omitted_bytes":345}')) WHERE id = '1478b0b3-b608-4f6d-94ac-1d707da619e2'""")
+            val imported = db.reopen(Uuid.parse("a32405f8-c819-4b0b-9a1c-1139d8f482c1"))
+            open(imported)
+            val config = checkNotNull(chat.config)
+            val selected = model.copy(id = checkNotNull(config.modelId))
+            val settings = bindSettings(selected).copy(providers = listOf(
+                a.copy(id = checkNotNull(config.initialProviderId), models = listOf(selected)),
+            ))
+            assertEquals(345L, chat.contextState.omitted.single().bytes)
+            submit("next question")
+            val budget = preparedTurn(settings, checkNotNull(config.role).systemPrompt).single()
+            assertFalse(budget.restored)
+            val first = requests.single()
+            val text = first.joinToString { it.toText() }
+            for (word in listOf("只读调查", "请保留这项约定", "只保留原文", "选中正文", "保留哪个", "next question")) {
+                assertTrue(text, word in text)
+            }
+            for (word in listOf("这段必须排除", "备选正文", "后台完成", "前缀", "/workspace/design")) assertFalse(text, word in text)
+            assertTrue(first.flatMap { it.parts }.none { it is UIMessagePart.Tool || it is UIMessagePart.Document })
+            assertEquals(1, reopen().originals.filterIsInstance<ModelResponse>().size)
+            assertEquals(imported.contextState.omitted, chat.contextState.omitted)
+        }
+    }
+
+    @Test fun importedApprovalsNeverRunAndNewSupplementSurvivesRestartAndFork() = runTest {
+        scope = backgroundScope
+        HistoryDatabase().use {
+            database = it
+            it.migrateFrozen()
+            val imported = it.reopen(Uuid.parse("605d4b22-142b-471d-bb4e-0f50d0f2d25c"))
+            open(imported)
+            assertFalse(chat.isAwaitingToolApproval)
+            assertFalse(chat.answer.canResumeOriginal())
+            assertTrue(chat.answer.calls.isEmpty())
+            assertTrue(chat.currentMessages.last().getTools().any { tool -> tool.outcomeUnknown })
+            assertTrue(requests.isEmpty())
+            submit("continue investigation")
+            tools = listOf(write(), Tool("workspace_write_file", "old") { error("legacy dispatch") },
+                Tool("workspace_edit_file", "old") { error("legacy dispatch") })
+            pause = true
+            send = {
+                live.commitSupplement(target, text("new limit"))!!
+                listOf(writeCall)
+            }
+            assertEquals(TurnOutcome.Paused, turn())
+            val first = requests.single()
+            assertTrue(first.any { message -> "继续吗" in message.toText() && "否" in message.toText() })
+            assertTrue(first.all { message -> message.getTools().isEmpty() })
+            assertEquals(1, writes)
+            val paused = reopen()
+            assertTrue(paused.canResumeOriginal())
+            assertEquals(1, requests.size)
+            send = { text("done") }
+            completed(turn(resume = true))
+            val done = reopen()
+            assertEquals(1, writes)
+            assertEquals("new limit", requests.last().last().toText())
+            assertEquals(paused.id, done.id)
+            assertEquals(InputOrigin.User, done.originals.filterIsInstance<HistoryInput>().single().origin)
+            val fork = checkNotNull(chat.fork(done.id, emptySet()) { url -> url })
+            database.repo.insertConversation(fork)
+            val copied = database.reopen(fork.id)
+            assertEquals(done, copied.answer)
+            assertEquals(imported.messageNodes.map { node -> node.candidates }, copied.messageNodes.take(2).map { node -> node.candidates })
+        }
     }
 
     @Test fun `investigation with reversed parallel results retry and handover`() = investigation(true)

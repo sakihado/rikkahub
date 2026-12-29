@@ -162,7 +162,7 @@ class SessionWorkTest {
 
     @Test fun `authored USER cannot back a confirmed decision by direct ref or last user`() = runTest {
         val role = Assistant(presetMessages = listOf(question))
-        val chat = Settings(assistants = listOf(role)).newConversation(Uuid.random(), role.id, null, originals = true)
+        val chat = Settings(assistants = listOf(role)).newConversation(Uuid.random(), role.id, null)
         val authored = ContextHistory(chat).branch.single()
         for (source in listOf("last_user", authored.bodyRef())) {
             val host = SessionStateTool()

@@ -233,6 +233,11 @@ internal class ContextHistory(
     }
 
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
+        val selected = projectUnits(message, include) ?: return null
+        return if (message.originalSite?.imported == true) selected.importedBody() else selected
+    }
+
+    private fun projectUnits(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
         if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null

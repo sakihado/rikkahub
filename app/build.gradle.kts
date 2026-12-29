@@ -129,7 +129,7 @@ android {
     }
     sourceSets {
         getByName("androidTest").kotlin.srcDir("src/mock/java")
-        getByName("androidTest").assets.srcDirs("$projectDir/schemas")
+        getByName("androidTest").assets.srcDirs("$projectDir/schemas", "$projectDir/src/test/resources/history-v1")
     }
     androidResources {
         generateLocaleConfig = true

@@ -42,7 +42,7 @@ class ConversationNodeWritesTest {
         assertEquals(6, maintenanceCalls)
         var encoded = 0
         val writes = store.writes.map { (previous, current) ->
-            planNodeWrites(previous, current) { messages ->
+            planLegacyWrites(previous, current) { messages ->
                 encoded++
                 encodeNodeMessages(messages)
             }
@@ -65,7 +65,7 @@ class ConversationNodeWritesTest {
     fun `new rows use full encoding and sanitize unpaired surrogates`() {
         val message = UIMessage.user("one\uD83Dtwo")
         val first = original.copy(messageNodes = listOf(MessageNode.of(message), b))
-        val writes = planNodeWrites(null, first)
+        val writes = planLegacyWrites(null, first)
         assertEquals(listOf(0, 1), writes.inserts.map { it.nodeIndex })
         assertEquals(listOf(first.id.toString()), writes.inserts.map { it.conversationId }.distinct())
         assertEquals(encodeNodeMessages(listOf(message.copy(parts = listOf(UIMessagePart.Text("one�two"))))),
@@ -77,17 +77,17 @@ class ConversationNodeWritesTest {
     fun `title favorite and transient message changes do not serialize nodes`() {
         val copy = original.copy(title = "renamed").withNodeFavorite(b.id, true)
             .upsertMessage(a.id, a.currentMessage.copy(isSynthetic = true))
-        val writes = planNodeWrites(original, copy) { error("non-persisted change encoded") }
+        val writes = planLegacyWrites(original, copy) { error("non-persisted change encoded") }
         assertEquals(0, writes.inserts.size + writes.updates.size + writes.removedNodeIds.size)
     }
 
     @Test
     fun `selection and removing an unselected branch update only the shared row`() {
         val selected = original.selectBranch(b.id, 1)
-        val switched = planNodeWrites(original, selected)
+        val switched = planLegacyWrites(original, selected)
         assertEquals(1, switched.updates.single().selectIndex)
         assertEquals(encodeNodeMessages(b.messages), switched.updates.single().messages)
-        val removed = planNodeWrites(original, checkNotNull(original.deleteMessage(b.messages.last().id)))
+        val removed = planLegacyWrites(original, checkNotNull(original.deleteMessage(b.messages.last().id)))
         assertEquals(encodeNodeMessages(listOf(b.currentMessage)), removed.updates.single().messages)
         assertEquals(0, removed.removedNodeIds.size + removed.inserts.size)
     }
@@ -96,11 +96,11 @@ class ConversationNodeWritesTest {
     fun `middle insert and removal shift positions but only the lost id is removed`() {
         val middle = MessageNode.of(UIMessage.user("new"))
         val longer = original.copy(messageNodes = listOf(a, middle, b, c))
-        val inserted = planNodeWrites(original, longer)
+        val inserted = planLegacyWrites(original, longer)
         assertEquals(middle.id.toString(), inserted.inserts.single().id)
         assertEquals(1, inserted.inserts.single().nodeIndex)
         assertEquals(listOf(2, 3), inserted.updates.map { it.nodeIndex })
-        val shorter = planNodeWrites(longer, original)
+        val shorter = planLegacyWrites(longer, original)
         assertEquals(setOf(middle.id), shorter.removedNodeIds)
         assertEquals(listOf(1, 2), shorter.updates.map { it.nodeIndex })
         assertEquals(listOf(b.id, c.id).map { it.toString() }, shorter.updates.map { it.id })
@@ -113,7 +113,7 @@ class ConversationNodeWritesTest {
         val before = original.upsertMessage(b.id, reply)
         val pending = reply.copy(parts = listOf(tool.copy(outcomeUnknown = true)))
         val after = before.upsertMessage(b.id, pending)
-        val changed = planNodeWrites(before, after).updates.single()
+        val changed = planLegacyWrites(before, after).updates.single()
         assertEquals(0, changed.selectIndex)
         assertEquals(listOf(b.currentMessage, pending), JsonInstant.decodeFromString<List<UIMessage>>(changed.messages))
     }
@@ -121,14 +121,14 @@ class ConversationNodeWritesTest {
     @Test
     fun `deleting the last branch removes the node even when it was a favorite`() {
         val before = original.withNodeFavorite(c.id, true)
-        val writes = planNodeWrites(before, checkNotNull(before.deleteMessage(c.currentMessage.id)))
+        val writes = planLegacyWrites(before, checkNotNull(before.deleteMessage(c.currentMessage.id)))
         assertEquals(setOf(c.id), writes.removedNodeIds)
         assertEquals(0, writes.updates.size + writes.inserts.size)
     }
 
     @Test
     fun `recovery rewrites all known nodes without inferring unknown deletions`() {
-        val writes = planNodeWrites(original, original, rewriteKnown = true)
+        val writes = planLegacyWrites(original, original, rewriteKnown = true)
         assertEquals(listOf(0, 1, 2), writes.updates.map { it.nodeIndex })
         assertEquals(0, writes.removedNodeIds.size + writes.inserts.size)
     }
@@ -141,7 +141,7 @@ class ConversationNodeWritesTest {
         val session = ConversationSession(before.id, Conversation.ofId(before.id), this, store, {})
         session.initialize(load = { before })
         val finished = session.finishGeneration()
-        val row = planNodeWrites(before, finished).updates.single()
+        val row = planLegacyWrites(before, finished).updates.single()
         assertEquals(b.id.toString(), row.id)
         val messages = JsonInstant.decodeFromString<List<UIMessage>>(row.messages)
         checkNotNull((messages.first().parts.single() as UIMessagePart.Reasoning).finishedAt)
@@ -150,8 +150,8 @@ class ConversationNodeWritesTest {
     @Test
     fun `duplicate identities and unrelated baselines are rejected`() {
         val duplicate = original.copy(messageNodes = listOf(a, a))
-        assertThrows(IllegalArgumentException::class.java) { planNodeWrites(null, duplicate) }
-        assertThrows(IllegalArgumentException::class.java) { planNodeWrites(duplicate, original) }
-        assertThrows(IllegalArgumentException::class.java) { planNodeWrites(original, original.copy(id = Uuid.random())) }
+        assertThrows(IllegalArgumentException::class.java) { planLegacyWrites(null, duplicate) }
+        assertThrows(IllegalArgumentException::class.java) { planLegacyWrites(duplicate, original) }
+        assertThrows(IllegalArgumentException::class.java) { planLegacyWrites(original, original.copy(id = Uuid.random())) }
     }
 }

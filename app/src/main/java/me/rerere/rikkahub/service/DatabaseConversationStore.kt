@@ -185,8 +185,6 @@ internal class DatabaseConversationStore(
         !file.exists()
     }
 
-    override val usesOriginals get() = conversationRepo.usesOriginals
-
     override suspend fun prepareWrite(): (Conversation) -> Conversation {
         val settings = settingsStore.awaitLoaded()
         return { it.bindConfig(settings) }
@@ -253,7 +251,7 @@ internal class DatabaseConversationStore(
         conversationId: Uuid,
         assistantId: Uuid? = null,
         project: Project? = null,
-    ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project, originals = usesOriginals)
+    ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project)
 
     suspend fun loadConversation(conversationId: Uuid): Conversation? {
         val conversation = conversationRepo.getConversationById(conversationId) ?: return null

@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.repository
 
-import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -9,12 +8,8 @@ import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
-import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
-import me.rerere.rikkahub.data.db.SQLiteConfiguration
-import me.rerere.rikkahub.data.db.createOriginalHistoryTables
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
-import me.rerere.rikkahub.data.db.fts.createMessageFtsTables
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
@@ -34,20 +29,14 @@ import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
 class OriginalHistoryRoomTest {
-    @Test fun roomCheckpointAndReopenStayOutsidePublishedDatabaseAndRestore() = runBlocking {
+    @Test fun roomCheckpointAndReopenThroughPublishedFactory() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "isolated-history-").toFile()
         val name = directory.resolve("db").absolutePath
         val toolStore = ToolOutputStore.inDirectory(directory.resolve("archives"))
-        suspend fun isolated(create: Boolean, block: suspend ConversationRepository.() -> Unit) {
-            val room = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .openHelperFactory(SQLiteConfiguration.openHelperFactory(context)).build()
+        suspend fun isolated(block: suspend ConversationRepository.() -> Unit) {
+            val room = AppDatabaseFactory.create(context, name)
             try {
-                room.withTransaction {
-                    val db = room.openHelper.writableDatabase
-                    if (create) db.createOriginalHistoryTables()
-                    createMessageFtsTables(db)
-                }
                 ConversationRepository(
                     room.conversationDao(), room.messageNodeDao(), room.favoriteDao(),
                     originals = OriginalHistory(database = { room.openHelper.writableDatabase }),
@@ -69,17 +58,11 @@ class OriginalHistoryRoomTest {
                 .addCandidate(node, answer.append(step, ModelResponse(step.id, listOf(call))))
             val result = LocalResult(call.id, LocalResult.Outcome.SUCCESS, listOf(UIMessagePart.Text("read")))
             val next = before.appendOriginals(node, answer.id, result)
-            isolated(true) {
+            isolated {
                 insertConversation(before)
                 commitConversation(before, next)
             }
-            val published = AppDatabaseFactory.create(context, name)
-            try {
-                assertTrue(runCatching { published.openHelper.writableDatabase }.isFailure)
-            } finally {
-                published.close()
-            }
-            isolated(false) {
+            isolated {
                 assertEquals(next.messageNodes, getConversationById(next.id)!!.messageNodes)
                 assertTrue(hasPendingIndex(next.id.toString()))
                 assertTrue(reconcilePendingIndex(next.id.toString()))

@@ -74,7 +74,7 @@ class OriginalContextTest {
     @Test fun `preset USER material is neither delegated nor personal in the active context and Web`() {
         val role = Assistant(presetMessages = listOf(UIMessage.user("sample instruction")))
         val preset = Settings(assistants = listOf(role), assistantId = role.id)
-            .newConversation(Uuid.random(), role.id, null, originals = true)
+            .newConversation(Uuid.random(), role.id, null)
         val id = preset.messageNodes.single().selectedId
         val view = ContextHistory(preset)
         assertFalse(checkNotNull(view.statusFor(id)).delegated)

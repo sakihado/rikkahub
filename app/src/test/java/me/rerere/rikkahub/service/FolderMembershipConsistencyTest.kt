@@ -44,6 +44,11 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.LightConversationEntity
 import me.rerere.rikkahub.data.repository.OriginalHistory
+import me.rerere.rikkahub.data.repository.sqliteBridge
+import me.rerere.rikkahub.data.ai.context.encodedOriginal
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -62,7 +67,7 @@ class FolderMembershipConsistencyTest {
     internal class SqliteFolderHarness(
         private val tempDir: File,
         private val file: File? = null,
-        originals: OriginalHistory? = null,
+        encoded: MutableList<Uuid>? = null,
     ) : AutoCloseable {
         val connection: Connection = DriverManager.getConnection("jdbc:sqlite:${file?.absolutePath ?: ":memory:"}")
         val inTransaction get() = transactionDepth > 0
@@ -74,7 +79,7 @@ class FolderMembershipConsistencyTest {
 
         init {
             connection.createStatement().use { it.execute("PRAGMA foreign_keys = ON") }
-            if (file == null || file.length() == 0L) installSchema(41)
+            if (file == null || file.length() == 0L) installSchema(42)
         }
 
         private fun installSchema(version: Int) {
@@ -467,8 +472,6 @@ class FolderMembershipConsistencyTest {
             }
 
             override suspend fun getNodesOfConversation(conversationId: String): List<MessageNodeEntity> = error("unused")
-            override suspend fun hasFileReference(encodedFileUrl: String): Boolean = false
-            override suspend fun hasArchiveReference(conversationId: String, encodedArchiveId: String): Boolean = false
             override suspend fun insert(node: MessageNodeEntity) = error("unused")
             override suspend fun update(node: MessageNodeEntity) = error("unused")
             override suspend fun deleteByConversation(conversationId: String) = error("unused")
@@ -495,7 +498,10 @@ class FolderMembershipConsistencyTest {
             conversationDAO = conversationDao,
             messageNodeDAO = messageNodeDao,
             favoriteDAO = favoriteDao,
-            originals = originals,
+            originals = OriginalHistory({ sqliteBridge() }) {
+                encoded?.add(it.id)
+                it.encodedOriginal()
+            },
             filesManager = null,
             messageFtsManager = null,
             toolOutputStore = toolOutputStore,
@@ -503,7 +509,7 @@ class FolderMembershipConsistencyTest {
         )
 
         val store = object : ConversationStore {
-            override val usesOriginals get() = originals != null
+            override val usesOriginals get() = true
 
             override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
 
@@ -561,6 +567,10 @@ class FolderMembershipConsistencyTest {
         }
     }
 
+    private fun inputNode(message: UIMessage) = MessageNode(candidates = listOf(
+        HistoryCandidate.input(HistoryInput(InputOrigin.User, message.parts, id = message.id)),
+    ))
+
     private fun newHarness(): SqliteFolderHarness =
         SqliteFolderHarness(Files.createTempDirectory("folder-consistency").toFile())
 
@@ -574,7 +584,7 @@ class FolderMembershipConsistencyTest {
             val folder = Project(name = "Work")
             harness.projectRepo.create(folder)
             val chatId = Uuid.random()
-            val stored = Conversation.ofId(chatId, messages = listOf(MessageNode.of(UIMessage.user("hello"))))
+            val stored = Conversation.ofId(chatId, messages = listOf(inputNode(UIMessage.user("hello"))))
                 .copy(title = "Chat", folderId = folder.id)
             harness.conversationRepo.insertConversation(stored)
 
@@ -739,7 +749,7 @@ class FolderMembershipConsistencyTest {
             harness.projectRepo.create(folder)
             val sourceMsg = UIMessage.user("branch point")
             val sourceId = Uuid.random()
-            val source = Conversation.ofId(sourceId, messages = listOf(MessageNode.of(sourceMsg)))
+            val source = Conversation.ofId(sourceId, messages = listOf(inputNode(sourceMsg)))
                 .copy(title = "Original", folderId = folder.id)
             harness.conversationRepo.insertConversation(source)
 
@@ -806,7 +816,7 @@ class FolderMembershipConsistencyTest {
             val folder = Project(name = "Protected")
             harness.projectRepo.create(folder)
             val chatId = Uuid.random()
-            val stored = Conversation.ofId(chatId, messages = listOf(MessageNode.of(UIMessage.user("hi"))))
+            val stored = Conversation.ofId(chatId, messages = listOf(inputNode(UIMessage.user("hi"))))
                 .copy(title = "Keep me", folderId = folder.id)
             harness.conversationRepo.insertConversation(stored)
 
@@ -853,7 +863,7 @@ class FolderMembershipConsistencyTest {
 
             // Now add a dirty uncommitted edit, remove the trigger, and delete the folder cleanly.
             val dirtyMsg = UIMessage.user("unsaved follow-up")
-            session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(dirtyMsg)) }
+            session.update { it.copy(messageNodes = it.messageNodes + inputNode(dirtyMsg)) }
             harness.execSql("DROP TRIGGER fail_delete_folder")
             controller.deleteFolder(folder.id)
 
@@ -887,7 +897,7 @@ class FolderMembershipConsistencyTest {
             val folder = Project(name = "Target")
             harness.projectRepo.create(folder)
             val chatId = Uuid.random()
-            val stored = Conversation.ofId(chatId, messages = listOf(MessageNode.of(UIMessage.user("hi"))))
+            val stored = Conversation.ofId(chatId, messages = listOf(inputNode(UIMessage.user("hi"))))
                 .copy(title = "Movable")
             harness.conversationRepo.insertConversation(stored)
 
@@ -948,7 +958,7 @@ class FolderMembershipConsistencyTest {
             val folder = Project(name = "RacingFlush")
             harness.projectRepo.create(folder)
             val chatId = Uuid.random()
-            val stored = Conversation.ofId(chatId, messages = listOf(MessageNode.of(UIMessage.user("hi"))))
+            val stored = Conversation.ofId(chatId, messages = listOf(inputNode(UIMessage.user("hi"))))
                 .copy(title = "Before", folderId = folder.id)
             harness.conversationRepo.insertConversation(stored)
 

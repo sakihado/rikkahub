@@ -48,13 +48,12 @@ class ConversationRepository internal constructor(
     private val conversationDAO: ConversationDAO,
     private val messageNodeDAO: MessageNodeDAO,
     private val favoriteDAO: FavoriteDAO,
-    private val originals: OriginalHistory? = null,
+    private val originals: OriginalHistory,
     private val filesManager: FilesManager?,
     private val messageFtsManager: MessageFtsManager?,
     private val toolOutputStore: ToolOutputStore,
     private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
 ) {
-    internal val usesOriginals get() = originals != null
 
     constructor(
         conversationDAO: ConversationDAO,
@@ -68,6 +67,7 @@ class ConversationRepository internal constructor(
         conversationDAO = conversationDAO,
         messageNodeDAO = messageNodeDAO,
         favoriteDAO = favoriteDAO,
+        originals = OriginalHistory(database = { database.openHelper.writableDatabase }),
         filesManager = filesManager,
         messageFtsManager = messageFtsManager,
         toolOutputStore = toolOutputStore,
@@ -84,12 +84,10 @@ class ConversationRepository internal constructor(
     }
 
     suspend fun hasFileReference(fileUrl: String): Boolean =
-        if (originals != null) runTransaction { originals.contains(fileUrl) }
-        else messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl))
+        runTransaction { originals.contains(fileUrl) }
 
     suspend fun hasArchiveReference(conversationId: Uuid, archiveId: String): Boolean =
-        if (originals != null) runTransaction { originals.contains(archiveId, conversationId.toString()) }
-        else messageNodeDAO.hasArchiveReference(conversationId.toString(), JsonInstant.encodeToString(archiveId))
+        runTransaction { originals.contains(archiveId, conversationId.toString()) }
 
     internal suspend fun deleteToolArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean =
         toolOutputStore.deleteArchives(conversationId, archiveIds)
@@ -102,15 +100,8 @@ class ConversationRepository internal constructor(
 
     internal suspend fun hasCompleteReadableNodes(conversationId: Uuid): Boolean =
         runTransaction {
-            var skipped = false
-            readConversationNodes(
-                forIndex = true,
-                originals = originals?.read(conversationId.toString()),
-                onSkipped = { skipped = true },
-            ) { limit, offset ->
-                messageNodeDAO.getNodesOfConversationPaged(conversationId.toString(), limit, offset)
-            }
-            !skipped
+            loadMessageNodesInTransaction(conversationId.toString(), forIndex = true)
+            true
         }
 
     suspend fun getRecentConversations(assistantId: Uuid, limit: Int = 10): List<Conversation> {
@@ -274,16 +265,15 @@ class ConversationRepository internal constructor(
         } else {
             check(conversationDAO.update(header) == 1) { "Conversation disappeared before commit" }
         }
-        // v35 -> v36 could leave gaps. Unreadable rows were also omitted by loadMessageNodes.
-        // Repair known positions, but never infer deletions from a disk row missing in memory.
+        // A changed directory requires a full baseline check before modifying any children.
         val full = rewriteKnown || previous != null &&
             (messageNodeDAO.lastPosition(id) ?: -1) != previous.messageNodes.lastIndex
-        val writes = planNodeWrites(previous, persisted, rewriteKnown = full, originals = originals != null)
-        if (previous != null) originals?.validateDirectoryAndRemoveCandidates(previous, persisted, writes)
+        val writes = planNodeWrites(previous, persisted, rewriteKnown = full)
+        if (previous != null) originals.validateDirectoryAndRemoveCandidates(previous, persisted, writes)
         writes.applyTo(messageNodeDAO, id) { removed ->
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }
-        val appended = originals?.write(previous, persisted).orEmpty()
+        val appended = originals.write(previous, persisted)
         val result = ConversationCommit(
             committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
                 .mapTo(appended.toMutableSet()) { Uuid.parse(it.id) },
@@ -374,7 +364,7 @@ class ConversationRepository internal constructor(
     ): List<MessageSearchResult> {
         val fts = checkNotNull(messageFtsManager)
         reconcilePendingIndexes()
-        return fts.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true, originals = usesOriginals,
+        return fts.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true,
             conversationIds = conversationIds?.map { it.toString() })
     }
 
@@ -489,9 +479,7 @@ class ConversationRepository internal constructor(
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             .toSet()
-        return readConversationNodes(forIndex, favoriteNodeIds, originals = originals?.read(conversationId), onSkipped = {
-            Log.w(TAG, "Skipping malformed message node; stored row retained")
-        }) { limit, offset ->
+        return readConversationNodes(favoriteNodeIds, originals.read(conversationId)) { limit, offset ->
             messageNodeDAO.getNodesOfConversationPaged(conversationId, limit, offset)
         }
     }

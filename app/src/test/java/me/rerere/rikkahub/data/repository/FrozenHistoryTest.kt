@@ -1,6 +1,14 @@
 package me.rerere.rikkahub.data.repository
 
 import kotlinx.coroutines.test.runTest
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.bodySource
+import me.rerere.rikkahub.data.model.originalRows
+import me.rerere.rikkahub.data.model.storedFileUrls
+import me.rerere.rikkahub.data.ai.history.HistoryEvidence
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import kotlin.uuid.Uuid
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -50,7 +58,7 @@ class FrozenHistoryTest {
         for ((table, count) in manifest.getValue("rows").jsonObject) {
             assertEquals(table, count.jsonPrimitive.content, rows("SELECT COUNT(*) FROM `$table`").single().single())
         }
-        val nodes = readConversationNodes(forIndex = true) { limit, offset -> raw.drop(offset).take(limit) }
+        val nodes = readLegacyNodes(forIndex = true) { limit, offset -> raw.drop(offset).take(limit) }
         assertEquals(raw.size, nodes.size)
         val expected = manifest.getValue("nodes").jsonArray
         assertEquals(expected.size, nodes.size)
@@ -86,12 +94,62 @@ class FrozenHistoryTest {
         }
     }
 
+    @Test fun migratedDesignPreservesBothAlternativesButOnlyProjectsAuthorizedMaterial() = runTest {
+        HistoryDatabase().use { database ->
+            database.migrateFrozen()
+            val chat = database.reopen(Uuid.parse("a32405f8-c819-4b0b-9a1c-1139d8f482c1"))
+            assertEquals(listOf(0, 0, 1), chat.messageNodes.map { it.selectIndex })
+            assertEquals(listOf("备选正文", "选中正文"), chat.messageNodes.last().messages.map { it.toText() })
+            assertEquals(setOf("spec.txt", "other.txt"), chat.storedFileUrls().map { it.substringAfterLast('/') }.toSet())
+            val input = chat.messageNodes[1].candidates!!.single().originalRows().single()
+            assertEquals(input.bodySource(), chat.contextState.pins.single())
+            assertEquals("只保留原文", chat.contextState.agreements.single().text)
+            val history = ContextHistory(chat)
+            val outgoing = ContextProjection(history).render()
+            val text = outgoing.joinToString { it.toText() }
+            for (word in listOf("请保留这项约定。\n正文 ✅", "选中正文", "保留哪个", "原文")) assertTrue(text, word in text)
+            for (word in listOf("前缀", "这段必须排除", "备选正文", "后台完成")) assertTrue(text, word !in text)
+            assertTrue(outgoing.all { it.getTools().isEmpty() })
+            val receipt = HistoryEvidence(history.modelBranch.last(), 0)
+            assertEquals("dc48794b-8fbb-46bd-970b-73a5462c8fdd", receipt.archive?.archiveId)
+            assertEquals("offline", chat.currentMessages.last().executionSegments.single().source.providerName)
+            assertEquals("1", database.connection.rows("SELECT COUNT(*) FROM usage_record").single().single())
+            assertEquals("6", database.connection.rows("SELECT COUNT(*) FROM history_original").single().single())
+            assertEquals(chat.messageNodes, database.reopen(chat.id).messageNodes)
+        }
+    }
+
+    @Test fun oldReadbackIsNotASecondSourceAfterExclusion() = runTest {
+        HistoryDatabase().use { db ->
+            db.migrateFrozen("""UPDATE message_node SET messages = json_set(messages,
+                '$[1].parts[0].toolName','conversation_history', '$[1].parts[0].output[0].text','这段必须排除')
+                WHERE id = '7e2d2957-fedb-4af1-abd4-d8136dfd7694'""")
+            val chat = db.reopen(Uuid.parse("a32405f8-c819-4b0b-9a1c-1139d8f482c1"))
+            val history = ContextHistory(chat)
+            val reader = ConversationHistoryReader(db.archives, chat.id) { history.modelBranch }
+            assertTrue(reader.search("这段必须排除").hits.isEmpty())
+            assertTrue(reader.search("保留哪个").hits.isNotEmpty())
+            assertTrue(ContextProjection(history).render().none { "这段必须排除" in it.toText() })
+        }
+    }
+
+    @Test fun corruptNodeOrUnresolvedExclusionAbortsMigrationWithoutPartialDirectory() = runTest {
+        for (sql in listOf(fixtures.resolve("broken-row.sql").readText(),
+            "UPDATE ConversationEntity SET context_state = 'invalid' WHERE title = '施工'")) {
+            HistoryDatabase().use { database ->
+                assertTrue(runCatching { database.migrateFrozen(sql) }.isFailure)
+                assertTrue(database.connection.rows("SELECT name FROM sqlite_master WHERE name='history_original'").isEmpty())
+                assertTrue(database.connection.rawNodes().all { it.messages.startsWith("[{" ) })
+            }
+        }
+    }
+
     @Test fun `raw totals catch the row that normal loading omits`() = runTest {
         copyOf(source) {
             createStatement().use { it.execute(fixtures.resolve("broken-row.sql").readText()) }
             val raw = rawNodes()
             var skipped = 0
-            val loaded = readConversationNodes(false, onSkipped = { skipped++ }) { limit, offset -> raw.drop(offset).take(limit) }
+            val loaded = readLegacyNodes(false, onSkipped = { skipped++ }) { limit, offset -> raw.drop(offset).take(limit) }
             assertEquals(6, raw.size)
             assertEquals(5, loaded.size)
             assertEquals(1, skipped)

@@ -400,7 +400,7 @@ class OriginalHistoryTest {
         val legacy = initial.copy(messageNodes = listOf(MessageNode.of(UIMessage.user("old"))))
         assertTrue(runCatching { repo.insertConversation(legacy) }.isFailure)
         assertNull(repo.getConversationById(legacy.id))
-        assertTrue(runCatching { planNodeWrites(null, initial) }.isFailure)
+        assertTrue(runCatching { planNodeWrites(null, legacy) }.isFailure)
         val saved = repo.insertConversation(reserved)
         val changed = question.copy(parts = listOf(UIMessagePart.Text("replacement")))
         val first = saved.messageNodes.first().copy(candidates = listOf(HistoryCandidate.input(changed)))

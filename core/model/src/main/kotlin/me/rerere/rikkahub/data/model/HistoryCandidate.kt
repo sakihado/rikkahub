@@ -34,10 +34,14 @@ data class HistoryCandidate(
     val questionRemoved: Boolean = false,
 ) {
     val authored get() = originals.singleOrNull() as? AuthoredText
-    val isAnswer get() = questionId != null || authored?.role == me.rerere.ai.core.MessageRole.ASSISTANT
+    val imported get() = originals.singleOrNull() as? ImportedMaterial
+    val isAnswer get() = imported?.role == me.rerere.ai.core.MessageRole.ASSISTANT || questionId != null || authored?.role == me.rerere.ai.core.MessageRole.ASSISTANT
 
     @Transient
-    val calls: Map<Uuid, HistoryCall> = if (authored != null || originals.firstOrNull() is RemoteObservation) {
+    val calls: Map<Uuid, HistoryCall> = if (imported != null) {
+        require(questionId == null && pending.isEmpty() && id == imported?.id)
+        emptyMap()
+    } else if (authored != null || originals.firstOrNull() is RemoteObservation) {
         require(pending.isEmpty())
         if (authored != null) require(id == authored?.id) else {
             require(questionId != null && originals.all { it is RemoteObservation })
@@ -67,7 +71,7 @@ data class HistoryCandidate(
         for (item in originals) {
             require(ids.add(item.id)) { "Duplicate original" }
             when (item) {
-                is AuthoredText, is RemoteObservation -> error("Mixed history sources")
+                is ImportedMaterial, is AuthoredText, is RemoteObservation -> error("Mixed history sources")
                 is ExecutionStart -> {
                     require(run == null && runs.add(item.id))
                     require(item.position > 0 && item.branchKey.isNotBlank())

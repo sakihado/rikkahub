@@ -21,6 +21,7 @@ data class OriginalSite(
     val responseAt: Instant? = null,
     val replayGroup: String? = null,
     val inputView: String? = null,
+    val imported: Boolean = false,
 ) {
     val personal get() = origin == UserOrigin.USER
     val supplement get() = personal && questionId != null

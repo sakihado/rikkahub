@@ -17,7 +17,7 @@ import androidx.room.PrimaryKey
         )
     ],
     // 按会话取节点都要按 node_index 排序，索引带上它才不用每次把整个会话取出来排
-    indices = [Index("conversation_id", "node_index")]
+    indices = [Index("conversation_id", "node_index"), Index("conversation_id", "id", unique = true, name = "history_node_owner")]
 )
 data class MessageNodeEntity(
     @PrimaryKey
@@ -27,7 +27,7 @@ data class MessageNodeEntity(
     @ColumnInfo("node_index")
     val nodeIndex: Int,
     @ColumnInfo("messages")
-    val messages: String, // v1: List<UIMessage>; isolated v2: ordered candidate IDs only
+    val messages: String, // Ordered candidate IDs only.
     @ColumnInfo("select_index")
     val selectIndex: Int
 )

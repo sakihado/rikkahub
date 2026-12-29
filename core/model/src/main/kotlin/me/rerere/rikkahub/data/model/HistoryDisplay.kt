@@ -43,7 +43,7 @@ fun List<UIMessage>.transcriptRows(): List<TranscriptRow> {
 /** One user operation can span several model responses and interposed user inputs. Never replay this card. */
 internal fun HistoryCandidate.displayMessage(): UIMessage {
     val rows = originalRows()
-    if (rows.size == 1 && rows.first().id == id && (authored != null || !isAnswer || originals.firstOrNull() is RemoteObservation)) {
+    if (rows.size == 1 && rows.first().id == id && (imported != null || authored != null || !isAnswer || originals.firstOrNull() is RemoteObservation)) {
         return rows.first().copy(translation = translation, originalSite = null)
     }
     val created = (originals.firstOrNull()?.at ?: Instant.fromEpochMilliseconds(0)).toLocalDateTime(TimeZone.currentSystemDefault())
