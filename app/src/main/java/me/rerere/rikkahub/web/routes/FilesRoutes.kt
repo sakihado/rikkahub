@@ -31,7 +31,7 @@ private const val MAX_UPLOAD_FILE_SIZE_BYTES = 20 * 1024 * 1024 // 20 MB
 fun Route.filesRoutes(
     filesManager: FilesManager,
     context: Context,
-    releaseUploadedUrl: (suspend (String) -> Boolean)? = null,
+    releaseUploadedUrl: suspend (String) -> Boolean,
 ) {
     route("/files") {
         // POST /api/files/upload - Upload files
@@ -91,18 +91,8 @@ fun Route.filesRoutes(
             val entity = filesManager.get(id)
                 ?: throw NotFoundException("File not found")
             val fileUrl = filesManager.getFile(entity).toUri().toString()
-            if (releaseUploadedUrl != null) {
-                val deleted = releaseUploadedUrl(fileUrl)
-                call.respond(HttpStatusCode.OK, mapOf("status" to if (deleted) "deleted" else "retained"))
-                return@delete
-            }
-
-            val deleted = filesManager.delete(id, deleteFromDisk = true)
-            if (!deleted) {
-                throw NotFoundException("File not found")
-            }
-
-            call.respond(HttpStatusCode.OK, mapOf("status" to "deleted"))
+            val deleted = releaseUploadedUrl(fileUrl)
+            call.respond(HttpStatusCode.OK, mapOf("status" to if (deleted) "deleted" else "retained"))
         }
 
         // GET /api/files/id/{id} - Get file by ID

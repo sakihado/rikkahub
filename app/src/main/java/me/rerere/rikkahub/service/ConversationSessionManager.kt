@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.subagent.SubagentOwnership
 import me.rerere.rikkahub.data.ai.subagent.SubagentTask
 import me.rerere.rikkahub.data.ai.subagent.subagentTask
 import me.rerere.rikkahub.data.model.Conversation
@@ -150,7 +151,7 @@ class ConversationSessionManager(
             val index = reply.parts.indexOfFirst { it is UIMessagePart.Tool && it.delegation?.runId == runId }
             val call = reply.parts.getOrNull(index) as? UIMessagePart.Tool ?: return@synchronized false
             val ownership = session.subagentOwnership(parentId, call)
-            ownership == me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING &&
+            ownership == SubagentOwnership.RUNNING &&
                 reply.subagentTask(index, session.subagents.state.value[runId], ownership)?.canStop == true
         }
         if (!owned) return false

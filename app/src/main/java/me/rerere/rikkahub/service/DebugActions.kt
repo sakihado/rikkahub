@@ -82,6 +82,15 @@ internal fun JsonObject.maintenanceOptions(): MaintenanceOptions {
 
 internal data class DebugCommand(val action: ConversationAction, val preview: String)
 
+/** Show the actual effect of replacing an already queued input; editing never grants a new send. */
+internal fun DebugCommand.forQueue(inbox: InboxState): DebugCommand {
+    val edit = action as? ConversationAction.EditQueued ?: return this
+    val queued = inbox.messages.single { it.id == edit.itemId && !it.isEditing }
+    val effect = if (queued.answer) "replace queued outbound message (will send to the displayed model)"
+        else "replace queued input (history only)"
+    return copy(preview = "$effect\n$preview")
+}
+
 internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uuid) -> String?): DebugCommand {
     require(args.toString().length <= 32 * 1024)
     val used = mutableSetOf("target", "reason", "action")

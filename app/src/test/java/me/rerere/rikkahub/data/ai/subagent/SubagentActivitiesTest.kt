@@ -348,7 +348,8 @@ class SubagentActivitiesTest {
                     val other = checkNotNull(second.first { it?.status == TaskStatus.RUNNING }?.runId)
                     assertTrue("Live v2 subagent must be stoppable", live.canStop)
                     // Mid-flight persisted fork has no active ownership -> UNKNOWN, canStop=false, non-executable.
-                    val midFlightDb = checkNotNull(db.reopen(id))
+                    // Read the durable snapshot without closing the active writer's connection.
+                    val midFlightDb = checkNotNull(db.repo.getConversationById(id))
                     val midFork = checkNotNull(midFlightDb.fork(parentId, emptySet()) { it })
                     val forkTool = midFork.currentMessages.last().parts[0] as UIMessagePart.Tool
                     assertTrue(forkTool.retired && !forkTool.needsLocalHandling)
@@ -380,6 +381,9 @@ class SubagentActivitiesTest {
                     assertFalse((editedMsg.parts[1] as UIMessagePart.Tool).needsLocalHandling)
 
                     // Cold reopen of mid-flight DB row (unknown outcome) stays UNKNOWN with canStop=false!
+                    val completedDb = db.reopen(id)
+                    assertEquals(TaskStatus.COMPLETED, completedDb.currentMessages.last().subagentTask(1)?.status)
+                    assertTrue(completedDb.conversationHandoff().toString().contains("v2 sibling answer"))
                     val reopenedManager = ConversationSessionManager(this, db.store, { midFlightDb }, { _, _ -> })
                     val reopenedSession = reopenedManager.getOrCreate(id)
                     reopenedSession.initialize(load = { midFlightDb })

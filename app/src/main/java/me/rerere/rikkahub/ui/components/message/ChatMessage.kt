@@ -163,9 +163,7 @@ internal fun ChatMessage(
         lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio,
         fontFamily = chatFontFamily
     )
-    var showActionsSheet by remember(message.id) { mutableStateOf(false) }
-    var sheetForkPrefix by remember(message.id) { mutableStateOf<String?>(null) }
-    var sheetEditVersion by remember(message.id) { mutableStateOf<String?>(null) }
+    var actionSnapshot by remember(message.id) { mutableStateOf<Pair<String?, String?>?>(null) }
     var showSignatureRecoveryConfirm by remember(message.id) { mutableStateOf(false) }
     var showSelectCopySheet by remember(message.id) { mutableStateOf(false) }
     val navController = LocalNavController.current
@@ -255,9 +253,7 @@ internal fun ChatMessage(
                         node = actionNode,
                         onUpdate = onUpdate,
                         onOpenActionSheet = {
-                            sheetForkPrefix = captureForkPrefix() ?: ""
-                            sheetEditVersion = captureEditVersion()
-                            showActionsSheet = true
+                            actionSnapshot = captureForkPrefix() to captureEditVersion()
                         },
                         onTranslate = onTranslate,
                         onClearTranslation = onClearTranslation
@@ -288,7 +284,10 @@ internal fun ChatMessage(
         }
     }
     if (!last) return
-    if (showActionsSheet && actionNode != null) {
+    // The sheet dismisses before invoking its action. Capture the immutable values here.
+    val opened = actionSnapshot
+    if (opened != null && actionNode != null) {
+        val (sheetForkPrefix, sheetEditVersion) = opened
         ChatMessageActionsSheet(
             message = actionNode.currentMessage,
             onEdit = { onEdit(sheetEditVersion) },
@@ -324,11 +323,7 @@ internal fun ChatMessage(
                     navController.navigate(Screen.WebView(contentId = contentId))
                 }
             },
-            onDismissRequest = {
-                showActionsSheet = false
-                sheetForkPrefix = null
-                sheetEditVersion = null
-            }
+            onDismissRequest = { actionSnapshot = null }
         )
     }
 

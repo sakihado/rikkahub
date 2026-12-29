@@ -17,6 +17,17 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.CustomBody
+import me.rerere.rikkahub.service.ChatDiagnostics
+import me.rerere.rikkahub.service.ConversationInbox
+import me.rerere.rikkahub.service.DebugRequestStatus
+import me.rerere.rikkahub.service.DebugTargetSnapshot
+import me.rerere.rikkahub.service.InboxTurn
+import me.rerere.rikkahub.service.asUserMessage
+import me.rerere.rikkahub.service.checkDispatch
+import me.rerere.rikkahub.service.debugScopeKey
+import me.rerere.rikkahub.service.executorsForTurn
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugActionTool
+import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
 import me.rerere.rikkahub.service.manualPlan
 import me.rerere.rikkahub.service.preview
 import kotlin.time.Duration.Companion.ZERO
@@ -58,6 +69,78 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatRequestFactoryBindingTest {
+    @Test fun `resuming an edited queue rechecks actual model and grant at dispatch and strips debug tools`() = runTest {
+        val a = Model("bound")
+        val b = Model("other")
+        val role = Assistant(chatModelId = a.id)
+        val route = ProviderSetting.Claude(models = listOf(a, b), apiKey = "test")
+        val settings = Settings(assistants = listOf(role), chatModelId = a.id, providers = listOf(route))
+        val source = settings.newConversation(Uuid.random(), role.id, null)
+        val resources = settings.localResources(source)
+        val scope = source.debugScopeKey(resources)
+        val observer = Uuid.random()
+        for (remote in listOf(false, true)) for (change in listOf("none", "revoke", "switch")) {
+            val d = ChatDiagnostics(this) { java.io.File("unused") }
+            val target = checkNotNull(d.authorize(observer, source.id, DebugTargetSnapshot(source.id, "")))
+            val inbox = ConversationInbox()
+            fun accept(call: String, action: ConversationAction, apply: (String) -> Unit) {
+                val p = d.ensureProposal(observer, call, target, call, "", "v", action, scope)
+                d.consumeProposal(observer, call, true, p.requestId)
+                assertTrue(d.schedule(p, scope, null) {
+                    d.updateRequest(p.requestId, DebugRequestStatus.ACCEPTED, p.requestId)
+                    apply(p.requestId)
+                })
+            }
+            inbox.pause()
+            val old = listOf(UIMessagePart.Text("before-edit"))
+            if (remote) accept("send", ConversationAction.Send(old)) {
+                inbox.enqueue(old, debugRequestId = it)
+                d.progress(it, "queued")
+            } else inbox.enqueue(old)
+            val edit = ConversationAction.EditQueued(inbox.state.value.messages.single().id, listOf(UIMessagePart.Text("after-edit")))
+            accept("edit", edit) { inbox.finishEdit(edit.itemId, edit.parts, it) }
+            inbox.resume()
+            val item = (inbox.takeNext() as InboxTurn.Message).message
+            assertTrue(d.beginQueued(item, source.id, scope))
+            val bodies = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                bodies += Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+                val response = """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"""
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(response.toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val manager = ProviderManager(client, null) { _, _ -> error("not an account") }
+            var current = source
+            val turn = ChatTurnContext(settings.retryPolicy(), source, null, LocalTurnScope(resources, source),
+                bindingIsCurrent = {
+                    d.checkDispatch(current, settings, item.debugRequestId, item.editedBy)
+                    true
+                }, tools = listOf(buildDebugActionTool(), buildDebugReadTool { error("no diagnostic read") }))
+            val tools = turn.executorsForTurn(item.isDelegated)
+            assertTrue(tools.isEmpty())
+            val request = AgentRequest(manager.getProviderByType(turn.providerSetting), turn.providerSetting,
+                listOf(item.asUserMessage()), tools, stream = false, checkBinding = { check(turn.bindingIsCurrent()) })
+            val result = runCatching {
+                runAgent(request, object : AgentHooks {
+                    override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
+                        if (change == "revoke") d.revoke(observer, source.id)
+                        if (change == "switch") current = source.choose(settings, ConversationAction.Configure(b.id))
+                        return StepRequest(messages, turn.chatParams(tools))
+                    }
+                }).last()
+            }
+            if (change == "none") {
+                assertTrue(result.getOrThrow() is AgentEvent.Finished)
+                val body = bodies.single()
+                assertTrue(body, "\"model\":\"bound\"" in body && "after-edit" in body)
+                assertFalse("before-edit" in body || "debug_action" in body || "debug_read" in body)
+            } else {
+                assertTrue(result.isFailure)
+                assertEquals(0, bodies.size)
+            }
+        }
+    }
+
     @Test fun `migration blocks old preset secrets then maintenance confirms the actual independent connection`() = runTest {
         fun header(value: String) = listOf(CustomHeader("X-Workspace", value))
         val wire = ProviderSetting.OpenAI(baseUrl = "https://independent.invalid/v1", apiKey = "unit", useResponseApi = false)

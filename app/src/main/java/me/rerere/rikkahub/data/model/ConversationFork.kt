@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.rikkahub.data.ai.DataAccess
-import me.rerere.rikkahub.data.ai.branchKey
+import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.rikkahub.data.ai.context.withOmissions
 import me.rerere.rikkahub.data.ai.context.forkStage
@@ -38,7 +38,7 @@ internal fun Conversation.fork(
     if (nodeIndex == -1) return null
     val target = messageNodes[nodeIndex]
     if (target.candidates != null && target.selectedId != messageId) return null
-    if (expectedPrefix != null && (target.selectedId != messageId || branchKey(nodeIndex + 1) != expectedPrefix)) {
+    if (expectedPrefix != null && prefixKey(messageId) != expectedPrefix) {
         return null
     }
     val source = messageNodes.take(nodeIndex + 1)

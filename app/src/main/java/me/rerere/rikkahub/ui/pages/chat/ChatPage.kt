@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.pages.chat
 
-import me.rerere.rikkahub.data.model.supplementIndices
 import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.localTarget

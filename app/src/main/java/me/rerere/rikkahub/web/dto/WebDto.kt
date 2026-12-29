@@ -1,10 +1,7 @@
 package me.rerere.rikkahub.web.dto
 
-import me.rerere.rikkahub.data.ai.branchKey
-import me.rerere.rikkahub.data.ai.branchStateKey
-import me.rerere.rikkahub.data.ai.regenerateScope
+import me.rerere.rikkahub.data.ai.HistoryActionScopes
 import me.rerere.rikkahub.data.model.attemptOnly
-import me.rerere.rikkahub.data.model.supplementIndices
 import me.rerere.rikkahub.data.ai.context.displayCard
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
@@ -404,13 +401,15 @@ fun Project.toDto() = FolderDto(
 
 fun Conversation.toDto(isGenerating: Boolean = false): ConversationDto {
     val history = ContextHistory(this)
-    return webView(isGenerating, history, messageNodes.mapIndexed { index, node -> node.toDto(history, this, index) })
+    val scopes = HistoryActionScopes(this)
+    return webView(isGenerating, history, messageNodes.mapIndexed { index, node -> node.toDto(history, scopes, index) }, scopes)
 }
 
 internal fun Conversation.webView(
     isGenerating: Boolean,
     history: ContextHistory,
     nodes: List<MessageNodeDto>,
+    scopes: HistoryActionScopes,
 ): ConversationDto {
     val sources = mutableSetOf<kotlin.uuid.Uuid>()
     var units = 0
@@ -423,7 +422,7 @@ internal fun Conversation.webView(
         replyMessageId = replyNode?.currentMessage?.id?.toString(),
         maintenance = contextState.records.map { it.toWebRecord() },
         maintenanceFollowUp = history.maintenanceFollowUp(),
-        selectionStateVersion = branchStateKey(),
+        selectionStateVersion = scopes.truncation,
         handoffs = history.checkpoints.map { entry ->
             val inputs = entry.evidence
             if (inputs == null) for (slice in entry.slices()) {
@@ -448,18 +447,18 @@ internal fun Conversation.webView(
 
 internal fun MessageNode.toDto(
     history: ContextHistory,
-    conversation: Conversation? = null,
-    index: Int = -1,
+    scopes: HistoryActionScopes,
+    index: Int,
 ) = MessageNodeDto(
     contextStatus = history.statusFor(currentMessage.id),
     id = id.toString(),
     messages = messages.mapIndexed { i, message ->
         val dto = history.displayCard(message).toDto()
-        candidates?.get(i)?.let { dto.copy(supplementIndices = it.supplementIndices(), attemptOnly = attemptOnly) } ?: dto
+        candidates?.get(i)?.let { dto.copy(supplementIndices = message.supplementPartIndices.toList(), attemptOnly = attemptOnly) } ?: dto
     },
     selectIndex = selectIndex,
-    prefixVersion = if (conversation != null && index >= 0) conversation.branchKey(index + 1) else "",
-    regenerateScope = conversation?.regenerateScope(selectedId),
+    prefixVersion = scopes.prefix(index),
+    regenerateScope = scopes.regenerate(index),
 )
 
 fun UIMessage.toDto(preview: Boolean = false): MessageDto {

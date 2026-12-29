@@ -276,7 +276,8 @@ class ConversationHandoffTest {
             requiresDecision = true,
             delegation = DelegationStamp("binding", 0),
         )
-        val response = me.rerere.rikkahub.data.model.ModelResponse(step.id, listOf(call))
+        val attempt = me.rerere.rikkahub.data.model.ModelAttempt(step.id)
+        val response = me.rerere.rikkahub.data.model.ModelResponse(step.id, listOf(call), attemptId = attempt.id)
         val validReceipt = SubagentResult(
             runId = runId,
             parentId = answerBase.id,
@@ -294,6 +295,7 @@ class ConversationHandoffTest {
         val answer = answerBase.append(
             start,
             step,
+            attempt,
             response,
             me.rerere.rikkahub.data.model.CallDecision(call.id, ToolApprovalState.Approved),
             me.rerere.rikkahub.data.model.CallDispatch(start.id, call.id, delegateRun = runId),
@@ -319,7 +321,9 @@ class ConversationHandoffTest {
         assertTrue(snapshot.contains("/workspace/Core.kt"))
         assertFalse(snapshot.contains("private prompt"))
         // Handoff keeps personal user input as primary question and labels delegated origin explicitly.
-        val questionRecord = handoff.records().first { it["kind"] == JsonPrimitive("question") }
+        val questionRecord = handoff.records().first()
+        assertEquals(JsonPrimitive("message"), questionRecord["kind"])
+        assertEquals(JsonPrimitive(q1.id.toString()), questionRecord["message"])
         assertEquals(JsonPrimitive("user goal"), questionRecord["text"])
         assertEquals(JsonPrimitive("user"), questionRecord["origin"])
         val delegatedRecord = handoff.records().first { it["text"] == JsonPrimitive("delegated check") }
@@ -330,6 +334,7 @@ class ConversationHandoffTest {
         val forgedAnswer = answerBase.append(
             start,
             step,
+            attempt,
             response,
             me.rerere.rikkahub.data.model.CallDecision(call.id, ToolApprovalState.Approved),
             me.rerere.rikkahub.data.model.CallDispatch(start.id, call.id, delegateRun = runId),

@@ -29,6 +29,7 @@ import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.confirm
 import me.rerere.rikkahub.data.ai.detachOriginal
 import me.rerere.rikkahub.data.ai.canResumeOriginal
+import me.rerere.rikkahub.data.ai.subagent.SubagentOwnership
 import me.rerere.rikkahub.data.ai.owns
 import me.rerere.rikkahub.data.ai.settle
 import me.rerere.rikkahub.data.ai.startOriginalTurn
@@ -180,8 +181,8 @@ class ConversationSession(
     internal fun subagentOwnership(
         parentId: Uuid,
         tool: me.rerere.ai.ui.UIMessagePart.Tool,
-    ): me.rerere.rikkahub.data.ai.subagent.SubagentOwnership {
-        val none = me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE
+    ): SubagentOwnership {
+        val none = SubagentOwnership.NONE
         val conversation = committed.value
         val node = conversation.replyNode?.takeIf { it.selectedId == parentId } ?: return none
         val candidate = node.selectedCandidate
@@ -202,11 +203,11 @@ class ConversationSession(
                 if (dispatch.executionId != owner.id || dispatch.delegateRun != runId ||
                     call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
                 ) return none
-                return me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING
+                return SubagentOwnership.RUNNING
             }
             val reason = candidate.settlement?.reason
             if (reason == null || reason == AssistantStopReason.AWAITING_APPROVAL) {
-                return me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.OPEN
+                return SubagentOwnership.OPEN
             }
             return none
         }
@@ -217,7 +218,7 @@ class ConversationSession(
             .singleOrNull { it.delegation?.runId == runId } ?: return none
         return if (match.needsLocalHandling && !match.isInterrupted && match.outcomeUnknown &&
             match.approvalState == me.rerere.ai.ui.ToolApprovalState.Approved
-        ) me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING else none
+        ) SubagentOwnership.RUNNING else none
     }
 
     // A collector can be behind either flow. Sample both together instead of overlaying a

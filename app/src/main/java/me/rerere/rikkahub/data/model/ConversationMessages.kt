@@ -36,25 +36,14 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
                 val kept = candidates.filterNot { it.id == messageId }
                 if (kept.isEmpty()) null else node.copy(candidates = kept, selectIndex = minOf(node.selectIndex, kept.lastIndex))
             } else if (index > targetNodeIndex) {
-                val prefixKey = if (deletingWholeNode) null else branchKey(index)
                 var changed = false
                 val updated = candidates.map { candidate ->
                     val losesQuestion = candidate.questionId == messageId
-                    val altPrefixKey = if (!deletingWholeNode && targetNodeIndex < index - 1 &&
-                        candidate.questionId != null && messageNodes[index - 1].selectedId != candidate.questionId
-                    ) {
-                        me.rerere.rikkahub.data.ai.context.fingerprint(buildString {
-                            for (i in 0 until index) {
-                                val current = messageNodes[i]
-                                val selectedId = if (i == index - 1) candidate.questionId else current.selectedId
-                                append(current.id).append(':').append(selectedId).append(';')
-                            }
-                        })
-                    } else null
-                    val losesPrefix = deletingWholeNode ||
-                        (prefixKey != null && candidate.execution?.branchKey == prefixKey) ||
-                        (altPrefixKey != null && candidate.execution?.branchKey == altPrefixKey)
-                    val returnPending = (losesQuestion || losesPrefix) && candidate.pending.any { !it.returned }
+                    // Only pending inputs require checking a prefix. The original opening can
+                    // still be hidden when a different, earlier selection is deleted.
+                    val returnPending = candidate.pending.any { !it.returned } &&
+                        (losesQuestion || deletingWholeNode || targetNodeIndex < index - 1 &&
+                            candidate.execution?.branchKey == branchKey(index, candidate.questionId))
                     if (!losesQuestion && !returnPending) candidate
                     else {
                         changed = true
@@ -280,11 +269,6 @@ internal fun Conversation.recoverInterruptedTurn(): Conversation {
                 it.settle(if (it.calls.values.any { call -> call.isPending }) AssistantStopReason.AWAITING_APPROVAL
                     else AssistantStopReason.ERROR)
             }
-            reason == AssistantStopReason.AWAITING_APPROVAL && candidate.calls.values.none { it.isPending } -> {
-                // All decisions committed, but no successor took ownership. Do not auto-run on reopen.
-                if (candidate.pending.all { it.returned }) this
-                else changeCandidate(node.id) { it.copy(pending = it.pending.map { entry -> entry.copy(returned = true) }) }
-            }
             else -> this
         }
         return settled.retireOrphanedPending()
@@ -318,9 +302,3 @@ internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ig
         }
     }
 }
-
-/** Supplement labels and their user inputs are not assistant-authored editable blocks. */
-internal fun HistoryCandidate.supplementIndices(): List<Int> = if (originals.none { it is ModelStep && it.supplements.isNotEmpty() }) {
-    emptyList()
-} else originalRows().transcriptRows().filter { it.original.originalSite?.supplement == true }
-    .flatMap { (it.start - 1) until it.end }

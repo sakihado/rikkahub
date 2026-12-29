@@ -40,6 +40,7 @@ internal fun ConversationStreamState.commitSince(
     val retained = before.messageNodes.filter { it.id in ids }
     if (before.messageNodes.take(retained.size).map { it.id } != retained.map { it.id }) return null
     val history = ContextHistory(current)
+    val scopes = me.rerere.rikkahub.data.ai.HistoryActionScopes(current)
     if (current.contextState.checkpoints.isNotEmpty() && history.checkpoints != ContextHistory(before).checkpoints) {
         return null
     }
@@ -51,11 +52,11 @@ internal fun ConversationStreamState.commitSince(
     current.messageNodes.forEachIndexed { index, node ->
         val prior = retained.getOrNull(index)
         when {
-            prior == null -> appended += node.toDto(history, current, index)
+            prior == null -> appended += node.toDto(history, scopes, index)
             prior.id != node.id || prior.currentMessage.id != node.currentMessage.id -> return null
             prior != node -> {
                 if (index < current.messageNodes.lastIndex) return null
-                changed += node.toDto(history, current, index)
+                changed += node.toDto(history, scopes, index)
             }
             refreshVersions -> statuses += checkNotNull(history.statusFor(node.currentMessage.id))
         }
@@ -64,7 +65,7 @@ internal fun ConversationStreamState.commitSince(
         incarnation = revision.incarnation,
         prevCommitSeq = previous.commitSeq,
         commitSeq = revision.commitSeq,
-        delta = current.webView(isGenerating, history, changed),
+        delta = current.webView(isGenerating, history, changed, scopes),
         appended = appended,
         removedNodeIds = (old - ids).map { it.toString() },
         retainedContext = statuses,

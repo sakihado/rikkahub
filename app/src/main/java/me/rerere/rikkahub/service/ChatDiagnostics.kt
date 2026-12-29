@@ -174,6 +174,9 @@ data class DebugRequestRecord(
     val createdAt: Long,
     val updatedAt: Long,
     val targetRequestId: String? = null,
+    // The permission to replace this specific queue slot is spent on dequeue, independently
+    // of the edit operation's completion. Eviction/revocation drops it with the receipt.
+    internal val editedQueueItem: Uuid? = null,
     internal val scopeKey: String? = null,
     val errorClass: String? = null,
     val errorCode: String? = null,
@@ -273,11 +276,7 @@ class ChatDiagnostics internal constructor(
                 if (targets.isEmpty()) grants.remove(observerId)
             }
             proposals.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
-            requests.entries.removeIf { (reqId, req) ->
-                val drop = req.observerId == observerId && req.targetId == targetId
-                if (drop) dispatchedEditReceipts.remove(reqId)
-                drop
-            }
+            requests.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
             approvedDumps.entries.removeIf { it.value.observerId == observerId && it.value.targetId == targetId }
             removeUntrackedTargetLocked(targetId)
             publishCardsLocked()
@@ -551,6 +550,7 @@ class ChatDiagnostics internal constructor(
                 targetId = targetId,
                 target = target,
                 status = DebugRequestStatus.PROPOSED,
+                editedQueueItem = (action as? ConversationAction.EditQueued)?.itemId,
                 scopeKey = scopeKey,
                 reason = reason,
                 createdAt = proposal.createdAt,
@@ -695,64 +695,38 @@ class ChatDiagnostics internal constructor(
     // A debug input can wait behind other turns for a long time. Revoke invalidates the old receipt
     // even if the user subsequently re-authorizes the same pair of conversations.
     internal fun beginQueued(requestId: String, target: Uuid, scope: String): Boolean =
-        beginQueued(sendRequestId = requestId, editRequestId = null, target = target, scope = scope)
+        beginQueued(requestId, null, target, scope)
 
-    private val dispatchedEditReceipts = mutableSetOf<String>()
+    internal fun beginQueued(item: QueuedMessage, target: Uuid, scope: String): Boolean =
+        beginQueued(item.debugRequestId, item, target, scope)
 
-    /**
-     * Validate queued send and/or diagnostic edit authorization atomically without conflating
-     * edit completion receipts with send receipts or historical provenance.
-     */
-    internal fun beginQueued(
-        sendRequestId: String?,
-        editRequestId: String?,
-        target: Uuid,
-        scope: String,
-    ): Boolean = synchronized(lock) {
-        if (sendRequestId == null && editRequestId == null) return@synchronized true
-        val sendReceipt = if (sendRequestId != null) {
-            val receipt = requests[sendRequestId] ?: return@synchronized false
-            if (receipt.targetId != target || receipt.execution != DebugExecution.RUNNING || receipt.stage != "queued" ||
-                target !in grants[receipt.observerId].orEmpty() || receipt.scopeKey != scope
-            ) return@synchronized false
-            receipt
-        } else null
-        if (editRequestId != null) {
-            if (editRequestId in dispatchedEditReceipts) return@synchronized false
-            val editReceipt = requests[editRequestId] ?: return@synchronized false
-            if (editReceipt.targetId != target || editReceipt.status != DebugRequestStatus.ACCEPTED ||
-                target !in grants[editReceipt.observerId].orEmpty() || editReceipt.scopeKey != scope
-            ) return@synchronized false
-            if (sendReceipt != null && editReceipt.observerId != sendReceipt.observerId) return@synchronized false
+    private fun beginQueued(send: String?, item: QueuedMessage?, target: Uuid, scope: String): Boolean = synchronized(lock) {
+        val edit = item?.editedBy
+        if (!isQueuedAuthorized(send, edit, target, scope)) return@synchronized false
+        if (send != null) {
+            val receipt = requests.getValue(send)
+            if (receipt.execution != DebugExecution.RUNNING || receipt.stage != "queued") return@synchronized false
         }
-        if (sendRequestId != null) progress(sendRequestId, "dispatching")
-        if (editRequestId != null) dispatchedEditReceipts.add(editRequestId)
+        if (edit != null) {
+            val receipt = requests.getValue(edit)
+            if (receipt.editedQueueItem != item.id) return@synchronized false
+            requests[edit] = receipt.copy(editedQueueItem = null)
+        }
+        progress(send, "dispatching")
         true
     }
 
-    /** Revalidate send and diagnostic edit authorizations after any suspension before model dispatch. */
+    /** The queued item's original send intent and the latest edit must BOTH remain valid. */
     internal fun isQueuedAuthorized(
-        sendRequestId: String?,
-        editRequestId: String?,
-        target: Uuid,
-        scope: String,
+        sendRequestId: String?, editRequestId: String?, target: Uuid, scope: String,
     ): Boolean = synchronized(lock) {
-        if (sendRequestId == null && editRequestId == null) return@synchronized true
-        val sendReceipt = if (sendRequestId != null) {
-            val receipt = requests[sendRequestId] ?: return@synchronized false
-            if (receipt.targetId != target || target !in grants[receipt.observerId].orEmpty() || receipt.scopeKey != scope) {
-                return@synchronized false
-            }
-            receipt
-        } else null
-        if (editRequestId != null) {
-            val editReceipt = requests[editRequestId] ?: return@synchronized false
-            if (editReceipt.targetId != target || editReceipt.status != DebugRequestStatus.ACCEPTED ||
-                target !in grants[editReceipt.observerId].orEmpty() || editReceipt.scopeKey != scope
-            ) return@synchronized false
-            if (sendReceipt != null && editReceipt.observerId != sendReceipt.observerId) return@synchronized false
+        fun current(id: String) = requests[id]?.takeIf {
+            it.targetId == target && target in grants[it.observerId].orEmpty() && it.scopeKey == scope
         }
-        true
+        val sender = sendRequestId?.let { current(it) ?: return@synchronized false }
+        val editor = editRequestId?.let { current(it) ?: return@synchronized false }
+        (editor == null || editor.status == DebugRequestStatus.ACCEPTED) &&
+            (sender == null || editor == null || sender.observerId == editor.observerId)
     }
 
     fun request(requestId: String): DebugRequestRecord? = synchronized(lock) { requests[requestId] }

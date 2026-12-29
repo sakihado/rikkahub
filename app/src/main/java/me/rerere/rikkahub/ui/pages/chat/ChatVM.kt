@@ -419,9 +419,9 @@ class ChatVM(
         }
     }
 
-    suspend fun forkMessage(message: UIMessage, expectedPrefix: String? = null): Conversation? {
+    suspend fun forkMessage(message: UIMessage, expectedPrefix: String?): Conversation? {
         return try {
-            chatService.perform(_conversationId, ConversationAction.Fork(message.id, expectedPrefix)).fork
+            chatService.perform(_conversationId, ConversationAction.Fork(message.id, expectedPrefix ?: return null)).fork
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -452,9 +452,9 @@ class ChatVM(
 
     fun continueFromBreakpoint(id: Uuid) = chatService.submit(_conversationId, ConversationAction.Continue(id))
 
-    fun regenerateAtMessage(message: UIMessage, expectedScope: String? = null) {
+    fun regenerateAtMessage(message: UIMessage, expectedScope: String?) {
         analytics.logEvent("ai_regenerate_at_message", null)
-        chatService.submit(_conversationId, ConversationAction.Regenerate(message.id, expectedScope))
+        chatService.submit(_conversationId, ConversationAction.Regenerate(message.id, expectedScope ?: return))
     }
 
     fun handleToolApproval(

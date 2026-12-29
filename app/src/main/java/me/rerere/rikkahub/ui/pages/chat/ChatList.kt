@@ -4,8 +4,6 @@ import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.ai.selectedSource
-import me.rerere.rikkahub.data.model.selectedCandidate
-import me.rerere.rikkahub.data.model.supplementIndices
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -545,7 +543,7 @@ private fun ChatListNormal(
                                         captureRegenerateScope = { snapshot.regenerateScope(item.messageId) },
                                         onEdit = { version ->
                                             stored?.let {
-                                                onEdit(it.currentMessage, version, it.selectedCandidate?.supplementIndices().orEmpty().toSet())
+                                                onEdit(it.currentMessage, version, it.currentMessage.supplementPartIndices)
                                             }
                                         },
                                         captureEditVersion = { snapshotVersion(item.messageId) },

@@ -298,10 +298,11 @@ internal class CrossSessionCoordinator(
             host.withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
                 val current = session.committed.value
                 val inputs = host.picker(current)
-                val command = parseDebugCommand(requireNotNull(args), current) { inputs.models[it]?.displayName }
+                val parsed = parseDebugCommand(requireNotNull(args), current) { inputs.models[it]?.displayName }
                 val reason = if ("reason" in args) args.stringArg("reason") else ""
                 val scope = current.debugScopeKey(inputs.resources)
                 val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
+                val command = parsed.forQueue(inbox)
                 val version = command.action.approvalVersion(current, inbox, job, inputs.resources.target, scope, command.preview)
                 refreshDiagnostics(session)
                 diagnostics.ensureProposal(
@@ -477,7 +478,7 @@ internal class CrossSessionCoordinator(
             // Re-resolve attachment references, configuration and the effective preview. No IO under either lock.
             val version = withContext(Dispatchers.Default) {
                 runCatching {
-                    val latest = parseDebugCommand(args, current) { inputs.models[it]?.displayName }
+                    val latest = parseDebugCommand(args, current) { inputs.models[it]?.displayName }.forQueue(inbox)
                     require(latest.action == action && latest.preview == proposal.preview)
                     action.approvalVersion(current, inbox, job, inputs.resources.target, scope, latest.preview)
                 }.getOrNull()
@@ -507,7 +508,7 @@ internal class CrossSessionCoordinator(
                     actualTargetId = live.id,
                     authorized = diagnostics.isAuthorized(proposal.observerId, id),
                     persisted = target.existsInDatabase,
-                    modelAvailable = !needsModel || fresh.target != null,
+                    modelAvailable = !needsModel || (fresh.target != null && live.config?.acp == null),
                     busy = action.blocked(live, target.getJob() != null, fresh.target?.source),
                     currentVersion = version.takeIf { unchanged && observerCurrent() },
                 ) {

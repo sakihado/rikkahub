@@ -10,6 +10,7 @@ import me.rerere.rikkahub.data.model.PendingSupplement
 import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.rikkahub.data.model.retireOrphanedPending
 import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.ai.context.isDebugDelegated
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.chatInputs
@@ -109,14 +110,14 @@ internal class ConversationTurnCoordinator(
         internal fun startRegenerate(
             session: ConversationSession,
             messageId: Uuid,
-            expectedScope: String? = null,
+            expectedScope: String,
             debugRequestId: String? = null,
             diagnostics: ChatDiagnostics? = null,
             onUnavailable: () -> Unit = {},
             launchJob: (block: suspend () -> Unit) -> Job,
             ensureInitialized: suspend (ConversationSession) -> Unit = {},
             requireTarget: suspend (Conversation) -> Unit = {},
-            runTurn: suspend (ConversationSession, Uuid?) -> Unit,
+            runTurn: suspend (ConversationSession, Uuid?, Conversation) -> Unit,
             onDone: suspend () -> Unit = {},
             onError: (Exception) -> Unit = { throw it },
         ): Boolean {
@@ -125,67 +126,32 @@ internal class ConversationTurnCoordinator(
                     diagnostics?.progress(debugRequestId, "busy", DebugExecution.FAILED)
                     return false
                 }
-                if (session.isInitialized) {
-                    val actual = session.committed.value.regenerateScope(messageId)
-                    if (actual == null) {
-                        diagnostics?.progress(debugRequestId, "regenerate_unavailable", DebugExecution.FAILED)
-                        if (debugRequestId == null) onUnavailable()
-                        return false
-                    }
-                    if (expectedScope != null && actual != expectedScope) {
-                        diagnostics?.progress(debugRequestId, "stale_target", DebugExecution.FAILED)
-                        return false
-                    }
+                fun matches(chat: Conversation): Boolean {
+                    val actual = chat.regenerateScope(messageId)
+                    if (actual != null && actual == expectedScope) return true
+                    diagnostics?.progress(debugRequestId, if (actual == null) "regenerate_unavailable" else "stale_target", DebugExecution.FAILED)
+                    if (debugRequestId == null) onUnavailable()
+                    return false
                 }
+                if (session.isInitialized && !matches(session.committed.value)) return false
                 val job = launchJob {
                     try {
                         session.resetReplyId()
                         ensureInitialized(session)
-                        val initial = session.committed.value
-                        if (initial.config?.acp != null) throw AcpException(AcpFailure.TEXT)
-                        val initialScope = initial.regenerateScope(messageId)
-                        if (initialScope == null) {
-                            diagnostics?.progress(debugRequestId, "regenerate_unavailable", DebugExecution.FAILED)
-                            if (debugRequestId == null) onUnavailable()
-                            return@launchJob
-                        }
-                        if (expectedScope != null && initialScope != expectedScope) {
-                            diagnostics?.progress(debugRequestId, "stale_target", DebugExecution.FAILED)
-                            return@launchJob
-                        }
-                        val targetScope = expectedScope ?: initialScope
                         requireTarget(session.committed.value)
-                        val node = session.committed.value.getMessageNodeByMessageId(messageId)
-                            ?: return@launchJob
-
-                        if (session.committed.value.regenerateScope(messageId) != targetScope) {
-                            diagnostics?.progress(debugRequestId, "stale_target", DebugExecution.FAILED)
-                            return@launchJob
+                        val snapshot = session.committed.value
+                        if (!matches(snapshot)) return@launchJob
+                        val node = snapshot.getMessageNodeByMessageId(messageId) ?: return@launchJob
+                        val regenerate = node.role != MessageRole.USER
+                        val confirmed = if (regenerate) snapshot else {
+                            session.tryUpdate { current ->
+                                if (current !== snapshot && !matches(current)) return@tryUpdate null
+                                val index = current.messageNodes.indexOfFirst { it.selectedId == messageId }
+                                current.copy(messageNodes = current.messageNodes.take(index + 1))
+                            }?.also { session.flush() } ?: return@launchJob
                         }
-                        if (node.role == MessageRole.USER) {
-                            session.tryUpdate { conversation ->
-                                if (conversation.regenerateScope(messageId) != targetScope) return@tryUpdate null
-                                val index = conversation.messageNodes.indexOfFirst { it.id == node.id }
-                                if (index == -1 || conversation.messageNodes[index].selectedId != messageId) return@tryUpdate null
-                                conversation.copy(messageNodes = conversation.messageNodes.take(index + 1))
-                            } ?: run {
-                                diagnostics?.progress(debugRequestId, "stale_target", DebugExecution.FAILED)
-                                return@launchJob
-                            }
-                            session.flush()
-                            val stillTarget = session.committed.value.let { current ->
-                                val index = current.messageNodes.indexOfFirst { it.id == node.id }
-                                index == current.messageNodes.lastIndex && current.messageNodes[index].selectedId == messageId
-                            }
-                            if (!stillTarget) {
-                                diagnostics?.progress(debugRequestId, "stale_target", DebugExecution.FAILED)
-                                return@launchJob
-                            }
-                            runTurn(session, null)
-                        } else {
-                            runTurn(session, node.id)
-                        }
-
+                        if (session.committed.value.messageNodes != confirmed.messageNodes) return@launchJob
+                        runTurn(session, node.id.takeIf { regenerate }, confirmed)
                         onDone()
                     } catch (e: Exception) {
                         onError(e)
@@ -222,12 +188,8 @@ internal class ConversationTurnCoordinator(
                 val receipt = queued.debugRequestId
                 val editReceipt = queued.editedBy
                 val source = session.committed.value
-                if (queued.isDelegated && !diagnostics.beginQueued(
-                        sendRequestId = receipt,
-                        editRequestId = editReceipt,
-                        target = session.id,
-                        scope = source.debugScopeKey(settings.localResources(source)),
-                    )
+                if (queued.isDelegated && (source.config?.acp != null ||
+                        !diagnostics.beginQueued(queued, session.id, source.debugScopeKey(settings.localResources(source))))
                 ) {
                     diagnostics.progress(receipt, "authorization_changed", DebugExecution.CANCELLED)
                     if (receipt == null) {
@@ -248,7 +210,6 @@ internal class ConversationTurnCoordinator(
                             session,
                             debugRequestId = receipt,
                             editRequestId = editReceipt,
-                            delegated = queued.isDelegated,
                             external = prepared,
                         )
                     }
@@ -269,7 +230,6 @@ internal class ConversationTurnCoordinator(
                             session,
                             debugRequestId = receipt,
                             editRequestId = editReceipt,
-                            delegated = queued.isDelegated,
                             firstSend = firstSend,
                         )
                     } else null
@@ -370,7 +330,7 @@ internal class ConversationTurnCoordinator(
     fun regenerateAtMessage(
         conversationId: Uuid,
         messageId: Uuid,
-        expectedScope: String? = null,
+        expectedScope: String,
         debugRequestId: String? = null,
     ): Boolean {
         val session = sessionManager.getOrCreate(conversationId)
@@ -391,8 +351,8 @@ internal class ConversationTurnCoordinator(
             launchJob = { block -> launchGenerationJob(conversationId, true, block) },
             ensureInitialized = ensureInitialized,
             requireTarget = { settingsStore.awaitLoaded().requireChatTarget(it) },
-            runTurn = { targetSession, nodeId ->
-                runTurn(targetSession, regenerateNodeId = nodeId, debugRequestId = debugRequestId)
+            runTurn = { targetSession, nodeId, confirmed ->
+                runTurn(targetSession, regenerateNodeId = nodeId, debugRequestId = debugRequestId, confirmed = confirmed)
             },
             onDone = { emitGenerationDone(conversationId) },
             onError = { reportFailure(session, it, R.string.error_title_regenerate_message) },
@@ -485,11 +445,14 @@ internal class ConversationTurnCoordinator(
         claim: ReplyClaim? = null,
         debugRequestId: String? = null,
         editRequestId: String? = null,
-        delegated: Boolean = debugRequestId != null || editRequestId != null,
         external: PreparedTurn? = null,
         firstSend: Boolean = false,
+        confirmed: Conversation? = null,
     ): TurnOutcome {
         val conversationId = session.id
+        // A local approval may legitimately resume a delegated answer after a receipt was
+        // evicted. History can narrow executor capabilities, never authorize a new send.
+        val delegated = debugRequestId != null || editRequestId != null || claim?.delegatedInput() == true
         val turnToken = diagnostics.nextTurnToken()
         return turnEngine.runTurn(
             session = session,
@@ -498,6 +461,7 @@ internal class ConversationTurnCoordinator(
             breakpoint = breakpoint,
             claim = claim,
             beforeBegin = { settingsStore.awaitLoaded() },
+            confirmed = confirmed,
             approvalHandler = turnApprovalHandler(conversationId, delegated),
             callbacks = object : TurnCallbacks {
                 override fun onTurnAccepted(turnId: String, stage: String) {
@@ -611,7 +575,14 @@ internal class ConversationTurnCoordinator(
             }
             val turn = requestFactory.createContext(
                 inputs, conversation,
-                live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(conversation.config)) },
+                live = {
+                    val settings = settingsStore.settingsFlow.value
+                    val latest = session.committed.value
+                    if ((debugRequestId != null || editRequestId != null) && claim == null) {
+                        diagnostics.checkDispatch(latest, settings, debugRequestId, editRequestId)
+                    }
+                    settings.liveTurn(latest, checkNotNull(conversation.config))
+                },
                 // Tool recall and handoff must use exactly the same cutoff as the backend.
                 regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
@@ -650,7 +621,7 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val executors = turn.executorTools(if (!delegated) emptySet() else allDebugTools)
+            val executors = turn.executorsForTurn(delegated)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
@@ -771,3 +742,19 @@ internal fun QueuedMessage.asUserMessage() = UIMessage(
     role = MessageRole.USER,
     parts = parts.markDebugSource(editedBy ?: debugRequestId),
 )
+
+internal fun ChatTurnContext.executorsForTurn(delegated: Boolean) =
+    executorTools(if (delegated) allDebugTools else emptySet())
+
+internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Settings, send: String?, edit: String?) {
+    val resources = settings.localResources(chat, includeLegacyMemory = false)
+    check(chat.config?.acp == null && resources.target != null &&
+        isQueuedAuthorized(send, edit, chat.id, chat.debugScopeKey(resources))) { "诊断授权范围已变化，请重新确认" }
+}
+
+private fun ReplyClaim.delegatedInput(): Boolean {
+    val index = snapshot.messageNodes.indexOfFirst { it.id == node.id }
+    val question = snapshot.messageNodes.getOrNull(index - 1) ?: return false
+    val input = question.selectedCandidate?.originals?.singleOrNull() as? HistoryInput
+    return input?.origin is InputOrigin.Delegated || question.currentMessage.isDebugDelegated
+}

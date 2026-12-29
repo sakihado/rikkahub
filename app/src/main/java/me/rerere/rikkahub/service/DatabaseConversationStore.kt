@@ -165,23 +165,24 @@ internal class DatabaseConversationStore(
 
     fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
         if (candidates.isEmpty()) return
-        appScope.launch(Dispatchers.IO) {
-            try {
-                referenceCleanupStore.recordAttachments(candidates)
-            } catch (_: Exception) {
-            }
-            reconcilePendingReferenceCleanups()
+        appScope.launch(Dispatchers.IO) { releaseAttachments(candidates) }
+    }
+
+    private suspend fun releaseAttachments(candidates: Set<String>) {
+        try {
+            referenceCleanupStore.recordAttachments(candidates)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return // An unrecorded orphan is safer than guessing ownership.
         }
+        reconcilePendingReferenceCleanups()
     }
 
     suspend fun releaseUnreferencedAttachmentUrl(url: String): Boolean = withContext(Dispatchers.IO) {
-        try {
-            referenceCleanupStore.recordAttachments(setOf(url))
-        } catch (_: Exception) {
-        }
-        reconcilePendingReferenceCleanups()
-        val file = resolveManagedUploadFile(referenceCleanupEnv.uploadsDir, url)
-        file == null || !file.exists()
+        val file = resolveManagedUploadFile(referenceCleanupEnv.uploadsDir, url) ?: return@withContext false
+        releaseAttachments(setOf(url))
+        !file.exists()
     }
 
     override val usesOriginals get() = conversationRepo.usesOriginals

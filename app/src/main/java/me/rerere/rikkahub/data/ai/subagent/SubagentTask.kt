@@ -25,6 +25,10 @@ internal data class SubagentTask(
     val modelLabel: String? = null,
     val workspaceRef: String? = null,
 ) {
+    val active get() = when (status) {
+        TaskStatus.WAITING_APPROVAL, TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.SETTLING -> true
+        else -> false
+    }
     val canStop get() = status == TaskStatus.RUNNING && activity?.canStop == true
 }
 
@@ -62,7 +66,7 @@ internal fun UIMessage.subagentTask(
         inFlight && live?.phase == RunPhase.RETURNED -> TaskStatus.SETTLING
         call.outcomeUnknown -> TaskStatus.UNKNOWN
         call.approvalState is ToolApprovalState.Denied -> TaskStatus.DENIED
-        openOwned && call.isPending -> TaskStatus.WAITING_APPROVAL
+        openOwned && call.approvalState is ToolApprovalState.Pending -> TaskStatus.WAITING_APPROVAL
         openOwned && !call.isExecuted -> TaskStatus.QUEUED
         call.isInterrupted || call.retired -> TaskStatus.INTERRUPTED
         call.isPending -> TaskStatus.WAITING_APPROVAL

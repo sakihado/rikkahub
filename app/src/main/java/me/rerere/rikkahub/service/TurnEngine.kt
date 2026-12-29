@@ -197,6 +197,7 @@ internal class TurnEngine {
         regenerateNodeId: Uuid? = null,
         breakpoint: UIMessage? = null,
         claim: ReplyClaim? = null,
+        confirmed: Conversation? = null,
         beforeBegin: suspend () -> Unit = {},
         approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
         callbacks: TurnCallbacks = NoOpTurnCallbacks,
@@ -218,6 +219,7 @@ internal class TurnEngine {
             if (breakpoint == null) {
                 continuation = null
                 conversation = session.update { latest ->
+                    check(confirmed == null || latest.messageNodes == confirmed.messageNodes) { "Regeneration target changed" }
                     if (claim != null) {
                         check(claim.current(session) && !latest.isAwaitingToolApproval) { "Approval target changed" }
                         return@update latest.copy(chatSuggestions = emptyList())

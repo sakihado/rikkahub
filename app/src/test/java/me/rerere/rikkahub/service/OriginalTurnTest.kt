@@ -1861,6 +1861,29 @@ class OriginalTurnTest {
         assertEquals(listOf("extra 0", "extra 1"), requests.last().map { it.toText() }.filter { it.startsWith("extra") })
     }
 
+    @Test fun `truncation confirms hidden candidates and pending revisions even after switching back`() = scenario {
+        tools = listOf(buildAskUserTool())
+        send = { listOf(ask) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val question = chat.messageNodes.first().selectedId
+        val reply = chat.messageNodes.last()
+        val originalScope = checkNotNull(chat.regenerateScope(question))
+        val restored = chat.editMessage(reply.selectedId, text("another answer")).selectBranch(reply.id, 0)
+        assertEquals(reply.selectedId, restored.messageNodes.last().selectedId)
+        assertNotEquals(originalScope, restored.regenerateScope(question))
+        val pending = checkNotNull(live.commitSupplement(target, text("after confirmation")))
+        val beforeEdit = checkNotNull(chat.regenerateScope(question))
+        assertNotEquals(originalScope, beforeEdit)
+        live.commitSupplement(target, text("updated"), pending)!!
+        assertFalse(ConversationTurnCoordinator.startRegenerate(
+            session = live, messageId = question, expectedScope = beforeEdit,
+            launchJob = { error("stale confirmation claimed job") },
+            runTurn = { _, _, _ -> error("stale confirmation dispatched") },
+        ))
+        assertEquals(text("updated"), chat.supplements().single().input.parts)
+        assertEquals(1, requests.size)
+    }
+
     @Test fun `stale user regenerate cannot truncate appended turns or cancel active successor while normal regenerates work`() = scenario {
         send = { text("A$it") }
         completed(turn())
@@ -1879,7 +1902,7 @@ class OriginalTurnTest {
             messageId = q1Id,
             expectedScope = staleScope,
             launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
-            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+            runTurn = { _, nodeId, _ -> dispatches++; completed(turn(regenerate = nodeId)) },
         )
         assertFalse(rejectedStale)
         assertEquals(4, chat.messageNodes.size)
@@ -1897,7 +1920,7 @@ class OriginalTurnTest {
             messageId = q1Id,
             expectedScope = currentQ1Scope,
             launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
-            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+            runTurn = { _, nodeId, _ -> dispatches++; completed(turn(regenerate = nodeId)) },
         )
         assertFalse(rejectedBusy)
         assertTrue("Active successor job must NOT be cancelled", successor.isActive)
@@ -1913,7 +1936,7 @@ class OriginalTurnTest {
             messageId = a1Id,
             expectedScope = a1Scope,
             launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
-            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+            runTurn = { _, nodeId, _ -> dispatches++; completed(turn(regenerate = nodeId)) },
         ))
         live.getJob()?.join()
         assertEquals(1, dispatches)
@@ -1928,7 +1951,7 @@ class OriginalTurnTest {
             messageId = q1Id,
             expectedScope = freshQ1Scope,
             launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
-            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+            runTurn = { _, nodeId, _ -> dispatches++; completed(turn(regenerate = nodeId)) },
         ))
         live.getJob()?.join()
         assertEquals(2, dispatches)
@@ -1971,10 +1994,10 @@ class OriginalTurnTest {
         var dispatches = 0
         assertFalse(ConversationTurnCoordinator.startRegenerate(
             session = live,
-            messageId = a1Id,
+            messageId = a1Id, expectedScope = "invalid",
             onUnavailable = { unavailableErrors++ },
             launchJob = { block -> launch(start = CoroutineStart.LAZY) { block() } },
-            runTurn = { _, nodeId -> dispatches++; completed(turn(regenerate = nodeId)) },
+            runTurn = { _, nodeId, _ -> dispatches++; completed(turn(regenerate = nodeId)) },
         ))
         assertEquals(1, unavailableErrors)
         assertEquals(0, dispatches)
@@ -2145,9 +2168,13 @@ class OriginalTurnTest {
 
         // Verify handover A -> B with adopted supplement also has NO Unknown source mark before supplement!
         val secondAnswer = chat.answer
-        val handoverStep = ModelStep(secondAnswer.execution!!.id, b.executionSource(model))
-        val handoverResponse = ModelResponse(handoverStep.id, listOf(ResponseBlock.Content(UIMessagePart.Text("from B"))))
-        val handoverMsg = MessageNode(candidates = listOf(secondAnswer.append(handoverStep, handoverResponse))).currentMessage
+        val nextRun = checkNotNull(secondAnswer.execution).copy(id = Uuid.random(), source = b.executionSource(model))
+        val handoverStep = ModelStep(nextRun.id, nextRun.source)
+        val attempt = ModelAttempt(handoverStep.id)
+        val handoverResponse = ModelResponse(handoverStep.id, listOf(ResponseBlock.Content(UIMessagePart.Text("from B"))),
+            attemptId = attempt.id)
+        val handoverMsg = MessageNode(candidates = listOf(secondAnswer.append(nextRun, handoverStep, attempt, handoverResponse,
+            ExecutionEnd(nextRun.id, AssistantStopReason.COMPLETED)))).currentMessage
         val marks = handoverMsg.replyMarks()
         assertEquals(2, marks.size)
         assertTrue(marks.none { it.label == null })

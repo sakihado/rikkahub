@@ -194,15 +194,8 @@ internal fun ChainOfThoughtScope.ChatMessageToolStep(
     onRestoreTrimmed: (() -> Unit)? = null,
 ) {
     val task = rememberSubagentTask(parent, partIndex, tool, interaction.showResult)
-    val activeTask = task != null && task.status in setOf(
-        me.rerere.rikkahub.data.ai.subagent.TaskStatus.WAITING_APPROVAL,
-        me.rerere.rikkahub.data.ai.subagent.TaskStatus.QUEUED,
-        me.rerere.rikkahub.data.ai.subagent.TaskStatus.RUNNING,
-        me.rerere.rikkahub.data.ai.subagent.TaskStatus.STOPPING,
-        me.rerere.rikkahub.data.ai.subagent.TaskStatus.SETTLING,
-    )
     // Retired calls are evidence, not a live question, diagnostic proposal or task.
-    if (!activeTask && (tool.retired || tool.isInterrupted || (tool.outcomeUnknown && !tool.isPending && !loading))) {
+    if (task?.active != true && (tool.retired || tool.isInterrupted || (tool.outcomeUnknown && !tool.isPending && !loading))) {
         val status = stringResource(tool.labelResource)
         ControlledChainOfThoughtStep(
             expanded = interaction.expanded == true,

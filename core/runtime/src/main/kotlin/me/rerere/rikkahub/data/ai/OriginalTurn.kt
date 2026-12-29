@@ -31,65 +31,82 @@ import kotlin.uuid.Uuid
 data class SupplementTarget(val nodeId: Uuid, val replyId: Uuid, val run: ExecutionStart)
 
 /** Keep a constant-size branch binding, not a second transcript or a growing directory in each run. */
-fun Conversation.branchKey(position: Int = messageNodes.size): String = fingerprint(buildString {
+fun Conversation.branchKey(position: Int, openingId: Uuid? = null): String = fingerprint(buildString {
     for (i in 0 until position) {
         val node = messageNodes[i]
-        append(node.id).append(':').append(node.selectedId).append(';')
+        val selected = if (i == position - 1 && openingId != null) openingId else node.selectedId
+        append(node.id).append(':').append(selected).append(';')
     }
 })
 
-/** Selected prefix through [messageId] (inclusive), or null when [messageId] is not currently selected. */
+/** Action tokens are ephemeral. Do not change branchKey: it is already stored in ExecutionStart. */
+class HistoryActionScopes(private val chat: Conversation) {
+    private val nodes = chat.messageNodes
+    private val prefixes = ArrayList<String>()
+
+    // One pass for an entire Web snapshot, no per-row serialization of the conversation.
+    fun prefix(index: Int): String {
+        while (prefixes.size <= index) {
+            val node = nodes[prefixes.size]
+            prefixes += fingerprint("${prefixes.lastOrNull().orEmpty()}:${node.id}:${node.selectedId}")
+        }
+        return prefixes[index]
+    }
+
+    // A user retry deletes whole nodes, not just the visible answer. Include hidden candidates,
+    // durable progress and uncommitted supplement revisions, never token previews or message bodies.
+    val truncation by lazy {
+        fingerprint(buildString {
+            for (node in nodes) {
+                append(node.id).append(':').append(node.selectedId)
+                val candidates = node.candidates
+                if (candidates == null) {
+                    for (message in node.messages) {
+                        append('/').append(message.id).append(':').append(message.parts.size)
+                            .append(':').append(message.stopReason).append(':').append(message.finishedAt)
+                    }
+                } else for (candidate in candidates) {
+                    append('/').append(candidate.id).append(':').append(candidate.originals.lastOrNull()?.id)
+                    for (pending in candidate.pending) {
+                        append('+').append(pending.input.id).append(':').append(pending.revision).append(':').append(pending.returned)
+                    }
+                }
+                append(';')
+            }
+        })
+    }
+
+    fun regenerate(index: Int): String? {
+        if (chat.config?.acp != null) return null
+        val node = nodes.getOrNull(index) ?: return null
+        return when (node.role) {
+            me.rerere.ai.core.MessageRole.USER -> truncation.takeUnless { node.selectedCandidate?.isAnswer == true }
+            me.rerere.ai.core.MessageRole.ASSISTANT -> {
+                if (!chat.hasOpeningInput(index)) return null
+                val tail = node.selectedCandidate?.originals?.lastOrNull()?.id
+                fingerprint("${prefix(index)}:$tail")
+            }
+            else -> null
+        }
+    }
+}
+
+/** A deleted original question cannot be replaced with a neighbouring input. */
+private fun Conversation.hasOpeningInput(index: Int): Boolean {
+    val opening = messageNodes.getOrNull(index - 1) ?: return false
+    if (opening.role != me.rerere.ai.core.MessageRole.USER) return false
+    val answer = messageNodes.getOrNull(index)?.selectedCandidate ?: return opening.candidates == null
+    return answer.isAnswer && !answer.questionRemoved && opening.selectedCandidate?.isAnswer == false &&
+        opening.candidates?.any { it.id == answer.questionId } == true
+}
+
 fun Conversation.prefixKey(messageId: Uuid): String? {
     val index = messageNodes.indexOfFirst { it.selectedId == messageId }
-    return if (index < 0) null else branchKey(index + 1)
+    return if (index < 0) null else HistoryActionScopes(this).prefix(index)
 }
 
-/** Selected branch identity including each node's latest durable step, for truncation/regeneration scope. */
-fun Conversation.branchStateKey(position: Int = messageNodes.size): String = fingerprint(buildString {
-    for (i in 0 until position) {
-        val current = messageNodes[i]
-        val tail = current.selectedCandidate?.originals?.lastOrNull()?.id?.toString()
-            ?: "${current.currentMessage.parts.size}:${current.currentMessage.stopReason}"
-        append(current.id).append(':').append(current.selectedId).append(':').append(tail).append(';')
-    }
-})
-
-/**
- * Confirmation scope for regenerating [messageId], or null when [messageId] cannot be reliably
- * regenerated from the current branch (not selected, ACP, missing/deleted opening question,
- * or consecutive assistant replies without an opening input).
- *
- * USER regeneration truncates everything below the target, so it binds the full selected branch
- * including each node's latest durable step. ASSISTANT regeneration creates a sibling candidate
- * at the target node, so it binds the selected prefix through that node.
- */
-fun Conversation.regenerateScope(messageId: Uuid): String? {
-    if (config?.acp != null) return null
-    val index = messageNodes.indexOfFirst { it.selectedId == messageId }
-    if (index < 0) return null
-    val node = messageNodes[index]
-    val endExclusive = when (node.role) {
-        me.rerere.ai.core.MessageRole.USER -> {
-            if (node.candidates != null && node.selectedCandidate?.isAnswer != false) return null
-            messageNodes.size
-        }
-        me.rerere.ai.core.MessageRole.ASSISTANT -> {
-            if (index == 0) return null
-            val opening = messageNodes[index - 1]
-            if (opening.role != me.rerere.ai.core.MessageRole.USER) return null
-            val existing = node.selectedCandidate
-            if (existing != null) {
-                if (!existing.isAnswer || existing.questionRemoved) return null
-                val qid = existing.questionId ?: return null
-                if (opening.selectedCandidate?.isAnswer != false) return null
-                if (opening.candidates?.none { it.id == qid } != false) return null
-            }
-            index + 1
-        }
-        else -> return null
-    }
-    return branchStateKey(endExclusive)
-}
+fun Conversation.regenerateScope(messageId: Uuid): String? =
+    HistoryActionScopes(this).regenerate(messageNodes.indexOfFirst { it.selectedId == messageId })
 
 fun Conversation.owns(target: SupplementTarget): Boolean {
     val index = target.run.position
@@ -150,12 +167,7 @@ fun Conversation.startOriginalTurn(
     val input = opening.selectedId
     val candidate = if (continuedId == null) {
         check(opening.selectedCandidate?.isAnswer == false) { "Opening node is not a user input" }
-        if (position < messageNodes.size) {
-            val existing = checkNotNull(messageNodes[position].selectedCandidate)
-            check(existing.isAnswer && !existing.questionRemoved) { "Original question was deleted" }
-            val qid = checkNotNull(existing.questionId) { "Missing opening input" }
-            check(opening.candidates?.any { it.id == qid } == true) { "Original question no longer precedes reply" }
-        }
+        if (position < messageNodes.size) check(hasOpeningInput(position)) { "Original question no longer precedes reply" }
         HistoryCandidate.answer(input).append(run)
     } else {
         val old = checkNotNull(messageNodes[position].selectedCandidate)

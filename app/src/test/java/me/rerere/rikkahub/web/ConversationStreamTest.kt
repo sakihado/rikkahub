@@ -466,9 +466,9 @@ class ConversationStreamTest {
             ),
         )
         val dto = chat.toDto()
-        assertTrue(dto.selectionStateVersion != null)
+        assertTrue(dto.selectionStateVersion.isNotBlank())
         assertTrue(dto.messages[0].contextStatus?.delegated == true)
-        assertTrue(dto.messages[0].prefixVersion != null)
+        assertTrue(dto.messages[0].prefixVersion.isNotBlank())
         assertTrue(dto.messages[0].regenerateScope != null)
         assertTrue(dto.messages[3].regenerateScope != null)
 

@@ -14,6 +14,8 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.deleteMessage
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.startOriginalTurn
 import org.junit.Assert.assertEquals
@@ -734,17 +736,25 @@ class ConversationReferenceCleanupTest {
         assertTrue("Returned supplement file must stay on disk while candidate references it", suppFile.exists())
         assertTrue(replacementFile.exists())
 
-        // 3. Web DELETE /api/files/{id} path (releaseUnreferencedAttachmentUrl) also refuses while referenced.
+        // The original must independently protect the file after the normal draft lets go.
         cleanupStore.recordAttachments(setOf(suppUrl))
         assertTrue(cleanupStore.reconcile(harness.environment()))
         assertTrue(suppFile.exists())
 
-        // 4. Fork conversation with copied file, then delete source conversation -> copy survives, source file deleted.
-        val (forkCopyFile, forkCopyUrl) = harness.createUploadFile("fork-copy.png", "png-bytes")
-        val forkConv = Conversation.ofId(
-            Uuid.random(),
-            messages = listOf(MessageNode.of(UIMessage.user("copied").copy(parts = listOf(UIMessagePart.Image(forkCopyUrl))))),
-        )
+        // Returned inputs are NOT forked. Reuse the retrieved attachment in a real subsequent
+        // input and copy via the same v2 fork transformation as the conversation store.
+        val reused = me.rerere.rikkahub.data.model.HistoryCandidate.input(returnedInput.copy(id = Uuid.random()))
+        val withReuse = initial.addCandidate(Uuid.random(), reused)
+        harness.storedConversations[convId] = withReuse
+        val forkCopyFile = File(harness.uploadsDir, "fork-copy.png")
+        val forkCopyUrl = "file://${forkCopyFile.absolutePath}"
+        val forkConv = checkNotNull(withReuse.fork(reused.id, emptySet()) { url ->
+            assertEquals(suppUrl, url)
+            suppFile.copyTo(forkCopyFile)
+            forkCopyUrl
+        })
+        assertEquals(setOf(forkCopyUrl), forkConv.attachmentUrls())
+        assertEquals("png-bytes", forkCopyFile.readText())
         harness.storedConversations[forkConv.id] = forkConv
         harness.storedConversations.remove(convId)
         val stageToken = cleanupStore.stageConversationDeletion(convId, setOf(suppUrl), emptySet())
@@ -752,6 +762,11 @@ class ConversationReferenceCleanupTest {
         assertTrue(cleanupStore.reconcile(harness.environment()))
         assertFalse("Physical file must be deleted once last reference is removed", suppFile.exists())
         assertTrue("Forked conversation's independent file must remain intact", forkCopyFile.exists())
+
+        harness.storedConversations.remove(forkConv.id)
+        cleanupStore.recordAttachments(setOf(forkCopyUrl))
+        assertTrue(cleanupStore.reconcile(harness.environment()))
+        assertFalse(forkCopyFile.exists())
 
         // 5. Removing replacement from draft deletes the unshared temporary replacement file.
         val discarded = draftManager.discard(key)

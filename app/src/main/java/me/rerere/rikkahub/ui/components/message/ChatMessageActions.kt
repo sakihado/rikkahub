@@ -82,10 +82,8 @@ fun ColumnScope.ChatMessageActionButtons(
     val context = LocalContext.current
     val settings = LocalSettings.current
     var pendingRetryScope by remember(message.id) { mutableStateOf<String?>(null) }
-    var chooseRetry by remember(message.id) { mutableStateOf(false) }
     var showTranslateDialog by remember(message.id) { mutableStateOf(false) }
     var pendingRegenerateScope by remember(message.id) { mutableStateOf<String?>(null) }
-    var showRegenerateConfirm by remember(message.id) { mutableStateOf(false) }
 
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -106,10 +104,8 @@ fun ColumnScope.ChatMessageActionButtons(
                 val scope = captureRegenerateScope() ?: ""
                 if (message.role == MessageRole.USER) {
                     pendingRegenerateScope = scope
-                    showRegenerateConfirm = true
                 } else if (onContinue != null) {
                     pendingRetryScope = scope
-                    chooseRetry = true
                 } else {
                     onRegenerate(scope)
                 }
@@ -203,39 +199,34 @@ fun ColumnScope.ChatMessageActionButtons(
         )
     }
 
-    if (chooseRetry && onContinue != null) {
+    if (pendingRetryScope != null && onContinue != null) {
         RetryChoiceSheet(
             onContinue = {
-                chooseRetry = false
                 pendingRetryScope = null
                 onContinue()
             },
             onRegenerate = {
                 val scope = pendingRetryScope
-                chooseRetry = false
                 pendingRetryScope = null
                 onRegenerate(scope)
             },
             onDismissRequest = {
-                chooseRetry = false
                 pendingRetryScope = null
             },
         )
     }
     // Regenerate confirmation dialog
     RikkaConfirmDialog(
-        show = showRegenerateConfirm,
+        show = pendingRegenerateScope != null,
         title = stringResource(R.string.regenerate),
         confirmText = stringResource(R.string.confirm),
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
             val scope = pendingRegenerateScope
-            showRegenerateConfirm = false
             pendingRegenerateScope = null
             onRegenerate(scope)
         },
         onDismiss = {
-            showRegenerateConfirm = false
             pendingRegenerateScope = null
         },
         text = { Text(stringResource(R.string.regenerate_confirm_message)) }

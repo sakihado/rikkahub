@@ -83,19 +83,10 @@ internal fun rememberSubagentTask(parent: UIMessage, index: Int, call: UIMessage
         val updates = remember { controls.observe(receipt.parentId, index) }
         val live by updates.collectAsStateWithLifecycle(initialValue = null)
         val matched = live?.takeIf { it.runId == run && it.parentId == receipt.parentId }
-        val activity = matched?.activity
-        val ownership = when (matched?.status) {
-            TaskStatus.RUNNING, TaskStatus.STOPPING, TaskStatus.SETTLING ->
-                me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.RUNNING
-            TaskStatus.WAITING_APPROVAL, TaskStatus.QUEUED ->
-                me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.OPEN
-            else -> me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE
-        }
-        // Never let a stale emission overwrite a newer committed receipt or revive a stop button.
-        remember(receipt, activity, ownership) {
-            if (activity == null && ownership == me.rerere.rikkahub.data.ai.subagent.SubagentOwnership.NONE) receipt
-            else parent.subagentTask(index, activity, ownership)
-        }
+        // The session already resolved ownership. A stale running update cannot replace a
+        // committed receipt, and closed calls never acquire live controls from another run.
+        if (call.isExecuted || call.isInterrupted) receipt.copy(activity = matched?.activity)
+        else matched ?: receipt
     }
 }
 

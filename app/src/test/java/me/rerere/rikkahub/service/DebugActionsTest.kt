@@ -460,7 +460,7 @@ class DebugActionsTest {
         inbox.enqueue(listOf(UIMessagePart.Text("user normal")), answer = true, debugRequestId = null)
         val normalId = inbox.state.value.messages.single().id
         val editNormal = acceptEdit(observerA, shortA, "edit-normal", normalId, "scope-1")
-        inbox.finishEdit(normalId, listOf(UIMessagePart.Text("rewritten by diag")), editor = editNormal)
+        inbox.finishEdit(normalId, listOf(UIMessagePart.Text("edited")), editor = editNormal)
         val editedNormal = (inbox.takeNext() as InboxTurn.Message).message
         assertNull(editedNormal.debugRequestId)
         assertEquals(editNormal, editedNormal.editedBy)
@@ -468,11 +468,12 @@ class DebugActionsTest {
         assertEquals(InputOrigin.Delegated(editNormal), editedNormal.asHistoryInput().origin)
         assertTrue(editedNormal.asUserMessage().let { it.isDebugDelegated && !it.personalInput })
         // Scope change fails closed; matching scope passes once and cannot be replayed.
-        assertFalse(d.beginQueued(null, editNormal, chat.id, "scope-2"))
-        assertTrue(d.beginQueued(null, editNormal, chat.id, "scope-1"))
+        assertFalse(d.beginQueued(editedNormal.copy(id = Uuid.random()), chat.id, "scope-1"))
+        assertFalse(d.beginQueued(editedNormal, chat.id, "scope-2"))
+        assertTrue(d.beginQueued(editedNormal, chat.id, "scope-1"))
         assertTrue(d.isQueuedAuthorized(null, editNormal, chat.id, "scope-1"))
         assertFalse(d.isQueuedAuthorized(null, editNormal, chat.id, "scope-2"))
-        assertFalse(d.beginQueued(null, editNormal, chat.id, "scope-1"))
+        assertFalse(d.beginQueued(editedNormal, chat.id, "scope-1"))
 
         // 2. Delegated queued message `first` edited by another observer `observerB` -> rejected!
         val firstSend = enqueueSend(observerA, shortA, "send-1", "scope-1")
@@ -481,15 +482,22 @@ class DebugActionsTest {
         val crossObserverEdit = acceptEdit(observerB, shortB, "edit-by-B", delId, "scope-1")
         inbox.finishEdit(delId, listOf(UIMessagePart.Text("hijacked by B")), editor = crossObserverEdit)
         val crossEdited = (inbox.takeNext() as InboxTurn.Message).message
-        assertFalse(d.beginQueued(crossEdited.debugRequestId, crossEdited.editedBy, chat.id, "scope-1"))
+        assertFalse(d.beginQueued(crossEdited, chat.id, "scope-1"))
 
         // 3. Delegated queued message `first2` edited by SAME observer `edit2`: scope change or revoke+regrant rejects!
         val firstSend2 = enqueueSend(observerA, shortA, "send-2", "scope-1")
-        val sameObserverEdit = acceptEdit(observerA, shortA, "edit-by-A", Uuid.random(), "scope-1")
-        assertFalse(d.beginQueued(firstSend2, sameObserverEdit, chat.id, "scope-changed"))
+        inbox.enqueue(message.parts, debugRequestId = firstSend2)
+        val same = inbox.state.value.messages.single()
+        val sameObserverEdit = acceptEdit(observerA, shortA, "edit-by-A", same.id, "scope-1")
+        inbox.finishEdit(same.id, listOf(UIMessagePart.Text("edited")), sameObserverEdit)
+        inbox.pause()
+        assertNull(inbox.takeNext())
+        inbox.resume()
+        val resumed = (inbox.takeNext() as InboxTurn.Message).message
+        assertFalse(d.beginQueued(resumed, chat.id, "scope-changed"))
         d.revoke(observerA, chat.id)
         d.authorize(observerA, chat.id, snap)
-        assertFalse(d.beginQueued(firstSend2, sameObserverEdit, chat.id, "scope-1"))
+        assertFalse(d.beginQueued(resumed, chat.id, "scope-1"))
 
         // 4. EditQueued approvalVersion binds scope, answer, debugRequestId and editedBy.
         inbox.enqueue(listOf(UIMessagePart.Text("queued")), answer = true, debugRequestId = null)
