@@ -40,9 +40,16 @@ internal suspend fun OkHttpClient.generateJson(
     val text = response.body.string()
     if (!response.isSuccessful) throw HttpException(
         errorMessage("Failed to get response: ${response.code} $text"),
+        code = runCatching { json.parseToJsonElement(text).parseErrorDetail().code }.getOrNull(),
         rawHttpStatus = response.code,
     )
-    json.parseToJsonElement(text).jsonObject
+    val payload = json.parseToJsonElement(text).jsonObject
+    val failure = payload["error"]
+    if (failure != null && failure !is kotlinx.serialization.json.JsonNull) {
+        val detail = payload.parseErrorDetail()
+        throw HttpException(errorMessage(detail.message.orEmpty()), detail.code, response.code)
+    }
+    payload
 }
 
 /** Each collection (including a retry) creates a fresh request, credential and decoder. */
@@ -54,12 +61,20 @@ internal fun OkHttpClient.streamChunks(
 ): Flow<StreamChunk> = callbackFlow {
     val state = decoder()
     val source = newEventSource(request(), object : EventSourceListener() {
+        private var status: Int? = null
+
+        override fun onOpen(eventSource: EventSource, response: Response) {
+            status = response.code
+        }
+
         override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
             logResponseContent(tag) { "onEvent: $id/$type $data" }
             try {
                 val result = state.accept(SseEvent(id, type, data))
                 result.chunks.forEach { trySend(it) }
                 if (result.completed) close()
+            } catch (e: HttpException) {
+                close(HttpException(e.message.orEmpty(), e.code, e.rawHttpStatus ?: status))
             } catch (e: Exception) {
                 close(e)
             }
@@ -69,9 +84,8 @@ internal fun OkHttpClient.streamChunks(
             val detail = response?.sseFailureBody?.let { body ->
                 runCatching { body.string().takeIf { it.isNotBlank() }?.let(parseFailure) }.getOrNull()
             }
-            // A gateway may also return an error envelope on HTTP 200. Only a failed
-            // HTTP status should constrain recovery based on the provider's error code.
-            if (response != null && !response.isSuccessful) {
+            // Retain a 200 JSON rejection without turning a transport disconnect into a rejection.
+            if (response != null && (!response.isSuccessful || detail != null)) {
                 close(HttpException(
                     message = detail?.message ?: "Stream failed: HTTP ${response.code}",
                     code = detail?.code,

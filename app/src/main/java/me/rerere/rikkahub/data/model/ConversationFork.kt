@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.materials
+import me.rerere.rikkahub.data.ai.context.blockVersion
+import me.rerere.rikkahub.data.ai.context.withOmissions
 import me.rerere.rikkahub.data.ai.context.forkStage
 import me.rerere.rikkahub.data.ai.context.forkWork
 import me.rerere.rikkahub.data.ai.context.version
@@ -28,7 +31,7 @@ internal fun Conversation.fork(
     existingTitles: Set<String>,
     copyFile: (url: String) -> String,
 ): Conversation? {
-    val nodeIndex = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
+    val nodeIndex = messageNodes.indexOfFirst { node -> node.candidates?.any { it.id == messageId } ?: node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
     val source = messageNodes.take(nodeIndex + 1)
     val nodes = source.map { node ->
@@ -47,12 +50,28 @@ internal fun Conversation.fork(
             message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
         })
     }
-    val originals = source.flatMap { it.messages }.associateBy { it.id }
-    val copies = nodes.flatMap { it.messages }.associateBy { it.id }
-    val copiedIds = copies.keys
+    // Rebind evidence inside every copied alternative, never against a flattened display card.
+    fun List<MessageNode>.materials() = flatMap { node ->
+        node.candidates?.flatMap { it.materials() } ?: node.messages
+    }
+    val originals = source.materials().associateBy { it.id }
+    val copies = nodes.materials().associateBy { it.id }
+    val copiedIds = copies.keys + nodes.flatMap { it.candidates.orEmpty() }.map { it.id }
+    fun ContextSource.rebind(): ContextSource? {
+        val old = originals[this.messageId] ?: return null
+        val new = copies[this.messageId] ?: return null
+        if (old.originalSite == null || index < 0) return this
+        if (index !in old.parts.indices || version != old.blockVersion(index)) return null
+        return copy(version = new.blockVersion(index))
+    }
+    val omitted = contextState.omitted.mapNotNullTo(mutableSetOf()) {
+        it.copy(source = it.source.rebind() ?: return@mapNotNullTo null)
+    }
+    val oldStages = originals.values.toList().withOmissions(contextState.omitted).associateBy { it.id }
+    val newStages = copies.values.toList().withOmissions(omitted).associateBy { it.id }
     val retainedIds = mutableSetOf<Uuid>()
     val retained = contextState.checkpoints.mapNotNull { entry ->
-        if (entry.evidence != null) return@mapNotNull entry.forkStage(originals, copies)
+        if (entry.evidence != null) return@mapNotNull entry.forkStage(oldStages, newStages)
         if (entry.parentId != null && entry.parentId !in retainedIds) return@mapNotNull null
         if (entry.replaced.orEmpty().any { it.messageId !in copiedIds }) return@mapNotNull null
         val covered = entry.covered.map { range ->
@@ -87,7 +106,9 @@ internal fun Conversation.fork(
         contextState = contextState.copy(
             checkpoints = retained,
             regeneratingReplyId = null,
-            pins = contextState.pins.filterTo(mutableSetOf()) { it.messageId in copiedIds },
+            omitted = omitted,
+            ignoreSignatures = contextState.ignoreSignatures.intersect(copiedIds),
+            pins = contextState.pins.mapNotNullTo(mutableSetOf()) { it.rebind() },
             summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
             excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),
             retain = emptySet(), // A one-answer request never transfers to a new conversation.
@@ -95,7 +116,12 @@ internal fun Conversation.fork(
             work = contextState.forkWork(originals, copies),
             records = emptyList(),
             lastUnproductiveSource = null,
-            trimmed = contextState.trimmed.filterTo(mutableSetOf()) { it.messageId in copiedIds },
+            trimmed = contextState.trimmed.mapNotNullTo(mutableSetOf()) { item ->
+                if (item.messageId !in copiedIds) return@mapNotNullTo null
+                val version = item.version ?: return@mapNotNullTo item
+                val bound = ContextSource(item.messageId, item.partIndex, version).rebind() ?: return@mapNotNullTo null
+                item.copy(version = bound.version)
+            },
         ),
         workspaceCwd = workspaceCwd,
         folderId = folderId,

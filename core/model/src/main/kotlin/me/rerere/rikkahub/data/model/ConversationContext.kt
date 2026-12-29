@@ -87,6 +87,9 @@ data class StageEvidence(
 data class ContextSource(val messageId: Uuid, val index: Int, val version: String)
 
 @Serializable
+data class OmittedBlock(val source: ContextSource, val bytes: Long)
+
+@Serializable
 data class RetainOnce(val source: ContextSource, val branch: List<Uuid>, val replyId: Uuid? = null)
 
 @Serializable
@@ -135,6 +138,13 @@ data class ConversationContext(
     val summaries: List<BodySummary> = emptyList(),
     /** Message IDs retained for the UI but omitted from every model-facing history projection. */
     val excludedMessages: Set<Uuid> = emptySet(),
+    // v2 attachment presentation is independent of the immutable input or response.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val omitted: Set<OmittedBlock> = emptySet(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val ignoreSignatures: Set<Uuid> = emptySet(),
     val records: List<MaintenanceRecord> = emptyList(),
     val lastUnproductiveSource: String? = null,
     val agreements: List<SessionAgreement> = emptyList(),
@@ -147,7 +157,11 @@ data class ConversationContext(
 ) {
     /** Keep the original list for UI, persistence and cursor validation. Filter before model-side slicing. */
     fun modelHistory(messages: List<UIMessage>): List<UIMessage> =
-        if (excludedMessages.isEmpty()) messages else messages.filterNot { it.id in excludedMessages }
+        if (excludedMessages.isEmpty()) messages else messages.filterNot { message ->
+            val site = message.originalSite
+            message.id in excludedMessages || site != null && (site.candidateId in excludedMessages ||
+                site.supplement && site.questionId in excludedMessages)
+        }
 
     // Editing a parent invalidates all summaries derived from it, not unrelated branches.
     fun revise(id: Uuid, text: String?): ConversationContext {

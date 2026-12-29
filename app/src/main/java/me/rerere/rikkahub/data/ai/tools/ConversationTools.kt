@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -189,4 +190,4 @@ internal fun createMemoryConversationTools(
 
 /** 当前分支上用户和助手的消息，位置编号以这个列表为准 */
 internal fun Conversation.dialogueMessages(): List<UIMessage> =
-    contextState.modelHistory(currentMessages).filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+    ContextHistory(this).modelBranch.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }

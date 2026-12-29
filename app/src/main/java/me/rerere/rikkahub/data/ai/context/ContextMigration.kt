@@ -11,6 +11,8 @@ internal fun readContext(raw: String, nodes: List<MessageNode>): ConversationCon
     val legacy = ConversationContextPolicy(keepRecentAgentSteps = 2)
     if (raw.isBlank()) return ConversationContext(policy = legacy)
     val state = JsonInstant.decodeFromString<ConversationContext>(raw)
+    // Never reinterpret an unversioned v1 coordinate as an original or a display offset.
+    if (nodes.firstOrNull()?.candidates != null) return state
     if (state.checkpoints.none { it.replaced == null } && state.trimmed.none { it.version == null }) return state
     val messages = nodes.flatMap { it.messages }.associateBy(UIMessage::id)
     val checkpoints = state.checkpoints.mapNotNull { entry ->

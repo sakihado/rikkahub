@@ -1,5 +1,13 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.ContextBaselineWorkloads
+import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.requestHistory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -289,6 +297,7 @@ class OriginalTurnTest {
             val worker = launch { turn() }
             runCurrent()
             assertEquals("second point", live.preview.value!!.message.toText())
+            assertFalse(ContextHistory(chat).active.any { it.toText() == "second point" })
             assertTrue(database.repo.getConversationById(chat.id)!!.answer.originals.none { it is ModelResponse })
             worker.cancelAndJoin()
         } else assertTrue(turn() is TurnOutcome.Failed)
@@ -303,6 +312,26 @@ class OriginalTurnTest {
         assertFalse(chat.currentMessages.last().canContinueFromBreakpoint())
         assertTrue(turn(resume = true) is TurnOutcome.Failed)
         assertEquals(1, requests.size)
+        stream = null
+        live.inbox.resume() // The failed explicit continue paused dispatch; a new turn is a separate action.
+        submit("explain the unfinished answer")
+        completed(turn())
+        val reader = ConversationHistoryReader(database.archives, chat.id) { ContextHistory(chat).modelBranch }
+        val hit = reader.search("second point").hits.single()
+        assertEquals(saved.settlement!!.id, hit.source.messageId)
+        assertEquals("second point", reader.read(hit.ref).content)
+        suspend fun posted() = ContextBaselineWorkloads.captureWireBody(a,
+            StepRequest(requests.last(), TextGenerationParams(model)))
+        assertTrue("second point" in posted())
+        val history = ContextHistory(chat)
+        val row = checkNotNull(history.statusFor(hit.source.messageId))
+        val excluded = history.applyCommand(ContextCommand(row.messageId, row.version, ContextAction.EXCLUDE), null)
+        live.commitContext(history, excluded.state, requireIdle = true)
+        reopen()
+        submit("one more question")
+        completed(turn())
+        assertFalse("second point" in posted())
+        assertTrue(runCatching { reader.read(hit.ref) }.isFailure)
     }
 
     @Test fun `stream retry replaces failed preview and records usage against each attempt`() = scenario {
@@ -359,6 +388,13 @@ class OriginalTurnTest {
         assertEquals("confirmed", chat.currentMessages.last().toText())
         assertFalse(saved.originals.toString().contains("discard"))
         assertTrue(saved.canResumeOriginal())
+        stream = null
+        completed(turn(b, resume = true))
+        val wire = ContextBaselineWorkloads.captureWireBody(b, StepRequest(requests.last(), TextGenerationParams(model)))
+        assertTrue("confirmed" in wire && "discard" !in wire)
+        assertEquals(1, writes)
+        val reader = ConversationHistoryReader(database.archives, chat.id) { ContextHistory(chat).modelBranch }
+        assertTrue(reader.search("discard").hits.isEmpty())
     }
 
     @Test fun sessionValidationReturnsSafeHints() = scenario {
@@ -374,7 +410,7 @@ class OriginalTurnTest {
         assertTrue(calls.all { !it.unknown && it.result?.outcome == LocalResult.Outcome.FAILED })
         assertFalse(notes.awaitingResult)
         assertTrue(chat.contextState.work.isEmpty())
-        val receipts = ContextHistory(chat).active.last().getTools()
+        val receipts = ContextHistory(chat).active.flatMap { it.getTools() }
         assertTrue("search conversation_history" in receipts.first().output.toString())
         assertTrue("limit $ACTIVE_LIMIT" in receipts.last().output.toString())
         assertFalse("private-draft" in receipts.toString())
@@ -1045,6 +1081,10 @@ class OriginalTurnTest {
         val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id,
             providers = listOf(a.copy(models = listOf(model))))
         live.update { it.bindConfig(settings) }
+        val before = ContextHistory(chat)
+        val opening = before.statusFor(before.branch.single().id)!!
+        val once = before.applyCommand(ContextCommand(opening.messageId, opening.version, ContextAction.NEXT), null)
+        live.commitContext(before, once.state, requireIdle = true)
         val file = java.nio.file.Files.createTempFile("supplement", ".txt").toFile()
         val content = "isolated log ".repeat(400)
         val doc = log.copy(url = file.toPath().toUri().toString())
@@ -1058,9 +1098,11 @@ class OriginalTurnTest {
             }
             send = { if (it == 1) listOf(
                 writeCall.copy(toolName = "read"),
-                writeCall.copy(toolName = SESSION_STATE, input = """{"action":"update","progress":"read completed"}"""),
+                writeCall.copy(toolName = SESSION_STATE, input = """{"action":"update","progress":"read completed","confirmed":"opening","source":"last_user"}"""),
                 writeCall.copy(toolName = REQUEST_COMPACTION, input = """{"reason":"finish","focus":"logs"}"""),
-            ) else text("summary") }
+            ) else if (it == 2) listOf(writeCall.copy(toolName = SESSION_STATE,
+                input = """{"action":"update","confirmed":"constraint applied","source":"last_user"}"""))
+            else text("summary") }
             completed(engine.runTurn(live, "measured") { source ->
                 val local = LocalTurnScope(settings.localResources(source), source)
                 val compiler = PromptCompiler("system", null, null, TurnAttachments(local.binding.target.capabilities,
@@ -1075,7 +1117,10 @@ class OriginalTurnTest {
                     { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
                 val maintenance = SessionContext(live, context, { _, _, _, _ -> error("unexpected summary") }, "summary",
                     onPrepared = { step, budget, history ->
-                        assertFalse(history.branch.toString().contains("Android 16"))
+                        assertEquals(delivered.size >= 2, history.branch.any { "Android 16" in it.toText() })
+                        assertTrue(history.units(opening.messageId).single().temporary)
+                        val bound = history.liveRetain.single().replyId
+                        assertEquals(if (delivered.isEmpty()) null else chat.answer.id, bound)
                         measured += budget.localTokens
                         delivered += step.messages
                     })
@@ -1089,13 +1134,32 @@ class OriginalTurnTest {
                         checkBinding = { maintenance.validateBudget() }) to hooks
                 }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
             })
-            assertEquals(2, delivered.size)
+            assertEquals(3, delivered.size)
             assertEquals(delivered, requests)
-            assertTrue(content in delivered.last().last().toText())
-            assertTrue(measured.last() > measured.first() + 500)
+            for (request in delivered.drop(1)) {
+                assertEquals(1, request.count { content in it.toText() })
+                val wire = ContextBaselineWorkloads.captureWireBody(a, StepRequest(request, TextGenerationParams(model)))
+                assertTrue("Android 16" in wire && content in wire)
+            }
+            assertTrue(measured[1] > measured.first() + 500)
             val stored = reopen()
             assertEquals(doc, stored.originals.filterIsInstance<HistoryInput>().single().parts.last())
-            assertEquals("read completed", chat.contextState.work.single().patch.progress)
+            val history = ContextHistory(chat)
+            val applied = stored.originals.filterIsInstance<HistoryInput>().single()
+            assertTrue(history.state.retain.isEmpty())
+            assertEquals(listOf(opening.messageId, applied.id, applied.id),
+                stored.originals.filterIsInstance<ModelResponse>().map { it.replayInput })
+            assertEquals("read completed", history.work.task.progress)
+            assertEquals(history.branch.first().bodyRef(), chat.contextState.work.first().patch.source)
+            assertEquals(history.byId.getValue(applied.id).bodyRef(), history.work.task.source)
+            assertEquals("constraint applied", history.work.task.confirmed)
+            val copy = chat.fork(stored.id, emptySet()) { "file:///another.txt" }!!
+            assertEquals(history.work.task, ContextHistory(copy).work.task)
+            val hidden = history.applyCommand(ContextCommand(applied.id, history.statusFor(applied.id)!!.version,
+                ContextAction.EXCLUDE), null)
+            assertEquals("opening", hidden.work.task.confirmed)
+            val projected = ContextProjection(hidden).render().requestHistory().toString()
+            assertFalse("Android 16" in projected || "constraint applied" in projected)
             assertTrue(stored.calls.values.all { it.result?.outcome == LocalResult.Outcome.SUCCESS })
         } finally {
             file.delete()

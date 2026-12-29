@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.util.originalReplayLimits
+import me.rerere.rikkahub.data.ai.contextMaterials
 import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.ai.modelChoice
 import me.rerere.ai.core.MessageRole
@@ -33,7 +35,7 @@ internal class ContextHistory(
     private val access: DataAccess? = null,
 ) {
     constructor(conversation: Conversation, access: DataAccess? = null) : this(
-        conversation.currentMessages, conversation.contextState, conversation.maintenanceTarget, access,
+        conversation.messageNodes.contextMaterials(), conversation.contextState, conversation.maintenanceTarget, access,
     )
 
     // Keep the same visibility through trims, restores and remeasurement. Null is the user's
@@ -41,16 +43,26 @@ internal class ContextHistory(
     fun copy(state: ConversationContext = this.state, original: List<UIMessage> = this.original) =
         ContextHistory(original, state, idleTarget, access)
 
-    private val committed = original.map { it.withoutUncommittedPreview() }
-    val branch = if (access == null) committed else committed.map { access.projectTools(it) }
+    private val committed = original.map { row ->
+        val message = row.withoutUncommittedPreview()
+        if (message.originalSite?.candidateId in state.ignoreSignatures) message.copy(ignoreGoogleThoughtSignatures = true)
+        else message
+    }
+    private val authorized = if (access == null) committed else committed.map { access.projectTools(it) }
+    val branch = authorized.withOmissions(state.omitted)
+    val nodeIds = original.map { it.answerOrInput }.distinct()
+    val modelBranch = state.modelHistory(branch)
+    private val visibleIds = modelBranch.mapTo(hashSetOf()) { it.id }
+    fun excluded(id: Uuid) = id !in visibleIds
 
-    // Session tools confirm against the durable call, not a projected copy of its earlier siblings.
-    val committedReply get() = committed.last().also {
-        check(it.id !in state.excludedMessages && it == original.last() && it.committedPartCount == it.parts.size)
+    // A notice can follow the response. Only the local call's own durable row can confirm it.
+    val committedReply get() = committed.last { it.originalSite == null || it.role == MessageRole.ASSISTANT }.also {
+        check(!excluded(it.id) && it.committedPartCount == it.parts.size &&
+            (it.originalSite != null || it == original.last()))
     }
 
     val ids = branch.map { it.id }
-    val modelBranch = state.modelHistory(branch)
+    val limits by lazy { modelBranch.originalReplayLimits() }
     val modelPositions by lazy { modelBranch.withIndex().associate { it.value.id to it.index } }
     private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
     fun position(message: UIMessage) = positions.getValue(message.id)
@@ -68,7 +80,7 @@ internal class ContextHistory(
                 continue
             }
             // Only legacy rolling summaries share a contiguous cursor and include their parent.
-            if (entry.parentId != parent) continue
+            if (entry.parentId != parent || branch.firstOrNull()?.originalSite != null) continue
             if (entry.covered.isEmpty() && entry.batch == null && entry.replaced.isNullOrEmpty()) continue
             if (cursor + entry.covered.size > branch.size) continue
             if (!entry.covered.withIndex().all { (i, source) ->
@@ -116,12 +128,13 @@ internal class ContextHistory(
         val visited = checkpoints.filter { it.applied }.flatMapTo(mutableSetOf()) { entry -> entry.covered.map { it.id } }
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
     }
-    val workSources by lazy { WorkSources(committed, state.excludedMessages) }
+    val workSources by lazy { WorkSources(authorized, ids.filterTo(mutableSetOf(), ::excluded)) }
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
-        if (once.replyId != null) ids == once.branch && branch.lastOrNull()?.id == once.replyId
-        else ids.hasPrefix(once.branch) && branch.drop(once.branch.size).let { suffix ->
-            suffix.count { it.role == MessageRole.USER } <= 1 && suffix.dropLast(1).none { it.role == MessageRole.ASSISTANT }
+        if (once.replyId != null) nodeIds == once.branch && nodeIds.lastOrNull() == once.replyId
+        else nodeIds.hasPrefix(once.branch) && nodeIds.drop(once.branch.size).let { suffix ->
+            val openings = branch.filter { it.answerOrInput in suffix && it.startsTurn }
+            openings.size <= 1 && suffix.dropLast(1).all { id -> openings.any { it.id == id } }
         }
     }
     private val temporary = liveRetain.mapTo(mutableSetOf()) { it.source }
@@ -157,7 +170,7 @@ internal class ContextHistory(
             val source = when {
                 !hasIntent -> null
                 text -> body
-                part.callId != null -> ContextSource(message.id, index, part.version())
+                part.callId != null -> ContextSource(message.id, index, message.blockVersion(index))
                 else -> null
             }
             val pin = source != null && source in state.pins
@@ -170,9 +183,9 @@ internal class ContextHistory(
                 withheld || pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
-                !once && ref != null && part.callId == ref.toolCallId && part.recoverable &&
+                !once && ref != null && (!ref.foldCall || limits[message.id]?.fold != false) && part.callId == ref.toolCallId && part.recoverable &&
                     (part !is UIMessagePart.ServerTool || message.canReferenceServer()) &&
-                    (ref.version == null || ref.version == part.version()) -> Representation.REFERENCE
+                    (ref.version == null && message.originalSite == null || ref.version == message.blockVersion(index)) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
             }
             ContextUnit(message.id, index, part, pin, once, first[key], representation, withheld)
@@ -209,7 +222,7 @@ internal class ContextHistory(
     }
 
     fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
-        if (message.id in state.excludedMessages) return null
+        if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
         val marked = requestDisplay(message)
@@ -233,10 +246,10 @@ internal class ContextHistory(
                     unit.part is UIMessagePart.Tool && !unit.part.lacksFinalResult &&
                     unit.representation != Representation.REFERENCE -> {
                     val tool = marked.parts[unit.index] as UIMessagePart.Tool
-                    tool.historyEvidence(historyRef(message.id, unit.part))
+                    tool.historyEvidence(message.historyRef(unit.index))
                 }
                 unsafeReplay && unit.firstCoverage != null && unit.part is UIMessagePart.ServerTool ->
-                    unit.part.historyEvidence(historyRef(message.id, unit.part))
+                    unit.part.historyEvidence(message.historyRef(unit.index))
                 else -> marked.parts[unit.index]
             }
             // Summaries and tool evidence are new text, not provider output at the new index.
@@ -278,7 +291,7 @@ internal class ContextHistory(
         val visible = items.filterNot { it.part is UIMessagePart.Reasoning }
         val texts = items.filter { it.part is UIMessagePart.Text }
         val covered = visible.filter { it.covered }
-        val excluded = message.id in state.excludedMessages
+        val excluded = excluded(message.id)
         val summary = if (excluded) null else summary(message)
         val editable = message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
             message.stopReason !in setOf(
@@ -289,7 +302,8 @@ internal class ContextHistory(
         val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
         val trimmable = if (excluded) emptySet() else message.inspectToolPayloads(
             replay = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
-            include = { items[it].canTrim }, allowFold = { parallel[items[it].batch] == 1 },
+            include = { items[it].canTrim && limits[message.id]?.trim != false },
+            allowFold = { parallel[items[it].batch] == 1 && limits[message.id]?.fold != false },
         ).steps.mapTo(mutableSetOf()) { it.partIndex }
         val body = when {
             excluded -> "EXCLUDED"
@@ -309,7 +323,7 @@ internal class ContextHistory(
                 }
                 ToolContextStatus(unit.index, name, if (excluded) "EXCLUDED" else unit.representation.name,
                     unit.pinned && !excluded, unit.temporary && !excluded,
-                    unit.index in trimmable, unit.tokens, historyRef(message.id, unit.part), unit.part.executionFacts())
+                    unit.index in trimmable, unit.tokens, message.historyRef(unit.index), unit.part.executionFacts())
             },
             covered.mapNotNull { last[it.messageId to it.index] }.maxByOrNull { order.getValue(it) }?.let { owner ->
                 if (checkpoints[order.getValue(owner)].evidence == null) baseline?.id else owner
@@ -322,6 +336,10 @@ internal class ContextHistory(
 
     fun matches(conversation: Conversation): Boolean {
         if (conversation.contextState.copy(policy = state.policy) != state) return false
+        if (original.firstOrNull()?.originalSite != null) {
+            val nodes = conversation.messageNodes.take(nodeIds.size)
+            return nodes.map { it.selectedId } == nodeIds && nodes.contextMaterials() == original
+        }
         return original.indices.all { index ->
             val current = conversation.messageNodes.getOrNull(index)?.currentMessage
             val previous = original[index]
@@ -335,7 +353,7 @@ internal class ContextHistory(
     /** Generation may use a regeneration prefix; an idle operation must still own the full branch. */
     fun requireCurrent(conversation: Conversation, fullBranch: Boolean) {
         val changedTarget = idleTarget != null && idleTarget != conversation.maintenanceTarget
-        if (fullBranch && (original.size != conversation.messageNodes.size || changedTarget) ||
+        if (fullBranch && (nodeIds.size != conversation.messageNodes.size || changedTarget) ||
             state.policy != conversation.contextState.policy || !matches(conversation)) {
             throw ContextStateException("STALE_MAINTENANCE", "会话、模型或维护策略已变化，请重新确认范围")
         }
@@ -343,10 +361,10 @@ internal class ContextHistory(
 
     fun trimmed(targets: List<TrimmableStepSize>, manual: Boolean = false, owner: Uuid? = null): ContextHistory {
         val refs = targets.mapNotNull { target ->
-            if (target.messageId in state.excludedMessages) return@mapNotNull null
+            if (excluded(target.messageId)) return@mapNotNull null
             val unit = units(target.messageId).getOrNull(target.partIndex) ?: return@mapNotNull null
             if (!unit.canTrim || unit.part.callId != target.toolCallId) return@mapNotNull null
-            TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, unit.part.version(), manual, owner,
+            TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, byId.getValue(unit.messageId).blockVersion(unit.index), manual, owner,
                 foldCall = target.foldCall)
         }
         if (refs.isEmpty()) return this
@@ -382,12 +400,15 @@ internal class ContextHistory(
         if (replaced.isEmpty()) return this
         val evidence = buildList {
             batch?.let { cut ->
-                val question = units(cut.userId).filterNot { it.covered }.map { it.index }
-                add(bindEvidence(CoveredSlice(cut.userId, question)))
+                val inputs = listOf(byId.getValue(cut.userId)) + batchRows(cut).filter { it.originalSite?.supplement == true }
+                for (input in inputs) {
+                    val parts = units(input.id).filterNot { it.covered }.map { it.index }
+                    add(bindEvidence(CoveredSlice(input.id, parts)))
+                }
             }
             replaced.forEach { add(bindEvidence(it)) }
         }
-        val entry = next.copy(replaced = replaced, evidence = evidence)
+        val entry = next.copy(replaced = replaced, evidence = evidence.sortedBy { positions.getValue(it.messageId) })
         require(matchesStage(entry)) { "交接证据已失效" }
         return copy(state = state.copy(checkpoints = state.checkpoints + entry))
     }
@@ -400,11 +421,11 @@ internal class ContextHistory(
         // Keep excluded positions for checkpoint cursor validation. ContextHistory.modelBranch filters
         // them before any model-facing access, just as recall() does for the exact history reader.
         internal fun recallBranch(conversation: Conversation, regenerateNodeId: Uuid?, replyId: Uuid?): List<UIMessage> {
-            if (regenerateNodeId == null) return conversation.currentMessages
+            if (regenerateNodeId == null) return conversation.messageNodes.contextMaterials()
             val index = conversation.messageNodes.indexOfFirst { it.id == regenerateNodeId }
             if (index < 0) return emptyList()
-            val reply = conversation.messageNodes[index].currentMessage
-            return conversation.messageNodes.take(index + if (reply.id == replyId) 1 else 0).map { it.currentMessage }
+            val selected = conversation.messageNodes[index].selectedId
+            return conversation.messageNodes.take(index + if (selected == replyId) 1 else 0).contextMaterials()
         }
     }
 }

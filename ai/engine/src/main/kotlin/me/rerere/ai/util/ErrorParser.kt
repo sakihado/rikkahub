@@ -10,7 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 class HttpException(
     message: String,
     val code: String? = null,
-    // Non-success HTTP status, independent of the provider's own error code above.
+    // Observed HTTP status (including 200 with an explicit provider rejection), independent of the provider's own error code above.
     val rawHttpStatus: Int? = null,
 ) : RuntimeException(message)
 
@@ -25,7 +25,7 @@ private val inputLimit = Regex(
 internal fun Throwable.isInputRejection(): Boolean {
     val detail = message.orEmpty()
     if (this is HttpException) {
-        if (rawHttpStatus != null && rawHttpStatus != 400 && rawHttpStatus != 422) return false
+        if (rawHttpStatus != null && rawHttpStatus != 200 && rawHttpStatus != 400 && rawHttpStatus != 422) return false
         return code == "context_length_exceeded" || code == "input_too_long" || inputLimit.containsMatchIn(detail)
     }
     return this::class == Exception::class && (detail.startsWith("Failed to get response: 400 ") ||

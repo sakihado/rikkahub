@@ -45,7 +45,7 @@ private val fullRead = Regex("通读|全文|整本|逐行|完整阅读|read (?:t
 private val compare = Regex("对比|比较|旧稿|版本差异|\\b(?:compare|diff|versions)\\b", RegexOption.IGNORE_CASE)
 
 internal fun ContextHistory.materialUses(recent: Set<BatchKey> = emptySet(), explicit: Set<String> = work.active): Map<Pair<Uuid, Int>, MaterialUse> {
-    val task = modelBranch.lastOrNull { it.role == MessageRole.USER }?.bodyText.orEmpty()
+    val task = questionText
     val instructions = task.split('。', '，', ',', ';', '；', '\n').filterNot {
         Regex("(?:不需|不用|无需|不要|不必|do not|don't|no need)", RegexOption.IGNORE_CASE).containsMatchIn(it)
     }
@@ -138,7 +138,7 @@ internal suspend fun ProtectionWindow.attachmentTargets(
         val message = history.byId.getValue(id)
         val unit = history.units(id)[index]
         allows(unit) && id !in protected && !unit.covered && !message.hasUncommittedParts &&
-            (manual == null || history.modelPositions.getValue(id) < current) &&
+            (manual == null && message.originalSite == null || history.modelPositions.getValue(id) < current) &&
             message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) && !message.isSynthetic &&
             unit.part.canOmitAttachment(meter.files)
     }.map { item ->

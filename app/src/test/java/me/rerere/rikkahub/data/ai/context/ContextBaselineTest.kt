@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.agent.StepInput
+import me.rerere.rikkahub.data.ai.forStep
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.ModelAttempt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
@@ -85,6 +91,10 @@ import kotlin.coroutines.EmptyCoroutineContext
  * `./tools/fast-check.sh app --tests '*ContextBaselineTest'`
  */
 class ContextBaselineTest {
+    private var originals = false
+    private fun ContextHistory.sample() = if (originals) originalWorkload(original, state) else this
+    private fun Conversation.sample() = if (originals) originalWorkload() else this
+
     private val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
 
     @Serializable
@@ -228,6 +238,8 @@ class ContextBaselineTest {
             var state = workload.initialState.copy(
                 policy = workload.initialState.policy.copy(enabled = enabled),
             )
+            // Bind initial pins before counting maintenance commits, just as for the v1 fixture.
+            if (originals) state = originalWorkload(workload.initialMessages, state).state
             val baseMessages = workload.initialMessages.dropLast(1)
             var reply = workload.initialMessages.last()
             var observation: InputObservation? = null
@@ -259,7 +271,7 @@ class ContextBaselineTest {
                     stepCount = (reply.stepCount ?: 0) + 1,
                 )
                 val messages = baseMessages + reply
-                val history = ContextHistory(messages, state)
+                val history = if (originals) originalWorkload(messages, state) else ContextHistory(messages, state)
 
                 val stepResult = runCatching {
                     if (!fixedWatermarkOnly) {
@@ -375,7 +387,8 @@ class ContextBaselineTest {
     }
 
     private suspend fun runCompositeSessionBaseline(): CompositeMetrics {
-        val fixture = ContextBaselineWorkloads.mixedHistoryCompositeSession()
+        val sample = ContextBaselineWorkloads.mixedHistoryCompositeSession()
+        val fixture = sample.copy(conversation = sample.conversation.sample())
         val target = LocalExecutionTarget(fixture.model, fixture.provider, stream = false)
         val options = MaintenanceOptions(
             intent = MaintenanceIntent.TRIM_ONLY,
@@ -443,7 +456,8 @@ class ContextBaselineTest {
             "server_after_4_with_unreplayed_thought" to ContextBaselineWorkloads.c031MixedServerAndThought(4, true),
         )
         val out = linkedMapOf<String, MixedTrimMetrics>()
-        for ((name, history) in cases) {
+        for ((name, sample) in cases) {
+            val history = sample.sample()
             val beforeStep = StepRequest(ContextProjection(history).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
             val beforeWire = ContextBaselineWorkloads.captureWireBody(provider, beforeStep.step)
             val plan = history.planMaintenance(
@@ -478,8 +492,8 @@ class ContextBaselineTest {
         val provider = ContextBaselineWorkloads.defaultResponsesProvider()
         val model = ContextBaselineWorkloads.defaultModel()
         val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
-        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair()
-        val reply = base.branch.last()
+        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().sample()
+        val reply = base.branch[1]
         val maxTrim = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
 
         suspend fun measureHistory(h: ContextHistory): Pair<Int, Int> {
@@ -537,8 +551,8 @@ class ContextBaselineTest {
         val model = ContextBaselineWorkloads.defaultModel()
         val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
 
-        val control = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = false)
-        val treatment = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = true)
+        val control = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = false).sample()
+        val treatment = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = true).sample()
 
         val controlStep = StepRequest(ContextProjection(control).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
         val treatmentStep = StepRequest(ContextProjection(treatment).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
@@ -572,8 +586,7 @@ class ContextBaselineTest {
         val params = TextGenerationParams(model, tools = ContextBaselineWorkloads.baselineTools())
 
         return listOf(10, 50, 200).map { count ->
-            val base = ContextBaselineWorkloads.designDiscussionWithRoutineReads(count)
-            val reply = base.branch[1]
+            val base = ContextBaselineWorkloads.designDiscussionWithRoutineReads(count).sample()
 
             // 1. Full replay
             val fullStep = StepRequest(ContextProjection(base).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
@@ -581,8 +594,10 @@ class ContextBaselineTest {
 
             // 2. Output-only trim on routine reads (keep call inputs, replace each output with per-item ref)
             val outputOnlyRefs = (0 until count).mapTo(mutableSetOf()) { idx ->
-                val call = reply.parts[idx] as UIMessagePart.Tool
-                TrimmedOutput(reply.id, call.toolCallId, idx, 1024L, call.version(), manual = true, foldCall = false)
+                val reply = base.branch[if (originals) idx + 1 else 1]
+                val block = if (originals) 0 else idx
+                val call = reply.parts[block] as UIMessagePart.Tool
+                TrimmedOutput(reply.id, call.toolCallId, block, 1024L, reply.blockVersion(block), manual = true, foldCall = false)
             }
             val outputOnly = base.copy(state = base.state.copy(trimmed = outputOnlyRefs))
             val outStep = StepRequest(ContextProjection(outputOnly).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
@@ -628,8 +643,9 @@ class ContextBaselineTest {
         val engine = TurnEngine()
         val results = linkedMapOf<String, InvestigationHandoffMetrics>()
         for (withNotes in listOf(true, false)) {
-            val fixture = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = withNotes)
-            val store = FakeConversationStore(fixture.conversation)
+            val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = withNotes)
+            val fixture = sample.copy(conversation = sample.conversation.sample())
+            val store = FakeConversationStore(fixture.conversation, originals)
             val session = ConversationSession(fixture.conversation.id, fixture.conversation, backgroundScope, store, {})
             session.initialize(load = { fixture.conversation })
 
@@ -679,6 +695,9 @@ class ContextBaselineTest {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(providerBImpl, fixture.providerB, history, tools, stream = true) to object : AgentHooks {
+                            override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest =
+                                prepareStep(input.history)
+
                             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest =
                                 maintenance.prepare(messages, null) { projection ->
                                     compiler.compile(projection, params, null)
@@ -753,9 +772,9 @@ class ContextBaselineTest {
             contextState = ConversationContext(
                 policy = ConversationContextPolicy(enabled = true, triggerTokens = 50_000, keepRecentAgentSteps = 1),
             ),
-        ).bindConfig(settings)
+        ).bindConfig(settings).sample()
 
-        val store = FakeConversationStore(initial)
+        val store = FakeConversationStore(initial, originals)
         val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
         session.initialize(load = { initial })
 
@@ -834,6 +853,11 @@ class ContextBaselineTest {
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(fakeProvider, providerSetting, history, tools, stream = false,
                         checkBinding = { maintenance.validateBudget() }) to object : AgentHooks {
+                        override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest {
+                            val compile = compiler.preparation(providerSetting, params, null, turn.meter)
+                            return maintenance.prepare(input.history, rejected) { compile(it.forStep(input)) }
+                        }
+
                         override suspend fun prepareStep(messages: List<UIMessage>) =
                             maintenance.prepare(messages, null, compiler.preparation(providerSetting, params, null, turn.meter))
 
@@ -841,6 +865,7 @@ class ContextBaselineTest {
                             maintenance.prepare(messages, rejected, compiler.preparation(providerSetting, params, null, turn.meter))
                     }
                 },
+                resumeTarget = turn.resumeTarget(tools),
                 onDurableStep = maintenance::onDurableStep,
             )
         }
@@ -851,6 +876,12 @@ class ContextBaselineTest {
 
         val committed = checkNotNull(store.persisted)
         assertTrue(committed.contextState.trimmed.isNotEmpty())
+        if (originals) {
+            val facts = committed.messageNodes.last().selectedCandidate!!.originals
+            assertEquals(3, facts.count { it is ModelAttempt })
+            assertEquals(2, facts.count { it is ModelResponse })
+            assertEquals(1, facts.count { it is LocalResult })
+        }
 
         // Idle preview + ContextCommands + toolless compression wire check on the committed state
         val target = checkNotNull(settings.localTarget(committed))
@@ -864,9 +895,9 @@ class ContextBaselineTest {
         // Single-message ContextAction.TRIM on fresh un-trimmed copy of the committed conversation
         val untrimmed = committed.copy(contextState = committed.contextState.copy(trimmed = emptySet()))
         val hUntrimmed = ContextHistory(untrimmed)
-        val statusA1 = checkNotNull(hUntrimmed.statusFor(a1.id))
+        val statusA1 = checkNotNull(hUntrimmed.statusFor(hUntrimmed.branch[1].id))
         val singleTrimmed = hUntrimmed.applyCommand(
-            ContextCommand(a1.id, statusA1.version, ContextAction.TRIM, index = 0),
+            ContextCommand(statusA1.messageId, statusA1.version, ContextAction.TRIM, index = 0),
             providerSetting,
             LocalTurnBinding(untrimmed, target, DataAccess()).params(),
             meter = AppRequestMeter,
@@ -886,7 +917,7 @@ class ContextBaselineTest {
         val compTurn = settings.compressionInputs(committed).compressionContext(committed) {
             settings.liveTurn(committed, checkNotNull(committed.config), compression = true)
         }
-        compTurn.dispatchCompression(listOf(q1, a1), "Summarize prior module log inspection.") {
+        compTurn.dispatchCompression(hUntrimmed.branch.takeWhile { it.id != q2.id }, "Summarize prior module log inspection.") {
             manager.getProviderByType(compTurn.providerSetting)
         }
         val compWire = compressionBodies.single()
@@ -908,7 +939,15 @@ class ContextBaselineTest {
     }
 
     @Test
-    fun `C01 offline baseline matches recorded pre-refactor snapshot and anti-examples`() = runTest {
+    fun `C01 offline baseline matches recorded pre-refactor snapshot and anti-examples`() = compare("baseline.json")
+
+    @Test
+    fun `H03 replay of the same C01 tasks from immutable originals`() {
+        originals = true
+        compare("originals.json")
+    }
+
+    private fun compare(file: String) = runTest {
         val (backlog, backlogPerf) = runLongLoopComparison(ContextBaselineWorkloads.longLoopWithBacklog())
         val (sliding, slidingPerf) = runLongLoopComparison(ContextBaselineWorkloads.longLoopSlidingOneBatchPerStep())
 
@@ -941,12 +980,12 @@ class ContextBaselineTest {
         val actualJson = prettyJson.encodeToString(snapshot)
         println("=== C01_BASELINE_PERF backlog=$backlogPerf sliding=$slidingPerf ===")
 
-        val resource = javaClass.classLoader?.getResource("context-c01-baseline/baseline.json")
+        val resource = javaClass.classLoader?.getResource("context-c01-baseline/$file")
         if (resource == null) {
             println("=== C01_BASELINE_SNAPSHOT_BEGIN ===")
             println(actualJson)
             println("=== C01_BASELINE_SNAPSHOT_END ===")
-            throw AssertionError("Missing app/src/test/resources/context-c01-baseline/baseline.json; capture the printed snapshot.")
+            throw AssertionError("Missing app/src/test/resources/context-c01-baseline/$file; capture the printed snapshot.")
         }
         val expectedJson = resource.readText().trim()
         assertEquals("C01 deterministic baseline diverged from recorded snapshot", expectedJson, actualJson.trim())

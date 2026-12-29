@@ -31,6 +31,10 @@ internal object ContextPlanner {
         val messages = history.modelBranch
         val index = if (replyId == null) messages.lastIndex else history.modelPositions[replyId] ?: return emptyList()
         if (index < 1) return emptyList()
+        if (messages[index].originalSite != null) {
+            val cuts = originalCuts(history, messages[index], keepSteps)
+            return if (replyId == null) cuts else cuts.filter { it.replyId == replyId }
+        }
         val user = messages[index - 1]
         val reply = messages[index]
         if (user.role != MessageRole.USER || reply.role != MessageRole.ASSISTANT ||
@@ -63,12 +67,29 @@ internal object ContextPlanner {
         }
     }
 
+    /** A v2 cut ends at a response, including its signed tail. Never persist a running total
+     * of blocks across responses. Only complete local batches count toward the recent window. */
+    private fun originalCuts(history: ContextHistory, target: UIMessage, keepSteps: Int): List<CompletedBatch> {
+        val question = target.originalSite?.questionId ?: return emptyList()
+        if (history.excluded(question)) return emptyList()
+        val rows = history.modelBranch.filter { it.answerOrInput == target.answerOrInput }
+        val batches = rows.filter { it.getTools().isNotEmpty() }
+        val keep = if (rows.last() == history.modelBranch.last()) keepSteps.coerceAtLeast(1) else 0
+        return batches.dropLast(keep).mapNotNull { row ->
+            val tools = row.getTools()
+            if (tools.any { !it.isLocallyOwned || it.lacksFinalResult } ||
+                history.limits[row.id]?.trim == false || !row.hasLocalTimeline() ||
+                row.localPrefixLimit() < row.parts.size || history.units(row.id).none { !it.covered }) return@mapNotNull null
+            CompletedBatch(question, row.id, row.parts.size, tools.last().toolCallId)
+        }
+    }
+
     fun completedPrefix(history: ContextHistory): CompletedBatch? = completedPrefixes(history).lastOrNull()
 
     /** A manual tail is a lower bound. Never leave a reply detached from its request. */
     fun compactableCount(messages: List<UIMessage>, keep: Int): Int {
         var cut = (messages.size - keep.coerceAtLeast(0)).coerceAtLeast(0)
-        val lastUser = messages.indexOfLast { it.role == MessageRole.USER }
+        val lastUser = messages.indexOfLast { it.startsTurn }
         val open = messages.withIndex().indexOfFirst { (index, message) ->
             val inLatestTurn = lastUser < 0 || index >= lastUser
             message.stopReason == AssistantStopReason.RUNNING ||
@@ -77,7 +98,7 @@ internal object ContextPlanner {
                 (inLatestTurn && (message.parts.any { it.incomplete } || message.canContinueFromBreakpoint()))
         }
         if (open >= 0) cut = minOf(cut, open)
-        while (cut > 0 && cut < messages.size && messages[cut].role != MessageRole.USER) cut--
+        while (cut > 0 && cut < messages.size && !messages[cut].startsTurn) cut--
         return cut
     }
 }
@@ -101,7 +122,7 @@ internal class ProtectionWindow(
         if (rejected) budget.inputTokens else Int.MAX_VALUE)
 
     private val messages = history.modelBranch
-    val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
+    val current = messages.questionStart
     val kept = if (keep > 0) history.active.takeLast(keep).mapTo(mutableSetOf()) { it.id } else emptySet()
     private val groups = history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) }
     private val materials by lazy { history.materialUses(batches) }
@@ -129,7 +150,7 @@ internal class ProtectionWindow(
 
     // Plan for the next addition, not a fixed fraction of a model window. Without a comparable
     // report use the latest complete batches. A run of calls should have room for another two.
-    private val running = timeline.takeLast(2).takeLastWhile { it.messageId == latest?.messageId }
+    private val running = timeline.takeLast(2).takeLastWhile { history.byId[it.messageId]?.answerOrInput == history.byId[latest?.messageId]?.answerOrInput }
     private val horizon = if (running.size > 1) 2 else 1
     private val runway = run {
         val batch = running.maxOfOrNull { key ->
@@ -200,7 +221,7 @@ internal class ProtectionWindow(
         var end = current
         while (end > 0) {
             var begin = end - 1
-            while (begin > 0 && messages[begin].role != MessageRole.USER) begin--
+            while (begin > 0 && !messages[begin].startsTurn) begin--
             val turn = messages.subList(begin, end)
             end = begin
             if (turn.all { message -> history.units(message.id).all { it.covered } }) continue

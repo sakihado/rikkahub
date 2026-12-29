@@ -177,7 +177,7 @@ private class ConversationHandoff(private val history: ContextHistory, limit: In
 
     private fun operation(message: UIMessage, unit: ContextUnit) = buildJsonObject {
         put("kind", "operation")
-        put("ref", historyRef(message.id, unit.part))
+        put("ref", message.historyRef(unit.index))
         val part = unit.part
         val state = part.executionState()
         put("state", state)

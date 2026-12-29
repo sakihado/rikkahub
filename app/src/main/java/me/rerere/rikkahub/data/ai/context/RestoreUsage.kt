@@ -17,7 +17,7 @@ internal fun PreparedModelRequest.restoreUsage(
     val index = history.branch.indexOfLast { it.role == MessageRole.ASSISTANT }
     val reply = history.branch.getOrNull(index) ?: return budget
     val source = reply.lastRequestSource ?: return budget
-    if (reply.id in history.state.excludedMessages || reply.isSynthetic || reply.hasUncommittedParts ||
+    if (history.excluded(reply.id) || reply.isSynthetic || reply.hasUncommittedParts ||
         reply.stopReason in TERMINAL_INTERRUPTED_STOPS ||
         !source.sameTarget(provider.executionSource(step.params.model, step.params.customHeaders))) return budget
     val input = reply.lastUsage?.reportedInput ?: return budget

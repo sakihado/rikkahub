@@ -49,7 +49,7 @@ fun UIMessagePart.restoreAttachment(): UIMessagePart {
     }
 }
 
-private fun UIMessagePart.withOmission(bytes: Long): UIMessagePart {
+internal fun UIMessagePart.withOmission(bytes: Long): UIMessagePart {
     val extra = AttachmentBudgetMetadata(omitted = true, omittedBytes = bytes).toMetadata()
     val merged = JsonObject(metadata.orEmpty() + extra)
     return when (this) {

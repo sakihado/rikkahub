@@ -76,13 +76,13 @@ internal suspend fun ContextHistory.applyCommand(
     val message = target(command)
     val status = requireNotNull(statusFor(message.id))
     val body = message.bodySource()
-    val tools = status.tools.map { ContextSource(message.id, it.index, message.parts[it.index].version()) }
+    val tools = status.tools.map { ContextSource(message.id, it.index, message.blockVersion(it.index)) }
     val tool = tools.firstOrNull { it.index == command.index }
     val source = if (command.index == -1) body else requireNotNull(tool)
     val all = if (status.hasBody) tools + body else tools
     var next = state
     fun retain(source: ContextSource) {
-        next = next.copy(retain = next.retain + RetainOnce(source, ids))
+        next = next.copy(retain = next.retain + RetainOnce(source, nodeIds))
     }
     fun pin(sources: List<ContextSource>) {
         require(sources.isNotEmpty())
@@ -170,7 +170,7 @@ internal fun ContextHistory.afterAnswerStep(pending: Set<RetainOnce>): Conversat
     val reply = branch.last()
     val used = pending.intersect(liveRetain.toSet())
     val bound = if (reply.stopReason == AssistantStopReason.COMPLETED) emptyList() else {
-        used.map { it.copy(branch = ids, replyId = reply.id) }
+        used.map { it.copy(branch = nodeIds, replyId = reply.answerOrInput) }
     }
     return state.copy(retain = state.retain - used + bound)
 }

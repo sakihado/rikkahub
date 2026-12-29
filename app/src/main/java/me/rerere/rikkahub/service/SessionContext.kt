@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.answerOrInput
+import me.rerere.rikkahub.data.ai.contextMaterials
 import me.rerere.rikkahub.data.ai.replayParams
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.DataAccess
@@ -86,11 +88,17 @@ internal class SessionContext(
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
     private var preparedBudget: RequestBudget? = null
+    private var preparedScope: ConversationContext? = null
     private var compactionReceipt: String? = null
     private var attemptedHandoff = false
     private var stageObserver: (String) -> Unit = {}
 
     fun validateBudget() {
+        preparedScope?.let { scope ->
+            val live = session.committed.value.contextState
+            check(live.excludedMessages == scope.excludedMessages && live.omitted == scope.omitted &&
+                live.ignoreSignatures == scope.ignoreSignatures) { "History visibility changed before dispatch" }
+        }
         checkNotNull(preparedBudget).requireDispatch(turn.meter.files, turn.strictInputLimit())
     }
 
@@ -169,8 +177,10 @@ internal class SessionContext(
             live.units(once.source.messageId).any { it.temporary &&
                 (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
         }
-        previousSteps = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }?.stepCount ?: 0
+        previousSteps = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
+            ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
         preparedBudget = prepared.budget
+        preparedScope = result.takeIf { session.usesOriginals }
         attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
@@ -184,10 +194,10 @@ internal class SessionContext(
     /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
     suspend fun onDurableStep(message: UIMessage) {
         val compaction = turn.scope.compaction
-        if (compaction.awaitingResult) compaction.committed(message, session.replyHistory(message.id))
+        if (compaction.awaitingResult) compaction.committed(message, session.replyHistory(message.answerOrInput))
         val stateTool = turn.scope.sessionState
         if (stateTool.awaitingResult) {
-            val history = session.replyHistory(message.id)
+            val history = session.replyHistory(message.answerOrInput)
             val change = stateTool.committed(message, history) ?: error("Session change lost its execution scope")
             session.commitContext(history, history.state.copy(work = history.state.work + change),
                 reason = ConversationWriteReason.CHECKPOINT)
@@ -197,9 +207,10 @@ internal class SessionContext(
         // A provider-internal continuation reports its actual last request, not the compiled prefix.
         session.inputObservation = preparedBudget?.observation(message.lastUsage.takeIf { message.windowKey != null })
         preparedBudget = null
+        preparedScope = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return
-        val history = session.replyHistory(message.id)
+        val history = session.replyHistory(message.answerOrInput)
         val next = history.afterAnswerStep(pending)
         if (next != history.state) session.commitContext(history, next, reason = ConversationWriteReason.CHECKPOINT)
         pending = emptySet()
@@ -208,9 +219,9 @@ internal class SessionContext(
     // Regeneration commits in the middle of a conversation. The suffix isn't part of this answer.
     private fun ConversationSession.replyHistory(id: Uuid): ContextHistory {
         val chat = committed.value
-        val index = chat.currentMessages.indexOfFirst { it.id == id }
+        val index = chat.messageNodes.indexOfFirst { it.selectedId == id }
         check(index >= 0 && replyMessageId.value == id)
-        return ContextHistory(chat.currentMessages.take(index + 1), chat.contextState)
+        return ContextHistory(chat.messageNodes.take(index + 1).contextMaterials(), chat.contextState, access = turn.scope.binding.access)
     }
 
     suspend fun compact(keep: Int, instructions: String, onStage: (String) -> Unit = {}) {
@@ -317,9 +328,9 @@ internal suspend fun ConversationSession.commitContext(
     attachments: List<AttachmentSize> = emptyList(),
 ) {
     currentCoroutineContext().ensureActive()
-    val targets = attachments.groupBy { it.messageId }
+    val targets = if (usesOriginals) emptyMap() else attachments.groupBy { it.messageId }
     val updated = update { latest ->
-        if (requireIdle) check(getJob() == null && source.original.size == latest.messageNodes.size) { "会话正在生成或已变化" }
+        if (requireIdle) check(getJob() == null && source.nodeIds.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
         val next = if (targets.isEmpty()) latest else latest.updateCurrentMessages(latest.currentMessages.map { message ->
             targets[message.id]?.let { message.omitAttachments(it) } ?: message
@@ -457,7 +468,12 @@ internal class ConversationContextController(
 
     suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int) {
         session.update { latest ->
-            latest.updateMessageById(messageId) { message ->
+            if (session.usesOriginals) {
+                val state = latest.contextState
+                latest.copy(contextState = state.copy(omitted = state.omitted.filterNotTo(mutableSetOf()) {
+                    it.source.messageId == messageId && it.source.index == partIndex
+                }))
+            } else latest.updateMessageById(messageId) { message ->
                 message.copy(
                     parts = message.parts.mapIndexed { index, part ->
                         if (index == partIndex) part.restoreAttachment() else part

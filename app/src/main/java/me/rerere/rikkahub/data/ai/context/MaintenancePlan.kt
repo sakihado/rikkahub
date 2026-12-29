@@ -110,7 +110,7 @@ internal class MaintenancePlan(
                 unit.messageId in window.recent -> MaintenanceDecision.RECENT_TURN
                 else -> MaintenanceDecision.OUTSIDE_RANGE
             }
-            ContextSource(unit.messageId, unit.index, unit.part.version()) to reason
+            ContextSource(unit.messageId, unit.index, history.byId.getValue(unit.messageId).blockVersion(unit.index)) to reason
         }
     }
 }

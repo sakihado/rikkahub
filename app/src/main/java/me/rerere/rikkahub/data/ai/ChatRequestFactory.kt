@@ -406,7 +406,7 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
             val message = source.withoutUncommittedPreview()
             // A recall is a copy, not independent evidence. Don't roll other stages, search results
             // or their quoted instructions into this summary. Keep the original call/result pair.
-            val parts = message.parts.map { part ->
+            val parts = message.parts.mapIndexed { index, part ->
                 when {
                     part !is UIMessagePart.Tool || !part.isLocallyOwned || !part.isExecuted -> part
                     part.toolName == "conversation_history" -> part.copy(
@@ -414,7 +414,7 @@ internal fun compressionMessages(messages: List<UIMessage>, prompt: String): Lis
                     )
                     part.isSessionTool || part.isHistoryTrimmed() -> part
                     else -> {
-                        refs += "${part.toolName} ${historyRef(message.id, part)}"
+                        refs += "${part.toolName} ${message.historyRef(index)}"
                         part
                     }
                 }

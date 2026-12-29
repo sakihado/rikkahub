@@ -102,6 +102,13 @@ data class ModelResponse(
     val newInputMedia: Boolean = false,
     override val id: Uuid = Uuid.random(),
     override val at: Instant = Clock.System.now(),
+    // Observed in the adopted request, after any recompilation. Absent on pre-H03 samples.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val replayInput: Uuid? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val withoutInput: Boolean = false,
 ) : HistoryOriginal
 
 /** A human decision is already evidence before a tool produces any output. Never an execution grant. */

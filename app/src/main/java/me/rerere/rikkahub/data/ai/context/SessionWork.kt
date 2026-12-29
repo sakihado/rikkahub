@@ -86,7 +86,7 @@ internal data class SessionWork(
 }
 
 internal fun ContextHistory.resolveWork(): SessionWork {
-    val agreement = state.agreements.lastOrNull { ids.hasPrefix(it.branch) }
+    val agreement = state.agreements.lastOrNull { nodeIds.hasPrefix(it.branch) }
     var anchor: Uuid? = null
     var task = WorkPatch()
     val active = linkedSetOf<String>()
@@ -122,8 +122,8 @@ internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version
     require(text.length <= AGREEMENT_LIMIT && (!locked || text.isNotBlank()))
     val old = work.agreement
     require(old?.locked != true || old.text == text) { "请先解锁约定" }
-    val note = SessionAgreement(ids, text, locked)
-    return state.copy(agreements = state.agreements.filterNot { it.branch == ids } + note)
+    val note = SessionAgreement(nodeIds, text, locked)
+    return state.copy(agreements = state.agreements.filterNot { it.branch == nodeIds } + note)
 }
 
 /** Forked local attachments have new URLs. Validate originals before rebinding even inactive alternatives. */

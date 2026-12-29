@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import android.content.Context
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
@@ -59,7 +60,7 @@ class ConversationMetaGenerator(
                 UIMessage.user(
                     request.prompt.applyPlaceholders(
                         "locale" to Locale.getDefault().displayName,
-                        "content" to conversation.contextState.modelHistory(conversation.currentMessages)
+                        "content" to ContextHistory(conversation).modelBranch
                             .takeLast(recentMessages).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
                     )
                 ),

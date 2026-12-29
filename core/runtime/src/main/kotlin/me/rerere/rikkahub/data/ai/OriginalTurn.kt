@@ -1,17 +1,13 @@
 package me.rerere.rikkahub.data.ai
 
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.StepInput
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.rikkahub.data.ai.context.fingerprint
-import me.rerere.ai.ui.projectParts
 import me.rerere.rikkahub.data.model.AttemptFailure
 import me.rerere.rikkahub.data.model.CallDispatch
 import me.rerere.rikkahub.data.model.Conversation
@@ -164,57 +160,10 @@ fun Conversation.selectStep(target: SupplementTarget): StepInput {
     val reply = checkNotNull(nodes.last().selectedCandidate)
     check(reply.calls.values.none { it.open || it.unknown && !it.retired })
     val selected = reply.pending.filter { !it.returned && it.executionId == target.run.id }
-    val insertions = nodes.mapNotNull { node ->
-        val candidate = checkNotNull(node.selectedCandidate)
-        if (!candidate.isAnswer || candidate.id in contextState.excludedMessages ||
-            candidate.questionId in contextState.excludedMessages) return@mapNotNull null
-        candidate.id to candidate.supplementsByResponse()
-    }.toMap()
-    return StepInput(nodes.map { it.currentMessage }, selected) { projected ->
-        projected.flatMap { message ->
-            val supplements = insertions[message.id]
-            if (supplements == null) listOf(message) else message.withStepInputs(supplements)
-        } + selected.map { it.input.asUserInput() }
-    }
-}
-
-private fun HistoryInput.asUserInput() = UIMessage(id, MessageRole.USER, parts,
-    createdAt = at.toLocalDateTime(TimeZone.currentSystemDefault()))
-
-/** Narrow bridge for the current compiler. Insert after prior tool results, never into the opening question.
- * No uncertain or returned input enters the next run. H03 replaces the remaining aggregate projection. */
-private fun HistoryCandidate.supplementsByResponse(): Map<Int, List<UIMessage>> {
-    val inputs = originals.filterIsInstance<HistoryInput>().associateBy { it.id }
-    val steps = originals.filterIsInstance<ModelStep>().associateBy { it.id }
-    var position = 0
-    val groups = mutableMapOf<Int, MutableList<UIMessage>>()
-    for (item in originals) when (item) {
-        is ModelResponse -> {
-            val ids = steps.getValue(item.stepId).supplements
-            if (ids.isNotEmpty()) ids.mapTo(groups.getOrPut(position) { mutableListOf() }) { inputs.getValue(it).asUserInput() }
-            position += item.blocks.size
-        }
-        is HistoryInput -> if (item.origin == InputOrigin.Runtime) position += item.parts.size
-        else -> Unit
-    }
-    return groups
-}
-
-private fun UIMessage.withStepInputs(groups: Map<Int, List<UIMessage>>): List<UIMessage> {
-    if (parts.isEmpty()) return groups.values.flatten()
-    if (groups.isEmpty()) return listOf(this)
-    val message = this
-    return buildList {
-        var from = 0
-        fun through(end: Int) {
-            if (end > from) add(message.projectParts(parts.subList(from, end)) { from + it })
-            from = end
-        }
-        for ((anchor, inputs) in groups) {
-            val at = executionSegments.firstOrNull { it.originalStart >= anchor }?.start ?: parts.size
-            through(at)
-            addAll(inputs)
-        }
-        through(parts.size)
+    val history = nodes.contextMaterials()
+    val extra = selected.map { it.input.material(reply) }
+    val scope = contextState
+    return StepInput(history, selected) { projected ->
+        scope.modelHistory(projected).filterNot { it.parts.isEmpty() } + extra
     }
 }

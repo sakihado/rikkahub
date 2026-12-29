@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.materials
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.settle
@@ -186,8 +187,15 @@ internal fun Conversation.recoverInterruptedTurn(): Conversation {
 }
 
 /** Recovery is a replay preference, not deletion of persisted signatures or content. */
-internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean): Conversation =
-    updateMessageById(messageId) { message ->
+internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean): Conversation {
+    val answer = messageNodes.firstOrNull { it.selectedId == messageId }?.selectedCandidate
+    if (answer != null) {
+        if (!answer.isAnswer || ignored && answer.materials().none { it.hasGoogleThoughtSignatures() }) return this
+        val previous = contextState.ignoreSignatures
+        return copy(contextState = contextState.copy(ignoreSignatures =
+            if (ignored) previous + answer.id else previous - answer.id))
+    }
+    return updateMessageById(messageId) { message ->
         if (message.role != MessageRole.ASSISTANT ||
             (ignored && !message.hasGoogleThoughtSignatures())
         ) {
@@ -196,3 +204,4 @@ internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ig
             message.copy(ignoreGoogleThoughtSignatures = ignored)
         }
     }
+}

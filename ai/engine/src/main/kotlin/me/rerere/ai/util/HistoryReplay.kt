@@ -32,19 +32,18 @@ private val serverKeys = presentationKeys + setOf("server_tool_protocol", "serve
 
 private fun UIMessagePart.plainText() = this is UIMessagePart.Text && metadata.orEmpty().keys.all { it in textKeys }
 
+private fun UIMessagePart.plainForServerPrefix(): Boolean = when (this) {
+    is UIMessagePart.ServerTool -> canTrimServerTool() && metadata.orEmpty().keys.all { it in serverKeys }
+    is UIMessagePart.Tool -> canTrimClientTool() && followingPartCount == 0 && metadata.orEmpty().keys.all { it in presentationKeys }
+    else -> plainText()
+}
+
 /** Mixed transcripts retain call envelopes and every server block. Only a plain prefix
  * separated from the first server item by a complete local batch can be shortened. */
 fun UIMessage.localPrefixLimit(): Int {
     val first = parts.indexOfFirst { it is UIMessagePart.ServerTool }
     if (first < 0) return parts.size
-    if (committedPartCount != parts.size || !hasLocalTimeline() || parts.any {
-            when (it) {
-                is UIMessagePart.ServerTool -> !it.canTrimServerTool() || it.metadata.orEmpty().keys.any { key -> key !in serverKeys }
-                is UIMessagePart.Tool -> !it.canTrimClientTool() || it.followingPartCount != 0 ||
-                    it.metadata.orEmpty().keys.any { key -> key !in presentationKeys }
-                else -> !it.plainText()
-            }
-        }) return 0
+    if (committedPartCount != parts.size || !hasLocalTimeline() || parts.any { !it.plainForServerPrefix() }) return 0
     val prefix = parts.take(first).filterIsInstance<UIMessagePart.Tool>()
     val guard = prefix.lastOrNull()?.stepIndex ?: return 0
     return parts.indexOfFirst { it is UIMessagePart.Tool && it.stepIndex == guard }
@@ -135,4 +134,28 @@ fun UIMessage.renderHistoryTrim(
         }
     }
     return projectParts(rendered, origins::get)
+}
+
+/** The existing conservative mixed-protocol restrictions apply across a whole answer, not
+ * just inside each newly independent response. Never infer a batch from neighboring calls. */
+data class ReplayLimits(val trim: Boolean, val fold: Boolean)
+
+fun List<UIMessage>.originalReplayLimits(): Map<kotlin.uuid.Uuid, ReplayLimits> = buildMap {
+    val answers = this@originalReplayLimits.filter { it.originalSite?.questionId != null }
+        .groupBy { checkNotNull(it.originalSite).candidateId }
+    for (rows in answers.values) {
+        val firstServer = rows.indexOfFirst { row -> row.parts.any { it is UIMessagePart.ServerTool } }
+        val mixed = firstServer >= 0 && rows.size > 1
+        val guard = if (mixed && rows.all { row -> row.parts.all { it.plainForServerPrefix() } }) {
+            rows.take(firstServer).indexOfLast { it.getTools().isNotEmpty() }
+        } else -1
+        for ((i, row) in rows.withIndex()) {
+            val next = rows.getOrNull(i + 1)
+            val boundary = next == null || next.parts.all { part ->
+                part.plainText() || part is UIMessagePart.Tool && part.followingPartCount == 0 &&
+                    part.metadata.orEmpty().keys.all { it in presentationKeys }
+            }
+            put(row.id, ReplayLimits(trim = !mixed || i < guard, fold = !mixed && boundary))
+        }
+    }
 }

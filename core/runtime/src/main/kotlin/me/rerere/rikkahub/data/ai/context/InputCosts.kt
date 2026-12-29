@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.util.historyFrames
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
@@ -72,14 +73,14 @@ data class InputCosts(
 }
 
 fun List<UIMessage>.inputCosts(schema: String): InputCosts {
-    val costs = InputCosts(toolDefinitions = estimateText(schema), framing = 128L + size * 6L)
+    val costs = InputCosts(toolDefinitions = estimateText(schema), framing = 128L + historyFrames() * 6L)
     for (message in this) costs.count(message.parts, message.isSynthetic || message.role == MessageRole.SYSTEM)
     return costs
 }
 
 fun estimateParts(parts: List<UIMessagePart>): Long = InputCosts().apply { count(parts) }.total
 
-fun List<UIMessage>.messageTokens(): Long = sumOf { 6L + estimateParts(it.parts) }
+fun List<UIMessage>.messageTokens(): Long = historyFrames() * 6L + sumOf { estimateParts(it.parts) }
 
 // The next provider usage is unavailable before dispatch. Count non-ASCII text separately
 // so a Chinese prompt is not treated as four ASCII characters per token.

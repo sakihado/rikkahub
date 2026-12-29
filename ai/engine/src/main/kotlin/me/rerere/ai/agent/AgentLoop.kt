@@ -536,7 +536,7 @@ private fun UIMessage.withStepStats(
 )
 
 private fun UIMessage.segmentsThrough(end: Int, source: ExecutionSource, step: StepRequest): List<ExecutionSegment> {
-    val anchor = step.messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id
+    val anchor = step.messages.lastOrNull { it.isReplayInput }?.id
     val last = executionSegments.lastOrNull()
     if (last != null && last.intact && last.matchesAnchor(anchor) && last.source.sameTarget(source) &&
         last.endExclusive in 0..parts.size &&

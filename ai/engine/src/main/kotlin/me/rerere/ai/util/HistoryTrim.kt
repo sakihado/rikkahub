@@ -1,5 +1,6 @@
 package me.rerere.ai.util
 
+import me.rerere.ai.agent.isReplayInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
@@ -257,7 +258,7 @@ suspend fun List<UIMessage>.inspectHistoryTrim(
     var active = 0L
     var user: Uuid? = null
     this@inspectHistoryTrim.forEachIndexed { index, message ->
-        if (message.role == MessageRole.USER && !message.isSynthetic) user = message.id
+        if (message.isReplayInput) user = message.id
         val stats = message.inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
             { include(message.id, it) }, { allowFold(message.id, it) }, user)
         active += stats.activeBytes

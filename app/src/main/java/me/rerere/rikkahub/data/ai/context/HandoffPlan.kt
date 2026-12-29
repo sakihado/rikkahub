@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.agent.isReplayInput
 import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -92,7 +93,7 @@ internal suspend fun ContextHistory.handoffPlan(
     val preceding = mutableMapOf<Uuid, Uuid?>()
     var previousUser: Uuid? = null
     for (activeMessage in active) {
-        if (activeMessage.role == MessageRole.USER && !activeMessage.isSynthetic) previousUser = activeMessage.id
+        if (activeMessage.isReplayInput) previousUser = activeMessage.id
         else preceding[activeMessage.id] = previousUser
     }
     var tokens = 0L
@@ -120,7 +121,9 @@ internal suspend fun ContextHistory.handoffPlan(
         // message's envelope or the interruption note added specifically for the summarizer.
         val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
         val slice = listOf(counted).requestHistory().expandNotices()
-        val partial = selected.size < units(message.id).count { !it.covered }
+        val sharedFrame = message.originalSite != null && message.role == MessageRole.ASSISTANT &&
+            active.any { it.id != message.id && it.answerOrInput == message.answerOrInput && it.role == MessageRole.ASSISTANT }
+        val partial = sharedFrame || selected.size < units(message.id).count { !it.covered }
         val measured = budget.meter.measureSlice(slice, budget.replay, preceding[message.id], partial, budget.needBytes > 0) ?: return
         tokens += measured.tokens
         bytes += measured.bytes
@@ -141,7 +144,7 @@ internal suspend fun ContextHistory.handoffPlan(
         select(message)
         val next = modelBranch.getOrNull(i + 1)
         val boundary = if (range != null && i + 1 == end) position(message) + 1 else next?.let(::position) ?: branch.size
-        if (i + 1 == end || range == null && (message.id in boundaries || next?.role == MessageRole.USER)) {
+        if (i + 1 == end || range == null && (message.id in boundaries || next?.startsTurn == true)) {
             if (slices.isEmpty()) {
                 if (range == null) offset = boundary
                 continue
@@ -171,11 +174,16 @@ internal suspend fun ContextHistory.handoffPlan(
         }
     }
     if (range is HandoffRange.Messages || range is HandoffRange.Phase && liveThrough == null) return null
-    val verified = ContextPlanner.completedPrefixes(evidence, (range as? HandoffRange.Batches)?.replyId, window.keepSteps)
+    val rangeEnd = when (range) {
+        is HandoffRange.Phase -> range.endMessageId
+        is HandoffRange.Batches -> range.replyId
+        else -> null
+    }
+    val verified = ContextPlanner.completedPrefixes(evidence, rangeEnd, window.keepSteps)
     val first = verified.firstOrNull() ?: return null
     val user = byId.getValue(first.userId)
     val reply = byId.getValue(first.replyId)
-    val live = reply.id == modelBranch.last().id
+    val live = reply.answerOrInput == modelBranch.last().answerOrInput
     if (reply.id in window.kept || live && safeEnd < window.current ||
         !live && modelBranch.indexOf(reply) >= safeEnd) return null
     val prefixes = when (range) {
@@ -202,6 +210,24 @@ internal suspend fun ContextHistory.handoffPlan(
         slices.clear()
         tokens = 0L
         bytes = 0L
+        if (reply.originalSite != null) {
+            // Keep all personal inputs read-only, at the position where they first took effect.
+            // The cut, not the current end of the answer, bounds what the summarizer can see.
+            source += question
+            for (row in evidence.batchRows(batch)) {
+                if (row.originalSite?.supplement == true) {
+                    source += evidence.project(row) { true } ?: return@fit null
+                    continue
+                }
+                val open = units(row.id).count { !it.covered }
+                if (open == 0) continue
+                select(row)
+                if (slices.lastOrNull()?.messageId != row.id || slices.last().parts.size != open) return@fit null
+            }
+            if (slices.lastOrNull()?.messageId != batch.replyId) return@fit null
+            return@fit HandoffPlan(0, batch, slices.toList(), ContextProjection(null, source.toList()),
+                tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), bytes, batchPrompt, cursor)
+        }
         // Start a contiguous range after the last closed step, including all its siblings
         // and protocol tail. Never claim its evidence or count it as a saving.
         val prefix = units(batch.replyId).subList(0, batch.throughParts)

@@ -254,10 +254,10 @@ internal suspend fun ContextHistory.trimStats(
     messages = modelBranch.map(::requestDisplay),
     provider = provider,
     params = params,
-    allowFold = { id, index -> units(id)[index].canTrim && (single == null || index == single) },
+    allowFold = { id, index -> limits[id]?.fold != false && units(id)[index].canTrim && (single == null || index == single) },
 ) { id, index ->
     val unit = units(id)[index]
-    !unit.covered && unit.part.recoverable
+    limits[id]?.trim != false && !unit.covered && unit.part.recoverable
 }
 
 internal suspend fun ContextHistory.trimCandidates(

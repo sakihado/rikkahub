@@ -135,6 +135,8 @@ internal class OriginalStep(
         val accepted = ModelResponse(
             step.id, blocks, response.usage, response.annotations, protocolId, checkNotNull(attempt).id,
             response.lastUsage, response.windowKey, response.estimatedInput, response.newInputMedia,
+            replayInput = response.executionSegments.singleOrNull()?.userAnchor,
+            withoutInput = response.executionSegments.singleOrNull()?.noUserAnchor == true,
         )
         hooks.onCheckpoint(OriginalCheckpoint(listOf(accepted)))
     }

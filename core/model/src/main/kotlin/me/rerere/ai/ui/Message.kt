@@ -60,6 +60,8 @@ data class UIMessage(
     // Only an edited branch can persist a partial batch. Request copies are never stored.
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val partialToolSteps: Set<Int?> = emptySet(),
+    // Present only on the read-only context projection. Never a display coordinate or dispatch right.
+    @Transient val originalSite: OriginalSite? = null,
 ) {
     // Single-label compatibility views, not proof of origin for an individual part.
     val modelId get() = executionSegments.lastOrNull()?.source?.modelId ?: legacyModelId

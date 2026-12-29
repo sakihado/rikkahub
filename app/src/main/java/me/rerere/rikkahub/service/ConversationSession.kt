@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.materials
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -449,7 +450,15 @@ class ConversationSession(
             latest.changeCandidate(turn.nodeId) { it.confirm(checkpoint) }
         })
         val confirmed = saved.messageNodes[target.run.position]
-        if (facts.any { it is LocalResult || it is ModelResponse }) onDurableStep(confirmed.currentMessage)
+        if (facts.any { it is LocalResult || it is ModelResponse }) {
+            val candidate = checkNotNull(confirmed.selectedCandidate)
+            val response = facts.last().let { fact -> when (fact) {
+                is ModelResponse -> fact.id
+                is LocalResult -> candidate.calls.getValue(fact.callId).responseId
+                else -> error("Missing response at step boundary")
+            } }
+            onDurableStep(candidate.materials().single { it.id == response })
+        }
         currentCoroutineContext().ensureActive()
         val current = currentOriginal(turn).messageNodes[target.run.position]
         check(current.selectedCandidate?.originals == confirmed.selectedCandidate?.originals)
@@ -465,7 +474,10 @@ class ConversationSession(
         }
         turn.settled = true
         val closed = !checkNotNull(next.messageNodes[target.run.position].selectedCandidate).canResumeOriginal()
-        publishCommitted(if (closed) next.withRegeneration(null) else next, clearPreview = true)
+        val settled = if (closed) next.copy(contextState = next.contextState.copy(
+            retain = next.contextState.retain.filterNotTo(mutableSetOf()) { it.replyId == target.replyId },
+        )).withRegeneration(null) else next
+        publishCommitted(settled, clearPreview = true)
     }
 
     @Synchronized

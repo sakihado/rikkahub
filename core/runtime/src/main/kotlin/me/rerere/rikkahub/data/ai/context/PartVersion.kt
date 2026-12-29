@@ -15,6 +15,14 @@ fun UIMessagePart.version(): String {
     return version
 }
 
+// In v2 these are coordinates inside one immutable input/response. Include the actual local
+// decision and result: an identical replacement or a reused provider call ID is not a receipt.
+fun UIMessage.blockVersion(index: Int): String {
+    val part = parts[index].version()
+    val site = originalSite ?: return part
+    return fingerprint("${site.candidateId}:${site.questionId}:${site.stepId}:${site.personal}:$id:$index:${site.receipts[index]}:$part")
+}
+
 fun UIMessage.version(count: Int = parts.size): String = fingerprint(
-    role.name + parts.take(count).joinToString(":") { it.version() },
+    role.name + (0 until count).joinToString(":") { blockVersion(it) },
 )

@@ -1,5 +1,6 @@
 package me.rerere.ai.util
 
+import me.rerere.ai.agent.isReplayInput
 import kotlin.uuid.Uuid
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -37,7 +38,7 @@ fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: Uuid? = null)
     var changed: MutableList<UIMessage>? = null
     for ((i, input) in messages.withIndex()) {
         val message = input.withoutUncommittedPreview()
-        if (message.role == MessageRole.USER && !message.isSynthetic) user = message.id
+        if (message.isReplayInput) user = message.id
         val view = projectMessage(message, user)
         if (changed == null && view !== input) changed = messages.subList(0, i).toMutableList()
         if (view != null) changed?.add(view)

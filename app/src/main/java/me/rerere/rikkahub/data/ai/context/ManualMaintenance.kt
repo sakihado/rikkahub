@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.OmittedBlock
+import me.rerere.rikkahub.data.model.withOmission
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
@@ -54,7 +58,7 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
     private val anchor = positions[options.messageId] ?: -1
     val beforeIndex = anchor.takeIf { options.scope == MaintenanceScope.BEFORE }
     private val validPhase = options.scope == MaintenanceScope.PHASE && options.messageId in history.work.addressablePhases
-    private val current = messages.indexOfLast { it.role == MessageRole.USER }.coerceAtLeast(0)
+    private val current = messages.questionStart
     private val phaseStart = if (validPhase && anchor >= 0) {
         messages.take(anchor).indexOfLast { it.id in history.work.boundaries } + 1
     } else 0
@@ -80,6 +84,13 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
         else -> null
     }
 
+    private fun beforeCut(index: Int, unit: ContextUnit): Boolean {
+        if (!validCut) return false
+        if (index == anchor) return unit.index < checkNotNull(cut)
+        return index < anchor && messages[anchor].originalSite != null &&
+            messages[anchor].answerOrInput == messages[index].answerOrInput
+    }
+
     fun includes(unit: ContextUnit): Boolean {
         val index = positions[unit.messageId] ?: return false
         return when (options.scope) {
@@ -88,15 +99,34 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
             MaintenanceScope.MESSAGE -> index == anchor
             MaintenanceScope.PHASE -> validPhase && when {
                 anchor < current -> index in phaseStart..anchor
-                else -> validCut && index == anchor && unit.index < checkNotNull(cut)
+                else -> beforeCut(index, unit)
             }
-            MaintenanceScope.BATCHES -> validCut && index == anchor && unit.index < checkNotNull(cut)
+            MaintenanceScope.BATCHES -> beforeCut(index, unit)
         }
+    }
+}
+
+internal fun List<UIMessage>.withOmissions(omitted: Set<OmittedBlock>): List<UIMessage> {
+    if (omitted.isEmpty()) return this
+    val byId = omitted.groupBy { it.source.messageId }
+    return map { message ->
+        val marks = byId[message.id] ?: return@map message
+        message.copy(parts = message.parts.mapIndexed { index, part ->
+            val mark = marks.singleOrNull { it.source.index == index && it.source.version == message.blockVersion(index) }
+            if (mark == null) part else part.withOmission(mark.bytes)
+        })
     }
 }
 
 internal fun ContextHistory.omitting(targets: List<AttachmentSize>): ContextHistory {
     if (targets.isEmpty()) return this
+    if (original.firstOrNull()?.originalSite != null) {
+        val omitted = targets.map {
+            val source = ContextSource(it.messageId, it.partIndex, byId.getValue(it.messageId).blockVersion(it.partIndex))
+            OmittedBlock(source, it.bytes)
+        }
+        return copy(state = state.copy(omitted = state.omitted + omitted))
+    }
     val byMessage = targets.groupBy { it.messageId }
     return copy(original = original.map { message ->
         byMessage[message.id]?.let { message.omitAttachments(it) } ?: message

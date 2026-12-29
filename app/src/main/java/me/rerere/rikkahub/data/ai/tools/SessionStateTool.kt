@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.ai.context.answerOrInput
+import me.rerere.rikkahub.data.ai.context.personalInput
 import kotlinx.coroutines.currentCoroutineContext
 import me.rerere.ai.agent.LocalInvocation
 import kotlinx.serialization.json.JsonElement
@@ -74,11 +76,11 @@ internal class SessionCall(
     val index: Int
 
     init {
-        check(reply.id == replyId && reply.role == MessageRole.ASSISTANT)
+        check(reply.answerOrInput == replyId && reply.role == MessageRole.ASSISTANT)
         index = reply.parts.indices.single { i ->
             val call = reply.parts[i] as? UIMessagePart.Tool ?: return@single false
             val owned = if (invocation == null) call.needsLocalHandling else
-                invocation.replyId == reply.id && call.isLocallyOwned && call.interactionId == invocation.callId.toString()
+                invocation.replyId == reply.answerOrInput && call.isLocallyOwned && call.interactionId == invocation.callId.toString()
             owned && call.toolName == name && call.executionScope == binding &&
                 call.startedAt != null && call.outcomeUnknown && !call.isInterrupted &&
                 (call.approvalState == ToolApprovalState.Auto || call.approvalState == ToolApprovalState.Approved) &&
@@ -88,14 +90,16 @@ internal class SessionCall(
 
     fun confirmed(message: UIMessage, live: ContextHistory, receipt: List<UIMessagePart>): Boolean {
         val call = reply.parts[index] as UIMessagePart.Tool
-        val result = message.parts.getOrNull(index) as? UIMessagePart.Tool ?: return false
-        return message.id == reply.id && live.original.lastOrNull()?.id == message.id &&
-            live.original.last().parts == message.parts && live.original.dropLast(1) == history.original.dropLast(1) &&
+        val current = live.committedReply
+        val result = current.parts.getOrNull(index) as? UIMessagePart.Tool ?: return false
+        return message.id == reply.id && current.id == reply.id && current.parts == message.parts &&
+            message.parts.size == message.committedPartCount &&
+            live.original.dropLast(1) == history.original.dropLast(1) &&
             live.state.copy(policy = history.state.policy) == history.state &&
-            message.parts.size == message.committedPartCount && result.finishedAt != null &&
+            result.finishedAt != null &&
             result == call.copy(output = receipt, outcomeUnknown = false, finishedAt = result.finishedAt,
                 retired = invocation == null && call.retired) &&
-            message.parts.take(index) == reply.parts.take(index)
+            current.parts.take(index) == reply.parts.take(index)
     }
 }
 
@@ -175,7 +179,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
     }
     fun resolve(value: String?, decision: Boolean = false): String {
         val ref = if (value == "last_user") modelBranch.lastOrNull {
-            it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic
+            it.personalInput
         }?.bodyRef() else value
         if (ref.isNullOrBlank()) throw ToolFailure(MISSING)
         val item = modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull {
@@ -194,7 +198,7 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         val part = source.partIndex?.let { message.parts[it] }
         require(item.name !in setOf(SESSION_STATE, "conversation_history"))
         require(part?.lacksFinalResult != true || item.userAnswer != null)
-        if (decision && item.userAnswer == null && (part != null || message.role != MessageRole.USER || message.isNoticeOnly)) {
+        if (decision && item.userAnswer == null && (part != null || !message.personalInput)) {
             throw ToolFailure(DECISION)
         }
         return item.ref

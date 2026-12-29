@@ -44,3 +44,8 @@ fun UIMessage.requestNote(kind: String, text: String, role: MessageRole = Messag
         createdAt = createdAt,
         isSynthetic = true,
     )
+
+/** Protocol anchor, not "last personal input" or the beginning of the current question.
+ * A delegated prompt is a real protocol input; a notification, workspace note or summary isn't. */
+val UIMessage.isReplayInput: Boolean
+    get() = role == MessageRole.USER && !isSynthetic && !isNoticeOnly

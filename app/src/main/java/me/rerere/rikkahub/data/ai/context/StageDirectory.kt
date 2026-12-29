@@ -67,7 +67,7 @@ internal class HistoryReceipts(private val history: ContextHistory) {
         val rows = page?.let { (it["records"] ?: it["results"]) as? JsonArray }
         if (hasStage(stage) && (page == null || valid(page)) &&
             rows.orEmpty().all { it is JsonObject && valid(it) }) return call
-        return call.copy(output = listOf(UIMessagePart.Text("[Historical lookup no longer available.]")))
+        return call.copy(input = "{}", output = listOf(UIMessagePart.Text("[Historical lookup no longer available.]")))
     }
 }
 
@@ -82,7 +82,7 @@ private val topic = Regex("[a-zA-Z0-9_.-]{3,}|[\u3400-\u9fff]{2,}")
  * not creation order: compacting an old chapter today does not make it the current task. */
 internal fun ContextHistory.relevantStage(candidates: List<ContextCheckpoint> = stages): ContextCheckpoint? {
     if (candidates.size < 2) return candidates.lastOrNull()
-    val question = modelBranch.lastOrNull { it.role == MessageRole.USER }?.bodyText.orEmpty().take(1024)
+    val question = questionText.take(1024)
     val newest = candidates.asReversed()
     if ("s:" in question) newest.firstOrNull { it.stageRef in question }?.let { return it }
     if (work.active.isNotEmpty()) {

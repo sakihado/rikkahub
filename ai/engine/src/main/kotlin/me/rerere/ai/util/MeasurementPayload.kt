@@ -70,7 +70,16 @@ class MeasurementPayload internal constructor(
         return size.copy(bytes = size.bytes + overhead)
     }
 
-    suspend fun bodyBytes(files: RequestFiles, exact: Boolean): Long = size(files, exact).bytes + messages.size * 32L
+    suspend fun bodyBytes(files: RequestFiles, exact: Boolean): Long = size(files, exact).bytes + messages.historyFrames() * 32L
+}
+
+/** Preserve the history framing allowance across a run of response rows in one answer.
+ * Calls and results are priced separately. A real intervening input starts another frame. */
+fun List<UIMessage>.historyFrames(): Int = indices.count { i ->
+    val current = this[i]
+    val site = current.originalSite
+    i == 0 || site == null || current.role != MessageRole.ASSISTANT || this[i - 1].role != MessageRole.ASSISTANT ||
+        this[i - 1].originalSite?.candidateId != site.candidateId
 }
 
 // Preserve the schema encoding used for both token cost and the observed input prefix.

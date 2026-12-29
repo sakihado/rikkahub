@@ -17,7 +17,7 @@ internal fun UIMessage.markTrimmedOutputs(refs: List<TrimmedOutput>): UIMessage 
         if (ref.messageId != id) return@mapIndexed part
         val extra = HistoryTrimMetadata(trimmed = true, trimmedBytes = ref.bytes).toMetadata().toMutableMap()
         // Bind the original version before adding presentation flags or projecting a partial reply.
-        extra["context_ref"] = JsonPrimitive(historyRef(id, part))
+        extra["context_ref"] = JsonPrimitive(historyRef(index))
         if (ref.foldCall) extra["fold_call"] = JsonPrimitive(true)
         val metadata = JsonObject(part.metadata.orEmpty() + extra)
         when (part) {

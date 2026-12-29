@@ -60,7 +60,7 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
         notes[at] = origin.requestNote(kind, content).copy(parts = listOf(note))
     }
     // Agent progress must not move the stable user agreement down the transcript on every update.
-    insert(byId[work.agreement?.branch?.lastOrNull()], "agreement", work.prompt(agent = false))
+    insert(branch.lastOrNull { it.answerOrInput == work.agreement?.branch?.lastOrNull() }, "agreement", work.prompt(agent = false))
     insert(byId[work.anchor], "session", work.prompt(user = false))
     if (compactionResult != null) {
         val status = when (compactionResult) {

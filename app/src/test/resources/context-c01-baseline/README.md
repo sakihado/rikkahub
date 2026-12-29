@@ -56,3 +56,26 @@ peak-memory measurement. Timings and memory are diagnostic samples, not regressi
 The 300K runs stop **before dispatch** on steps 8 and 9, respectively. Their failed final
 compilations count; unfinished work is not savings. All other runs complete 24 steps without
 a summary. JVM warm-up and run order differ; do not infer a speedup from a single replay.
+
+## H03 originals replay
+
+`ContextBaselineTest` runs both snapshots. `baseline.json` remains the original comparison.
+`OriginalWorkloads.kt` rebuilds the same synthetic inputs as v2 declarations, responses and
+receipts using the fixture's explicit step numbers, not an importer for real conversations.
+`originals.json` records that second run. The investigation and rejection cases enter the
+originals path in `TurnEngine` and `SessionContext`, not just a final prompt conversion.
+
+- Both complete 24-step trajectories, hard stops (8/9), compilation and commit counts,
+  composite costs, staged parallel trim and foreign-model handover match. Adjacent responses
+  in one answer do not each incur the history framing allowance. A supplement is a real input.
+- Downgraded server evidence points to `history://message/<response>/part/<block>` instead
+  of an answer and provider call ID. The `srv-mix` reference is six bytes shorter (two
+  estimated tokens). The mixed-transcript trim counts remain 10/3/0/0.
+- The Responses adapter serializes adjacent folded markers from separate responses as
+  separate assistant items instead of multiple blocks of one item. For 10/50/200 reads,
+  marker costs remain 330/1650/6600; folded wire bytes change by −23/+17/+167. Appending a
+  server search still restores both folded batches. These are not C03.1 improvements.
+- In the end-to-end case the first two request digests match. Versioned tool aliases change
+  the reduced retry and the tool-free compression legend. The retry otherwise has identical
+  JSON, with three main dispatches, one rejection, one local result, two adopted responses,
+  one committed trim and no automatic summary. Idle preview remains 2282 / 1506 net.

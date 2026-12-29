@@ -28,7 +28,8 @@
 | 顺序 | 交付与独立审阅停点 |
 | --- | --- |
 | H01、H02 已实施（隔离库） | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
-| H03 → H04 | **H04 停**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
+| H03 已实施（隔离库） | **本次停在 H03，待独立审阅**：对照同一批原件的请求、回读、维护与 C01 负载。 |
+| H04 | **H04 停**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
 | H05 | **H05 停**：完成旧样本迁移、恢复演练和整体验收；通过后回 C02。真机切换由维护者另定。 |
 
 「做 H01」只做该批；「做到 H04」默认先在 H02 停。C、K 的授权不含 H，H 不自动开 C02。各批串行，按[主线共同约定](core-decoupling-design.md#共同约定)和 [AGENTS.md](../AGENTS.md)检查；跨批可以暂用只读投影或窄转接，不能双写两套权威历史。中间版本仅在隔离测试库验证，不能把未完成的升级路径带入日用库。先走真实链路，不为本专项另建调度器、通用日志或第二套维护策略。
@@ -69,9 +70,9 @@
 
 **验收与审阅**：重放开头的调查场景，核对三个采纳响应、四次模型请求尝试（含一次失败）、两批调用、三份本地结果、一次实际写入，重开后来源和配对不变。对照写前提交失败、已派发但结果未知、结果已提交但索引失败：分别应为零次派发、保留未知待核对、已完成不重派。核对 H01 的问答与待批样本、早期节点重新生成后审批、撤权、停止与迟到回执，A → B → 重开 → A 不改绑旧决定。不能借迁移放宽[同步屏障](architecture.md#7-提交恢复与数据兼容)。参考 `AgentLoopTest`、`TurnEngineTest`、`ConversationCheckpointPersistenceTest`、`UsageRecorderTest`。
 
-**H02 实现入口（停审）。** 只在存储显式装配 `OriginalHistory` 时，`TurnEngine` 为本地回答保留候选和执行身份。Runtime 的 `OriginalTurn.kt` 校验分支、接手与收尾；Engine 的 `OriginalStep` 在同一 `AgentLoop` 内固定本步输入、逐次确认尝试，`ToolBatchExecutor` 只执行按本地调用 ID 关联的计划。`onCheckpoint → StepCheckpointed → ConversationSession.checkpoint/flush` 同步提交增量。派发屏障后没有回执不能当作失败重做。`GenerationBinding` 只把尝试的负数行键带给现有异步用量流水，不以有无流水判定执行。
+**H02 实现入口。** 只在存储显式装配 `OriginalHistory` 时，`TurnEngine` 为本地回答保留候选和执行身份。Runtime 的 `OriginalTurn.kt` 校验分支、接手与收尾；Engine 的 `OriginalStep` 在同一 `AgentLoop` 内固定本步输入、逐次确认尝试，`ToolBatchExecutor` 只执行按本地调用 ID 关联的计划。`onCheckpoint → StepCheckpointed → ConversationSession.checkpoint/flush` 同步提交增量。派发屏障后没有回执不能当作失败重做。`GenerationBinding` 只把尝试的负数行键带给现有异步用量流水，不以有无流水判定执行。
 
-`ConversationTurnCoordinator` 的 `commitSupplement` 用 `ConversationInbox` 在会话最新状态上受理、编辑和撤回。候选的 `pending` 单独保管待发与退回内容；确认时同事务移出待发、追加用户原件并关联模型步。`selectStep` 与 `ContextProjection.forStep` 只为主请求接入补充，仍由 `PromptCompiler` 做附件处理和计量。`OriginalTurnTest` 从实际会话发送到可控模型、实际工具批次、文件 SQLite 提交与重开；另测真实笔记、交接请求和计量。这里不以聚合视图认领执行；现有上下文投影和跨协议回读留给 H03，页面入口和完整隔离设备链留给 H04。
+`ConversationTurnCoordinator` 的 `commitSupplement` 用 `ConversationInbox` 在会话最新状态上受理、编辑和撤回。候选的 `pending` 单独保管待发与退回内容；确认时同事务移出待发、追加用户原件并关联模型步。`selectStep` 与 `ContextProjection.forStep` 只为主请求接入补充，仍由 `PromptCompiler` 做附件处理和计量。`OriginalTurnTest` 从实际会话发送到可控模型、实际工具批次、文件 SQLite 提交与重开；另测真实笔记、交接请求和计量。这里不以聚合视图认领执行；上下文投影和跨协议回读见 H03，页面入口和完整隔离设备链留给 H04。
 
 ## H03 从同一批原件生成模型输入和可回读证据
 
@@ -84,6 +85,10 @@
 对照补充前后的模拟出站：原提问和有效补充共同受当前问题保护；按真实位置处理文本、附件、授权、计量和协议锚点，不拆工具配对或签名，不把补充提前到先前步骤。查 `ContextPlanner`、`HistoryMaterials`、`ManualMaintenance`、`StageDirectory` 与 `AgentLoop` 中取最后一条 `USER` 的判断，分别验证当前问答范围、最近本人输入和协议回放所需的来源。已排除或失效的补充不能经笔记、摘要或回读复活。
 
 **验收**：按[基线使用规则](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)在 v2 重建 C01 同一业务负载，比较实际模拟出站、计量、调用次数和提交，不覆盖原基线。覆盖多协议往返、签名空块、服务端搜索、并行逆序、通知与跨模型接续。旧目标私有材料不外发，外部操作不变本地调用。手动整理后按引用回读指定版本，再追加、分叉、重开、撤权或排除，确认该读的仍可读、失效的不能借摘要或回读副本复活。另验新格式自身的检查点、工作笔记和恢复；不能用旧库允许重置的例外绕过。参考 `ProtocolReplayBudgetTest`、`ConversationHistoryReaderTest`、`SessionWorkTest`、`StageHandoffTest`。
+
+**H03 实现入口。** 隔离 v2 的 `selectStep`、空闲 `ContextHistory` 和 `LocalTurnScope.currentHistory` 共用 Runtime 的 `contextMaterials`。`UIMessage` 在这里是输入、响应或中断正文的只读投影，ID 是原件 ID；`OriginalSite` 保留候选、提问、步骤和本地回执关联，块号只在该原件内有效。`ModelResponse.replayInput` 记录实际采纳请求的协议锚点，区别于保护窗口的起始提问和 `last_user` 的最近本人输入。`ConversationSession.checkpoint` 按已确认的响应和结果通知维护，不用展示卡确认笔记。轮内交接的补充按实际位置作为只读证据，不计入被替换的工具材料。
+
+`OriginalTurnTest` 从真实执行验证中断后新开轮、有效断点、补充附件、一次保留与笔记；`OriginalContextTest` 对照隔离 SQLite 重开、手动交接、不同目标的实际模拟出站、归档与失效。`ContextBaselineTest` 同跑[原版与 v2 快照](../app/src/test/resources/context-c01-baseline/README.md#h03-originals-replay)。不据此宣称页面、Web、诊断动作已改用原件，也不提前放宽 C03.1 的精简限制。
 
 ## H04 从实际消费者撤下聚合回复的写入职责
 

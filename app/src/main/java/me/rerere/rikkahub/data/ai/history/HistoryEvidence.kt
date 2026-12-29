@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.history
 
+import me.rerere.ai.ui.executionSegmentAt
+import me.rerere.rikkahub.data.ai.context.blockVersion
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
@@ -36,6 +38,14 @@ internal fun historyRef(messageId: Uuid, part: UIMessagePart): String {
         part.mapLocalFileUrls { "file://" }
     } else part
     return alias("t", "$messageId:${original.version()}")
+}
+
+internal fun UIMessage.historyRef(index: Int): String {
+    val part = parts[index]
+    val site = originalSite ?: return historyRef(id, part)
+    val block = executionSegmentAt(index)?.originalIndex(index) ?: index
+    val version = historyRef(id, part)
+    return alias("t", "${site.candidateId}:$id:$block:${site.receipts[block]}:$version")
 }
 
 private const val MESSAGE_PREFIX = "history://message/"
@@ -85,8 +95,8 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     val ref by lazy {
         when (part) {
             null -> message.bodyRef()
-            is UIMessagePart.Text -> alias("p", "${message.id}:$index:${part.version()}")
-            else -> historyRef(message.id, part)
+            is UIMessagePart.Text -> alias("p", "${message.id}:$index:${message.blockVersion(checkNotNull(index))}")
+            else -> message.historyRef(checkNotNull(index))
         }
     }
     val outputRef by lazy { archive?.archiveId?.let(::archiveRef) }
@@ -169,10 +179,12 @@ internal fun List<UIMessage>.evidence(
         // A batch may own only part of a growing body. Never return a whole-message hit (or a
         // snippet from the next batch) for a stage-local fragment.
         val whole = selected == null || selected.size == original.parts.size
+        if (original.originalSite != null && original.parts.isEmpty()) continue
         if (whole && (selected == null || original.toText().isNotBlank())) yield(HistoryEvidence(original))
         for ((index, part) in original.parts.withIndex()) {
             if (selected != null && index !in selected) continue
-            if (part is UIMessagePart.Tool && part.isSessionTool) continue
+            if (part is UIMessagePart.Tool && (part.isSessionTool ||
+                    original.originalSite != null && part.toolName == "conversation_history")) continue
             if (part.callId != null || part is UIMessagePart.Text && (textParts || !whole)) yield(HistoryEvidence(original, index))
         }
     }

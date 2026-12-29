@@ -96,6 +96,27 @@ class GenerationDispatchTest {
     }
 
     @Test
+    fun `rejected JSON preserves transport and provider facts in both modes`() = runTest {
+        val route = ProviderSetting.OpenAI(apiKey = "test", useResponseApi = true)
+        for (code in listOf(200, 400, 422, 429, 502)) {
+            val io = OkHttpClient.Builder().addInterceptor { chain ->
+                val body = """{"error":{"message":"limit","code":"context_length_exceeded"}}"""
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                    .body(body.toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            val provider = ProviderManager(io, null) { _, _ -> error("not an account") }.getProviderByType(route)
+            for (stream in listOf(true, false)) {
+                val failure = runCatching {
+                    if (stream) provider.streamText(route, input, params).toList()
+                    else provider.generateText(route, input, params)
+                }.exceptionOrNull() as HttpException
+                assertEquals(code, failure.rawHttpStatus)
+                assertEquals("context_length_exceeded", failure.code)
+            }
+        }
+    }
+
+    @Test
     fun `gateway failure without JSON stays a server error in both modes`() = runTest {
         val io = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(502).message("Bad Gateway")

@@ -30,9 +30,11 @@ internal fun ContextHistory.windowKey(chat: Conversation, end: Int = branch.size
     // Recording the bound first-send preference does not change the compiled prefix.
     append(JsonInstant.encodeToString(chat.config?.copy(pendingFirstSend = false)))
     append(JsonInstant.encodeToString(state.copy(records = emptyList(), lastUnproductiveSource = null)))
+    val growing = branch.getOrNull(end - 1)?.takeIf { it.role == MessageRole.ASSISTANT ||
+        it.originalSite?.questionId != null }?.answerOrInput
     for (i in 0 until end) {
         val message = branch[i]
-        if (i == end - 1 && message.role == MessageRole.ASSISTANT) break
+        if (message.answerOrInput == growing) break
         append(message.id).append(':').append(message.version()).append(message.ignoreGoogleThoughtSignatures)
     }
 })
@@ -46,7 +48,7 @@ internal fun Conversation.usageSummary(
     val history = ContextHistory(this)
     val replies = history.branch.filter { it.role == MessageRole.ASSISTANT }
     val tail = history.branch.lastOrNull()?.takeIf { message ->
-        message.role == MessageRole.ASSISTANT && message.id !in contextState.excludedMessages &&
+        message.role == MessageRole.ASSISTANT && !history.excluded(message.id) &&
             message.stopReason !in TERMINAL_INTERRUPTED_STOPS && config?.acp == null &&
             message.emptyRequestSource == null &&
             (message.executionSegments.isEmpty() || selected != null && message.lastRequestSource?.sameTarget(selected) == true) &&
@@ -81,7 +83,10 @@ internal fun Conversation.usageSummary(
     val latest = replies.lastOrNull { (it.stepCount ?: 0) > 0 || it.usage != null || it.lastUsage != null }
     return ConversationUsage(
         window, measured != null, limit?.takeIf { it > 0 && config?.acp == null },
-        history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.usage,
+        history.branch.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { latest ->
+            replies.takeLastWhile { it.answerOrInput == latest.answerOrInput }
+                .fold(null as TokenUsage?) { sum, response -> sum.sum(response.usage) }
+        },
         if (missing) total?.copy(partial = true, details = null) else total,
         latest?.lastUsage ?: latest?.lastRequestUsage(), latest?.lastRequestSource?.label(), estimate,
     )
