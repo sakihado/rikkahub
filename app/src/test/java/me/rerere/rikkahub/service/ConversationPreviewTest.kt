@@ -134,7 +134,7 @@ class ConversationPreviewTest {
                 visible.complete(Unit)
                 awaitCancellation()
             } finally {
-                session.interruptReply(turn, AssistantStopReason.CANCELLED)
+                session.interruptBaseline(turn, AssistantStopReason.CANCELLED)
                 session.finishGeneration(turn)
             }
         }
@@ -166,7 +166,7 @@ class ConversationPreviewTest {
         session.showPreview(turn, step)
         session.checkpoint(turn, step)
         session.showPreview(turn, step.copy(parts = step.parts + reply.parts + UIMessagePart.Tool("new", "write", "{}")))
-        session.interruptReply(turn, AssistantStopReason.CANCELLED)
+        session.interruptBaseline(turn, AssistantStopReason.CANCELLED)
         session.finishGeneration(turn)
         val saved = store.persisted!!.currentMessages.last()
         assertEquals("visible", saved.toText())
@@ -201,7 +201,7 @@ class ConversationPreviewTest {
         val second = session.beginReply("second", newBase, nodeId, null)
         val successor = reply.copy(id = Uuid.random())
         session.showPreview(second, successor)
-        assertFalse(session.interruptReply(first, AssistantStopReason.CANCELLED))
+        assertFalse(session.interruptBaseline(first, AssistantStopReason.CANCELLED))
         session.finishGeneration(first)
         assertSame(successor, session.preview.value!!.message)
         assertSame(newBase, session.committed.value)
@@ -290,7 +290,7 @@ class ConversationPreviewTest {
         assertEquals(0, acknowledged)
         assertEquals(next, store.persisted!!.currentMessages.last())
         assertNull(session.preview.value)
-        assertFalse(session.interruptReply(turn, AssistantStopReason.ERROR))
+        assertFalse(session.interruptBaseline(turn, AssistantStopReason.ERROR))
     }
 
     @Test

@@ -134,17 +134,16 @@ class ConversationNodeWritesTest {
     }
 
     @Test
-    fun `finishing an open reasoning block updates the affected historical row`() = runTest {
-        val open = UIMessagePart.Reasoning("unfinished", finishedAt = null)
-        val before = original.upsertMessage(b.id, b.currentMessage.copy(parts = listOf(open)))
+    fun `unscoped finalization never changes historical reasoning`() = runTest {
+        val entry = me.rerere.rikkahub.data.model.AuthoredText(b.role, listOf(UIMessagePart.Reasoning("unfinished", finishedAt = null)))
+        val candidate = me.rerere.rikkahub.data.model.HistoryCandidate(entry.id, null, listOf(entry))
+        val before = original.copy(messageNodes = listOf(MessageNode(candidates = listOf(candidate))))
         val store = FakeConversationStore(before)
         val session = ConversationSession(before.id, Conversation.ofId(before.id), this, store, {})
         session.initialize(load = { before })
         val finished = session.finishGeneration()
-        val row = planLegacyWrites(before, finished).updates.single()
-        assertEquals(b.id.toString(), row.id)
-        val messages = JsonInstant.decodeFromString<List<UIMessage>>(row.messages)
-        checkNotNull((messages.first().parts.single() as UIMessagePart.Reasoning).finishedAt)
+        assertEquals(before.messageNodes, finished.messageNodes)
+        assertEquals(0, planNodeWrites(before, finished).updates.size)
     }
 
     @Test

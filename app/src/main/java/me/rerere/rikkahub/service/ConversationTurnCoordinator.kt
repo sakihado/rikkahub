@@ -50,9 +50,7 @@ import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
-import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
-import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
@@ -300,7 +298,7 @@ internal class ConversationTurnCoordinator(
                 val notices = session.inbox.takeNotices()
                 if (notices.isEmpty()) return@launchGenerationJob
                 // 存成 user 节点：重新生成和分支都和普通消息一样
-                session.update { it.appendNotices(notices, session.usesOriginals) }
+                session.update { it.appendNotices(notices) }
                 session.flush()
                 // A background notice must never start a CLI or be forwarded as a user prompt.
                 if (session.committed.value.config?.acp == null) runTurn(session)
@@ -678,11 +676,10 @@ internal class ConversationTurnCoordinator(
     }
 }
 
-private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>, originals: Boolean): Conversation = when {
+private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>): Conversation = when {
     notices.isEmpty() -> this
-    originals -> addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.Runtime, notices)))
+    else -> addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.Runtime, notices)))
         .retireOrphanedPending()
-    else -> copy(messageNodes = messageNodes + UIMessage(role = MessageRole.USER, parts = notices).toMessageNode())
 }
 
 /** The returned revision (or the withdrawn entry) acknowledges storage, not sending. */
@@ -690,7 +687,6 @@ internal suspend fun ConversationSession.commitSupplement(
     action: ConversationAction.Supplement,
     allowed: (Conversation) -> Boolean = { true },
 ): PendingSupplement? {
-    if (!usesOriginals) return null
     val (target, parts, previous) = action
     val saved = commitOriginal(target) { chat ->
         if (allowed(chat)) inbox.supplement(chat, action) else null
@@ -702,16 +698,13 @@ internal suspend fun ConversationSession.commitSupplement(
 
 /** Initial local send shares the same persistence barrier for immediate and queued turns. */
 internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessage): Boolean {
-    tryUpdate { it.cancelInterruptedTools() }
     flush()
     // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
     val submitted = update {
-        val base = it.appendNotices(notices, usesOriginals)
-        if (usesOriginals) base.addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput()))
+        it.appendNotices(notices).addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput()))
             .retireOrphanedPending()
-        else base.copy(messageNodes = base.messageNodes + queued.asUserMessage().toMessageNode())
     }
     flush()
     return queued.answer && submitted.config?.pendingFirstSend == true
@@ -731,12 +724,6 @@ internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarg
     val actual = FirstChatModel(target.model.id, target.setting.id)
     return copy(firstChatModels = firstChatModels + (preset to actual))
 }
-
-/** The diagnostic audit marker changes only metadata. Queued and immediate sends share this path. */
-internal fun QueuedMessage.asUserMessage() = UIMessage(
-    role = MessageRole.USER,
-    parts = if (isDelegated) parts.markDebugSource() else parts,
-)
 
 internal fun ChatTurnContext.executorsForTurn(delegated: Boolean) =
     executorTools(if (delegated) allDebugTools else emptySet())

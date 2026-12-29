@@ -3,7 +3,7 @@ package me.rerere.rikkahub.service
 import me.rerere.rikkahub.data.model.Conversation
 
 /** 记录每次落库的内存实现；[beforeWrite] 可以让测试在写入前挂起 */
-class FakeConversationStore(var persisted: Conversation? = null, override val usesOriginals: Boolean = false) : ConversationStore {
+class FakeConversationStore(var persisted: Conversation? = null) : ConversationStore {
     val writes = mutableListOf<Pair<Conversation?, Conversation>>()
     var prepare: (Conversation) -> Conversation = { it }
     var maintenanceComplete = true

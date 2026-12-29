@@ -46,13 +46,11 @@ import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.model.settlement
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.ai.subagent.SubagentActivities
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.changedAcpScope
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.localFileUrls
-import me.rerere.rikkahub.data.model.commitExecution
 import me.rerere.rikkahub.data.model.withRegeneration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -103,9 +101,6 @@ internal suspend fun maintainCommittedConversation(
 
 /** 会话的持久化，由 ChatService 实现 */
 interface ConversationStore {
-    /** Explicit store assembly, including for a new empty session. Never infer a format from data. */
-    val usesOriginals: Boolean get() = true
-
     /**
      * 落库前对会话的补全（例如绑定配置），结果同样写回内存。
      * 返回的变换在最新状态上原子执行，不能挂起。
@@ -282,7 +277,6 @@ class ConversationSession(
         private set
 
     val inbox = ConversationInbox()
-    internal val usesOriginals get() = store.usesOriginals
 
     /**
      * 页面切换和 SSE 重连只加载一次。[load] 返回 null 表示数据库里没有这个会话，改用 [create] 新建。
@@ -442,14 +436,12 @@ class ConversationSession(
         _preview.value = TurnPreview(id, incarnation, turn.turnId, turn.nodeId, baseVersion, visible)
     }
 
-    internal fun commitReply(turn: ReplyTurn, message: UIMessage) = publishReply(turn, message, terminal = true)
-
     @Synchronized
     internal fun reserveOriginal(
         turn: ReplyTurn, continuedId: Uuid?, source: ExecutionSource, approval: Boolean, breakpoint: Boolean,
     ): SupplementTarget {
         requireActiveReply(turn)
-        check(usesOriginals && turn.target == null)
+        check(turn.target == null)
         val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint)
         turn.target = target
         _replyMessageId.value = target.replyId
@@ -566,18 +558,21 @@ class ConversationSession(
         publishCommitted(settled, clearPreview = true)
     }
 
+    /** A native backend reports a revised observation, not an adopted model step. */
+    internal fun observeReply(turn: ReplyTurn, message: UIMessage, terminal: Boolean) =
+        commitObservation(turn, message, terminal) { it.observeRemote(turn.nodeId, message) }
+
     @Synchronized
-    private fun publishReply(turn: ReplyTurn, message: UIMessage, terminal: Boolean) {
+    internal fun commitObservation(
+        turn: ReplyTurn, message: UIMessage, terminal: Boolean, record: (Conversation) -> Conversation,
+    ) {
         requireReply(turn, message)
-        check(!usesOriginals || committed.value.config?.acp != null)
-        if (!terminal) {
-            check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
-        }
-        val latest = committed.value
+        check(turn.target == null)
+        if (!terminal) check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
+        val next = record(committed.value)
+        check(next.id == id && next.messageNodes.single { it.id == turn.nodeId }.selectedId == message.id)
         if (terminal) remotePermission.value = null
         turn.settled = terminal
-        val next = if (usesOriginals) latest.observeRemote(turn.nodeId, message)
-            else latest.commitExecution(turn.nodeId, message, terminal)
         publishCommitted(next, clearPreview = true)
     }
 
@@ -586,7 +581,7 @@ class ConversationSession(
     internal fun interruptReply(turn: ReplyTurn, reason: AssistantStopReason): Boolean {
         if (activeReply !== turn || turn.settled) return false
         require(reason == AssistantStopReason.ERROR || reason == AssistantStopReason.CANCELLED)
-        if (usesOriginals && committed.value.config?.acp == null) {
+        if (committed.value.config?.acp == null) {
             if (turn.target != null) settleOriginal(turn, reason) else turn.settled = true
             return true
         }
@@ -597,27 +592,25 @@ class ConversationSession(
             turn.settled = true
             return true
         }
-        commitReply(turn, visible.interruptedReply(current, reason))
+        observeReply(turn, visible.interruptedReply(current, reason), terminal = true)
         return true
     }
 
-    internal suspend fun checkpoint(
+    internal suspend fun checkpointRemote(
         turn: ReplyTurn,
         message: UIMessage,
         onDurableStep: suspend (UIMessage) -> Unit = {},
     ) {
         currentCoroutineContext().ensureActive()
-        publishReply(turn, message, terminal = false)
-        if (usesOriginals) {
-            val observation = checkNotNull(committed.value.replyNode?.selectedCandidate)
-            fun validate(chat: Conversation) = synchronized(this) {
-                requireActiveReply(turn)
-                check(chat.replyNode?.id == turn.nodeId && chat.replyNode?.selectedCandidate == observation)
-            }
-            flush(ConversationWriteReason.CHECKPOINT, ::validate)
-            onDurableStep(message)
-            validate(committed.value)
-        } else checkpoint(turn.nodeId, message, turn, onDurableStep)
+        observeReply(turn, message, terminal = false)
+        val observation = checkNotNull(committed.value.replyNode?.selectedCandidate)
+        fun validate(chat: Conversation) = synchronized(this) {
+            requireActiveReply(turn)
+            check(chat.replyNode?.id == turn.nodeId && chat.replyNode?.selectedCandidate == observation)
+        }
+        flush(ConversationWriteReason.CHECKPOINT, ::validate)
+        onDurableStep(message)
+        validate(committed.value)
     }
 
     /**
@@ -629,34 +622,6 @@ class ConversationSession(
     // Make an edited draft addressable in the directory, but never create rows merely for visiting.
     internal suspend fun retainDraft(expected: Int = incarnation) {
         if (!existsInDatabase) flush(ConversationWriteReason.USER_EDIT, retainDraft = true, expectedDraft = expected)
-    }
-
-    internal suspend fun checkpoint(
-        nodeId: Uuid,
-        message: UIMessage,
-        turn: ReplyTurn? = null,
-        onDurableStep: suspend (UIMessage) -> Unit = {},
-    ) {
-        val expectedIncarnation = incarnation
-        fun validateTarget(conversation: Conversation) {
-            if (turn != null) synchronized(this) { requireReply(turn, message) }
-            check(message.id !in conversation.contextState.excludedMessages) { "Reply excluded" }
-            check(incarnation == expectedIncarnation) { "Conversation replaced during checkpoint" }
-            val node = checkNotNull(conversation.messageNodes.singleOrNull { it.id == nodeId }) {
-                "Checkpoint target node changed"
-            }
-            val current = node.currentMessage
-            // The complete execution record must match; only a transient request flag is not serialized.
-            check(node.messages.count { it.id == message.id } == 1 &&
-                current == message.copy(isSynthetic = current.isSynthetic)
-            ) { "Checkpoint target message or selected branch changed" }
-        }
-        flush(ConversationWriteReason.CHECKPOINT, ::validateTarget)
-        // This callback can synchronously flush one-time context state. Do not hold writeMutex.
-        currentCoroutineContext().ensureActive()
-        onDurableStep(message)
-        currentCoroutineContext().ensureActive()
-        validateTarget(committed.value)
     }
 
     internal suspend fun flush(
@@ -943,20 +908,7 @@ class ConversationSession(
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
             _liveSupplementStep.value = null
-            // An unscoped finalization reconciles all open reasoning. A real collector
-            // owns only its reply, never other candidates or the suffix of a regeneration.
-            val finished = when {
-                usesOriginals || current.config?.acp != null -> current
-                turn == null -> current.copy(messageNodes = current.messageNodes.map { node ->
-                    node.copy(messages = node.messages.map { it.finishReasoning() })
-                })
-                else -> {
-                    val node = current.messageNodes.lastOrNull { it.id == turn.nodeId }
-                    val reply = node?.messages?.singleOrNull { it.id == replyMessageId.value }
-                    if (reply == null) current else current.upsertMessage(turn.nodeId, reply.finishReasoning())
-                }
-            }
-            finished.copy(updateAt = Instant.now())
+            current.copy(updateAt = Instant.now())
         } ?: return@withContext committed.value
         flush(ConversationWriteReason.TERMINAL)
     }

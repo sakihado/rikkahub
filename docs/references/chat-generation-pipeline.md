@@ -48,6 +48,6 @@
 | --- | --- |
 | 选路与兼容 | `LocalExecutionTargetTest`、`GenerationDispatchTest`、`ConversationConfigTest`：对照已保存选择、真实分发和出站工具声明，不在测试里先指定预期编码器。 |
 | 回放与体积 | `ProtocolReplayBudgetTest`、`ReplayContinuityTest`、`GoogleRequestBudgetTest`：同协议不同渠道 A → B → B → A，检查私有材料、证据配对和最终报文的体积变化。 |
-| 中断、重开与换目标 | `TurnEngineTest` 中 `selected channel drives send …` 用离线 HTTP 拦截器核对写入次数、未知结果、旧卡失效、回复 ID 和用量。另看 `approving regenerated history …` 与 `switch during approval SQL …`，验证中间节点及候选切换。 |
+| 中断、重开与换目标 | `OriginalTurnTest` 走正式 `TurnEngine.runTurn` 和文件 SQLite，核对手动接手、审批、反序回执和重新生成；`AcpTurnHostTest` 走原生观察。`TurnEngineTest` 中 `selected channel drives send …` 与 `approving regenerated history …` 直接走正式执行器，检查 A → B → 重开 → A 的 HTTP 请求、未知结果不重派及历史候选的输入前缀。标为 `runBaseline` 的旧协议对照不代替当前会话验收。 |
 | 计量与恢复基线 | [C01 合成回放](../../app/src/test/resources/context-c01-baseline/README.md)、`RequestMeterTest`、`RequestPreparationTest`、`ClaudeHistoryMeterTest`：分开完整请求、无工具摘要和空闲历史。`GenerationDispatchTest` 验证流式拒绝与状态码。 |
-| 存储与观察入口 | `ConversationCheckpointPersistenceTest`、`ConversationStreamTest`、`WebSettingsTest`：核对落盘失败、提示刷新和字段白名单。原生续接另看 `AcpBackendTest`，离线样本不代表已验证真实外部 CLI。 |
+| 存储与观察入口 | `OriginalHistoryTest`、`OriginalTurnTest`、`ConversationStreamTest`、`WebSettingsTest`：核对落盘失败、提示刷新和字段白名单。原生续接另看 `AcpBackendTest`，离线样本不代表已验证真实外部 CLI。 |

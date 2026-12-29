@@ -49,6 +49,8 @@ import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ConversationSessionManager
+import me.rerere.rikkahub.service.checkpoint
+import me.rerere.rikkahub.service.commitReply
 import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.observeStream
 import me.rerere.rikkahub.service.ConversationAction

@@ -509,7 +509,6 @@ class FolderMembershipConsistencyTest {
         )
 
         val store = object : ConversationStore {
-            override val usesOriginals get() = true
 
             override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
 

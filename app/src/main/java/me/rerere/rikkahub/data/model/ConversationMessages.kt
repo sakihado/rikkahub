@@ -242,14 +242,6 @@ internal fun Conversation.withToolApproval(
  */
 internal fun UIMessage.withInterruptedTools() = finishPendingTools(::cancelToolByUser)
 
-internal fun Conversation.cancelInterruptedTools(): Conversation? {
-    val lastNode = messageNodes.lastOrNull() ?: return null
-    if (lastNode.candidates != null) return null
-    val updatedMessage = lastNode.currentMessage.withInterruptedTools()
-    if (updatedMessage === lastNode.currentMessage) return null
-    return upsertMessage(lastNode.id, updatedMessage)
-}
-
 private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool = tool.copy(
     output = listOf(
         UIMessagePart.Text(

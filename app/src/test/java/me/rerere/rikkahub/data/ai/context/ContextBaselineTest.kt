@@ -59,6 +59,7 @@ import me.rerere.rikkahub.service.LocalModelBackendAdapter
 import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.SessionContext
 import me.rerere.rikkahub.service.TurnEngine
+import me.rerere.rikkahub.service.runBaseline
 import me.rerere.rikkahub.service.TurnOutcome
 import me.rerere.rikkahub.service.manualPlan
 import okhttp3.MediaType.Companion.toMediaType
@@ -699,7 +700,7 @@ class ContextBaselineTest {
         for (withNotes in listOf(true, false)) {
             val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = withNotes)
             val fixture = sample.copy(conversation = sample.conversation.sample())
-            val store = FakeConversationStore(fixture.conversation, originals)
+            val store = FakeConversationStore(fixture.conversation)
             val session = ConversationSession(fixture.conversation.id, fixture.conversation, backgroundScope, store, {})
             session.initialize(load = { fixture.conversation })
 
@@ -737,7 +738,7 @@ class ContextBaselineTest {
             }
 
             val interrupted = fixture.conversation.currentMessages.last()
-            val outcome = engine.runTurn(session, "resume-$withNotes", breakpoint = interrupted) { chat ->
+            val outcome = engine.runBaseline(session, "resume-$withNotes", breakpoint = interrupted, originals = originals) { chat ->
                 val scope = LocalTurnScope(fixture.settings.localResources(chat), chat)
                 val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.providerB, fixture.modelB)
                 val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools)
@@ -838,7 +839,7 @@ class ContextBaselineTest {
             ),
         ).bindConfig(settings).sample()
 
-        val store = FakeConversationStore(initial, originals)
+        val store = FakeConversationStore(initial)
         val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
         session.initialize(load = { initial })
 
@@ -906,7 +907,7 @@ class ContextBaselineTest {
         }
 
         val engine = TurnEngine()
-        val outcome = engine.runTurn(session, "parity-turn") { chat ->
+        val outcome = engine.runBaseline(session, "parity-turn", originals = originals) { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
             val compiler = ContextBaselineWorkloads.offlineCompiler(providerSetting, model)
             val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools)

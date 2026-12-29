@@ -34,6 +34,7 @@ import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.LocalModelBackendAdapter
 import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.TurnEngine
+import me.rerere.rikkahub.service.runBaseline
 import me.rerere.rikkahub.service.TurnOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,7 +89,7 @@ class SubagentActivitiesTest {
             val hooks = object : AgentHooks {
                 override suspend fun prepareStep(messages: List<UIMessage>) = StepRequest(messages, TextGenerationParams(Model("parent")))
             }
-            suspend fun turn() = engine.runTurn(session, "turn") {
+            suspend fun turn() = engine.runBaseline(session, "turn") {
                 PreparedTurn(LocalModelBackendAdapter(session.subagents) { history ->
                     AgentRequest(provider, setting, history, listOf(delegate), stream = false) to hooks
                 })

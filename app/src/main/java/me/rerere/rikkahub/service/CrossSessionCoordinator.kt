@@ -249,11 +249,6 @@ internal class CrossSessionCoordinator(
                 !isDelegatedTurn && reason is AgentFinishReason.AwaitingApproval &&
                     DEBUG_ACTION_TOOL_NAME in availableToolNames
 
-            override suspend fun preparePendingMessage(
-                message: UIMessage,
-                existingParts: Int,
-            ): UIMessage = registerDebugProposals(observerId, message, existingParts)
-
             override suspend fun prepareReview(tool: UIMessagePart.Tool): UIMessagePart.Tool =
                 if (tool.isNewDebugCard(0, 0)) review(observerId, tool) else tool
 
@@ -272,23 +267,6 @@ internal class CrossSessionCoordinator(
                 return resolved
             }
         }
-
-    suspend fun registerDebugProposals(
-        observerId: Uuid,
-        message: UIMessage,
-        existingParts: Int,
-    ): UIMessage {
-        var changed = false
-        val parts = message.parts.mapIndexed { index, part ->
-            if (part !is UIMessagePart.Tool || !part.isNewDebugCard(index, existingParts)) {
-                part
-            } else {
-                changed = true
-                review(observerId, part)
-            }
-        }
-        return if (changed) message.copy(parts = parts) else message
-    }
 
     private suspend fun review(observerId: Uuid, part: UIMessagePart.Tool): UIMessagePart.Tool {
         val args = part.inputAsJson() as? JsonObject

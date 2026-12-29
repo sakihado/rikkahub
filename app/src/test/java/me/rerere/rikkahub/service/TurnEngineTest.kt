@@ -86,6 +86,12 @@ import me.rerere.rikkahub.data.datastore.NetworkSetting
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AuthoredText
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.ExecutionEnd
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -177,7 +183,7 @@ class TurnEngineTest {
         var summaries = 0
         var inspections = 0
         val requests = mutableListOf<List<UIMessage>>()
-        val outcome = engine.runTurn(session, "handoff") { chat ->
+        val outcome = engine.runBaseline(session, "handoff") { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
             val binding = scope.toolBinding(REQUEST_COMPACTION, scope.compaction.execution)
             val request = scope.compaction.definition(binding) {
@@ -275,7 +281,7 @@ class TurnEngineTest {
             }
         }
 
-        val failedOutcome = engine.runTurn(failingSession, turnId = "t-fail") {
+        val failedOutcome = engine.runBaseline(failingSession, turnId = "t-fail") {
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(
@@ -311,7 +317,7 @@ class TurnEngineTest {
             emit(StreamChunk.Finish("tool_calls"))
         }
 
-        suspend fun writeTurn() = engine.runTurn(liveSession, turnId = "t-crash") {
+        suspend fun writeTurn() = engine.runBaseline(liveSession, turnId = "t-crash") {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider2, providerSetting, history, listOf(hangingWriteTool)) to SimpleHooks(model)
             })
@@ -347,7 +353,7 @@ class TurnEngineTest {
             crashedToolCalls++
             listOf(UIMessagePart.Text("replayed"))
         }
-        val resumeOutcome = engine.runTurn(reopenedSession, turnId = "t-resume", breakpoint = recoveredReply) {
+        val resumeOutcome = engine.runBaseline(reopenedSession, turnId = "t-resume", breakpoint = recoveredReply) {
             PreparedTurn(
                 resumeTarget = ResumeTarget(providerSetting.executionSource(model), listOf(replaySafeTool)),
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
@@ -364,7 +370,7 @@ class TurnEngineTest {
         assertEquals(TurnOutcome.AwaitingApproval(setOf(checkNotNull(retry.interactionId))), resumeOutcome)
         assertTrue(reopenedStore.persisted!!.isAwaitingToolApproval)
         assertFalse(engine.resolveToolApproval(reopenedSession, originalApproval, ToolApprovalState.Approved) {
-            engine.runTurn(reopenedSession, "stale-retry") {
+            engine.runBaseline(reopenedSession, "stale-retry") {
                 PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(provider2, providerSetting, history, listOf(replaySafeTool)) to SimpleHooks(model)
                 })
@@ -380,7 +386,7 @@ class TurnEngineTest {
             enqueueStream { emitText("status", "check the file"); emit(StreamChunk.Finish("stop")) }
         }
         val pending = reopenedSession.committed.value.currentMessages.last()
-        val handover = engine.runTurn(reopenedSession, "new-route", breakpoint = pending) {
+        val handover = engine.runBaseline(reopenedSession, "new-route", breakpoint = pending) {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(next, other, history, listOf(replaySafeTool)) to object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>) =
@@ -432,7 +438,7 @@ class TurnEngineTest {
         }
 
         var completedCount = 0
-        val firstOutcome = engine.runTurn(session, turnId = "t-await") {
+        val firstOutcome = engine.runBaseline(session, turnId = "t-await") {
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
@@ -514,7 +520,7 @@ class TurnEngineTest {
             assertEquals(ToolApprovalState.Approved, persistedTools.first { it.toolCallId == "call-a" }.approvalState)
             assertEquals(ToolApprovalState.Denied("rejected"), persistedTools.first { it.toolCallId == "call-b" }.approvalState)
             assertFalse(persistedBeforeRun.snapshot.isAwaitingToolApproval)
-            secondOutcome = engine.runTurn(reopened, turnId = "t-continue", claim = persistedBeforeRun) {
+            secondOutcome = engine.runBaseline(reopened, turnId = "t-continue", claim = persistedBeforeRun) {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
@@ -627,7 +633,7 @@ class TurnEngineTest {
             }
             enqueueStream { emitText("done", "ok"); emit(StreamChunk.Finish("stop")) }
         }
-        suspend fun turn(id: String) = engine.runTurn(session, id) {
+        suspend fun turn(id: String) = engine.runBaseline(session, id) {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(model)
             })
@@ -671,7 +677,7 @@ class TurnEngineTest {
             listOf(UIMessagePart.Text("must not read"))
         }.copy(approvalPolicy = { workspaceFileApproval(layout, it, requiresConfirmation = false) })
         val provider = ScriptedProvider().apply { enqueueStream { emitText("done", "ok"); emit(StreamChunk.Finish("stop")) } }
-        assertEquals(TurnOutcome.Completed, engine.runTurn(session, "revoked") {
+        assertEquals(TurnOutcome.Completed, engine.runBaseline(session, "revoked") {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, providerSetting, history, listOf(read)) to SimpleHooks(model)
             })
@@ -718,7 +724,7 @@ class TurnEngineTest {
             listOf(UIMessagePart.Text("result"), UIMessagePart.Image("data:image/png;base64,AQID"))
         })
         val requests = mutableListOf<StepRequest>()
-        val outcome = engine.runTurn(session, "outlier") { chat ->
+        val outcome = engine.runBaseline(session, "outlier") { chat ->
             val turn = ChatTurnContext(settings.retryPolicy(), chat, null,
                 LocalTurnScope(settings.localResources(chat), chat), { true }, tools)
             val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected handoff") }, "compressing")
@@ -813,7 +819,7 @@ class TurnEngineTest {
             UsageTag(UsageSource.CHAT, assistantId = initial.assistantId, conversationId = initial.id),
         )
 
-        val outcome = engine.runTurn(session, turnId = "t-fidelity") {
+        val outcome = engine.runBaseline(session, turnId = "t-fidelity") {
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     val hooks = object : AgentHooks by SimpleHooks(model) {
@@ -917,7 +923,7 @@ class TurnEngineTest {
             writes++
             listOf(UIMessagePart.Text("write-receipt"))
         }
-        val stopped = engine.runTurn(session, "A") {
+        val stopped = engine.runBaseline(session, "A") {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, a, history, listOf(write)) to SimpleHooks(first)
             })
@@ -937,7 +943,7 @@ class TurnEngineTest {
         assertEquals(node, session.committed.value.messageNodes.last())
         assertEquals(0, next.calls)
         next.enqueueStream { throw IOException("first packet failed") }
-        val failed = engine.runTurn(session, "B-fail", breakpoint = interrupted) { chat ->
+        val failed = engine.runBaseline(session, "B-fail", breakpoint = interrupted) { chat ->
             localTurn(session, chat, settings, next, listOf(write))
         }
         assertEquals(interrupted.id, (failed as TurnOutcome.Failed).resumeMessageId)
@@ -948,7 +954,7 @@ class TurnEngineTest {
         assertEquals(2, prefix.resumePoints.single().throughParts)
         assertEquals(AssistantStopReason.ERROR, prefix.resumePoints.single().reason)
         session.update { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(prefix.id))) }
-        val excluded = engine.runTurn(session, "excluded", breakpoint = prefix) { chat ->
+        val excluded = engine.runBaseline(session, "excluded", breakpoint = prefix) { chat ->
             localTurn(session, chat, settings, next, listOf(write))
         }
         assertTrue("重新纳入上下文" in (excluded as TurnOutcome.Failed).error.message.orEmpty())
@@ -962,7 +968,7 @@ class TurnEngineTest {
             emit(StreamChunk.Usage(TokenUsage(21, 3)))
             emit(StreamChunk.Finish("stop"))
         }
-        val completed = engine.runTurn(session, "B", breakpoint = prefix) { chat ->
+        val completed = engine.runBaseline(session, "B", breakpoint = prefix) { chat ->
             localTurn(session, chat, settings, next, listOf(write))
         }
         assertEquals(TurnOutcome.Completed, completed)
@@ -1025,16 +1031,16 @@ class TurnEngineTest {
         fun prepared(target: Model) = PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             AgentRequest(provider, providerSetting, history, tools) to SimpleHooks(target)
         }, resumeTarget = ResumeTarget(providerSetting.executionSource(target), tools))
-        assertTrue(engine.runTurn(session, "A") { prepared(model) } is TurnOutcome.AwaitingApproval)
+        assertTrue(engine.runBaseline(session, "A") { prepared(model) } is TurnOutcome.AwaitingApproval)
         val card = session.committed.value.currentMessages.last().getTools().single().approvalId
         assertTrue(engine.resolveToolApproval(session, card, ToolApprovalState.Approved) {
-            val blocked = engine.runTurn(session, "approval") { prepared(model.copy(id = Uuid.random())) }
+            val blocked = engine.runBaseline(session, "approval") { prepared(model.copy(id = Uuid.random())) }
             assertTrue(blocked is TurnOutcome.Failed)
         })
         assertEquals(0, writes)
         assertEquals(1, provider.calls)
         val tail = session.committed.value.currentMessages.last()
-        assertEquals(TurnOutcome.Completed, engine.runTurn(session, "resume-A", breakpoint = tail) { prepared(model) })
+        assertEquals(TurnOutcome.Completed, engine.runBaseline(session, "resume-A", breakpoint = tail) { prepared(model) })
         assertEquals(1, writes)
         assertEquals(1, session.committed.value.currentMessages.last().executionSegments.size)
     }
@@ -1079,10 +1085,10 @@ class TurnEngineTest {
             enqueueStream { emitText("done", "done"); emit(StreamChunk.Finish("stop")) }
         }
         // The colliding card lives only on the abandoned candidate, outside B's input history.
-        val first = engine.runTurn(session, "alternative") { localTurn(session, it, settings, a, tools) }
+        val first = engine.runBaseline(session, "alternative") { localTurn(session, it, settings, a, tools) }
         val hiddenCard = (first as TurnOutcome.AwaitingApproval).approvalIds.single()
         val node = store.persisted!!.messageNodes.last()
-        val waiting = engine.runTurn(session, "A", regenerateNodeId = node.id) { localTurn(session, it, settings, a, tools) }
+        val waiting = engine.runBaseline(session, "A", regenerateNodeId = node.id) { localTurn(session, it, settings, a, tools) }
         assertTrue(waiting is TurnOutcome.AwaitingApproval)
         val (oldApproval, question, oldPending) = session.committed.value.currentMessages.last().getTools().map { it.approvalId }
         assertTrue(engine.resolveToolApproval(session, oldApproval, ToolApprovalState.Approved) { error("pending sibling") })
@@ -1090,13 +1096,13 @@ class TurnEngineTest {
         val original = store.persisted!!.currentMessages.last()
         session.update { it.choose(settings, ConversationAction.Configure(modelId = other.id)) }
         assertEquals(original, session.committed.value.currentMessages.last())
-        assertTrue(engine.runTurn(session, "setup", breakpoint = original) { throw IOException("unavailable") } is TurnOutcome.Failed)
+        assertTrue(engine.runBaseline(session, "setup", breakpoint = original) { throw IOException("unavailable") } is TurnOutcome.Failed)
         assertEquals(original, session.committed.value.currentMessages.last())
 
         val result = CompletableDeferred<TurnOutcome>()
         assertTrue(session.startBreakpointJob(original.id, settings::selectedSource) { stopped ->
             launch(start = CoroutineStart.LAZY) {
-                result.complete(engine.runTurn(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
+                result.complete(engine.runBaseline(session, "B", breakpoint = stopped) { localTurn(session, it, settings, b, tools) })
             }
         })
         val pending = result.await() as TurnOutcome.AwaitingApproval
@@ -1115,7 +1121,7 @@ class TurnEngineTest {
         assertEquals(fresh, reopened.getTools().last())
         assertEquals(node.currentMessage, store.persisted!!.messageNodes.last().messages.first())
         suspend fun approve(id: String) = engine.resolveToolApproval(session, id, ToolApprovalState.Approved) {
-            assertEquals(TurnOutcome.Completed, engine.runTurn(session, "B-approved") { chat ->
+            assertEquals(TurnOutcome.Completed, engine.runBaseline(session, "B-approved") { chat ->
                 localTurn(session, chat, settings, b, tools)
             })
         }
@@ -1141,7 +1147,7 @@ class TurnEngineTest {
                 enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
             }
             var completed = 0
-            val outcome = engine.runTurn(session, "t-limit") {
+            val outcome = engine.runBaseline(session, "t-limit") {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(provider, providerSetting, history, listOf(readTool), maxSteps = 1) to SimpleHooks(model)
@@ -1164,7 +1170,7 @@ class TurnEngineTest {
                 enqueueStream { emitToolCall("c1", "write", "{}"); emit(StreamChunk.Finish("max_tokens")) }
             }
             var completed = 0
-            val outcome = engine.runTurn(session, "t-trunc") {
+            val outcome = engine.runBaseline(session, "t-trunc") {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(provider, providerSetting, history, listOf(writeTool)) to SimpleHooks(model)
@@ -1186,7 +1192,7 @@ class TurnEngineTest {
                 enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
             }
             var completed = 0
-            val outcome = engine.runTurn(session, "t-pause") {
+            val outcome = engine.runBaseline(session, "t-pause") {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         val hooks = object : AgentHooks by SimpleHooks(model) {
@@ -1218,7 +1224,7 @@ class TurnEngineTest {
             var caughtCancellation = false
             val job = launch {
                 try {
-                    engine.runTurn(
+                    engine.runBaseline(
                         session = session,
                         turnId = "t-cancel",
                         callbacks = object : TurnCallbacks {
@@ -1254,7 +1260,7 @@ class TurnEngineTest {
                 enqueueStream { emitToolCall("c1", "ping", "{}"); emit(StreamChunk.Finish("tool_calls")) }
                 enqueueStream { throw IOException("network down") }
             }
-            val outcome = engine.runTurn(session, "t-failed") {
+            val outcome = engine.runBaseline(session, "t-failed") {
                 PreparedTurn(
                     backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                         AgentRequest(provider, providerSetting, history, listOf(readTool)) to SimpleHooks(model)
@@ -1371,7 +1377,7 @@ class TurnEngineTest {
             assertTrue(session.updateConfiguration(transform = { it.choose(settings, command) }, persist = { store.persisted = it }))
             assertEquals(before, urls.size)
         }
-        suspend fun turn(token: String, stopped: UIMessage? = null) = engine.runTurn(session, token, breakpoint = stopped) { chat ->
+        suspend fun turn(token: String, stopped: UIMessage? = null, claim: ReplyClaim? = null) = engine.runTurn(session, token, breakpoint = stopped, claim = claim) { chat ->
             httpTurn(session, chat, settings, manager, recorder, tools)
         }
         suspend fun resume(token: String): String {
@@ -1405,10 +1411,11 @@ class TurnEngineTest {
         assertEquals(ReplyContinuation.APPROVAL, session.committed.value.continuation(settings.selectedSource(session.committed.value)))
         assertFalse(session.startBreakpointJob(original.id, settings::selectedSource) { error("same target must wait") })
         val saved = checkNotNull(store.persisted)
-        val rows = planLegacyWrites(null, saved).inserts
-        store.persisted = saved.copy(messageNodes = readLegacyNodes(forIndex = false) { limit, offset ->
-            rows.drop(offset).take(limit)
-        })
+        me.rerere.rikkahub.data.repository.HistoryDatabase().use { db ->
+            db.create()
+            db.repo.insertConversation(saved)
+            store.persisted = db.reopen(saved.id)
+        }
         session = open()
         assertEquals(5, urls.size)
         select(a)
@@ -1424,7 +1431,7 @@ class TurnEngineTest {
         assertTrue("receipt-verify" in bodies[5] && "NOT_EXECUTED" in bodies[5] && "UNKNOWN" in bodies[5])
         assertFalse(engine.resolveToolApproval(session, oldCard, ToolApprovalState.Approved) { error("stale card") })
         assertTrue(engine.resolveToolApproval(session, fresh, ToolApprovalState.Approved) {
-            assertEquals(TurnOutcome.Completed, turn("approved"))
+            assertEquals(TurnOutcome.Completed, turn("approved", claim = it))
         })
         runCurrent()
         assertEquals(listOf("inspect", "write", "sync", "verify", "publish"), runs)
@@ -1440,7 +1447,9 @@ class TurnEngineTest {
         assertEquals(original.id, reply.id)
         assertEquals(original.parts.dropLast(1), reply.parts.take(original.parts.lastIndex))
         assertEquals(listOf("Twin · East", "Twin · West", "Twin · East"), reply.visibleMarks().map { it.label })
-        assertEquals(listOf(AssistantStopReason.CANCELLED, AssistantStopReason.AWAITING_APPROVAL), reply.resumePoints.map { it.reason })
+        assertEquals(listOf(AssistantStopReason.CANCELLED, AssistantStopReason.AWAITING_APPROVAL,
+            AssistantStopReason.AWAITING_APPROVAL, AssistantStopReason.COMPLETED),
+            final.candidates!!.single().originals.filterIsInstance<ExecutionEnd>().map { it.reason })
         assertEquals(reply.visibleMarks(), reply.toDto().marks)
         assertEquals("Twin · East", reply.toDto().lastSource)
         assertEquals(280, reply.usage?.promptTokens)
@@ -1456,14 +1465,19 @@ class TurnEngineTest {
         val role = Assistant(chatModelId = model.id)
         val settings = Settings(assistants = listOf(role), chatModelId = model.id, providers = listOf(providerSetting.copy(models = listOf(model))))
         val first = UIMessage.user("original question")
-        val node = MessageNode.of(UIMessage.assistant("earlier answer"))
-        val later = listOf(
-            MessageNode.of(UIMessage.user("unrelated later question")),
-            MessageNode.of(UIMessage.assistant("unrelated reply").copy(parts = listOf(
-                UIMessagePart.Reasoning("untouched", finishedAt = null), UIMessagePart.Text("unrelated reply"),
-            ))),
-        )
-        val initial = settings.newConversation(Uuid.random(), role.id, null).copy(messageNodes = listOf(MessageNode.of(first), node) + later)
+        fun input(row: UIMessage) = MessageNode(candidates = listOf(HistoryCandidate.input(
+            HistoryInput(InputOrigin.User, row.parts, row.id),
+        )))
+        fun answer(question: Uuid, parts: List<UIMessagePart>): MessageNode {
+            val entry = AuthoredText(MessageRole.ASSISTANT, parts)
+            return MessageNode(candidates = listOf(HistoryCandidate(entry.id, question, listOf(entry))))
+        }
+        val node = answer(first.id, listOf(UIMessagePart.Text("earlier answer")))
+        val suffix = UIMessage.user("unrelated later question")
+        val later = listOf(input(suffix), answer(suffix.id, listOf(
+            UIMessagePart.Reasoning("untouched", finishedAt = null), UIMessagePart.Text("unrelated reply"),
+        )))
+        val initial = settings.newConversation(Uuid.random(), role.id, null).copy(messageNodes = listOf(input(first), node) + later)
         val store = FakeConversationStore(initial)
         suspend fun open() = ConversationSession(initial.id, Conversation.ofId(initial.id), backgroundScope, store, {}).also {
             it.initialize(load = { JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(store.persisted!!)).recoverInterruptedTurn() })
@@ -1497,7 +1511,8 @@ class TurnEngineTest {
             })
         })
         assertEquals(listOf("first"), writes)
-        assertEquals(listOf(first.id, original.id), provider.inputs.last().map { it.id })
+        val response = waiting.messageNodes[1].candidates!!.last().originals.filterIsInstance<ModelResponse>().single()
+        assertEquals(listOf(first.id, response.id), provider.inputs.last().map { it.id })
         assertTrue(provider.inputs.last().last().getTools().single().isExecuted)
         val result = store.persisted!!
         assertEquals(later, result.messageNodes.drop(2))
@@ -1521,7 +1536,7 @@ class TurnEngineTest {
                 emitToolCall("same", "publish", "{}")
                 emit(StreamChunk.Finish("tool_calls"))
             }
-            val outcome = engine.runTurn(session, "turn", regenerateNodeId = regenerate) {
+            val outcome = engine.runBaseline(session, "turn", regenerateNodeId = regenerate) {
                 PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(provider, providerSetting, history, listOf(write)) to SimpleHooks(model)
                 })
@@ -1569,7 +1584,7 @@ class TurnEngineTest {
         assertTrue(session.canStartNextTurn)
         assertFalse(engine.resolveToolApproval(session, proposal.approvalId, ToolApprovalState.Approved) { error("historical card") })
         val provider = ScriptedProvider().apply { enqueueStream { emitText("text", "continued"); emit(StreamChunk.Finish("stop")) } }
-        val outcome = engine.runTurn(session, "resume", breakpoint = tail) {
+        val outcome = engine.runBaseline(session, "resume", breakpoint = tail) {
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, providerSetting, history, emptyList()) to SimpleHooks(model)
             }, resumeTarget = ResumeTarget(providerSetting.executionSource(model), emptyList()))
@@ -1631,7 +1646,7 @@ class TurnEngineTest {
             assertTrue(session.committed.value.currentMessages.first().hasOmittedAttachments())
             session.update { it.choose(settings, ConversationAction.Configure(modelId = b.id)) }
             session.inbox.enqueue(listOf(UIMessagePart.Text("unrelated follow-up")), true)
-            session.commitQueuedMessage((session.inbox.takeNext() as InboxTurn.Message).message)
+            session.commitBaselineInput((session.inbox.takeNext() as InboxTurn.Message).message)
             val bodies = mutableListOf<String>()
             val client = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
@@ -1644,7 +1659,7 @@ class TurnEngineTest {
             val manager = ProviderManager(client, null) { _, _ -> error("no account") }
             val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
             var reads = 0
-            val result = engine.runTurn(session, "send") { chat ->
+            val result = engine.runBaseline(session, "send") { chat ->
                 httpTurn(session, chat, settings, manager, recorder, emptyList()) { _, local -> reads++; local.readText() }
             }
             assertEquals(TurnOutcome.Completed, result)
@@ -1675,7 +1690,7 @@ class TurnEngineTest {
         }
         val store = FakeConversationStore(chat)
         val initial = ConversationSession(chat.id, chat, backgroundScope, store, {}).also { it.initialize(load = { chat }) }
-        assertTrue(engine.runTurn(initial, "read") { localTurn(initial, it, settings, first, listOf(read)) } is TurnOutcome.Failed)
+        assertTrue(engine.runBaseline(initial, "read") { localTurn(initial, it, settings, first, listOf(read)) } is TurnOutcome.Failed)
         val row = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(checkNotNull(store.persisted)))
         val stopped = row.currentMessages.last()
         val original = stopped.getTools().single()
@@ -1691,7 +1706,7 @@ class TurnEngineTest {
             val reopened = ConversationSession(row.id, selected, backgroundScope, FakeConversationStore(selected), {})
                 .also { it.initialize(load = { selected }) }
             val next = ScriptedProvider().apply { enqueueStream { emitText("text", "done"); emit(StreamChunk.Finish("stop")) } }
-            assertEquals(TurnOutcome.Completed, engine.runTurn(reopened, "continue", breakpoint = stopped) {
+            assertEquals(TurnOutcome.Completed, engine.runBaseline(reopened, "continue", breakpoint = stopped) {
                 localTurn(reopened, it, live, next, emptyList())
             })
             val sent = next.inputs.single().flatMap { it.getTools() }.single()
@@ -1762,7 +1777,7 @@ class TurnEngineTest {
             }
             bodies.clear()
             suspend fun resume(claim: ReplyClaim? = null) {
-                val outcome = engine.runTurn(session, "resume", breakpoint = row.currentMessages.last().takeUnless { waiting }, claim = claim) {
+                val outcome = engine.runBaseline(session, "resume", breakpoint = row.currentMessages.last().takeUnless { waiting }, claim = claim) {
                     httpTurn(session, it, live, manager, recorder, tools)
                 }
                 assertEquals(TurnOutcome.Completed, outcome)
@@ -1813,6 +1828,11 @@ class TurnEngineTest {
         val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
+                override suspend fun prepareStep(input: me.rerere.ai.agent.StepInput, rejected: StepRequest?) =
+                    context.prepare(input.history, rejected) { projection ->
+                        compiler.compile(projection, turn.chatParams(executors), null)
+                            .measure(turn.providerSetting, trackPrefix = true, meter = turn.meter)
+                    }
                 override suspend fun prepareStep(messages: List<UIMessage>) = context.prepare(messages, null) { projection ->
                     compiler.compile(projection, turn.chatParams(executors), null).measure(turn.providerSetting, trackPrefix = true, meter = turn.meter)
                 }
@@ -1841,6 +1861,7 @@ class TurnEngineTest {
         val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             AgentRequest(provider, turn.providerSetting, history, tools) to object : AgentHooks {
+                override suspend fun prepareStep(input: me.rerere.ai.agent.StepInput, rejected: StepRequest?) = prepareStep(input.history)
                 override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
                     StepRequest(projection.render(), turn.chatParams(tools)).measure(turn.providerSetting, trackPrefix = true, meter = turn.meter)
                 }

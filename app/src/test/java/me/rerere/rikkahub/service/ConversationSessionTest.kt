@@ -562,7 +562,7 @@ class ConversationSessionTest {
                     session.showPreview(turn, partialReply())
                     awaitCancellation()
                 } finally {
-                    session.interruptReply(turn, AssistantStopReason.CANCELLED)
+                    session.interruptBaseline(turn, AssistantStopReason.CANCELLED)
                     session.finishGeneration(turn)
                 }
             }
@@ -702,7 +702,7 @@ class ConversationSessionTest {
                 emit(step.copy(parts = step.parts + UIMessagePart.Text("next step")))
                 throw failure
             }.onCompletion {
-                session.interruptReply(turn, AssistantStopReason.ERROR)
+                session.interruptBaseline(turn, AssistantStopReason.ERROR)
                 session.finishGeneration(turn)
             }.collect { message ->
                 session.showPreview(turn, message)
@@ -739,7 +739,7 @@ class ConversationSessionTest {
                 emit(partialReply())
                 awaitCancellation()
             }.onCompletion {
-                session.interruptReply(turn, AssistantStopReason.CANCELLED)
+                session.interruptBaseline(turn, AssistantStopReason.CANCELLED)
                 session.finishGeneration(turn)
             }.collect { message ->
                 session.showPreview(turn, message)

@@ -12,7 +12,6 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.AcpConfig
 import me.rerere.rikkahub.data.model.AcpSessionBinding
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.ConversationSession
 import me.rerere.rikkahub.service.ConversationWriteReason
@@ -20,7 +19,6 @@ import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.service.TurnBackend
 import me.rerere.rikkahub.service.TurnOutcome
-import me.rerere.rikkahub.service.asUserMessage
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceStdio
@@ -64,9 +62,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             val selected = session.committed.value.config?.acp ?: reset()
             if (selected.needsReset) reset()
             val previous = selected.binding
-            val input = if (session.usesOriginals) {
-                MessageNode(candidates = listOf(HistoryCandidate.input(queued.asHistoryInput())))
-            } else queued.asUserMessage().toMessageNode()
+            val input = MessageNode(candidates = listOf(HistoryCandidate.input(queued.asHistoryInput())))
             // A brand-new chat must commit the actual first input, never a synthetic empty row.
             // Existing trees (especially loads) are not extended until setup succeeds.
             val firstSend = previous == null && session.committed.value.messageNodes.isEmpty()

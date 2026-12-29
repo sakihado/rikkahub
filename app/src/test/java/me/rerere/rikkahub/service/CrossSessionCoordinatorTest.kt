@@ -200,7 +200,10 @@ class CrossSessionCoordinatorTest {
         val image = UIMessagePart.Image("data:image/png;base64," + "A".repeat(2048))
         val first = UIMessage.user("old").copy(parts = listOf(UIMessagePart.Text("old"), image))
         session.update { it.copy(messageNodes = listOf(first, UIMessage.assistant("notes"), UIMessage.user("new"))
-            .map { message -> MessageNode.of(message) }) }
+            .map { message ->
+                val entry = me.rerere.rikkahub.data.model.AuthoredText(message.role, message.parts)
+                MessageNode(candidates = listOf(me.rerere.rikkahub.data.model.HistoryCandidate(entry.id, null, listOf(entry))))
+            }) }
         val source = session.committed.value
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, includeAttachments = true)
         val (approved, display) = source.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG)
@@ -239,7 +242,8 @@ class CrossSessionCoordinatorTest {
         execute()
         assertEquals(1, calls)
         val saved = checkNotNull(harness.targetStore.persisted)
-        assertTrue(saved.currentMessages.first().parts.last().isOmitted())
+        assertFalse(saved.currentMessages.first().parts.last().isOmitted())
+        assertTrue(ContextHistory(saved).branch.first().parts.last().isOmitted())
         assertEquals(1, ContextHistory(saved).stages.size)
         assertEquals(display.estimatedNetTokens, saved.contextState.records.single().estimatedNetTokens)
     }
@@ -516,7 +520,7 @@ class CrossSessionCoordinatorTest {
 
             // Auto-resolve via TurnApprovalHandler must NOT approve dump_request!
             val approvalHandler = harness.coordinator.turnApprovalHandler(harness.observerId, isDelegatedTurn = false)
-            assertFalse(approvalHandler.tryAutoResolve(harness.observerSession, dumpCardMsg))
+            assertFalse(approvalHandler.tryAutoResolve(harness.observerSession, dumpCardMsg.getTools()))
             // Automatic consumption must fail!
             assertFalse(
                 harness.coordinator.resolveDebugSend(

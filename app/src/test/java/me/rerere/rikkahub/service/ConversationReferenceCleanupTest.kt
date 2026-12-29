@@ -803,10 +803,7 @@ class ConversationReferenceCleanupTest {
         harness.storedConversations[id] = started
 
         val baseStore = harness.createStore(cleanupStore)
-        val originalsStore = object : ConversationStore by baseStore {
-            override val usesOriginals: Boolean = true
-        }
-        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, originalsStore, {})
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, baseStore, {})
         harness.liveSessions[id] = session
         session.initialize(load = { harness.storedConversations[id] })
 

@@ -24,7 +24,6 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.util.AttachmentSize
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
@@ -71,9 +70,6 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.RetainOnce
-import me.rerere.rikkahub.data.model.omitAttachments
-import me.rerere.rikkahub.data.model.restoreAttachment
-import me.rerere.rikkahub.data.model.updateMessageById
 import me.rerere.rikkahub.data.model.withRecord
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
@@ -182,7 +178,7 @@ internal class SessionContext(
         previousSteps = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
             ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
         preparedBudget = prepared.budget
-        preparedScope = result.takeIf { session.usesOriginals }
+        preparedScope = result
         attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
@@ -304,7 +300,7 @@ internal suspend fun runTrackedCompaction(
         } else manager.applyManual(approved, start)
         reportStage("persisting")
         validateTarget()
-        session.commitContext(history, compacted.state, clearSuggestions = true, attachments = approved?.attachments.orEmpty())
+        session.commitContext(history, compacted.state, clearSuggestions = true)
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
@@ -327,17 +323,12 @@ internal suspend fun ConversationSession.commitContext(
     clearSuggestions: Boolean = false,
     requireIdle: Boolean = false,
     reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
-    attachments: List<AttachmentSize> = emptyList(),
 ) {
     currentCoroutineContext().ensureActive()
-    val targets = if (usesOriginals) emptyMap() else attachments.groupBy { it.messageId }
     val updated = update { latest ->
         if (requireIdle) check(getJob() == null && source.nodeIds.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
-        val next = if (targets.isEmpty()) latest else latest.updateCurrentMessages(latest.currentMessages.map { message ->
-            targets[message.id]?.let { message.omitAttachments(it) } ?: message
-        })
-        next.copy(
+        latest.copy(
             contextState = result.copy(policy = latest.contextState.policy),
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
         )
@@ -346,9 +337,7 @@ internal suspend fun ConversationSession.commitContext(
         flush(reason)
     } catch (error: Exception) {
         tryUpdate { latest ->
-            if (latest.contextState != updated.contextState || targets.isNotEmpty() && latest.messageNodes != updated.messageNodes) null
-            else if (targets.isEmpty()) latest.copy(contextState = source.state)
-            else latest.updateCurrentMessages(source.original).copy(contextState = source.state)
+            if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)
         }
         throw error
     }
@@ -437,7 +426,7 @@ internal class ConversationContextController(
         } else {
             val next = ContextManager(null, meter = meter) { _, _ -> error("Local maintenance cannot call a model") }.applyManual(plan, start)
             check(settingsStore.settingsFlow.value.localTarget(chat)?.requestKey == inputs.resources.target?.requestKey) { "维护目标已变化" }
-            session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
+            session.commitContext(history, next.state, requireIdle = true)
         }
         preview
     }
@@ -465,26 +454,18 @@ internal class ConversationContextController(
         }
         val next = ContextManager(target?.setting, meter = meter) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
         check(settingsStore.settingsFlow.value.localTarget(conversation)?.requestKey == target?.requestKey) { "维护目标已变化" }
-        session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
+        session.commitContext(history, next.state, requireIdle = true)
     }
 
     suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int, version: String? = null) {
         session.update { latest ->
-            if (session.usesOriginals) {
-                val history = ContextHistory(latest)
-                require(version != null && history.statusFor(messageId)?.version == version)
-                val (id, slot) = history.locate(messageId, partIndex)
-                val state = latest.contextState
-                latest.copy(contextState = state.copy(omitted = state.omitted.filterNotTo(mutableSetOf()) {
-                    it.source.messageId == id && it.source.index == slot
-                }))
-            } else latest.updateMessageById(messageId) { message ->
-                message.copy(
-                    parts = message.parts.mapIndexed { index, part ->
-                        if (index == partIndex) part.restoreAttachment() else part
-                    }
-                )
-            }
+            val history = ContextHistory(latest)
+            require(version != null && history.statusFor(messageId)?.version == version)
+            val (id, slot) = history.locate(messageId, partIndex)
+            val state = latest.contextState
+            latest.copy(contextState = state.copy(omitted = state.omitted.filterNotTo(mutableSetOf()) {
+                it.source.messageId == id && it.source.index == slot
+            }))
         }
         session.flush()
     }

@@ -58,15 +58,15 @@ class AcpTurnHostTest {
         }
 
     private suspend fun ConversationSession.send(pipe: AgentPipe, fingerprint: String = "fixture"): TurnOutcome =
-        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, if (usesOriginals) queued.copy(id = Uuid.random()) else queued) { prepared ->
+        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, if (committed.value.messageNodes.any { it.selectedId == queued.id }) queued.copy(id = Uuid.random()) else queued) { prepared ->
             TurnEngine().runTurn(this, "test-${Uuid.random()}") { prepared }
         }
 
     @Test fun `fresh then reloaded host sends only the new text and ignores all historical events`() = resume(false)
     @Test fun `v2 ACP reload uses observations without inventing internal model steps`() = resume(true)
 
-    private fun resume(originals: Boolean) = runBlocking {
-        val store = FakeConversationStore(usesOriginals = originals)
+    private fun resume(roundTrip: Boolean) = runBlocking {
+        val store = FakeConversationStore()
         val first = AgentPipe("A2-message") { it.replace("\"loadSession\":false", "\"loadSession\":true") }
         val session = loaded(store)
         assertEquals(TurnOutcome.Completed, session.send(first))
@@ -77,7 +77,7 @@ class AcpTurnHostTest {
         assertEquals(before.currentMessages.last().id, config.acp?.binding?.tailMessageId)
         assertNull(JsonInstant.decodeFromString<ConversationConfig>("{}").acp)
         assertNull(before.fork(before.currentMessages.last().id, emptySet()) { it }!!.config?.acp)
-        store.persisted = before.copy(config = config)
+        store.persisted = if (roundTrip) JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(before)) else before.copy(config = config)
         store.writes.clear()
         val reopened = loaded(store)
         val continuation = AgentPipe("A2-message") { frame ->
@@ -93,7 +93,7 @@ class AcpTurnHostTest {
         assertEquals(continuation.expected.last(), continuation.sent.last())
         assertEquals(listOf("Count", "Two", "Count", "Two"), store.persisted!!.currentMessages.map { it.toText() })
         assertTrue(store.writes.all { (_, c) -> c.messageNodes.take(2) == before.messageNodes && c.currentMessages.none { it.getTools().isNotEmpty() } })
-        if (originals) {
+        if (roundTrip) {
             val answer = store.persisted!!.messageNodes.last().candidates!!.single()
             assertTrue(answer.originals.all { it is me.rerere.rikkahub.data.model.RemoteObservation })
             assertTrue(answer.calls.isEmpty())
@@ -182,8 +182,8 @@ class AcpTurnHostTest {
         assertTrue(error is IOException)
         assertEquals(0, opened)
         withTimeout(8000) {
-            for (originals in listOf(false, true)) for (fail in listOf(false, true)) {
-                val store = FakeConversationStore(initial, usesOriginals = originals)
+            for (fail in listOf(false, true)) {
+                val store = FakeConversationStore(initial)
                 val active = loaded(store)
                 val pipe = AgentPipe("A5-allow")
                 var barrier = false
