@@ -27,6 +27,20 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Keep the fixture byte-identical. Android asset packaging treats .gz specially.
+abstract class FrozenHistoryAssets : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction fun copySource() {
+        source.get().asFile.copyTo(outputDir.file("history-source.bin").get().asFile, overwrite = true)
+    }
+}
+
 android {
     namespace = "me.rerere.rikkahub"
     compileSdk {
@@ -347,6 +361,12 @@ androidComponents {
         extension.buildTypes.findByName("nonMinifiedRelease")?.optimization?.enable = false
     }
     onVariants(selector().withFlavor("distribution" to "github")) { variant ->
+        variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
+            tasks.register<FrozenHistoryAssets>("${variant.name}FrozenHistoryAssets") {
+                source.set(layout.projectDirectory.file("src/test/resources/history-v1/source.sqlite.gz"))
+            },
+            FrozenHistoryAssets::outputDir,
+        )
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
             compileShelldropJniLibs,
             CompileShelldropJniLibsTask::outputDir,

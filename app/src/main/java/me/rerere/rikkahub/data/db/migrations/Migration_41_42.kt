@@ -4,6 +4,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -166,6 +167,13 @@ internal fun SupportSQLiteDatabase.verifyHistory(visit: (String, List<MessageNod
 
 internal fun decodeNodeMessages(entity: MessageNodeEntity): List<UIMessage>? {
     fun decode(raw: String): List<UIMessage>? = try {
+        // UIMessage has a random default id. Missing identity must never turn into a new
+        // candidate whose old exclusion or evidence coordinates no longer apply.
+        val records = JsonInstant.parseToJsonElement(raw).jsonArray
+        require(records.all { entry ->
+            val fields = entry.jsonObject
+            "id" in fields && "role" in fields && "parts" in fields && fields["isContextCheckpoint"] != JsonPrimitive(true)
+        })
         JsonInstant.decodeFromString<List<UIMessage>>(raw)
     } catch (_: IllegalArgumentException) {
         // SerializationException and invalid scalar values (e.g. a malformed message UUID).

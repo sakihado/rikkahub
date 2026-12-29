@@ -13,6 +13,8 @@ SUITES = {
         'restoreResumesAfterMovesAndV2BackupKeepsNewHistory',
         'partialRestoreCannotSubstituteUnrelatedLocalFiles',
         'brokenRowRejectsWholeCopyBeforePublication',
+        'missingFilesAreRecheckedAtRestartBeforeAnyLiveMove',
+        'sourceWalSurvivesInterruptedExportAndRejectedTarget',
     },
     'me.rerere.rikkahub.data.repository.OriginalHistoryRoomTest': {
         'roomCheckpointAndReopenThroughPublishedFactory',
@@ -95,6 +97,10 @@ if __name__ == '__main__':
         run_device(root, sha, Path('app/build/outputs/androidTest-results/connected'))
     else:
         root, sha = Path(sys.argv[1]), sys.argv[2]
+    if sys.argv[3:] == ["initial-upgrade"]:
+        SUITES['me.rerere.rikkahub.data.sync.HistoryUpgradeTest'] -= {
+            'missingFilesAreRecheckedAtRestartBeforeAnyLiveMove', 'sourceWalSurvivesInterruptedExportAndRejectedTarget',
+        }
     if sys.argv[3:] == ["pre-upgrade"]:
         SUITES = {name: methods for name, methods in SUITES.items() if ".repository." in name}
         SUITES["me.rerere.rikkahub.data.repository.OriginalHistoryRoomTest"] = {

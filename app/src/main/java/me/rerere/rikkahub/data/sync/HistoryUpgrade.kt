@@ -28,7 +28,10 @@ internal suspend fun Context.upgradeHistory() {
     val root = File(noBackupFilesDir, "history-upgrade")
     val restore = PendingRestore(root, live, filesDir)
     // A crash between two renames can leave no live file. Always replay the journal first.
-    if (restore.apply { error("Unexpected settings in database upgrade") }) return
+    suspend fun install() = restore.apply(
+        validatePayload = { copy, _ -> validateHistoryCopy(copy) },
+    ) { error("Unexpected settings in database upgrade") }
+    if (install()) return
     if (Files.notExists(live.toPath(), NOFOLLOW_LINKS)) return
     check(live.length() > 0) { "Empty source database" }
     val version = SQLiteConfiguration.openReadOnly(this, live).use { it.version }
@@ -49,8 +52,9 @@ internal suspend fun Context.upgradeHistory() {
         }
         val copy = File(staging, "payload/database/${live.name}")
         snapshot.copyTo(copy)
+        // Keep the complete pre-switch batch past the journal. The first launch validates
+        // before publishing; after interruption validate again before making the moves.
         validateHistoryCopy(copy)
-        // Keep the entire pre-switch batch, even after the journal has been retired.
         Files.move(rescue.toPath(), File(root, "v1-${staging.name}").toPath(), ATOMIC_MOVE)
         restore.publish(staging)
     } finally {
@@ -76,8 +80,11 @@ internal suspend fun Context.validateHistoryCopy(copy: File, incoming: File? = n
         }
         val path = "${FileFolders.UPLOAD}/${source.name}"
         if (incoming != null) checkSupplied(incoming, path)
-        val local = PendingRestore.resolveInside(filesDir, path)
-        return if (source == local) url else Uri.fromFile(local).toString()
+        // /data/user/0 and /data/data can denote the same directory. Validate the canonical
+        // location, but mint URLs in the same namespace as FilesManager and reference cleanup.
+        val local = File(filesDir, path)
+        check(local.canonicalFile == PendingRestore.resolveInside(filesDir, path))
+        return if (source.canonicalFile == local.canonicalFile) url else Uri.fromFile(local).toString()
     }
     if (incoming != null) relocateDraftAttachments(incoming.resolve(CHAT_DRAFTS_FILE), ::relocate)
     val room = AppDatabaseFactory.staged(this, copy, ::relocate)

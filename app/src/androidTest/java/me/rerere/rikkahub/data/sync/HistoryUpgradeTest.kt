@@ -64,7 +64,7 @@ class HistoryUpgradeTest {
     @After fun clean() { root.deleteRecursively() }
 
     private fun source() {
-        GZIPInputStream(assets.open("source.sqlite.gz")).use { input -> file.outputStream().use { input.copyTo(it) } }
+        GZIPInputStream(assets.open("history-source.bin")).use { input -> file.outputStream().use { input.copyTo(it) } }
         ZipFile(backup).use { zip ->
             for (entry in zip.entries()) {
                 if (entry.name in setOf("settings.json", DatabaseBackup.ARCHIVE_DATABASE)) continue
@@ -181,6 +181,49 @@ class HistoryUpgradeTest {
         assertEquals("local", collision.readText())
         opened { _, repository -> assertEquals(0, repository.countConversations()) }
         assertFalse(context.filesDir.resolve(CHAT_DRAFTS_FILE).exists())
+    }
+
+    @Test fun missingFilesAreRecheckedAtRestartBeforeAnyLiveMove() = runBlocking {
+        opened { room, _ -> manager(room).stageRestore(backup, true, false) }
+        val late = context.filesDir.resolve("upload/draft.txt").apply { parentFile!!.mkdirs(); writeText("different") }
+        val error = runCatching { BackupManager.applyPendingRestore(context, JsonInstant) }.exceptionOrNull()
+        assertTrue(error is RestoreFailedException)
+        assertEquals("different", late.readText())
+        assertFalse(context.filesDir.resolve(CHAT_DRAFTS_FILE).exists())
+        opened { _, repository -> assertEquals(0, repository.countConversations()) }
+    }
+
+    @Test fun sourceWalSurvivesInterruptedExportAndRejectedTarget() = runBlocking {
+        source()
+        // Copy the main file and committed WAL before closing the writer, then use that stopped copy.
+        val db = root.resolve("source.db")
+        file.renameTo(db).also { check(it) }
+        val config = io.requery.android.database.sqlite.SQLiteDatabaseConfiguration(db.path,
+            io.requery.android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
+        io.requery.android.database.sqlite.SQLiteDatabase.openDatabase(SQLiteConfiguration.configure(context, config), null) {
+            error("corrupt")
+        }.use { writer ->
+            writer.enableWriteAheadLogging()
+            DatabaseBackup.checkpoint(writer)
+            writer.execSQL("UPDATE ConversationEntity SET title='wal-marker' WHERE id=?", arrayOf(design.toString()))
+            db.copyTo(file)
+            File(db.path + "-wal").copyTo(File(file.path + "-wal"))
+        }
+        val aborted = context.noBackupFilesDir.resolve("history-upgrade/preparing-aborted/payload/database/rikka_hub")
+        aborted.parentFile!!.mkdirs()
+        aborted.writeText("incomplete export")
+        context.upgradeHistory()
+        assertFalse(aborted.exists())
+        opened { room, repository ->
+            assertEquals("wal-marker", repository.getConversationById(design)!!.title)
+            manager(room).stageRestore(backup, true, true)
+        }
+        val target = restoreRoot.resolve("pending/payload/database/rikka_hub")
+        target.writeText("corrupt target")
+        val failure = runCatching { BackupManager.applyPendingRestore(context, JsonInstant) }.exceptionOrNull()
+        assertTrue(failure is RestoreFailedException)
+        opened { _, repository -> assertEquals("wal-marker", repository.getConversationById(design)!!.title) }
+        verifyBatch()
     }
 
     @Test fun brokenRowRejectsWholeCopyBeforePublication() = runBlocking {

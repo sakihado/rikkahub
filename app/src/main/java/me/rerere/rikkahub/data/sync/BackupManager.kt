@@ -270,7 +270,16 @@ class BackupManager(
         ): Boolean = withContext(Dispatchers.IO) {
             pendingRestore(context).apply(
                 onIsolation, context.conversationReferences(),
-                prepareConversations = { SettingsStore.prepareConversationRestore(context, it) },
+                validatePayload = { copy, files -> context.validateHistoryCopy(copy, files) },
+                prepareConversations = { replacing ->
+                    if (replacing) {
+                        // A pre-upgrade journal can already have moved a v1 file. Roll back that
+                        // whole batch, rather than committing settings before validating the DB.
+                        val installed = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
+                        check(SQLiteConfiguration.openReadOnly(context, installed).use { it.version } == 42)
+                    } else context.upgradeHistory()
+                    SettingsStore.prepareConversationRestore(context, replacing)
+                },
             ) { settingsJson ->
                 SettingsStore.restoreBeforeInitialization(
                     context = context,

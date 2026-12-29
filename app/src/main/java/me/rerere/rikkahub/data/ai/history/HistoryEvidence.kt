@@ -85,6 +85,8 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     val userAnswer: String? get() {
         val tool = call ?: return null
         if (message.role != MessageRole.ASSISTANT || !tool.isLocallyOwned || tool.toolName != ASK_USER_TOOL_NAME) return null
+        // A stored human decision is distinct from the status or absence of a tool receipt.
+        if (message.originalSite?.imported == true) return (tool.approvalState as? ToolApprovalState.Answered)?.answer
         if (tool.retired) {
             if (tool.outcomeUnknown || tool.startedAt != null) return null
         } else if (tool.lacksFinalResult) return null
@@ -136,7 +138,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
 
     // Preserve the legacy character coordinates: archive refs point at raw output, tool refs include arguments.
     fun text(): String = when {
-        call != null && call.retired && userAnswer != null ->
+        call != null && (call.retired || message.originalSite?.imported == true) && userAnswer != null ->
             "tool: ${call.toolName}\ninput: ${call.input}\nUser answer:\n$userAnswer"
         call != null -> "tool: ${call.toolName}\ninput: ${call.input}\noutput:\n" + if (archive != null) "" else {
             call.output.joinToString("\n") { output ->

@@ -45,6 +45,7 @@ internal class PendingRestore(
         onIsolation: (String) -> Unit = {},
         references: ConversationReferences = ConversationReferences.Unavailable,
         prepareConversations: suspend (replacingDatabase: Boolean) -> Unit = {},
+        validatePayload: suspend (database: File, files: File) -> Unit = { _, _ -> },
         restoreSettings: suspend (String) -> Unit,
     ): Boolean {
         // Completed restores must never be replayed, even if cleanup was interrupted.
@@ -59,6 +60,10 @@ internal class PendingRestore(
             Json.decodeFromString<List<RestoreEntry>>(journal.readText())
         } else {
             try {
+                // An older binary may have queued the restore. Recheck the actual copy and the
+                // final local file namespace before merging drafts or moving even one live file.
+                val database = File(pending, "payload/database/${databaseFile.name}")
+                if (database.isFile) validatePayload(database, File(pending, "payload/files"))
                 buildEntries().also { writeDurably(journal, Json.encodeToString(it)) }
             } catch (e: CancellationException) {
                 throw e
