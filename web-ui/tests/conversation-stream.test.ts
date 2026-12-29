@@ -166,6 +166,21 @@ test("continuous header, checkpoint, terminal and removal commits equal full sna
   assert.deepEqual(removed.conversation, { ...complete, messages: [node("a", "complete", "v5")] });
 });
 
+test("another original on the same answer refreshes retained versions without replacing unrelated bodies", () => {
+  const initialState = apply(null, snapshot);
+  const active = apply(initialState, {
+    ...rename, appended: [answer], retainedContext: [status("m-q", "v2")], keepPreview: false,
+  });
+  const updated = apply(active, {
+    ...rename, prevCommitSeq: 2, commitSeq: 3,
+    delta: { ...rename.delta, messages: [node("a", "after supplement", "v3")] },
+    retainedContext: [status("m-q", "v3")], keepPreview: false,
+  });
+  assert.equal(updated.conversation.messages[0].contextStatus?.version, "v3");
+  assert.equal(updated.conversation.messages[0].messages, question.messages);
+  assert.equal(updated.conversation.messages[1].contextStatus?.version, "v3");
+});
+
 test("a snapshot restores one active branch overlay without overwriting selected history", () => {
   const branch: MessagePreviewEventDto = {
     ...preview,

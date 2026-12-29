@@ -47,10 +47,11 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 | 算法、状态、授权、实际派发次数和失败分支 | 模块测试；跨组件用真实业务入口配可控模型、工具和故障点 | 点击页面不能证明恰好一次派发 |
 | Android 上历史原件重读、事务、回滚、索引 | `./tools/e2e.sh room`，仅跑隔离的 `OriginalHistoryRoomTest` 和 `ConversationRepositoryTransactionTest` | 不含旧库迁移、备份恢复、日用切换 |
 | 聊天、排队、停止、编辑、恢复、冷启动、断流与 502 | `./tools/e2e.sh smoke`，完整 Debug App 和本机模拟模型 | 不证明[隔离 v2 已走生成链](../docs/message-history-design.md#h04-从实际消费者撤下聚合回复的写入职责)，也不证明待发队列跨进程保留 |
+| 隔离 v2 页面、生成、补充与强停重开 | `./tools/e2e.sh originals`，测试 APK 专有装配，复用下述聊天脚本 | 不含 v1 导入、真实供应商或日用库切换 |
 | 聊天列表布局及组件交互 | Actions 的 `compose` 模式 | 不证明完整会话行为 |
 | 真实流式回复和用量 | 独立授权的 `live`，见下文 | 不替代确定性的回归 |
 
-设备组在已推送且干净的分支手动触发，依赖已登录的 `gh`、`jq`、Python 3。`room`、`smoke`、`live` 不运行常规 Gradle 单测或发布任务，不代替 `pre-push`。长任务放后台。复核基线、候选版本、实际用例和未验项；测试环境故障与业务失败分开处理。`room` 按类名和方法核对实际 XML，缺项、跳过、重复、失败均不通过，报告见 `build/e2e/room-<运行 ID>-*/`。
+设备组在已推送且干净的分支手动触发，依赖已登录的 `gh`、`jq`、Python 3。`room`、`smoke`、`originals`、`live` 不运行常规 Gradle 单测或发布任务，不代替 `pre-push`。长任务放后台。复核基线、候选版本、实际用例和未验项；测试环境故障与业务失败分开处理。`room` 按类名和方法核对实际 XML，缺项、跳过、重复、失败均不通过，报告见 `build/e2e/room-<运行 ID>-*/`。
 
 **取回报告不重跑。** `./tools/e2e.sh collect <运行 ID> [完整 SHA]` 默认核对 HEAD；工作树已推进时指定原提交，不取「最近一次」。按受测提交的校验脚本版本选择本地兼容规则，不能凭缺少文件或阶段降级。旧版四请求只按当时记录的用户输入或交错历史验收，不证明断流、502 或错误卡检查通过。未知版本保留报告，改用匹配的可信工作树复核；不要因此重新派发，尤其是 `live`。更新报告契约时同步核对 `tools/e2e.sh` 与工具回归。
 
@@ -59,7 +60,8 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 - **为什么提前做**：在内核重构中，以用户实际操作和真实出站请求约束行为，不把测试绑在某版会话内部结构上。`ChatSmokeTest` 启动完整 GitHub Debug，在一次性模拟器中通过 UI Automator 操作；首阶段写入合成会话与模型配置，故障阶段按场景切换网络重试，复用 `app/src/mock` 下的本机模型服务，不读账号或模型密钥。不要把 `tools/e2e/run-smoke.sh` 指向开发设备。
 - **聊天与停止**（`chat → restart`）：第一轮完成，第二轮收到片段后由服务器保持连接。连续排两条，点停止后要同时观察到服务端断连和队列暂停；改第一条再恢复。核对四次出站的问答顺序，停止时的正文仍在，旧稿未发，新稿只开一轮。全部发完后强停再启动，查原会话、Room 顺序与 `CANCELLED`；不验证尚未发送的队列能否跨进程恢复。
 - **断流和拒绝**（`disconnect → gateway → reopen`）：关闭网络重试，首段正文可见后由模拟端重置连接，核对网络错误、未完成原文与 `ERROR`。再冷启动，开启重试，下一请求仍有前面的正文。模拟端返回 HTTP 502、服务码 `context_length_exceeded`，应显示服务端错误，不缩减重发、不生成虚假回复。再重开核对历史不重放。五阶段共六次请求；正常阶段的意外错误卡不通过，「未完成输出」本身不是错误卡。
-- **失败怎么查**：本地 `build/e2e/smoke-<运行 ID>-*/`，云端 `chat-smoke` 保留三天。先看 `result.txt`、`steps.txt` 和只记录合成标识的 `requests.jsonl`，再看相应截图、界面树、测试输出和过滤日志。启动前失败可能只有 Actions 日志。只分析授权范围内的证据，修复后在新提交重跑；不在 CI 内循环改代码、推送或自动追加付费请求。
+- **隔离 v2（originals）**：在另一台一次性模拟器上用 `OriginalHistoryRunner` 替换 Room 与仓库装配，保留同一测试库、会话和候选。先跑相同五阶段，检查实际采纳响应、未完成正文、失败尝试与重开后的身份。再经 `supplement → verify` 在流式中补充、普通排队，放行 `get_time_info`，核对工具结果后才带补充，普通队列另开一轮；再次强停重开，不重放。共七阶段九次请求，核对 `originals` 身份行与各阶段证据。不是把 `room` 和 `smoke` 结果相加。
+- **失败怎么查**：本地 `build/e2e/smoke-<运行 ID>-*/` 或 `build/e2e/originals-<运行 ID>-*/`，云端 `chat-smoke` 或 `chat-originals` 保留三天。先看 `result.txt`、`steps.txt` 和只记录合成标识的 `requests.jsonl`，再看相应截图、界面树、测试输出和过滤日志。启动前失败可能只有 Actions 日志。只分析授权范围内的证据，修复后在新提交重跑；不在 CI 内循环改代码、推送或自动追加付费请求。
 
 #### 单次在线验收（live）
 

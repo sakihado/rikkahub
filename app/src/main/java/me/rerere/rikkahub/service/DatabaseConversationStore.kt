@@ -239,7 +239,7 @@ internal class DatabaseConversationStore(
         conversationId: Uuid,
         assistantId: Uuid? = null,
         project: Project? = null,
-    ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project)
+    ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project, originals = usesOriginals)
 
     suspend fun loadConversation(conversationId: Uuid): Conversation? {
         val conversation = conversationRepo.getConversationById(conversationId) ?: return null

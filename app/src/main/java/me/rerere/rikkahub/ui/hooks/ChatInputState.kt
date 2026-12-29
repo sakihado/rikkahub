@@ -15,6 +15,7 @@ class ChatInputState {
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
+    var editingVersion: String? = null
 
     /** 编辑中的消息允许改思考内容时不为 null，见 [setContents] */
     var editingReasoning by mutableStateOf<TextFieldState?>(null)
@@ -26,6 +27,7 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
         editingMessage = null
+        editingVersion = null
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
@@ -38,6 +40,7 @@ class ChatInputState {
         val original = editingParts.orEmpty()
         messageContent = messageContent.filter { it !in original }
         editingMessage = null
+        editingVersion = null
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
@@ -134,6 +137,7 @@ class ChatInputState {
             attachments = messageContent.toList(),
             updatedAt = updatedAt,
             editingMessage = editingMessage,
+            editingVersion = editingVersion,
             editingReasoning = editingReasoning?.text?.toString(),
             editingParts = editingParts?.toList(),
         )
@@ -149,6 +153,7 @@ class ChatInputState {
                 clearInput()
                 return
             }
+            editingVersion = draft.editingVersion
             val originalParts = draft.editingParts
             if (originalParts != null) {
                 setContents(originalParts)
@@ -170,6 +175,7 @@ class ChatInputState {
         }
 
         editingMessage = null
+        editingVersion = null
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
@@ -220,7 +226,7 @@ class ChatInputState {
     fun shouldDeleteFileOnRemove(part: UIMessagePart): Boolean {
         val url = part.attachmentUrlOrNull() ?: return false
         if (!url.startsWith("file:")) return false
-        return !isEditing() || url !in editingAttachmentUrls
+        return url !in editingAttachmentUrls
     }
 
     /**

@@ -316,7 +316,7 @@ fun Route.conversationRoutes(
             chatService.initializeConversation(uuid)
             val original = chatService.getConversation(uuid)?.getMessageNodeByMessageId(messageId)
                 ?.messages?.singleOrNull { it.id == messageId } ?: throw NotFoundException("Message not found")
-            chatService.perform(uuid, ConversationAction.Edit(messageId, original.restoreWebParts(request.parts), expected = original))
+            chatService.perform(uuid, ConversationAction.Edit(messageId, original.restoreWebParts(request.parts), expected = original, version = request.version))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -351,7 +351,7 @@ fun Route.conversationRoutes(
             val request = call.receive<SelectMessageNodeRequest>()
 
             chatService.initializeConversation(uuid)
-            chatService.perform(uuid, ConversationAction.Select(nodeId, request.selectIndex))
+            chatService.perform(uuid, ConversationAction.Select(nodeId, request.selectIndex, request.version))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }

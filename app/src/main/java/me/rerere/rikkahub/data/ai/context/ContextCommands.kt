@@ -31,7 +31,7 @@ data class ContextCommand(
 @Serializable
 data class ContextResponse(val text: String = "", val tokens: Int = 0, val nextOffset: Int? = null)
 
-internal fun ContextHistory.target(command: ContextCommand): UIMessage {
+internal fun ContextHistory.validateCommand(command: ContextCommand): MessageContextStatus {
     val status = statusFor(command.messageId)
         ?: throw ContextStateException("MESSAGE_NOT_IN_BRANCH", "消息已不在当前分支")
     if (status.version != command.version) {
@@ -49,7 +49,23 @@ internal fun ContextHistory.target(command: ContextCommand): UIMessage {
         }
     }
     if (command.index != -1) require(status.tools.any { it.index == command.index })
-    return byId.getValue(command.messageId)
+    return status
+}
+
+/** Validate the external version *before* translating its display coordinates. */
+internal fun ContextHistory.resolve(command: ContextCommand): ContextCommand {
+    validateCommand(command)
+    val scope = cards[command.messageId] ?: return command
+    val (id, slot) = if (command.index >= 0) locate(command.messageId, command.index) else {
+        require(command.action == ContextAction.PREVIEW || command.action == ContextAction.SUMMARY)
+        scope.ids.single { statusFor(it)?.hasBody == true } to -1
+    }
+    return command.copy(messageId = id, index = slot, version = checkNotNull(statusFor(id)).version)
+}
+
+internal fun ContextHistory.target(command: ContextCommand): UIMessage {
+    val resolved = resolve(command)
+    return byId.getValue(resolved.messageId)
 }
 
 internal fun ContextHistory.summarySource(command: ContextCommand): Pair<List<UIMessage>, String> {
@@ -73,6 +89,48 @@ internal suspend fun ContextHistory.applyCommand(
     params: TextGenerationParams? = null,
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
 ): ContextHistory {
+    val card = cards[command.messageId]
+    if (card != null) {
+        validateCommand(command)
+        if (command.index >= 0 || command.action == ContextAction.SUMMARY) {
+            return applyCommand(resolve(command), provider, params, meter)
+        }
+        val ids = card.ids.toSet()
+        if (command.action == ContextAction.EXCLUDE) {
+            val invalid = ids.flatMapTo(mutableSetOf(), ::affectedHandoffs)
+            return copy(state = state.copy(
+                excludedMessages = state.excludedMessages + card.id,
+                work = state.work.filterNot { it.branch.any(ids::contains) },
+                checkpoints = state.checkpoints.filterNot { it.id in invalid },
+                pins = state.pins.filterNotTo(mutableSetOf()) { it.messageId in ids },
+                retain = state.retain.filterNotTo(mutableSetOf()) { it.source.messageId in ids },
+                lastUnproductiveSource = null,
+            ))
+        }
+        if (command.action == ContextAction.INCLUDE) {
+            val skipped = state.checkpoints.filter { checkpoint ->
+                checkpoint.evidence == null && checkpoint.covered.any { it.id in ids }
+            }
+            val invalid = skipped.flatMapTo(mutableSetOf()) { setOf(it.id) + state.descendants(it.id) }
+            return copy(state = state.copy(excludedMessages = state.excludedMessages - card.id,
+                checkpoints = state.checkpoints.filterNot { it.id in invalid }, lastUnproductiveSource = null))
+        }
+        if (command.action == ContextAction.TRIM) {
+            val targets = trimCandidates(trimStats(provider, null, params, meter)).filter { it.messageId in ids }
+            if (targets.isEmpty()) throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
+            return trimmed(targets, manual = true)
+        }
+        var current = this
+        for (id in ids) {
+            val row = checkNotNull(current.statusFor(id))
+            if (row.excluded || !row.hasBody && command.action !in setOf(ContextAction.CANCEL_NEXT,
+                    ContextAction.PIN_ALL, ContextAction.UNPIN_ALL)) continue
+            if (command.action == ContextAction.PIN_ALL && !row.hasBody && row.tools.isEmpty()) continue
+            if (command.action == ContextAction.NEXT && row.bodyPinned) continue
+            current = current.applyCommand(command.copy(messageId = id, version = row.version), provider, params, meter)
+        }
+        return current
+    }
     val message = target(command)
     val status = requireNotNull(statusFor(message.id))
     val body = message.bodySource()

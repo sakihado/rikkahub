@@ -14,6 +14,8 @@ internal inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) 
     for (candidate in history) for (entry in candidate.pending) visit(entry.input.parts)
     for (candidate in history) for (item in candidate.originals) {
         when (item) {
+            is AuthoredText -> visit(item.parts)
+            is RemoteObservation -> visit(item.changes.values.toList())
             is HistoryInput -> visit(item.parts)
             is ModelResponse -> visit(item.blocks.mapNotNull {
                 (it as? ResponseBlock.Content)?.part ?: (it as? ResponseBlock.External)?.part

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -30,8 +32,8 @@ internal enum class DebugOperation(val arguments: String) {
     SEND("text and/or attachments, answer=true (false adds only)"),
     STOP(""), RESUME_QUEUE(""), REMOVE_QUEUED("itemId"), EDIT_QUEUED("itemId, text and/or attachments"),
     REGENERATE("messageId"), CONTINUE("messageId of resumable tail"),
-    EDIT("messageId, replacement text and/or attachments"), DELETE("messageId"),
-    SELECT("nodeId, index"), FORK("messageId; the new chat is not authorized"),
+    EDIT("messageId, version for v2, replacement text and/or attachments"), DELETE("messageId"),
+    SELECT("nodeId, index, selected context.version for v2"), FORK("messageId; the new chat is not authorized"),
     SET_TITLE("text"), SET_PROMPT("text"), CLEAR_PROMPT(""),
     CONFIGURE("modelId and/or reasoning"), SEARCH("web and/or builtIn"),
     CONTEXT("messageId, version, command, optional index/text/trimTools"),
@@ -39,7 +41,7 @@ internal enum class DebugOperation(val arguments: String) {
     REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
     MAINTAIN("options and version from debug_read maintenance; confirmModel=true only for a paid SMART plan"),
     TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
-    RESTORE_ATTACHMENT("messageId, index"), IGNORE_SIGNATURES("messageId, enabled"),
+    RESTORE_ATTACHMENT("messageId, index, version for v2"), IGNORE_SIGNATURES("messageId, enabled"),
     DUMP_REQUEST("no extra fields; manual single-shot approval only, exports sanitized StepRequest + outbound HTTP JSON"),
 }
 
@@ -57,6 +59,14 @@ private fun JsonObject.flag(key: String): Boolean = boolArg(key)
 internal fun Conversation.messageById(id: Uuid) = requireNotNull(
     getMessageNodeByMessageId(id)?.messages?.firstOrNull { it.id == id }
 ) { "Unknown message" }
+
+/** Diagnostics may inspect alternatives but cannot expose an excluded original via its parent. */
+internal fun Conversation.hiddenFromDebug(id: Uuid): Boolean {
+    val excluded = contextState.excludedMessages
+    if (id in excluded) return true
+    val candidate = getMessageNodeByMessageId(id)?.candidates?.singleOrNull { it.id == id } ?: return false
+    return candidate.originalRows().any { it.id in excluded || it.originalSite?.supplement == true && candidate.questionId in excluded }
+}
 
 internal fun UIMessagePart.isDebugAttachment() = this is UIMessagePart.Image || this is UIMessagePart.Audio ||
     this is UIMessagePart.Document || this is UIMessagePart.Video
@@ -78,6 +88,12 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
     fun int(key: String) = args.intArg(key.also { used += it }).also { require(it >= 0) }
     fun bool(key: String) = args.flag(key.also { used += it })
     fun message() = chat.messageById(id("messageId"))
+    fun version(messageId: Uuid): String? {
+        if (chat.getMessageNodeByMessageId(messageId)?.candidates == null) return null
+        val supplied = string("version")
+        require(ContextHistory(chat).statusFor(messageId)?.version == supplied) { "Stale selection" }
+        return supplied
+    }
     val operation = DebugOperation.valueOf(string("action").uppercase())
     val details = mutableListOf<String>()
     fun parts(): List<UIMessagePart> = buildList {
@@ -93,7 +109,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
                 val ref = item.jsonObject
                 require(ref.keys == setOf("messageId", "index"))
                 val source = chat.messageById(Uuid.parse(ref.stringArg("messageId")))
-                require(source.id !in chat.contextState.excludedMessages)
+                require(!chat.hiddenFromDebug(source.id))
                 val part = source.parts[ref.intArg("index")]
                 require(part.isDebugAttachment())
                 details += when (part) {
@@ -115,10 +131,14 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
         DebugOperation.EDIT_QUEUED -> ConversationAction.EditQueued(id("itemId"), parts())
         DebugOperation.REGENERATE -> ConversationAction.Regenerate(message().id)
         DebugOperation.CONTINUE -> ConversationAction.Continue(message().id)
-        DebugOperation.EDIT -> ConversationAction.Edit(message().id, parts())
+        DebugOperation.EDIT -> message().let { ConversationAction.Edit(it.id, parts(), version = version(it.id)) }
         DebugOperation.DELETE -> ConversationAction.Delete(message().id)
-        DebugOperation.SELECT -> ConversationAction.Select(id("nodeId"), int("index")).also { select ->
-            require(chat.messageNodes.any { it.id == select.nodeId && select.index in it.messages.indices })
+        DebugOperation.SELECT -> {
+            val nodeId = id("nodeId")
+            val node = chat.messageNodes.single { it.id == nodeId }
+            val index = int("index")
+            require(index in node.messages.indices)
+            ConversationAction.Select(nodeId, index, version(node.selectedId))
         }
         DebugOperation.FORK -> ConversationAction.Fork(message().id)
         DebugOperation.SET_TITLE -> ConversationAction.SetTitle(string("text").also { require(it.isNotBlank()) })
@@ -162,8 +182,10 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
         DebugOperation.TRIM -> ConversationAction.Trim(int("keep"))
         DebugOperation.COMPRESS -> ConversationAction.Compress(if ("text" in args) string("text") else "", int("keep"))
         DebugOperation.COMPACT_ATTACHMENTS -> ConversationAction.CompactAttachments(int("keep"))
-        DebugOperation.RESTORE_ATTACHMENT -> ConversationAction.RestoreAttachment(message().id, int("index")).also {
-            require(chat.messageById(it.messageId).parts[it.index].isDebugAttachment())
+        DebugOperation.RESTORE_ATTACHMENT -> message().let {
+            val index = int("index")
+            require(!chat.hiddenFromDebug(it.id) && it.parts[index].isDebugAttachment())
+            ConversationAction.RestoreAttachment(it.id, index, version(it.id))
         }
         DebugOperation.IGNORE_SIGNATURES -> ConversationAction.IgnoreSignatures(message().id, bool("enabled"))
         DebugOperation.DUMP_REQUEST -> ConversationAction.DumpRequest

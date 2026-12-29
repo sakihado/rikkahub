@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
@@ -129,7 +130,7 @@ internal class ConversationTurnCoordinator(
                     conversationStore.cleanupQueuedAttachments(queued)
                     return@launchGenerationJob
                 }
-                val previousIds = session.committed.value.currentMessages.mapTo(HashSet()) { it.id }
+                val previousIds = session.committed.value.messageNodes.mapTo(HashSet()) { it.selectedId }
                 val result = if (queued.answer && session.committed.value.config?.acp != null) {
                     acp.send(session, queued) { prepared ->
                         diagnostics.record(conversationId, "initial_flush_ok", "persisted", requestId = receipt)
@@ -155,8 +156,9 @@ internal class ConversationTurnCoordinator(
                     check(result !is TurnOutcome.AwaitingApproval) {
                         context.getString(R.string.chat_page_voice_tool_approval)
                     }
-                    session.committed.value.currentMessages
-                        .filter { it.id !in previousIds && it.role == MessageRole.ASSISTANT }
+                    session.committed.value.messageNodes.filter { it.selectedId !in previousIds }
+                        .flatMap { it.selectedCandidate?.originalRows() ?: listOf(it.currentMessage) }
+                        .filter { it.role == MessageRole.ASSISTANT }
                         .joinToString("\n") { it.toText() }
                 })
                 // Voice owns playback, including when its observer has already left the page.
@@ -244,6 +246,8 @@ internal class ConversationTurnCoordinator(
     fun regenerateAtMessage(conversationId: Uuid, messageId: Uuid, debugRequestId: String? = null) {
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
+            if (session.usesOriginals && session.isInitialized &&
+                session.committed.value.getMessageNodeByMessageId(messageId)?.selectedId != messageId) return
             val previousJob = session.getJob()
             val job = launchGenerationJob(conversationId, true) {
                 try {
@@ -255,11 +259,12 @@ internal class ConversationTurnCoordinator(
                     val node = session.committed.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
+                    if (node.candidates != null && node.selectedId != messageId) return@launchGenerationJob
                     if (node.role == MessageRole.USER) {
                         session.tryUpdate { conversation ->
                             val index = conversation.messageNodes.indexOfFirst { it.id == node.id }
                             // 查找之后这条消息被删掉了
-                            if (index == -1) return@tryUpdate null
+                            if (index == -1 || conversation.messageNodes[index].selectedId != messageId) return@tryUpdate null
                             conversation.copy(messageNodes = conversation.messageNodes.take(index + 1))
                         } ?: return@launchGenerationJob
                         session.flush()

@@ -77,6 +77,7 @@ interface EditDraft {
 }
 
 interface EditingSession {
+  version?: string;
   messageId: string;
   sourceParts: UIMessagePart[];
   textPartIndex: number | null;
@@ -731,9 +732,10 @@ function ConversationsPageInner() {
       if (!activeId) return;
       await api.post<{ status: string }>(`conversations/${activeId}/nodes/${nodeId}/select`, {
         selectIndex,
+        version: detail?.messages.find((node) => node.id === nodeId)?.contextStatus?.version,
       });
     },
-    [activeId],
+    [activeId, detail],
   );
 
   const handleDeleteMessage = React.useCallback(
@@ -763,11 +765,13 @@ function ConversationsPageInner() {
     (message: MessageDto) => {
       if (!activeId || (message.role !== "USER" && message.role !== "ASSISTANT")) return;
 
-      const draft = toEditDraft(message);
+      const fixed = new Set(message.supplementIndices);
+      const draft = toEditDraft({ ...message, parts: message.parts.filter((_, index) => !fixed.has(index)) });
       if (!draft) return;
 
       setEditingSession({
         messageId: message.id,
+        version: detail?.messages.find((node) => node.messages[node.selectIndex]?.id === message.id)?.contextStatus?.version,
         sourceParts: draft.sourceParts,
         textPartIndex: draft.textPartIndex,
       });
@@ -777,7 +781,7 @@ function ConversationsPageInner() {
       store.setText(key, draft.text);
       store.addParts(key, draft.attachments);
     },
-    [activeId],
+    [activeId, detail],
   );
 
   const handleCancelEdit = React.useCallback(() => {
@@ -810,7 +814,7 @@ function ConversationsPageInner() {
 
     await api.post<{ status: string }>(
       `conversations/${activeId}/messages/${editingSession.messageId}/edit`,
-      { parts: stripEditDraftMetadata(nextParts) },
+      { parts: stripEditDraftMetadata(nextParts), version: editingSession.version },
     );
 
     setEditingSession(null);

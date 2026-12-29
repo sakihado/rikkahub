@@ -1,5 +1,12 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.rikkahub.service.hiddenFromDebug
+import me.rerere.rikkahub.service.ConversationDisplay
+import me.rerere.rikkahub.ui.pages.chat.TimelineProjection
+import me.rerere.rikkahub.ui.pages.chat.TimelineProjectionConfig
+import me.rerere.rikkahub.ui.components.richtext.MarkdownDocumentCache
+import me.rerere.rikkahub.web.dto.toDto
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.agent.StepRequest
@@ -55,6 +62,73 @@ class OriginalContextTest {
         val body = ContextBaselineWorkloads.captureWireBody(route, measured.step)
         assertEquals(body, ContextBaselineWorkloads.captureWireBody(route, request))
         return body
+    }
+
+    @Test fun `answer operations resolve local rows irrespective of paragraph layout or reused tool id`() = isolated {
+        val start = ExecutionStart(chat.id, a.executionSource(model), 1, "first")
+        val resume = ExecutionStart(chat.id, google.executionSource(model), 1, "next")
+        val left = call()
+        val right = call()
+        val one = step().copy(executionId = start.id)
+        val two = step(input, route = google).copy(executionId = resume.id)
+        val attempt = ModelAttempt(one.id)
+        val retry = ModelAttempt(two.id)
+        val first = ModelResponse(one.id, listOf(ResponseBlock.Content(text("Intro\n\nDetails").single()), left), attemptId = attempt.id)
+        val second = ModelResponse(two.id, listOf(right, ResponseBlock.Content(text("Final").single())), attemptId = retry.id)
+        val saved = repo.insertConversation(chat.append(start, one, attempt, first, result(left, "alpha"),
+            ExecutionEnd(start.id, AssistantStopReason.CANCELLED), resume, input, two, retry, second, result(right, "beta"),
+            ExecutionEnd(resume.id, AssistantStopReason.COMPLETED)))
+        val loaded = reopen(saved.id)
+        val history = ContextHistory(loaded)
+        val card = loaded.messageNodes.last()
+        val text = card.currentMessage.toText()
+        assertTrue(text.indexOf("Details") < text.indexOf("用户补充") && text.indexOf("android-constraint") < text.indexOf("Final"))
+        assertEquals(text, card.buildFavoritePreview())
+        val status = checkNotNull(history.statusFor(answer.id))
+        val web = loaded.toDto().messages.last()
+        assertEquals(status, web.contextStatus)
+        assertEquals(listOf(2, 3), web.messages.single().supplementIndices)
+        assertEquals(listOf(1, 4), status.tools.map { it.index })
+        val projections = listOf(false, true).map { split ->
+            val timeline = TimelineProjection.project(ConversationDisplay(loaded, null), history, MarkdownDocumentCache(),
+                TimelineProjectionConfig(splitAssistantParagraphs = split, selectedMessages = setOf(answer.id)))
+            assertTrue(timeline.items.isNotEmpty())
+            timeline.items.forEach {
+                assertEquals(answer.id, it.messageId)
+                assertEquals(text, timeline.message(it).toText())
+                assertEquals(2, timeline.message(it).executionSegments.size)
+                assertTrue(timeline.matchesCommitted(card.currentMessage))
+            }
+            timeline.items.size
+        }
+        assertNotEquals(projections.first(), projections.last())
+        val marked = history.command(answer.id, ContextAction.PIN_TOOL, 4)
+        assertEquals(second.id, marked.state.pins.single().messageId)
+        assertEquals(0, marked.state.pins.single().index)
+        assertEquals(first.id to 1, history.locate(answer.id, 1))
+        val excluded = marked.command(answer.id, ContextAction.EXCLUDE)
+        assertTrue(excluded.state.pins.isEmpty())
+        assertTrue(excluded.modelBranch.none { it.answerOrInput == answer.id })
+        assertFalse("android-constraint" in wire(excluded))
+        assertTrue("android-constraint" in wire(excluded.command(answer.id, ContextAction.INCLUDE)))
+        assertTrue(loaded.copy(contextState = history.command(input.id, ContextAction.EXCLUDE).state).hiddenFromDebug(answer.id))
+        val stale = ContextCommand(answer.id, status.version, ContextAction.PIN_TOOL, 4)
+        val edited = loaded.editMessage(answer.id, text("revised"))
+        assertNull(edited.fork(answer.id, emptySet()) { it })
+        assertNull(edited.deleteMessage(answer.id))
+        assertTrue(runCatching { ContextHistory(edited).resolve(stale) }.isFailure)
+        val back = edited.selectBranch(node, 0)
+        assertTrue(runCatching { ContextHistory(back).resolve(stale) }.isFailure)
+        assertEquals(saved.messageNodes.last().selectedCandidate, back.messageNodes.last().selectedCandidate)
+        val translated = edited.withTranslation(edited.messageNodes.last().selectedId, "translation")
+        repo.commitConversation(loaded, translated)
+        val persisted = reopen(chat.id)
+        assertEquals("translation", persisted.currentMessages.last().translation)
+        assertEquals("revised", ContextHistory(persisted).modelBranch.last().toText())
+        assertTrue(persisted.messageNodes.last().selectedCandidate!!.calls.isEmpty())
+        val removed = checkNotNull(persisted.deleteMessage(question.id))
+        repo.commitConversation(persisted, removed)
+        assertTrue(reopen(chat.id).messageNodes.single().candidates!!.all { it.questionRemoved })
     }
 
     @Test fun `parallel pairs before notices and supplements and signed empty tail after them follow their own sources`() = isolated {

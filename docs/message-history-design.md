@@ -28,8 +28,8 @@
 | 顺序 | 交付与独立审阅停点 |
 | --- | --- |
 | H01、H02 已实施（隔离库） | **H02 停**：用真实生成、工具、步骤间补充、提交和重开路径证明新结构能独立承载执行。 |
-| H03 已实施（隔离库） | **本次停在 H03，待独立审阅**：对照同一批原件的请求、回读、维护与 C01 负载。 |
-| H04 | **H04 停**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
+| H03 已实施（隔离库） | **H03 停**：对照同一批原件的请求、回读、维护与 C01 负载。 |
+| H04 已实施（隔离库） | **本次停在 H04，待独立审阅**：请求、回读、界面和跨端操作共用事实，验补充入口及旧聚合写路径退出。 |
 | H05 | **H05 停**：完成旧样本迁移、恢复演练和整体验收；通过后回 C02。真机切换由维护者另定。 |
 
 「做 H01」只做该批；「做到 H04」默认先在 H02 停。C、K 的授权不含 H，H 不自动开 C02。各批串行，按[主线共同约定](core-decoupling-design.md#共同约定)和 [AGENTS.md](../AGENTS.md)检查；跨批可以暂用只读投影或窄转接，不能双写两套权威历史。中间版本仅在隔离测试库验证，不能把未完成的升级路径带入日用库。先走真实链路，不为本专项另建调度器、通用日志或第二套维护策略。
@@ -46,7 +46,7 @@
 
 **验收**：同样的 A、B、C 三个调用，分别构造 `A → B+C` 与 `A+B → C`，重读能区分真实响应边界。再验同渠道连续多步、空响应带用量、重复的供应商调用编号、同一路径不同版本。对长回复末尾追加一步，检查实际写集与序列化范围，不重写既有响应、结果和其他候选。不能只测新类型编解码。参考 `ConversationNodeWritesTest`；`ConversationRepositoryTransactionTest` 在 `androidTest`，默认 `pre-push` 和现有 Compose 专测都不执行它。区分普通单测、真实数据库写入与设备演练，核对实际测试报告。
 
-**H01 实现入口。** [v1 库和配套备份](../app/src/test/resources/history-v1/README.md)冻结于 `cf990ebd`，`FrozenHistoryTest` 核对原始行和坏行负例。`HistoryCandidate` 按候选持有 `HistoryOriginal`，`message_node` 在隔离库只保存位置、选择和候选 ID；`OriginalHistory` 与会话头同事务写入候选关系和新增原件。`OriginalHistoryTest` 用文件 SQLite 验证 `commitConversation`、重开和实际写集。[设备组 `room`](../tools/FAST_CHECK.md#业务验收选择) 中的 `OriginalHistoryRoomTest` 验隔离 v2 原件读写、重开和正常工厂拒收，另一个事务测试类仍走现行库。两者都不替代 v2 真实生成或旧备份恢复。`HistoryDisplay` 只供过渡展示，不是可派发或可回写的历史。
+**H01 实现入口。** [v1 库和配套备份](../app/src/test/resources/history-v1/README.md)冻结于 `cf990ebd`，`FrozenHistoryTest` 核对原始行和坏行负例。`HistoryCandidate` 按候选持有 `HistoryOriginal`，`message_node` 在隔离库只保存位置、选择和候选 ID；`OriginalHistory` 与会话头同事务写入候选关系和新增原件。`OriginalHistoryTest` 用文件 SQLite 验证 `commitConversation`、重开和实际写集。[设备组 `room`](../tools/FAST_CHECK.md#业务验收选择) 中的 `OriginalHistoryRoomTest` 验隔离 v2 原件读写、重开和正常工厂拒收，另一个事务测试类仍走现行库。两者都不替代 v2 真实生成或旧备份恢复。`HistoryDisplay` 只供展示，不是可派发或可回写的历史。
 
 正式新装和已有库仍经 `AppDatabaseFactory` 打开 Room 41，`BackupManager.stageRestore` 也用该工厂校验暂存库后才交 `PendingRestore` 发布。三者均不安装原件表，拒绝接收带隔离表的库。只有临时测试库显式建表并装配原件读写。H02 沿用该装配接入实际生成、审批恢复和补充派发；H05 前没有日用切换入口。
 
@@ -101,6 +101,10 @@
 **隔离 v2 整链验收。** 复用[云端聊天 E2E](../tools/FAST_CHECK.md#云端聊天-e2e) 的一次性模拟器、真实页面与可控出站服务。用测试专属装配让同一会话从页面发送，经实际生成写入隔离 v2 库，强停进程，重开原库后再发一轮。用会话和候选身份关联出站、落库原件与重开后的展示，核对取消、断流和 502；重启本身不派发。再用能调用工具的脚本验证步骤间补充与普通排队不串轮。不能用预填历史、重启时重建样本，或分开通过现行 `smoke` 和 `room` 代替。日用入口仍隔离。
 
 **验收与审阅**：同一个回答跨模型继续后，用两种分段方式对照同一操作范围，复制、收藏、导出、排除、定位原件和下一请求结果一致，不要求新增显示开关。对照编辑候选、从不同角色重新生成、另开会话、删除源会话和重连旧页面；旧回调不能改新候选，附件和归档不早删。跨入口权限不扩大。反查是否仍须从气泡反推批次、用整条回复确认工具或维护两套写路径。参考 `TimelineProjectionTest`、`ConversationForkTest`、`ConversationStreamTest`、`AcpTurnHostTest`。
+
+**H04 实现入口。** `HistoryCandidate.originalRows` 按原件组装回执、来源和补充，`HistoryDisplay` 只合并展示。`ContextHistory` 对当前选择建立 `TranscriptScope`，菜单和 Web 共用这份状态；诊断按权限另读候选。卡片位置只在核准的快照内换算，维护预览仍可直接选原件。正常回答走已有的原件执行链，修订和预设是 `AuthoredText`，ACP 的可观察变化是 `RemoteObservation`，都不据此还原内部步骤。v1 读写保留给尚未切换的日用库，不是 v2 的回退路径。
+
+本人补充沿 `SupplementPanel → ChatVM → ConversationAction.Supplement → ConversationTurnCoordinator` 到 H02 的提交点。`supplements()` 区分待发、准备中、未采纳的派发和确定未发；已采纳的只在对应回答内标出。用 `OriginalTurnTest`、`OriginalContextTest`、`AcpTurnHostTest`、Web 流回归和[设备组 originals](../tools/FAST_CHECK.md#云端聊天-e2e)复验。`OriginalHistoryRunner` 和测试库装配仅在测试 APK，不能用于日用数据。设备验收按受测 SHA 和报告判定，不以测试存在、编译或推送成功代替。
 
 ## 旧数据的一次性取舍
 

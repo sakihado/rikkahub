@@ -6,7 +6,7 @@ repo=sakihado/rikkahub
 workflow=build-fileapi-debug.yml
 sha=$(git rev-parse HEAD)
 case ${1:-} in
-    room|smoke|live)
+    room|smoke|originals|live)
         mode=$1
         args=()
         if [[ $mode == live ]]; then
@@ -39,14 +39,14 @@ case ${1:-} in
             exit 2
         fi
         ;;
-    *) echo 'Usage: tools/e2e.sh room | smoke | live --approve-one-request | collect RUN_ID [FULL_SHA]' >&2; exit 2 ;;
+    *) echo 'Usage: tools/e2e.sh room | smoke | originals | live --approve-one-request | collect RUN_ID [FULL_SHA]' >&2; exit 2 ;;
 esac
 echo "Run $id ($sha); resume: tools/e2e.sh collect $id $sha"
 run() {
     gh api "repos/$repo/actions/runs/$id" | jq -e --arg sha "$sha" --arg path ".github/workflows/$workflow" '
         .head_branch as $branch | select(.head_sha == $sha and .path == $path and .event == "workflow_dispatch" and
             (.display_title | startswith("RikkaHub / " + $branch + " / ")))
-        | (.display_title | split(" / ") | last | capture("^(?<mode>room|smoke|live)-[a-f0-9]*$").mode) as $mode
+        | (.display_title | split(" / ") | last | capture("^(?<mode>room|smoke|originals|live)-[a-f0-9]*$").mode) as $mode
         | {status, conclusion, mode: $mode}'
 }
 meta=$(run)
@@ -66,7 +66,7 @@ gh run download -R "$repo" "$id" -n "chat-$mode" -D "$out" || {
 # Use the verifier identity from the tested commit, not the shape of a possibly
 # incomplete report. Never execute code from an artifact or a different revision.
 case $mode in
-    smoke) checker=tools/e2e/check-report.py ;;
+    smoke|originals) checker=tools/e2e/check-report.py ;;
     room) checker=tools/e2e/check-room.py ;;
     live) checker=tools/e2e/live.py ;;
 esac
@@ -74,9 +74,11 @@ esac
 blob=$(git rev-parse --verify "$sha:$checker" 2>/dev/null) ||
     blob=$(gh api "repos/$repo/contents/$checker?ref=$sha" --jq '.sha')
 format=()
+if [[ $mode == originals ]]; then format=(originals); fi
 case "$mode:$blob" in
     smoke:71ee8fac0877bff74949f485c6f5b87d2615a1fc) format=(users) ;;    # initial four turns
     smoke:4d3fffc160d5b96d61b16384f31b20b64837df48) format=(history) ;;  # interleaved turns
+    smoke:682fb511a6b9cb0c759341697d2f57f328f653ab) format=(faults) ;;
     smoke:0d972e8b2819fa54b807d846cced7aa68ea7034c) format=(faults) ;;   # first six-request smoke
     room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc) ;; # same assertions, older runner
     *)

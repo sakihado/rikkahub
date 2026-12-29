@@ -31,6 +31,8 @@ fun Conversation.computePreview(): String = messageNodes.asReversed().asSequence
         // A header write must not assemble an entire answer, its calls or unselected candidates.
         selected.originals.asReversed().asSequence().mapNotNull { item ->
             val parts = when (item) {
+                is AuthoredText -> item.parts
+                is RemoteObservation -> item.changes.values.toList()
                 is ExecutionEnd -> item.interruptedText?.let { listOf(UIMessagePart.Text(it)) }
                 is HistoryInput -> item.parts.takeUnless { selected.isAnswer }
                 is ModelResponse -> item.blocks.mapNotNull { (it as? ResponseBlock.Content)?.part }

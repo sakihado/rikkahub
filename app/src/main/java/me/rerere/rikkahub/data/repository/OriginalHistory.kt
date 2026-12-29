@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.repository
 
+import kotlinx.serialization.Serializable
+import me.rerere.rikkahub.data.model.PendingSupplement
 import androidx.sqlite.db.SupportSQLiteDatabase
 import me.rerere.rikkahub.data.ai.context.encodedOriginal
 import me.rerere.rikkahub.data.ai.context.fingerprint
@@ -55,9 +57,12 @@ internal class OriginalHistory(
                 val candidate = rows.getString(1)
                 val items = originals.remove(candidate).orEmpty()
                 check(items.size == rows.getInt(3)) { "Incomplete candidate" }
+                val column = rows.getString(4)
+                val metadata = if (column.startsWith('[')) CandidateState(JsonInstant.decodeFromString(column), null, false)
+                    else JsonInstant.decodeFromString<CandidateState>(column)
                 val record = HistoryCandidate(
                     Uuid.parse(candidate), rows.getString(2)?.let(Uuid::parse), items,
-                    JsonInstant.decodeFromString(rows.getString(4)),
+                    metadata.pending, metadata.translation, metadata.questionRemoved,
                 )
                 check(nodes.getOrPut(node) { mutableMapOf() }.put(record.id, record) == null)
             }
@@ -154,7 +159,7 @@ internal class OriginalHistory(
                         baseline.originals.indices.all { candidate.originals[it] == baseline.originals[it] }) {
                         "An original cannot be replaced or reparented; create another candidate"
                     }
-                    if (start == size && baseline.pending == candidate.pending) continue
+                    if (start == size && baseline.state() == candidate.state()) continue
                     db.execSQL(
                         """UPDATE history_candidate SET original_count = ?, pending = ?
                            WHERE conversation_id = ? AND id = ? AND node_id = ? AND original_count = ? AND pending = ?""",
@@ -177,7 +182,17 @@ internal class OriginalHistory(
         return changed
     }
 
-    private fun HistoryCandidate.inbox() = JsonInstant.encodeToString(pending).replaceLoneSurrogates()
+    @Serializable
+    private data class CandidateState(
+        val pending: List<PendingSupplement>,
+        val translation: String?,
+        val questionRemoved: Boolean,
+    )
+
+    private fun HistoryCandidate.state() = CandidateState(pending, translation, questionRemoved)
+    // Preserve the H01 empty/default encoding, including for the compare-and-set guard.
+    private fun HistoryCandidate.inbox() = (if (translation == null && !questionRemoved) JsonInstant.encodeToString(pending)
+        else JsonInstant.encodeToString(state())).replaceLoneSurrogates()
 
     private fun SupportSQLiteDatabase.checkSingleChange() {
         check(query("SELECT changes()").use { it.moveToFirst() && it.getInt(0) == 1 }) { "Stale candidate baseline" }

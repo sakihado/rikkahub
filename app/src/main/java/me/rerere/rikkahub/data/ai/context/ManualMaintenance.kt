@@ -55,7 +55,14 @@ data class MaintenanceOptions(
 internal class ManualSelection(history: ContextHistory, val options: MaintenanceOptions, keepSteps: Int) {
     private val messages = history.modelBranch
     private val positions = history.modelPositions
-    private val anchor = positions[options.messageId] ?: -1
+    private val card = history.cards[options.messageId]
+    private val selected = card?.ids?.filter { it in positions }.orEmpty()
+    private val boundary = if (options.scope == MaintenanceScope.BATCHES && card != null) {
+        card.rows.singleOrNull { it.end == options.throughParts && it.original.parts.isNotEmpty() }
+            ?: throw IllegalArgumentException("批次边界已变化")
+    } else null
+    private val anchorId = boundary?.original?.id ?: selected.firstOrNull() ?: options.messageId
+    private val anchor = positions[anchorId] ?: -1
     val beforeIndex = anchor.takeIf { options.scope == MaintenanceScope.BEFORE }
     private val validPhase = options.scope == MaintenanceScope.PHASE && options.messageId in history.work.addressablePhases
     private val current = messages.questionStart
@@ -63,22 +70,25 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
         messages.take(anchor).indexOfLast { it.id in history.work.boundaries } + 1
     } else 0
     private val cut = when {
-        options.scope == MaintenanceScope.BATCHES -> options.throughParts
+        options.scope == MaintenanceScope.BATCHES -> boundary?.original?.parts?.size ?: options.throughParts
         validPhase && anchor >= current -> {
             val through = history.work.phaseEnds.singleOrNull { it.branch.last() == options.messageId }?.throughParts
             through?.let { messages[anchor].phaseCut(it) }
         }
         else -> null
     }
-    private val validCut = cut != null && ContextPlanner.completedPrefixes(history, options.messageId, keepSteps)
+    private val validCut = cut != null && ContextPlanner.completedPrefixes(history, anchorId, keepSteps)
         .any { it.throughParts == cut }
 
     init {
-        require((options.messageId == null || anchor >= 0) && options.protect.all { it in positions }) { "维护范围已失效" }
+        require(card == null || options.scope != MaintenanceScope.PHASE) { "请指定实际阶段结束原件" }
+        require((options.messageId == null || anchor >= 0) && options.protect.all { id ->
+            id in positions || history.cards[id]?.ids?.any { it in positions } == true
+        }) { "维护范围已失效" }
     }
 
     val range = when (options.scope) {
-        MaintenanceScope.MESSAGE -> HandoffRange.Messages(messages[anchor].id, messages[anchor].id)
+        MaintenanceScope.MESSAGE -> HandoffRange.Messages(messages[anchor].id, selected.lastOrNull() ?: messages[anchor].id)
         MaintenanceScope.PHASE -> HandoffRange.Phase(messages[anchor].id)
         MaintenanceScope.BATCHES -> HandoffRange.Batches(messages[anchor].id, checkNotNull(cut))
         else -> null
@@ -96,7 +106,7 @@ internal class ManualSelection(history: ContextHistory, val options: Maintenance
         return when (options.scope) {
             MaintenanceScope.AUTO, MaintenanceScope.ALL -> true
             MaintenanceScope.BEFORE -> index < anchor
-            MaintenanceScope.MESSAGE -> index == anchor
+            MaintenanceScope.MESSAGE -> index == anchor || unit.messageId in selected
             MaintenanceScope.PHASE -> validPhase && when {
                 anchor < current -> index in phaseStart..anchor
                 else -> beforeCut(index, unit)

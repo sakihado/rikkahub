@@ -41,7 +41,7 @@ function applyCommit(base: ConversationDto, event: NodeCommitEventDto): Conversa
       if (!validNode(replacement)) return null;
       messages.push(replacement);
       changes.delete(node.id);
-    } else if (structural) {
+    } else if (structural || event.retainedContext.length > 0) {
       // Retained rows need fresh command versions, not copies of their message bodies.
       const id = node.messages[node.selectIndex].id;
       const contextStatus = statuses.get(id);

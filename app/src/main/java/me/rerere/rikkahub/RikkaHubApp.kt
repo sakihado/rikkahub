@@ -69,7 +69,9 @@ const val WEB_SERVER_NOTIFICATION_CHANNEL_ID = "web_server"
 const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
 
-class RikkaHubApp : Application() {
+open class RikkaHubApp : Application() {
+    protected open fun hostOverrides(): List<org.koin.core.module.Module> = emptyList()
+
     internal var startupFailure: String? = null
         private set
 
@@ -120,6 +122,7 @@ class RikkaHubApp : Application() {
             androidContext(this@RikkaHubApp)
             workManagerFactory()
             modules(appModule, viewModelModule, dataSourceModule(store), repositoryModule)
+            modules(hostOverrides())
         }
         this.createNotificationChannel()
 

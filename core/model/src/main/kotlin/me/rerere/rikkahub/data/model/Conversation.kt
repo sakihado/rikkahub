@@ -170,12 +170,14 @@ data class MessageNode(
         return MessageNode(id, messages, selectIndex, isFavorite)
     }
 
-    val messages: List<UIMessage> get() = aggregate ?: checkNotNull(candidates).map { it.displayMessage() }
+    // A streaming frame reuses unchanged nodes. Do not rebuild their response joins on each token.
+    private val cards by lazy { candidates?.map { candidate -> lazy { candidate.displayMessage() } } }
+    val messages: List<UIMessage> get() = aggregate ?: checkNotNull(cards).map { it.value }
 
     val selectedId get() = candidates?.get(selectIndex)?.id ?: currentMessage.id
 
     val currentMessage get() = if (candidates != null) {
-        candidates[selectIndex].displayMessage()
+        checkNotNull(cards)[selectIndex].value
     } else if (messages.isEmpty() || selectIndex !in messages.indices) {
         throw IllegalStateException(
             "MessageNode has no valid current message: messages.size=${messages.size}, selectIndex=$selectIndex"
@@ -184,7 +186,7 @@ data class MessageNode(
         messages[selectIndex]
     }
 
-    val role get() = messages.firstOrNull()?.role ?: MessageRole.USER
+    val role get() = if (candidates == null) messages.firstOrNull()?.role ?: MessageRole.USER else currentMessage.role
 
     companion object {
         fun of(message: UIMessage) = MessageNode(

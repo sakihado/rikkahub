@@ -33,6 +33,31 @@ class SmokeReportTest(unittest.TestCase):
             (self.root / f'{phase}.xml').write_text('<hierarchy><node/></hierarchy>')
             (self.root / f'{phase}.png').write_bytes(b'\x89PNG\r\n\x1a\n')
 
+    def test_originals_cannot_downgrade_or_mix_queue_and_supplement(self):
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'originals')
+        (self.root / 'result.txt').write_text('sha=abc\nphase=verify\nstatus=0\n')
+        steps = self.root / 'steps.txt'
+        for phase in ('supplement', 'verify'):
+            steps.write_text(steps.read_text() + f'originals a:b:c:d\npassed {phase}\n')
+            for ext in ('xml', 'png'):
+                shutil.copy(self.root / f'chat.{ext}', self.root / f'{phase}.{ext}')
+        history = json.loads(self.requests.read_text().splitlines()[-1])['history']
+        for more in (['user:Check606'], ['assistant:Reading606', 'tool:clock606', 'user:Limit616'],
+                     ['assistant:Answer606', 'user:Queue707']):
+            history.extend(more)
+            self.requests.write_text(self.requests.read_text() + json.dumps(
+                dict(phase='supplement', history=history, valid=True)) + '\n')
+        check(self.root, 'abc', 'originals')
+        body = self.requests.read_text()
+        self.requests.write_text(body.replace('Limit616', 'Queue707', 1))
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'originals')
+        self.requests.write_text(body)
+        steps.write_text(steps.read_text().replace('a:b:c:d', 'a:b:c:e', 1))
+        with self.assertRaises(ValueError):
+            check(self.root, 'abc', 'originals')
+
     def test_exact_run(self):
         check(self.root, 'abc')
         with self.assertRaises(ValueError):

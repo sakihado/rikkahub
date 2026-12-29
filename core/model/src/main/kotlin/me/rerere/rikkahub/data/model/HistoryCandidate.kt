@@ -13,11 +13,13 @@ data class HistoryCall(
     val result: LocalResult? = null,
     val dispatch: CallDispatch? = null,
     val retired: Boolean = false,
+    val review: LocalReview? = null,
+    val receipt: ReviewReceipt? = null,
 ) {
     val unknown get() = dispatch != null && result == null
     val open get() = !retired && result == null && dispatch == null
     val isPending get() = open && declaration.requiresDecision && decision == null
-    val approval get() = decision?.decision ?: if (isPending) ToolApprovalState.Pending else ToolApprovalState.Auto
+    val approval get() = receipt?.let { ToolApprovalState.Answered(it.receipt) } ?: decision?.decision ?: if (isPending) ToolApprovalState.Pending else ToolApprovalState.Auto
 }
 
 /** A candidate answers one specific opening input across executions. It has no writable combined body. */
@@ -27,11 +29,21 @@ data class HistoryCandidate(
     val questionId: Uuid?,
     val originals: List<HistoryOriginal>,
     val pending: List<PendingSupplement> = emptyList(),
+    val translation: String? = null,
+    // An explicit deletion is distinct from a broken or accidentally reparented question link.
+    val questionRemoved: Boolean = false,
 ) {
-    val isAnswer get() = questionId != null
+    val authored get() = originals.singleOrNull() as? AuthoredText
+    val isAnswer get() = questionId != null || authored?.role == me.rerere.ai.core.MessageRole.ASSISTANT
 
     @Transient
-    val calls: Map<Uuid, HistoryCall> = if (questionId == null) {
+    val calls: Map<Uuid, HistoryCall> = if (authored != null || originals.firstOrNull() is RemoteObservation) {
+        require(pending.isEmpty())
+        if (authored != null) require(id == authored?.id) else {
+            require(questionId != null && originals.all { it is RemoteObservation })
+        }
+        emptyMap()
+    } else if (questionId == null) {
         require(pending.isEmpty())
         require(originals.single() is HistoryInput && originals.single().id == id)
         emptyMap()
@@ -55,6 +67,7 @@ data class HistoryCandidate(
         for (item in originals) {
             require(ids.add(item.id)) { "Duplicate original" }
             when (item) {
+                is AuthoredText, is RemoteObservation -> error("Mixed history sources")
                 is ExecutionStart -> {
                     require(run == null && runs.add(item.id))
                     require(item.position > 0 && item.branchKey.isNotBlank())
@@ -102,10 +115,21 @@ data class HistoryCandidate(
                         byId[block.id] = HistoryCall(item.id, block)
                     }
                 }
+                is LocalReview -> {
+                    val call = byId.getValue(item.callId)
+                    require(call.isPending && call.review == null && call.declaration.name == "debug_action")
+                    byId[item.callId] = call.copy(review = item)
+                }
+                is ReviewReceipt -> {
+                    val call = byId.getValue(item.callId)
+                    require(call.open && call.review != null && call.receipt == null &&
+                        call.decision?.id == item.decisionId && call.approval is ToolApprovalState.Answered)
+                    byId[item.callId] = call.copy(receipt = item)
+                }
                 is CallDecision -> {
                     val call = byId.getValue(item.callId)
                     require(call.isPending && call.result == null)
-                    require(item.decision !is ToolApprovalState.Answered || call.declaration.name == "ask_user")
+                    require(item.decision !is ToolApprovalState.Answered || call.declaration.name == "ask_user" || call.review != null)
                     byId[item.callId] = call.copy(decision = item)
                 }
                 is LocalResult -> {
@@ -162,8 +186,8 @@ fun List<MessageNode>.validateHistory() {
     for (node in this) {
         for (candidate in requireNotNull(node.candidates)) {
             require(ids.add(candidate.id)) { "Duplicate candidate" }
-            if (candidate.isAnswer) {
-                require(candidate.questionId in inputs) { "Missing opening input" }
+            if (candidate.questionId != null) {
+                require((candidate.questionId in inputs) != candidate.questionRemoved) { "Missing opening input" }
             } else {
                 inputs.add(candidate.id)
             }

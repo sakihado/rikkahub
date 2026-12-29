@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.locate
+import me.rerere.rikkahub.data.ai.context.resolve
 import me.rerere.rikkahub.data.ai.context.answerOrInput
 import me.rerere.rikkahub.data.ai.contextMaterials
 import me.rerere.rikkahub.data.ai.replayParams
@@ -466,12 +468,15 @@ internal class ConversationContextController(
         session.commitContext(history, next.state, requireIdle = true, attachments = plan.attachments)
     }
 
-    suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int) {
+    suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int, version: String? = null) {
         session.update { latest ->
             if (session.usesOriginals) {
+                val history = ContextHistory(latest)
+                require(version != null && history.statusFor(messageId)?.version == version)
+                val (id, slot) = history.locate(messageId, partIndex)
                 val state = latest.contextState
                 latest.copy(contextState = state.copy(omitted = state.omitted.filterNotTo(mutableSetOf()) {
-                    it.source.messageId == messageId && it.source.index == partIndex
+                    it.source.messageId == id && it.source.index == slot
                 }))
             } else latest.updateMessageById(messageId) { message ->
                 message.copy(
@@ -488,11 +493,11 @@ internal class ConversationContextController(
         withContext(Dispatchers.Default) {
             val conversation = session.committed.value
             val history = ContextHistory(conversation)
-            val message = history.target(command)
             if (command.action == ContextAction.READ) {
+                val resolved = history.resolve(command)
                 require(command.index >= 0)
                 val reader = ConversationHistoryReader(ToolOutputStore(context), session.id) { history.branch }
-                val page = reader.read(partRef(message.id, command.index), command.offset)
+                val page = reader.read(partRef(resolved.messageId, resolved.index), command.offset)
                 return@withContext ContextResponse(
                     page.content,
                     nextOffset = if (page.hasMore) page.offset + page.content.length else null,

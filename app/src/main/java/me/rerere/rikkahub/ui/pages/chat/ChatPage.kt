@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.model.supplementIndices
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.localProblem
 import me.rerere.rikkahub.data.ai.context.inputCapacity
@@ -262,6 +265,9 @@ private fun ChatPageContent(
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
     BackHandler(previewMode) { previewMode = false }
 
+    fun version(id: kotlin.uuid.Uuid) = if (conversation.messageNodes.firstOrNull()?.candidates == null) null
+        else ContextHistory(conversation).statusFor(id)?.version
+
     fun submitInput(mode: ChatSubmitMode) {
         val decision = ChatSendController.decide(
             mode = mode,
@@ -275,7 +281,6 @@ private fun ChatPageContent(
             ChatSendDecision.CancelGeneration -> vm.stopGeneration()
             is ChatSendDecision.EditMessage -> {
                 vm.handleMessageEdit(parts = decision.parts, messageId = decision.messageId)
-                inputState.clearInput()
             }
 
             is ChatSendDecision.SendMessage -> {
@@ -355,6 +360,7 @@ private fun ChatPageContent(
                         voiceState = voiceState,
                         onStopVoiceMode = vm.voiceSession::stop,
                         state = inputState,
+                        supplementPanel = { SupplementPanel(conversation, vm, inputState) },
                         messageQueue = messageQueue,
                         onRemoveQueuedMessage = vm::removeQueuedMessage,
                         onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
@@ -407,8 +413,11 @@ private fun ChatPageContent(
                         vm.regenerateAtMessage(it)
                     },
                     onEdit = {
+                        inputState.editingVersion = version(it.id)
                         inputState.editingMessage = it.id
-                        inputState.setContents(it.parts)
+                        val readOnly = conversation.getMessageNodeByMessageId(it.id)?.selectedCandidate
+                            ?.supplementIndices().orEmpty().toSet()
+                        inputState.setContents(it.parts.filterIndexed { index, _ -> index !in readOnly })
                     },
                     onForkMessage = {
                         scope.launch {
@@ -420,8 +429,11 @@ private fun ChatPageContent(
                         if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
                         else vm.deleteMessage(it)
                     },
-                    onUpdateMessage = { newNode -> vm.selectMessageNode(newNode.id, newNode.selectIndex) },
-                    onRestoreAttachment = vm::restoreAttachment,
+                    onUpdateMessage = { newNode ->
+                        val current = conversation.messageNodes.single { it.id == newNode.id }
+                        vm.selectMessageNode(newNode.id, newNode.selectIndex, version(current.selectedId))
+                    },
+                    onRestoreAttachment = { id, index -> vm.restoreAttachment(id, index, version(id)) },
                     onSetGoogleThoughtSignaturesIgnored = vm::setGoogleThoughtSignaturesIgnored,
                     onClickSuggestion = { suggestion ->
                         inputState.exitEditing()

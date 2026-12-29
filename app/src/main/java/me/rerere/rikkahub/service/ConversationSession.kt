@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.rikkahub.data.ai.materials
+import me.rerere.rikkahub.data.model.replyNode
+import me.rerere.rikkahub.service.acp.observeRemote
+import me.rerere.rikkahub.data.model.originalRows
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -354,7 +356,10 @@ class ConversationSession(
     @Synchronized
     internal fun showPreview(turn: ReplyTurn, message: UIMessage) {
         requireReply(turn, message)
-        _preview.value = TurnPreview(id, incarnation, turn.turnId, turn.nodeId, baseVersion, message)
+        val visible = turn.target?.let { site ->
+            currentOriginal(turn).messageNodes[site.run.position].currentMessage.withPreviewTail(message)
+        } ?: message
+        _preview.value = TurnPreview(id, incarnation, turn.turnId, turn.nodeId, baseVersion, visible)
     }
 
     internal fun commitReply(turn: ReplyTurn, message: UIMessage) = publishReply(turn, message, terminal = true)
@@ -457,7 +462,7 @@ class ConversationSession(
                 is LocalResult -> candidate.calls.getValue(fact.callId).responseId
                 else -> error("Missing response at step boundary")
             } }
-            onDurableStep(candidate.materials().single { it.id == response })
+            onDurableStep(candidate.originalRows().single { it.id == response })
         }
         currentCoroutineContext().ensureActive()
         val current = currentOriginal(turn).messageNodes[target.run.position]
@@ -483,14 +488,16 @@ class ConversationSession(
     @Synchronized
     private fun publishReply(turn: ReplyTurn, message: UIMessage, terminal: Boolean) {
         requireReply(turn, message)
-        check(!usesOriginals)
+        check(!usesOriginals || committed.value.config?.acp != null)
         if (!terminal) {
             check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
         }
         val latest = committed.value
         if (terminal) remotePermission.value = null
         turn.settled = terminal
-        publishCommitted(latest.commitExecution(turn.nodeId, message, terminal), clearPreview = true)
+        val next = if (usesOriginals) latest.observeRemote(turn.nodeId, message)
+            else latest.commitExecution(turn.nodeId, message, terminal)
+        publishCommitted(next, clearPreview = true)
     }
 
     /** Only a terminal interruption may salvage the visible, non-executable tail. */
@@ -498,7 +505,7 @@ class ConversationSession(
     internal fun interruptReply(turn: ReplyTurn, reason: AssistantStopReason): Boolean {
         if (activeReply !== turn || turn.settled) return false
         require(reason == AssistantStopReason.ERROR || reason == AssistantStopReason.CANCELLED)
-        if (usesOriginals) {
+        if (usesOriginals && committed.value.config?.acp == null) {
             if (turn.target != null) settleOriginal(turn, reason) else turn.settled = true
             return true
         }
@@ -520,7 +527,16 @@ class ConversationSession(
     ) {
         currentCoroutineContext().ensureActive()
         publishReply(turn, message, terminal = false)
-        checkpoint(turn.nodeId, message, turn, onDurableStep)
+        if (usesOriginals) {
+            val observation = checkNotNull(committed.value.replyNode?.selectedCandidate)
+            fun validate(chat: Conversation) = synchronized(this) {
+                requireActiveReply(turn)
+                check(chat.replyNode?.id == turn.nodeId && chat.replyNode?.selectedCandidate == observation)
+            }
+            flush(ConversationWriteReason.CHECKPOINT, ::validate)
+            onDurableStep(message)
+            validate(committed.value)
+        } else checkpoint(turn.nodeId, message, turn, onDurableStep)
     }
 
     /**

@@ -17,7 +17,7 @@ fun HistoryCall.tool(step: Int, following: Int = 0): UIMessagePart.Tool {
     val runId = dispatch?.delegateRun
     return UIMessagePart.Tool(
         toolCallId = declaration.protocolId, toolName = declaration.name, input = declaration.arguments,
-        metadata = declaration.metadata, interactionId = declaration.id.toString(), approvalState = approval,
+        metadata = review?.metadata ?: declaration.metadata, interactionId = declaration.id.toString(), approvalState = approval,
         executionScope = declaration.executionScope, materialSource = declaration.materialSource,
         delegation = if (stamp == null || runId == null) stamp else stamp.copy(starts = stamp.starts + 1, runId = runId),
         stepIndex = step, followingPartCount = following, retired = retired || unknown,
@@ -27,52 +27,50 @@ fun HistoryCall.tool(step: Int, following: Int = 0): UIMessagePart.Tool {
     )
 }
 
-/** Transitional, non-executable display. Never use the card as a source of a checkpoint or a plan. */
+/** Display offsets exist only for the lifetime of this exact projection. A label is not a block. */
+data class TranscriptRow(val original: UIMessage, val start: Int) {
+    val end get() = start + original.parts.size
+}
+
+fun List<UIMessage>.transcriptRows(): List<TranscriptRow> {
+    var offset = 0
+    return map { row ->
+        if (row.originalSite?.supplement == true) offset++
+        TranscriptRow(row, offset).also { offset = it.end }
+    }
+}
+
+/** One user operation can span several model responses and interposed user inputs. Never replay this card. */
 internal fun HistoryCandidate.displayMessage(): UIMessage {
-    val created = (originals.firstOrNull()?.at ?: Instant.fromEpochMilliseconds(0))
-        .toLocalDateTime(TimeZone.currentSystemDefault())
-    if (!isAnswer) return UIMessage(id, MessageRole.USER, (originals.single() as HistoryInput).parts, createdAt = created)
-    val steps = originals.filterIsInstance<ModelStep>().associateBy { it.id }
+    val rows = originalRows()
+    if (rows.size == 1 && rows.first().id == id && (authored != null || !isAnswer || originals.firstOrNull() is RemoteObservation)) {
+        return rows.first().copy(translation = translation, originalSite = null)
+    }
+    val created = (originals.firstOrNull()?.at ?: Instant.fromEpochMilliseconds(0)).toLocalDateTime(TimeZone.currentSystemDefault())
     val parts = mutableListOf<UIMessagePart>()
     val segments = mutableListOf<ExecutionSegment>()
-    var last: ModelResponse? = null
+    var last: UIMessage? = null
     var outputStart = 0
-    var responses = 0
     var usage: TokenUsage? = null
-    for (item in originals) {
-        when (item) {
-            is HistoryInput -> if (item.origin == InputOrigin.Runtime) parts.addAll(item.parts)
-            is ModelResponse -> {
-                last = item
-                outputStart = parts.size
-                responses++
-                usage = usage.sum(item.usage)?.let {
-                    if (item.usage == null || (usage == null && responses > 1)) it.copy(partial = true, details = null) else it
-                }
-                for ((index, block) in item.blocks.withIndex()) parts += when (block) {
-                    is ResponseBlock.Content -> block.part
-                    is ResponseBlock.External -> block.part.copy(retired = true)
-                    is ResponseBlock.Call -> {
-                        val after = item.blocks.asSequence().drop(index + 1).takeWhile { it !is ResponseBlock.Call }.count()
-                        val call = calls.getValue(block.id)
-                        call.tool(responses, after).copy(retired = call.result == null || call.retired)
-                    }
-                }
-                if (parts.size > outputStart) {
-                    segments += ExecutionSegment(outputStart, parts.size, steps.getValue(item.stepId).source, userAnchor = questionId)
-                }
-            }
-            else -> Unit
+    for ((row, start) in rows.transcriptRows()) {
+        if (row.originalSite?.supplement == true) parts += UIMessagePart.Text("**用户补充** · 已随请求发出")
+        parts.addAll(row.parts)
+        if (row.role != MessageRole.ASSISTANT || row.stepCount == null) continue
+        outputStart = start
+        segments += row.executionSegments.map { it.copy(start = start, endExclusive = parts.size, originalStart = start) }
+        usage = usage.sum(row.usage)?.let {
+            if (row.usage == null || (usage == null && last != null)) it.copy(partial = true, details = null) else it
         }
+        last = row
     }
-    val count = parts.size
     val end = settlement
-    end?.interruptedText?.let { parts += UIMessagePart.Text(it) }
     return UIMessage(
         id, MessageRole.ASSISTANT, parts, createdAt = created, executionSegments = segments,
-        stepCount = responses, outputStart = outputStart, lastUsage = last?.lastUsage, usage = usage,
-        committedPartCount = count, stopReason = end?.reason ?: AssistantStopReason.RUNNING,
-        windowKey = last?.windowKey, estimatedInput = last?.estimatedInput, newInputMedia = last?.newInputMedia == true,
-        emptyRequestSource = last?.takeIf { it.blocks.isEmpty() }?.let { steps.getValue(it.stepId).source },
+        finishedAt = end?.at?.toLocalDateTime(TimeZone.currentSystemDefault()), translation = translation,
+        annotations = rows.flatMap { it.annotations }, stepCount = last?.stepCount ?: 0, outputStart = outputStart,
+        lastUsage = last?.lastUsage, usage = usage, committedPartCount = if (end?.interruptedText != null) 0 else parts.size,
+        stopReason = end?.reason ?: AssistantStopReason.RUNNING, windowKey = last?.windowKey,
+        estimatedInput = last?.estimatedInput, newInputMedia = last?.newInputMedia == true,
+        emptyRequestSource = last?.emptyRequestSource,
     )
 }

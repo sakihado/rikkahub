@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.model.LocalReview
+import me.rerere.rikkahub.data.model.CallDecision
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.ai.ui.UIMessagePart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -108,7 +113,31 @@ internal interface TurnApprovalHandler {
 
     suspend fun preparePendingMessage(message: UIMessage, existingParts: Int): UIMessage = message
 
-    suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean = false
+    suspend fun prepareReview(tool: UIMessagePart.Tool): UIMessagePart.Tool = tool
+
+    suspend fun tryAutoResolve(session: ConversationSession, tools: List<UIMessagePart.Tool>): Boolean = false
+
+    suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean =
+        tryAutoResolve(session, message.getTools())
+}
+
+/** Intercept only still-owned declarations. Never diff a mutable UI copy to infer approval. */
+private suspend fun TurnApprovalHandler.reviewOriginals(session: ConversationSession): Boolean {
+    val initial = session.claimReply()
+    val approved = initial.snapshot.pendingToolCalls.mapNotNull { tool ->
+        val prepared = prepareReview(tool)
+        if (prepared === tool) return@mapNotNull null
+        val review = LocalReview(Uuid.parse(tool.approvalId), checkNotNull(prepared.metadata))
+        val rejection = (prepared.approvalState as? ToolApprovalState.Denied)?.let { CallDecision(review.callId, it) }
+        listOfNotNull(review, rejection)
+    }.flatten()
+    if (approved.isEmpty()) return false
+    session.update { chat ->
+        check(initial.current(session))
+        chat.changeCandidate(initial.node.id) { it.append(*approved.toTypedArray()) }
+    }
+    val pending = session.committed.value.pendingToolCalls
+    return pending.isEmpty() || tryAutoResolve(session, pending)
 }
 
 internal object NoOpTurnApprovalHandler : TurnApprovalHandler
@@ -249,7 +278,7 @@ internal class TurnEngine {
                     val reply = checkNotNull(active)
                     val replyNodeId = reply.nodeId
                     var answeredAutomatically = false
-                    val original = if (session.usesOriginals) {
+                    val original = if (session.usesOriginals && conversation.config?.acp == null) {
                         val site = session.reserveOriginal(reply, target.continuedMessageId,
                             checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null)
                         session.flush(ConversationWriteReason.CHECKPOINT, { session.currentOriginal(reply) })
@@ -296,6 +325,9 @@ internal class TurnEngine {
                                     if (original != null) {
                                         check(event.message.id == original.replyId)
                                         session.settleOriginal(reply, checkNotNull(event.message.stopReason))
+                                        if (approvalHandler.shouldIntercept(event.reason, event.availableToolNames)) {
+                                            answeredAutomatically = approvalHandler.reviewOriginals(session)
+                                        }
                                         return
                                     }
                                     val intercept = approvalHandler.shouldIntercept(event.reason, event.availableToolNames)

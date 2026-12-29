@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -19,10 +20,20 @@ internal fun Settings.newConversation(
     assistantId: Uuid?,
     project: Project?,
     modelId: Uuid? = null,
+    originals: Boolean = false,
 ): Conversation {
     val assistant = assistantId?.let(::getAssistantById) ?: getCurrentAssistant()
-    val draft = Conversation.ofId(id, assistant.id, newConversation = true)
-        .updateCurrentMessages(assistant.presetMessages)
+    val empty = Conversation.ofId(id, assistant.id, newConversation = true)
+    val draft = if (!originals) empty.updateCurrentMessages(assistant.presetMessages) else {
+        assistant.presetMessages.fold(empty) { chat, message ->
+            val entry = AuthoredText(message.role, message.parts.map { it.asQuotation() })
+            chat.addCandidate(Uuid.random(), HistoryCandidate(entry.id, null, listOf(entry)))
+        }
+    }
     val bound = draft.bindNew(this, assistant, modelId)
     return if (project == null) bound else bound.copy(folderId = project.id)
 }
+
+internal fun UIMessagePart.asQuotation(): UIMessagePart = if (this is UIMessagePart.Tool) {
+    copy(retired = true, interactionId = null, executionScope = null, delegation = null)
+} else this

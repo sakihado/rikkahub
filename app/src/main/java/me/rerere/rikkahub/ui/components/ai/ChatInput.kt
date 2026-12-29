@@ -55,6 +55,7 @@ fun ChatInput(
     onMoreClick: () -> Unit,
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,
+    supplementPanel: @Composable () -> Unit = {},
     messageQueue: InboxState = InboxState(),
     onRemoveQueuedMessage: (Uuid) -> Unit = {},
     onBeginEditQueuedMessage: (Uuid) -> QueuedMessage? = { null },
@@ -120,6 +121,7 @@ fun ChatInput(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            supplementPanel()
             ChatStatusStrip(
                 messageQueue = messageQueue,
                 onRemoveQueuedMessage = onRemoveQueuedMessage,

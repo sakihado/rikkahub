@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.model.material
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.StepInput

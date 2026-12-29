@@ -147,3 +147,24 @@ private fun UIMessagePart.isMaterial() = when (this) {
     is UIMessagePart.Image -> !url.startsWith("data:")
     else -> true
 }
+
+/** A local diagnostic proposal, not a provider-supplied grant. Missing runtime proposal = expired. */
+@Serializable
+@SerialName("review")
+data class LocalReview(
+    val callId: Uuid,
+    val metadata: JsonObject,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal
+
+/** Delivery receipt after a decision was consumed durably; never overwrite that decision. */
+@Serializable
+@SerialName("delivery")
+data class ReviewReceipt(
+    val callId: Uuid,
+    val decisionId: Uuid,
+    val receipt: String,
+    override val id: Uuid = Uuid.random(),
+    override val at: Instant = Clock.System.now(),
+) : HistoryOriginal

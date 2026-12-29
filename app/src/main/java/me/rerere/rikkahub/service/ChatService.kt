@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.localOptions
@@ -509,7 +510,11 @@ class ChatService(
             is ConversationAction.Regenerate -> turnCoordinator.regenerateAtMessage(id, action.messageId, requestId)
             is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId)
             is ConversationAction.RemoveQueued -> removeInboxItem(id, action.itemId)
-            is ConversationAction.EditQueued -> finishEditQueuedMessage(id, action.itemId, action.parts)
+            is ConversationAction.EditQueued -> {
+                sessionManager.get(id)?.inbox?.finishEdit(action.itemId, action.parts, requestId)
+                    ?.let(::cleanupQueuedAttachments)
+                dispatchInbox(id)
+            }
             ConversationAction.ResumeQueue -> resumeInbox(id)
         }
     }
@@ -521,9 +526,15 @@ class ChatService(
         when (action) {
             is ConversationAction.Immediate -> submit(id, action, requestId)
             ConversationAction.Stop -> stopGeneration(id)
-            is ConversationAction.Edit -> editMessage(id, action)
+            is ConversationAction.Supplement -> {
+                require(requestId == null && action.target.run.conversationId == id)
+                checkNotNull(turnCoordinator.supplement(action.target, action.parts, action.previous)) {
+                    "回答或补充已变化，未提交"
+                }
+            }
+            is ConversationAction.Edit -> editMessage(id, action, requestId)
             is ConversationAction.Delete -> deleteMessage(id, action.messageId, action.failIfMissing)
-            is ConversationAction.Select -> selectMessageNode(id, action.nodeId, action.index)
+            is ConversationAction.Select -> selectMessageNode(id, action.nodeId, action.index, action.version)
             is ConversationAction.Fork -> return ActionResult(
                 fork = conversationStore.forkConversationAtMessage(
                     conversationId = id,
@@ -586,7 +597,7 @@ class ChatService(
                 contextController.trimHistory(it, action.keep, action.version, requestId, attachmentsOnly = true)
             }
             is ConversationAction.RestoreAttachment -> withLoadedSession(id) {
-                contextController.restoreAttachment(it, action.messageId, action.index)
+                contextController.restoreAttachment(it, action.messageId, action.index, action.version)
             }
             is ConversationAction.IgnoreSignatures -> setGoogleThoughtSignaturesIgnored(id, action.messageId, action.ignored)
             ConversationAction.DumpRequest -> error("dump_request requires dedicated cross-session approval")
@@ -785,14 +796,18 @@ class ChatService(
         }
     }
 
-    private suspend fun editMessage(conversationId: Uuid, edit: ConversationAction.Edit) {
+    private suspend fun editMessage(conversationId: Uuid, edit: ConversationAction.Edit, requestId: String?) {
         if (edit.parts.isEmptyInputMessage()) return
         mutate(conversationId) { conversation ->
+            if (conversation.getMessageNodeByMessageId(edit.messageId)?.candidates != null &&
+                (edit.version == null || ContextHistory(conversation).statusFor(edit.messageId)?.version != edit.version)) {
+                throw BadRequestException("Branch changed during edit")
+            }
             if (edit.expected != null && conversation.getMessageNodeByMessageId(edit.messageId)?.currentMessage != edit.expected) {
                 throw BadRequestException("Message changed during edit")
             }
             try {
-                conversation.editMessage(edit.messageId, edit.parts)
+                conversation.editMessage(edit.messageId, edit.parts, requestId)
             } catch (e: ToolPartEditException) {
                 throw BadRequestException(checkNotNull(e.message))
             }
@@ -803,10 +818,14 @@ class ChatService(
         conversationId: Uuid,
         nodeId: Uuid,
         selectIndex: Int,
+        version: String?,
     ) {
         mutate(conversationId) { conversation ->
             val targetNode = conversation.messageNodes.firstOrNull { it.id == nodeId }
                 ?: throw NotFoundException("Message node not found")
+            if (targetNode.candidates != null && ContextHistory(conversation).statusFor(targetNode.selectedId)?.version != version) {
+                throw BadRequestException("Branch changed during selection")
+            }
             if (selectIndex !in targetNode.messages.indices) {
                 throw BadRequestException("Invalid selectIndex")
             }

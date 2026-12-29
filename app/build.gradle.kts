@@ -42,7 +42,9 @@ android {
         versionCode = 202
         versionName = "3.4.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = if (providers.gradleProperty("originalHistoryTest").orNull == "true") {
+            "me.rerere.rikkahub.e2e.OriginalHistoryRunner"
+        } else "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

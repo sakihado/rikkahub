@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.SupplementTarget
+import me.rerere.rikkahub.data.model.PendingSupplement
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessagePart
@@ -18,6 +20,11 @@ sealed interface ConversationAction {
     // The UI relies on taking the queue/job slot before returning to the caller.
     sealed interface Immediate : ConversationAction
     data class Send(val parts: List<UIMessagePart>, val answer: Boolean = true) : Immediate
+    data class Supplement(
+        val target: SupplementTarget,
+        val parts: List<UIMessagePart>?,
+        val previous: PendingSupplement? = null,
+    ) : ConversationAction
     data class Regenerate(val messageId: Uuid) : Immediate
     data class Continue(val messageId: Uuid) : Immediate
     data class RemoveQueued(val itemId: Uuid) : Immediate
@@ -29,10 +36,11 @@ sealed interface ConversationAction {
         val parts: List<UIMessagePart>,
         // A lossy external projection was matched against this server-side original.
         val expected: UIMessage? = null,
+        val version: String? = null,
     ) : ConversationAction
     data class Delete(val messageId: Uuid, val failIfMissing: Boolean = true) : ConversationAction
     data class Fork(val messageId: Uuid) : ConversationAction
-    data class Select(val nodeId: Uuid, val index: Int) : ConversationAction
+    data class Select(val nodeId: Uuid, val index: Int, val version: String? = null) : ConversationAction
     data class SetTitle(val title: String) : ConversationAction
     data class SetArchived(val archived: Boolean) : ConversationAction
     data object DeleteArchived : ConversationAction
@@ -79,7 +87,7 @@ sealed interface ConversationAction {
         val range: HandoffRange? = null,
     ) : ConversationAction
     data class CompactAttachments(val keep: Int, val version: String? = null) : ConversationAction
-    data class RestoreAttachment(val messageId: Uuid, val index: Int) : ConversationAction
+    data class RestoreAttachment(val messageId: Uuid, val index: Int, val version: String? = null) : ConversationAction
     data class IgnoreSignatures(val messageId: Uuid, val ignored: Boolean) : ConversationAction
     data object DumpRequest : ConversationAction
 }

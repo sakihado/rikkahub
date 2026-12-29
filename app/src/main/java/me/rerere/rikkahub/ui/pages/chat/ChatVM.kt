@@ -339,12 +339,20 @@ class ChatVM(
         choose(ConversationAction.Search(enableWebSearch, builtInSearch))
     }
 
-    /**
-     * 处理消息发送
-     *
-     * @param content 消息内容
-     * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
-     */
+    internal fun supplement(action: ConversationAction.Supplement, result: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                chatService.perform(_conversationId, action)
+                result(true)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                result(false)
+                chatService.addError(error, _conversationId, title = "补充未提交")
+            }
+        }
+    }
+
     fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
         chatDraftManager.clearOnSend(draftKey, draftOwnerId)
@@ -355,11 +363,21 @@ class ChatVM(
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
         if (parts.isEmptyInputMessage()) return
-        onEditSubmitted()
+        val version = inputState.editingVersion
         analytics.logEvent("ai_edit_message", null)
 
         viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.Edit(messageId, parts))
+            try {
+                chatService.perform(_conversationId, ConversationAction.Edit(messageId, parts, version = version))
+                if (inputState.editingMessage == messageId && inputState.getContents() == parts) {
+                    onEditSubmitted()
+                    inputState.clearInput()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                chatService.addError(error, _conversationId, title = "消息未修改")
+            }
         }
     }
 
@@ -379,10 +397,10 @@ class ChatVM(
         }
     }
 
-    fun restoreAttachment(messageId: Uuid, partIndex: Int) {
+    fun restoreAttachment(messageId: Uuid, partIndex: Int, version: String?) {
         viewModelScope.launch {
             runCatching {
-                chatService.perform(_conversationId, ConversationAction.RestoreAttachment(messageId, partIndex))
+                chatService.perform(_conversationId, ConversationAction.RestoreAttachment(messageId, partIndex, version))
             }.onFailure {
                 chatService.addError(it, title = context.getString(R.string.error_title_compact_attachments))
             }
@@ -502,10 +520,10 @@ class ChatVM(
         }
     }
 
-    fun selectMessageNode(nodeId: Uuid, selectIndex: Int) {
+    fun selectMessageNode(nodeId: Uuid, selectIndex: Int, version: String?) {
         viewModelScope.launch {
             try {
-                chatService.perform(_conversationId, ConversationAction.Select(nodeId, selectIndex))
+                chatService.perform(_conversationId, ConversationAction.Select(nodeId, selectIndex, version))
             } catch (e: ApiException) {
                 // 界面上的分支已经过时（比如刚被清理掉），切换不了就算了
                 Log.w(TAG, "selectMessageNode: ${e.message}")

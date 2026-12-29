@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.model
 
-import me.rerere.rikkahub.data.ai.materials
+import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.ai.core.ApprovalGate
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.settle
@@ -25,6 +25,22 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
     val targetNodeIndex = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
     if (targetNodeIndex == -1) return null
 
+    if (messageNodes[targetNodeIndex].candidates != null) {
+        if (messageNodes[targetNodeIndex].selectedId != messageId) return null
+        val nodes = messageNodes.mapIndexedNotNull { index, node ->
+            val candidates = checkNotNull(node.candidates)
+            if (index == targetNodeIndex) {
+                val kept = candidates.filterNot { it.id == messageId }
+                if (kept.isEmpty()) null else node.copy(candidates = kept, selectIndex = minOf(node.selectIndex, kept.lastIndex))
+            } else if (candidates.any { it.questionId == messageId }) {
+                // Keep the response, not the deleted text. It cannot resume under another opening input.
+                node.copy(candidates = candidates.map {
+                    if (it.questionId == messageId) it.copy(questionRemoved = true) else it
+                })
+            } else node
+        }
+        return copy(messageNodes = nodes).withRegeneration(null)
+    }
     val updatedNodes = messageNodes.mapIndexedNotNull { index, node ->
         if (index != targetNodeIndex) return@mapIndexedNotNull node
         val nextMessages = node.messages.filterNot { it.id == messageId }
@@ -39,12 +55,44 @@ internal class ToolPartEditException : IllegalArgumentException("Tool call parts
 /**
  * 用 [parts] 替换消息的内容，作为原节点的新分支。消息不存在时原样返回。
  */
-internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart>): Conversation {
+internal fun Conversation.editMessage(
+    messageId: Uuid,
+    parts: List<UIMessagePart>,
+    delegatedBy: String? = null,
+): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
     val originalCalls = original.getTools().toMutableList()
     // The editor can keep existing parts, but cannot mint a local tool call or replace its authority.
     if (parts.filterIsInstance<UIMessagePart.Tool>().any { !originalCalls.remove(it) }) throw ToolPartEditException()
+    val candidate = node.selectedCandidate
+    if (candidate != null) {
+        require(candidate.id == messageId) { "Candidate changed" }
+        val input = candidate.originals.singleOrNull() as? HistoryInput
+        val next = if (input != null) {
+            // Do not upgrade a notice or delegated input into a personal instruction.
+            HistoryCandidate.input(HistoryInput(delegatedBy?.let { InputOrigin.Delegated(it) } ?: input.origin, parts))
+        } else {
+            val revision = AuthoredText(node.role, parts.map { it.asQuotation() }, revised = messageId)
+            HistoryCandidate(revision.id, candidate.questionId, listOf(revision), questionRemoved = candidate.questionRemoved)
+        }
+        val edited = addCandidate(node.id, next).withRegeneration(null)
+        if (contextState.omitted.isEmpty()) return edited
+        // A text edit must not re-upload retained media. Edits from both adapters retain the
+        // server-side blocks; equal-looking duplicates are conservatively kept omitted.
+        val omitted = contextState.omitted.associateBy { it.source }
+        val kept = candidate.originalRows().flatMap { row ->
+            row.parts.mapIndexedNotNull { index, part ->
+                omitted[ContextSource(row.id, index, row.blockVersion(index))]?.let { part to it.bytes }
+            }
+        }
+        val row = next.originalRows().single()
+        val rebound = row.parts.mapIndexedNotNull { index, part ->
+            val bytes = kept.firstOrNull { it.first == part }?.second ?: return@mapIndexedNotNull null
+            OmittedBlock(ContextSource(row.id, index, row.blockVersion(index)), bytes)
+        }
+        return edited.copy(contextState = edited.contextState.copy(omitted = contextState.omitted + rebound))
+    }
     // An edit is a new branch, not a new execution. Carry only original, identifiable
     // parts. Equal replacement text alone is not evidence that the model authored it.
     val used = mutableSetOf<Int>()
@@ -74,6 +122,10 @@ internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart
 /** 设置消息的翻译，[translation] 为 null 时清除；消息不存在时原样返回 */
 internal fun Conversation.withTranslation(messageId: Uuid, translation: String?): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
+    if (node.candidates != null) {
+        if (node.selectedId != messageId) return this
+        return changeCandidate(node.id) { it.copy(translation = translation) }
+    }
     return upsertMessage(node.id, node.messages.first { it.id == messageId }.copy(translation = translation))
 }
 
@@ -190,7 +242,7 @@ internal fun Conversation.recoverInterruptedTurn(): Conversation {
 internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ignored: Boolean): Conversation {
     val answer = messageNodes.firstOrNull { it.selectedId == messageId }?.selectedCandidate
     if (answer != null) {
-        if (!answer.isAnswer || ignored && answer.materials().none { it.hasGoogleThoughtSignatures() }) return this
+        if (!answer.isAnswer || ignored && answer.originalRows().none { it.hasGoogleThoughtSignatures() }) return this
         val previous = contextState.ignoreSignatures
         return copy(contextState = contextState.copy(ignoreSignatures =
             if (ignored) previous + answer.id else previous - answer.id))
@@ -205,3 +257,9 @@ internal fun Conversation.withGoogleThoughtSignaturesIgnored(messageId: Uuid, ig
         }
     }
 }
+
+/** Supplement labels and their user inputs are not assistant-authored editable blocks. */
+internal fun HistoryCandidate.supplementIndices(): List<Int> = if (originals.none { it is ModelStep && it.supplements.isNotEmpty() }) {
+    emptyList()
+} else originalRows().transcriptRows().filter { it.original.originalSite?.supplement == true }
+    .flatMap { (it.start - 1) until it.end }

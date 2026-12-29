@@ -33,15 +33,17 @@ internal class ContextHistory(
     val state: ConversationContext,
     private val idleTarget: String? = null,
     private val access: DataAccess? = null,
+    private val directory: List<MessageNode>? = null,
+    private val pendingCalls: List<UIMessagePart.Tool> = emptyList(),
 ) {
     constructor(conversation: Conversation, access: DataAccess? = null) : this(
-        conversation.messageNodes.contextMaterials(), conversation.contextState, conversation.maintenanceTarget, access,
+        conversation.messageNodes.contextMaterials(), conversation.contextState, conversation.maintenanceTarget, access, conversation.messageNodes, conversation.pendingToolCalls,
     )
 
     // Keep the same visibility through trims, restores and remeasurement. Null is the user's
     // transcript; a model with neither grant receives an explicit empty DataAccess instead.
     fun copy(state: ConversationContext = this.state, original: List<UIMessage> = this.original) =
-        ContextHistory(original, state, idleTarget, access)
+        ContextHistory(original, state, idleTarget, access, directory, pendingCalls)
 
     private val committed = original.map { row ->
         val message = row.withoutUncommittedPreview()
@@ -266,7 +268,15 @@ internal class ContextHistory(
 
     /** Lightweight status index: no request transformations, OCR, or per-row history walks. */
     val branchVersion by lazy {
-        fingerprint(ids.joinToString() + checkpoint?.id + ":" + state.hashCode())
+        if (branch.none { it.originalSite != null }) fingerprint(ids.joinToString() + checkpoint?.id + ":" + state.hashCode())
+        else fingerprint(buildString {
+            append(idleTarget).append(':').append(me.rerere.rikkahub.utils.JsonInstant.encodeToString(state))
+            directory?.forEach { node ->
+                append(node.id).append(node.selectedId)
+                node.candidates?.forEach { append(it.id).append(it.originals.lastOrNull()?.id) }
+            }
+            for (row in branch) append(row.id).append(row.originalSite).append(row.stopReason)
+        })
     }
     // Include inactive alternatives: changing branch or re-including a message must not revive stale handoffs.
     private val dependentRoots by lazy {
@@ -284,7 +294,20 @@ internal class ContextHistory(
     }
 
     private val rows by lazy { branch.associate { it.id to lazy { status(it) } } }
-    fun statusFor(id: Uuid): MessageContextStatus? = rows[id]?.value
+    val pendingById by lazy { pendingCalls.associateBy { it.approvalId } }
+    val cards by lazy {
+        val selected = directory.orEmpty().mapNotNull { it.selectedCandidate }.associateBy { it.id }
+        branch.groupBy { it.answerOrInput }.filterKeys { it !in byId }.mapValues { (id, materials) ->
+            // A deselected question can hide a supplement. Leave its display gap unaddressable.
+            val all = selected[id]?.originalRows()?.takeIf { it.size != materials.size }
+            val ranges = all?.transcriptRows()?.mapNotNull { range ->
+                byId[range.original.id]?.let { range.copy(original = it) }
+            } ?: materials.transcriptRows()
+            TranscriptScope(id, ranges)
+        }
+    }
+    private val cardStatuses by lazy { cards.mapValues { (_, scope) -> lazy { scope.status(this) } } }
+    fun statusFor(id: Uuid): MessageContextStatus? = rows[id]?.value ?: cardStatuses[id]?.value
     val statuses by lazy { rows.mapValues { it.value.value } }
     private fun status(message: UIMessage): MessageContextStatus {
         val items = units(message.id)

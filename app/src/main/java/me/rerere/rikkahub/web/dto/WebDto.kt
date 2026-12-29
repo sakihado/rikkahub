@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.web.dto
 
+import me.rerere.rikkahub.data.model.supplementIndices
+import me.rerere.rikkahub.data.ai.context.displayCard
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.service.Choice
@@ -55,7 +57,8 @@ data class ToolApprovalRequest(
 
 @Serializable
 data class EditMessageRequest(
-    val parts: List<UIMessagePart>
+    val parts: List<UIMessagePart>,
+    val version: String? = null,
 )
 
 @Serializable
@@ -65,7 +68,8 @@ data class ForkConversationRequest(
 
 @Serializable
 data class SelectMessageNodeRequest(
-    val selectIndex: Int
+    val selectIndex: Int,
+    val version: String? = null,
 )
 
 @Serializable
@@ -261,6 +265,7 @@ data class MessageDto(
     val lastUsage: TokenUsage? = null,
     val stepCount: Int? = null,
     val translation: String? = null,
+    val supplementIndices: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -433,7 +438,10 @@ internal fun Conversation.webView(
 internal fun MessageNode.toDto(history: ContextHistory) = MessageNodeDto(
     contextStatus = history.statusFor(currentMessage.id),
     id = id.toString(),
-    messages = messages.map { it.toDto() },
+    messages = messages.mapIndexed { index, message ->
+        val dto = history.displayCard(message).toDto()
+        candidates?.get(index)?.let { dto.copy(supplementIndices = it.supplementIndices()) } ?: dto
+    },
     selectIndex = selectIndex
 )
 

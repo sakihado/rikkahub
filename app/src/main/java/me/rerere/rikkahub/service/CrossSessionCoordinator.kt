@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.tool
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.ReviewReceipt
+import me.rerere.rikkahub.data.ai.changeCandidate
+import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.localProblem
@@ -192,7 +197,7 @@ internal class CrossSessionCoordinator(
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
                 meter = host.requestMeter,
             ) {
-                host.createHistoryReader(id) { chat.messageNodes.flatMap { it.messages } }
+                host.createHistoryReader(id) { chat.messageNodes.flatMap { node -> node.candidates?.flatMap { it.originalRows() } ?: node.messages } }
             }
             refreshDiagnostics(session)
             // Archive reads may have suspended while the user revoked access.
@@ -249,9 +254,12 @@ internal class CrossSessionCoordinator(
                 existingParts: Int,
             ): UIMessage = registerDebugProposals(observerId, message, existingParts)
 
-            override suspend fun tryAutoResolve(session: ConversationSession, message: UIMessage): Boolean {
+            override suspend fun prepareReview(tool: UIMessagePart.Tool): UIMessagePart.Tool =
+                if (tool.isNewDebugCard(0, 0)) review(observerId, tool) else tool
+
+            override suspend fun tryAutoResolve(session: ConversationSession, tools: List<UIMessagePart.Tool>): Boolean {
                 var resolved = false
-                for (tool in message.getTools()) {
+                for (tool in tools) {
                     if (!tool.isPending || tool.toolName != DEBUG_ACTION_TOOL_NAME ||
                         tool.metadata?.get("debug_continuous")?.jsonPrimitive?.booleanOrNull != true ||
                         tool.metadata?.get("debug_single_only")?.jsonPrimitive?.booleanOrNull == true
@@ -275,53 +283,57 @@ internal class CrossSessionCoordinator(
             if (part !is UIMessagePart.Tool || !part.isNewDebugCard(index, existingParts)) {
                 part
             } else {
-                val args = part.inputAsJson() as? JsonObject
-                val target = (args?.get("target") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val proposal = try {
-                    val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
-                    host.withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
-                        val current = session.committed.value
-                        val inputs = host.picker(current)
-                        val command = parseDebugCommand(requireNotNull(args), current) { inputs.models[it]?.displayName }
-                        val reason = if ("reason" in args) args.stringArg("reason") else ""
-                        val scope = current.debugScopeKey(inputs.resources)
-                        val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
-                        val version = command.action.approvalVersion(current, inbox, job, inputs.resources.target, scope, command.preview)
-                        refreshDiagnostics(session)
-                        diagnostics.ensureProposal(
-                            observerId, part.approvalId, target, command.preview, reason, version, command.action, scope,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                val singleOnly = proposal?.action?.requiresManualSingleApproval == true
-                val metadata = buildJsonObject {
-                    put("debug_request_id", proposal?.requestId ?: "")
-                    put("debug_target", target)
-                    put("debug_target_title", proposal?.targetSnapshot?.title ?: "unknown")
-                    put("debug_model", proposal?.targetSnapshot?.model ?: "unknown")
-                    put("debug_workspace", proposal?.targetSnapshot?.workspace ?: "none")
-                    put("debug_reason", proposal?.reason.orEmpty())
-                    put("debug_input", proposal?.preview.orEmpty())
-                    put("debug_continuous", !singleOnly && proposal?.leaseId != null)
-                    if (singleOnly) put("debug_single_only", true)
-                    if (proposal == null) put("debug_proposal_error", "invalid_or_expired")
-                }
                 changed = true
-                if (proposal == null) {
-                    part.copy(
-                        metadata = metadata,
-                        approvalState = ToolApprovalState.Denied("Invalid action, arguments, or target. Re-read debug_sessions/debug_read."),
-                    )
-                } else {
-                    part.copy(metadata = metadata)
-                }
+                review(observerId, part)
             }
         }
         return if (changed) message.copy(parts = parts) else message
+    }
+
+    private suspend fun review(observerId: Uuid, part: UIMessagePart.Tool): UIMessagePart.Tool {
+        val args = part.inputAsJson() as? JsonObject
+        val target = (args?.get("target") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val proposal = try {
+            val selected = requireNotNull(diagnostics.snapshotFor(observerId, target))
+            host.withLoadedSession(selected.conversationId, createIfMissing = false) { session ->
+                val current = session.committed.value
+                val inputs = host.picker(current)
+                val command = parseDebugCommand(requireNotNull(args), current) { inputs.models[it]?.displayName }
+                val reason = if ("reason" in args) args.stringArg("reason") else ""
+                val scope = current.debugScopeKey(inputs.resources)
+                val (inbox, job) = synchronized(session) { session.inbox.state.value to session.jobToken }
+                val version = command.action.approvalVersion(current, inbox, job, inputs.resources.target, scope, command.preview)
+                refreshDiagnostics(session)
+                diagnostics.ensureProposal(
+                    observerId, part.approvalId, target, command.preview, reason, version, command.action, scope,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val singleOnly = proposal?.action?.requiresManualSingleApproval == true
+        val metadata = buildJsonObject {
+            put("debug_request_id", proposal?.requestId ?: "")
+            put("debug_target", target)
+            put("debug_target_title", proposal?.targetSnapshot?.title ?: "unknown")
+            put("debug_model", proposal?.targetSnapshot?.model ?: "unknown")
+            put("debug_workspace", proposal?.targetSnapshot?.workspace ?: "none")
+            put("debug_reason", proposal?.reason.orEmpty())
+            put("debug_input", proposal?.preview.orEmpty())
+            put("debug_continuous", !singleOnly && proposal?.leaseId != null)
+            if (singleOnly) put("debug_single_only", true)
+            if (proposal == null) put("debug_proposal_error", "invalid_or_expired")
+        }
+        return if (proposal == null) {
+            part.copy(
+                metadata = metadata,
+                approvalState = ToolApprovalState.Denied("Invalid action, arguments, or target. Re-read debug_sessions/debug_read."),
+            )
+        } else {
+            part.copy(metadata = metadata)
+        }
     }
 
     /** Only the local card and a service-validated lease (when allowed by the action) may answer this tool. */
@@ -647,7 +659,15 @@ private fun Conversation.withDebugAnswer(toolCallId: String, requestId: String, 
         tool.approvalId == toolCallId && tool.approvalState is ToolApprovalState.Answered &&
         tool.metadata?.get("debug_request_id")?.jsonPrimitive?.contentOrNull == requestId
 
-    val target = replyNode?.currentMessage?.takeIf { it.getTools().singleOrNull(::matches) != null } ?: return null
+    val node = replyNode ?: return null
+    val candidate = node.selectedCandidate
+    if (candidate != null) {
+        val call = candidate.calls[Uuid.parse(toolCallId)] ?: return null
+        if (!matches(call.tool(0))) return null
+        val decision = call.decision ?: return null
+        return changeCandidate(node.id) { it.append(ReviewReceipt(call.declaration.id, decision.id, answer)) }
+    }
+    val target = node.currentMessage.takeIf { it.getTools().singleOrNull(::matches) != null } ?: return null
     return updateMessageById(target.id) { message ->
         message.copy(parts = message.parts.map { part ->
             if (part is UIMessagePart.Tool && matches(part)) part.copy(approvalState = ToolApprovalState.Answered(answer)) else part

@@ -66,6 +66,7 @@ data class ChatDraft(
     val updatedAt: Long = System.currentTimeMillis(),
     // 编辑历史消息的上下文仅在当次运行内存里保留，重启后不恢复半截编辑态以免节点已变或误删原消息附件
     @Transient val editingMessage: Uuid? = null,
+    @Transient val editingVersion: String? = null,
     @Transient val editingReasoning: String? = null,
     @Transient val editingParts: List<UIMessagePart>? = null,
 ) {
@@ -79,7 +80,7 @@ data class ChatDraft(
     fun hasSameContent(other: ChatDraft): Boolean =
         text == other.text &&
             attachments == other.attachments &&
-            editingMessage == other.editingMessage &&
+            editingMessage == other.editingMessage && editingVersion == other.editingVersion &&
             editingReasoning == other.editingReasoning &&
             editingParts == other.editingParts
 

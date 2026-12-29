@@ -30,6 +30,7 @@ class MockOpenAIServer(
     data class Stream(val text: String, val onDisconnect: (() -> Unit)? = null) : Reply
     data class Reset(val text: String, val awaitVisible: () -> Unit) : Reply
     data object BadGateway : Reply
+    data class TimeCall(val awaitInputs: () -> Unit) : Reply
 
     private val serverSocket = ServerSocket()
     private val replyCount = AtomicInteger(0)
@@ -86,6 +87,7 @@ class MockOpenAIServer(
                     // socket.use closes with TCP RST, not a normal SSE EOF or a synthetic error event.
                     socket.setSoLinger(true, 0)
                 }
+                is TimeCall -> streamReply(output, replyCount.incrementAndGet(), "Reading606", timeCall = response)
                 is Stream -> {
                     streamReply(output, replyCount.incrementAndGet(), response.text, partial = response.onDisconnect != null)
                     response.onDisconnect?.let { disconnected ->
@@ -108,7 +110,7 @@ class MockOpenAIServer(
         }
     }
 
-    private fun streamReply(output: OutputStream, index: Int, text: String? = null, partial: Boolean = false) {
+    private fun streamReply(output: OutputStream, index: Int, text: String? = null, partial: Boolean = false, timeCall: TimeCall? = null) {
         output.write(
             ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" +
                 "Connection: close\r\n\r\n").toByteArray()
@@ -138,7 +140,13 @@ class MockOpenAIServer(
             send(JSONObject().put("content", text))
             if (partial) return
         }
-        send(JSONObject(), finishReason = "stop")
+        if (timeCall != null) {
+            timeCall.awaitInputs()
+            val fn = JSONObject().put("name", "get_time_info").put("arguments", "{}")
+            val call = JSONObject().put("index", 0).put("id", "clock606").put("type", "function").put("function", fn)
+            send(JSONObject().put("tool_calls", JSONArray().put(call)))
+        }
+        send(JSONObject(), finishReason = if (timeCall == null) "stop" else "tool_calls")
         val usage = JSONObject()
             .put("id", "chatcmpl-mock-$index")
             .put("object", "chat.completion.chunk")

@@ -45,7 +45,8 @@ internal fun ConversationStreamState.commitSince(
     val changed = mutableListOf<MessageNodeDto>()
     val appended = mutableListOf<MessageNodeDto>()
     val statuses = mutableListOf<MessageContextStatus>()
-    val refreshVersions = retained.size != old.size || retained.size != ids.size
+    val refreshVersions = retained.size != old.size || retained.size != ids.size ||
+        current.messageNodes.firstOrNull()?.candidates != null && history.branchVersion != ContextHistory(before).branchVersion
     current.messageNodes.forEachIndexed { index, node ->
         val prior = retained.getOrNull(index)
         when {

@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.ai.context.displayCard
+import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -201,6 +205,43 @@ class OriginalTurnTest {
     @Test fun `investigation with reversed parallel results retry and handover`() = investigation(true)
     @Test fun `same investigation without supplements makes exactly the same calls`() = investigation(false)
 
+    @Test fun `supplement is attached once to its own answer across regeneration selection and reopen`() = scenario {
+        tools = listOf(write())
+        send = { number -> when (number) {
+            1 -> {
+                val current = target
+                val first = checkNotNull(live.commitSupplement(current, text("edit")))
+                assertEquals(SupplementState.WAITING, chat.supplements().single().state)
+                val changed = checkNotNull(live.commitSupplement(current, text("limit"), first))
+                assertNull(live.commitSupplement(current, null, first))
+                assertEquals(changed, chat.supplements().single().editable)
+                listOf(writeCall)
+            }
+            2 -> text("original answer")
+            3 -> text("different answer")
+            else -> text("afterwards")
+        } }
+        completed(turn())
+        val first = reopen()
+        assertTrue(chat.supplements().isEmpty())
+        val node = checkNotNull(chat.replyNode)
+        assertTrue("用户补充" in node.currentMessage.toText())
+        assertTrue("limit" in node.currentMessage.toText())
+        assertEquals(1, requests[1].count { it.toText() == "limit" })
+        completed(turn(regenerate = node.id))
+        assertFalse(requests[2].any { it.toText() == "limit" })
+        assertFalse("limit" in chat.replyNode!!.currentMessage.toText())
+        assertEquals(first, chat.replyNode!!.candidates!!.first())
+        live.update { it.selectBranch(node.id, 0) }
+        live.flush()
+        assertEquals(first.id, reopen().id)
+        assertTrue("limit" in chat.replyNode!!.currentMessage.toText())
+        submit("next")
+        completed(turn())
+        assertEquals(1, requests.last().count { it.toText() == "limit" })
+        assertFalse(requests.last().any { "用户补充" in it.toText() || "different answer" in it.toText() })
+    }
+
     private fun investigation(supplement: Boolean) = scenario {
         val secondDone = CompletableDeferred<Unit>()
         val read = Tool("read", "read", isReadOnly = true, parallelRead = { true }) {
@@ -273,6 +314,10 @@ class OriginalTurnTest {
         assertEquals(1, writes)
         assertEquals(2, reads)
         assertEquals(saved.id, final.id)
+        val web = chat.toDto().messages.last()
+        assertEquals(final.id, web.contextStatus!!.messageId)
+        assertEquals(3, web.contextStatus!!.tools.size)
+        assertFalse(JsonInstant.encodeToString(web).contains(a.apiKey))
         val extras = facts.filterIsInstance<HistoryInput>()
         assertEquals(if (supplement) 2 else 0, extras.size)
         assertEquals(extras.map { it.id }, steps[1].supplements)
@@ -707,6 +752,8 @@ class OriginalTurnTest {
         val waiting = target
         val (question, write) = chat.pendingToolCalls
         live.commitSupplement(waiting, text("after batch") + log)!!
+        val displayed = ContextHistory(chat).displayCard(chat.replyNode!!.currentMessage)
+        assertEquals(setOf(question.approvalId, write.approvalId), displayed.getTools().filter { it.isPending }.map { it.approvalId }.toSet())
         assertTrue(engine.resolveToolApproval(live, question.approvalId, answered) { error("too early") })
         val restored = reopen()
         assertEquals(write.approvalId, chat.pendingToolCalls.single().approvalId)

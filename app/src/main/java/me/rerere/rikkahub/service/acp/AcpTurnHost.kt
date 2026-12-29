@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service.acp
 
+import me.rerere.rikkahub.service.asHistoryInput
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.HistoryCandidate
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.core.MessageRole
@@ -61,7 +64,9 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             val selected = session.committed.value.config?.acp ?: reset()
             if (selected.needsReset) reset()
             val previous = selected.binding
-            val input = queued.asUserMessage().toMessageNode()
+            val input = if (session.usesOriginals) {
+                MessageNode(candidates = listOf(HistoryCandidate.input(queued.asHistoryInput())))
+            } else queued.asUserMessage().toMessageNode()
             // A brand-new chat must commit the actual first input, never a synthetic empty row.
             // Existing trees (especially loads) are not extended until setup succeeds.
             val firstSend = previous == null && session.committed.value.messageNodes.isEmpty()

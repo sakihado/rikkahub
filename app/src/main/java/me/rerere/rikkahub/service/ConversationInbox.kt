@@ -35,11 +35,13 @@ data class QueuedMessage(
     val reply: CompletableDeferred<String?>? = null,
     // Set only for an already-approved cross-conversation debug request.
     val debugRequestId: String? = null,
+    // Editing does not make this a newly authorized remote execution, nor a personal input.
+    val editedBy: String? = null,
 ) : InboxItem
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
 internal fun QueuedMessage.asHistoryInput() = HistoryInput(
-    origin = debugRequestId?.let { InputOrigin.Delegated(it) } ?: InputOrigin.User,
+    origin = (editedBy ?: debugRequestId)?.let { InputOrigin.Delegated(it) } ?: InputOrigin.User,
     parts = parts,
     id = id,
 )
@@ -210,13 +212,13 @@ class ConversationInbox {
     }
 
     @Synchronized
-    fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null): QueuedMessage? {
+    fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null, editor: String? = null): QueuedMessage? {
         if (parts != null && parts.isEmptyInputMessage()) return null
         val previous = state.value.messages.find { it.id == id } ?: return null
         mutableState.value = state.value.copy(
             items = state.value.items.map {
                 if (it.id == id) {
-                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false)
+                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false, editedBy = editor ?: previous.editedBy)
                 } else {
                     it
                 }

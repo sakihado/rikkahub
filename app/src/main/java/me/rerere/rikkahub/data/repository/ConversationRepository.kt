@@ -374,7 +374,7 @@ class ConversationRepository internal constructor(
     ): List<MessageSearchResult> {
         val fts = checkNotNull(messageFtsManager)
         reconcilePendingIndexes()
-        return fts.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true,
+        return fts.search(keyword, assistantIds = assistantIds.map { it.toString() }, forModel = true, originals = usesOriginals,
             conversationIds = conversationIds?.map { it.toString() })
     }
 

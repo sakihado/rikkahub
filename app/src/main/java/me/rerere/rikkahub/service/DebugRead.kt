@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.displayCard
+import me.rerere.rikkahub.data.model.originalRows
+import me.rerere.rikkahub.data.model.transcriptRows
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.web.dto.webConfig
 import kotlinx.serialization.json.JsonArray
@@ -113,8 +116,9 @@ internal fun StepRequest.debugShape(
             for (message in history.branch.takeLast(256)) {
                 val units = history.units(message.id)
                 add(buildJsonObject {
-                    val excluded = message.id in history.state.excludedMessages
+                    val excluded = history.excluded(message.id)
                     put("messageId", message.id.toString())
+                    message.originalSite?.let { put("candidateId", it.candidateId.toString()) }
                     put("partCount", units.size)
                     put("excluded", excluded)
                     putJsonArray("representations") {
@@ -138,7 +142,7 @@ internal fun StepRequest.debugShape(
                 put("role", message.role.name)
                 put("synthetic", message.isSynthetic)
                 if (history != null && !message.isSynthetic && message.role == MessageRole.USER &&
-                    message.id !in history.state.excludedMessages) {
+                    !history.excluded(message.id)) {
                     val source = history.byId[message.id]
                     if (source?.role == MessageRole.USER && source.parts.isNotEmpty() && source.parts.all { it is UIMessagePart.Text }) {
                         val exact = source.parts.size == message.parts.size && source.parts.indices.all { i ->
@@ -159,6 +163,11 @@ internal fun StepRequest.debugShape(
 private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uuid? = null, active: Boolean = false) = kotlinx.serialization.json.buildJsonArray {
     forEachIndexed { index, part ->
         add(buildJsonObject {
+            val site = history?.cards?.get(id)?.locate(index)
+            if (site != null) {
+                put("originalId", site.first.toString())
+                put("block", site.second)
+            }
             put("index", index)
             put("type", part.kind())
             if (part.isDebugAttachment()) put("omitted", part.isOmitted())
@@ -177,7 +186,7 @@ private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uu
                         val action = ((part.inputAsJson() as? JsonObject)?.get("action") as? JsonPrimitive)?.content
                         put("sessionAction", action?.takeIf { it in setOf("view", "update", "activate", "release", "end_phase") } ?: "unknown")
                         val committed = history.state.work.any {
-                            it.branch.lastOrNull() == id && it.throughParts == index + 1 && history.ids.hasPrefix(it.branch) &&
+                            it.branch.lastOrNull() == (site?.first ?: id) && it.throughParts == (site?.second ?: index) + 1 && history.ids.hasPrefix(it.branch) &&
                                 history.workSources.matches(it)
                         }
                         put("sessionChange", if (committed) "committed" else "unknown")
@@ -222,7 +231,7 @@ internal suspend fun debugReadView(
             val recent = ProtectionWindow(history, RequestBudget(0, 1, 0, Long.MAX_VALUE)).batches
             val automatic = history.materialUses(recent, explicit = emptySet())
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
-                node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, message) }
+                node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, history.displayCard(message)) }
             }.drop(offset).take(limit + 1).toList()
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
@@ -238,7 +247,7 @@ internal suspend fun debugReadView(
                             put("messageId", message.id.toString())
                             put("role", message.role.name)
                             val status = history.statusFor(message.id)
-                            if (message.id in chat.contextState.excludedMessages) {
+                            if (chat.hiddenFromDebug(message.id)) {
                                 // An authorized observer can inspect visibility and request re-inclusion,
                                 // but must not receive originals, summaries, tool facts or attachment names.
                                 put("excluded", true)
@@ -281,14 +290,19 @@ internal suspend fun debugReadView(
         }
         DebugView.MESSAGE -> {
             val message = chat.messageById(Uuid.parse(args.stringArg("messageId")))
-            require(message.id !in chat.contextState.excludedMessages)
+            require(!chat.hiddenFromDebug(message.id))
             if ("index" !in args) return page(message.toText())
             val index = args.intArg("index")
             when (val part = message.parts[index]) {
                 is UIMessagePart.Text -> page(part.text)
                 is UIMessagePart.Notice -> page(part.text)
                 is UIMessagePart.Tool, is UIMessagePart.ServerTool -> {
-                    val result = reader().read(partRef(message.id, index), offset)
+                    val candidate = chat.getMessageNodeByMessageId(message.id)?.candidates?.singleOrNull { it.id == message.id }
+                    val (sourceId, block) = if (candidate == null) message.id to index else {
+                        val row = candidate.originalRows().transcriptRows().single { index in it.start until it.end }
+                        row.original.id to index - row.start
+                    }
+                    val result = reader().read(partRef(sourceId, block), offset)
                     buildJsonObject {
                         put("text", result.content)
                         put("totalChars", result.totalChars)

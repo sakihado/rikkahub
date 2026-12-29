@@ -7,6 +7,16 @@ app=me.rerere.rikkahub.debug
 out=build/smoke
 mkdir -p "$out"
 phase=install
+suite=faults
+args=()
+phases=(chat restart disconnect gateway reopen)
+runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+if [[ ${1:-} == originals ]]; then
+    suite=originals
+    args=(-PoriginalHistoryTest=true)
+    runner="$app.test/me.rerere.rikkahub.e2e.OriginalHistoryRunner"
+    phases+=(supplement verify)
+fi
 collect() {
     local status=$?
     set +e
@@ -14,7 +24,7 @@ collect() {
     adb logcat -d -t 250 -s ChatSmoke:I MockOpenAI:W AndroidRuntime:E > "$out/logcat.txt"
     local files
     files=$(adb shell run-as "$app" ls -1 files/smoke | tr -d '\r')
-    for file in steps.txt requests.jsonl {paused,chat,restart,disconnect,gateway,reopen,failure}.{png,xml}; do
+    for file in steps.txt requests.jsonl {paused,chat,restart,disconnect,gateway,reopen,supplement,verify,failure}.{png,xml}; do
         grep -Fxq "$file" <<< "$files" || continue
         if adb exec-out run-as "$app" cat "files/smoke/$file" > "$out/$file" && [[ -s $out/$file ]]; then
             continue
@@ -26,7 +36,7 @@ collect() {
         timeout 15 adb shell uiautomator dump /data/local/tmp/smoke.xml && adb pull /data/local/tmp/smoke.xml "$out/window.xml"
     fi
     if ((status == 0)); then
-        python3 tools/e2e/check-report.py "$out" "$GITHUB_SHA"
+        python3 tools/e2e/check-report.py "$out" "$GITHUB_SHA" "$suite"
         status=$?
     fi
     exit "$status"
@@ -34,9 +44,8 @@ collect() {
 if [[ ${1:-} != prepare-live ]]; then trap collect EXIT; fi
 # Let AGP resolve splits and injected-build output paths for the disposable device.
 ./gradlew :app:installGithubDebug :app:installGithubDebugAndroidTest \
-    --build-cache --no-daemon --console=plain -Pandroid.injected.build.abi=x86_64
+    --build-cache --no-daemon --console=plain -Pandroid.injected.build.abi=x86_64 "${args[@]}"
 phase=verify_install
-runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
 for package in "$app" "$app.test"; do
     adb shell pm path "$package" | tee -a "$out/packages.txt" | grep '^package:'
 done
@@ -49,7 +58,7 @@ if [[ ${1:-} == prepare-live ]]; then
     mkdir -p build/live
     exit 0
 fi
-for phase in chat restart disconnect gateway reopen; do
+for phase in "${phases[@]}"; do
     if [[ $phase != chat ]]; then
         adb shell am force-stop "$app"
         [[ -z $(adb shell pidof "$app") ]]

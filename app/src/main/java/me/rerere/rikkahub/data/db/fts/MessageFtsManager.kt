@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.db.fts
 
+import me.rerere.rikkahub.data.model.originalRows
 import android.util.Log
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -105,7 +106,9 @@ class MessageFtsManager(private val database: AppDatabase) {
         }
         nodes.forEach { node ->
             val nodeId = node.id.toString()
-            node.messages.forEach { message ->
+            // Search hits address originals. An excluded supplement cannot leak through an answer snippet.
+            val rows = node.candidates?.flatMap { it.originalRows() } ?: node.messages
+            rows.forEach { message ->
                 val text = message.extractFtsText()
                 val existing = indexed.remove(message.id.toString())
                 if (existing != null && existing.nodeId == nodeId && existing.text == text) return@forEach
@@ -169,6 +172,7 @@ class MessageFtsManager(private val database: AppDatabase) {
         // 只搜这些助手的对话，null 表示不限
         assistantIds: Collection<String>? = null,
         forModel: Boolean = false,
+        originals: Boolean = false,
         conversationIds: Collection<String>? = null,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<MessageSearchResult>()
@@ -183,6 +187,23 @@ class MessageFtsManager(private val database: AppDatabase) {
             "AND conversation.id IN (${conversationIds.joinToString { "?" }})"
         // Keep user search complete. Hide excluded matches before ranking/limiting model results.
         // Empty context_state is the v36 legacy default; fail closed for malformed records.
+        val originalVisibility = if (forModel && originals) """
+            AND EXISTS (
+                SELECT 1 FROM message_node n
+                JOIN history_candidate c ON c.conversation_id = n.conversation_id AND c.node_id = n.id
+                LEFT JOIN history_original o ON o.conversation_id = c.conversation_id AND o.candidate_id = c.id
+                    AND o.id = message_fts.message_id
+                WHERE n.id = message_fts.node_id AND n.conversation_id = conversation.id
+                AND json_extract(n.messages, '$[' || n.select_index || ']') = c.id
+                AND (o.id IS NOT NULL OR c.id = message_fts.message_id)
+                AND NOT EXISTS (SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') h WHERE h.value = c.id)
+                AND (c.question_id IS NULL OR json_extract(o.payload, '$.type') != 'input' OR EXISTS (
+                    SELECT 1 FROM message_node q WHERE q.conversation_id = conversation.id
+                    AND json_extract(q.messages, '$[' || q.select_index || ']') = c.question_id
+                    AND NOT EXISTS (SELECT 1 FROM json_each(conversation.context_state, '$.excludedMessages') h WHERE h.value = c.question_id)
+                ))
+            )
+        """.trimIndent() else ""
         val visibility = if (forModel) """
             AND conversation.data_scope_id = conversation.assistant_id
             AND CASE
@@ -209,6 +230,7 @@ class MessageFtsManager(private val database: AppDatabase) {
             $assistantFilter
             $conversationFilter
             $visibility
+            $originalVisibility
             ORDER BY ${sort.orderBy}
             LIMIT 50
             """.trimIndent(),

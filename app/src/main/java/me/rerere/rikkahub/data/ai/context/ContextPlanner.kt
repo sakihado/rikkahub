@@ -117,7 +117,7 @@ internal class ProtectionWindow(
     val manual = options?.let { ManualSelection(history, it, keepSteps) }
     private val turns = options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
     private val protectActive = options?.protectActive != false
-    private val extra = options?.protect.orEmpty().toSet()
+    private val extra = options?.protect.orEmpty().flatMapTo(mutableSetOf()) { history.cards[it]?.ids ?: listOf(it) }
     val high = minOf(policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE, budget.inputLimit,
         if (rejected) budget.inputTokens else Int.MAX_VALUE)
 

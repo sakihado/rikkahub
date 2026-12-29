@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.e2e
 
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.model.*
 import android.os.Build
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
@@ -62,6 +65,10 @@ class ChatSmokeTest {
     private val interrupted = history + listOf("user:Drop505", "assistant:Broken505")
     private val rejected = interrupted + "user:Gateway502"
     private val phase = InstrumentationRegistry.getArguments().getString("smokePhase")
+    private val originals = instrumentation is OriginalHistoryRunner
+    private val submitted = CountDownLatch(1)
+    private val extra = listOf("user:Check606", "assistant:Reading606", "tool:clock606", "user:Limit616",
+        "assistant:Answer606", "user:Queue707", "assistant:Done707")
     private val seenErrors = CopyOnWriteArrayList<ChatError>()
     private val partialVisible = CountDownLatch(1)
     private val original = "Draft303"
@@ -101,7 +108,14 @@ class ChatSmokeTest {
     private fun marker(message: JSONObject): String? {
         val role = message.optString("role")
         if (role == "system") return null
-        if (role !in setOf("user", "assistant") || message.has("tool_calls")) return "unexpected"
+        if (originals && role == "tool" && message.optString("tool_call_id") == "clock606" &&
+            message.optString("content").contains("timestamp_ms")) return "tool:clock606"
+        if (role !in setOf("user", "assistant")) return "unexpected"
+        if (message.has("tool_calls")) {
+            val calls = message.getJSONArray("tool_calls")
+            if (!originals || calls.length() != 1 || calls.getJSONObject(0).getString("id") != "clock606" ||
+                calls.getJSONObject(0).getJSONObject("function").getString("name") != "get_time_info") return "unexpected"
+        }
         val text = when (val content = message.opt("content")) {
             is String -> content
             is JSONArray -> (0 until content.length()).joinToString("") { index ->
@@ -110,7 +124,7 @@ class ChatSmokeTest {
             }
             else -> "unexpected"
         }
-        return "$role:$text".takeIf { it in rejected || it == "user:$original" } ?: "unexpected"
+        return "$role:$text".takeIf { it in rejected || it == "user:$original" || originals && it in extra } ?: "unexpected"
     }
 
     @Synchronized
@@ -122,14 +136,21 @@ class ChatSmokeTest {
             phase == "chat" && turn in turns.indices -> history.take(2 * turn + 1)
             phase == "disconnect" && turn == 0 -> interrupted.dropLast(1)
             phase == "gateway" && turn == 0 -> rejected
+            phase == "supplement" && turn in 0..2 -> rejected + extra.take(listOf(1, 4, 6)[turn])
             else -> null
         }
         val valid = request.optBoolean("stream") && request.optString("model") == "mock-model" &&
-            !request.has("tools") && actual == expected
+            (if (originals) request.optJSONArray("tools").toString().contains("get_time_info") else !request.has("tools")) &&
+            actual == expected
         File(evidence, "requests.jsonl").appendText(
             JSONObject().put("phase", phase).put("history", JSONArray(actual)).put("valid", valid).toString() + "\n"
         )
         if (!valid) return MockOpenAIServer.Stream("UnexpectedRequest")
+        if (phase == "supplement") return when (turn) {
+            0 -> MockOpenAIServer.TimeCall { check(submitted.await(60, TimeUnit.SECONDS)) }
+            1 -> MockOpenAIServer.Stream("Answer606")
+            else -> MockOpenAIServer.Stream("Done707")
+        }
         if (phase == "gateway") return MockOpenAIServer.BadGateway
         if (phase == "disconnect") return MockOpenAIServer.Reset("Broken505") {
             check(partialVisible.await(45, TimeUnit.SECONDS))
@@ -141,9 +162,10 @@ class ChatSmokeTest {
 
     private fun seed(live: Boolean = false) = runBlocking {
         val model = if (live) Model(modelId = "deepseek-flash", displayName = "LiveFlash")
+            else if (originals) Model(modelId = "mock-model", displayName = "SmokeModel", abilities = listOf(ModelAbility.TOOL))
             else Model(modelId = "mock-model", displayName = "SmokeModel")
         val assistant = Assistant(
-            name = "TextOnly", localTools = emptyList(), mcpServers = emptySet(),
+            name = "Smoke", localTools = if (originals) listOf(LocalToolOption.TimeInfo) else emptyList(), mcpServers = emptySet(),
             enabledSkills = emptySet(), enableWebSearch = false, enableMemory = false,
         )
         val provider = ProviderSetting.OpenAI(
@@ -201,14 +223,93 @@ class ChatSmokeTest {
     private fun verifyHistory(expected: List<String>) {
         val id = File(evidence, "conversation").readText()
         assertEquals(id, context.readStringPreference("lastConversationId"))
-        val messages = runBlocking {
-            checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(Uuid.parse(id))).currentMessages
+        val chat = runBlocking {
+            checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(Uuid.parse(id)))
+        }
+        val messages = if (!originals) chat.currentMessages else {
+            val candidates = chat.messageNodes.map { checkNotNull(it.selectedCandidate) }
+            val saved = File(evidence, "opening")
+            val opening = candidates.take(8).joinToString { it.id.toString() }
+            if (phase == "chat") saved.writeText(opening) else assertEquals(saved.readText(), opening)
+            assertEquals(8, candidates.take(8).distinctBy { it.id }.size)
+            for ((index, candidate) in candidates.take(12).withIndex()) {
+                if (index % 2 == 0) {
+                    assertEquals(InputOrigin.User, (candidate.originals.single() as HistoryInput).origin)
+                    continue
+                }
+                assertEquals(id, candidate.execution?.conversationId.toString())
+                assertEquals(candidates[index - 1].id, candidate.questionId)
+                val responses = candidate.originals.filterIsInstance<ModelResponse>()
+                val end = checkNotNull(candidate.settlement)
+                assertEquals(1, candidate.originals.count { it is ModelAttempt })
+                when (index) {
+                    3, 9 -> {
+                        assertEquals(if (index == 3) "Partial202" else "Broken505", end.interruptedText)
+                        check(responses.isEmpty())
+                    }
+                    11 -> {
+                        check(responses.isEmpty() && end.interruptedText == null)
+                        assertEquals(502, candidate.originals.filterIsInstance<AttemptFailure>().single().httpStatus)
+                    }
+                    else -> assertEquals(1, responses.size)
+                }
+            }
+            // A failed attempt without any output is not an assistant utterance.
+            chat.currentMessages.take(11)
         }
         assertEquals(expected, messages.map { "${it.role.name.lowercase()}:${it.toText()}" })
         assertEquals(AssistantStopReason.CANCELLED, messages.single { it.toText() == "Partial202" }.stopReason)
         if ("assistant:Broken505" in expected) {
             assertEquals(AssistantStopReason.ERROR, messages.single { it.toText() == "Broken505" }.stopReason)
         }
+    }
+
+    private fun supplement() {
+        node(By.textContains("Gateway502"))
+        verifyHistory(rejected)
+        assertEquals(0, requestCount)
+        send("Check606")
+        node(By.textContains("Reading606"))
+        node(By.res("chat_input")).text = "Limit616"
+        node(By.res("chat_supplement").enabled(true)).click()
+        node(By.textContains("等待下次推理"))
+        send("Queue707")
+        node(By.text("1. Queue707"))
+        submitted.countDown()
+        node(By.textContains("Done707"))
+        node(By.res("chat_send_button").enabled(false))
+        assertEquals(3, requestCount)
+        verifySupplement()
+    }
+
+    private fun verifySupplement() {
+        node(By.textContains("Done707"))
+        verifyHistory(rejected)
+        val id = Uuid.parse(checkNotNull(context.readStringPreference("lastConversationId")))
+        val chat = runBlocking { checkNotNull(GlobalContext.get().get<ConversationRepository>().getConversationById(id)) }
+        assertEquals(16, chat.messageNodes.size)
+        val answer = checkNotNull(chat.messageNodes[13].selectedCandidate)
+        val adopted = answer.originals.filterIsInstance<ModelResponse>()
+        val input = answer.originals.filterIsInstance<HistoryInput>().single()
+        assertEquals(InputOrigin.User, input.origin)
+        assertEquals("Limit616", (input.parts.single() as me.rerere.ai.ui.UIMessagePart.Text).text)
+        assertEquals(2, adopted.size)
+        assertEquals(answer.questionId, chat.messageNodes[12].selectedId)
+        assertEquals(answer.execution?.conversationId, id)
+        val steps = answer.originals.filterIsInstance<ModelStep>()
+        assertEquals(steps.map { it.id }, adopted.map { it.stepId })
+        assertEquals(listOf(emptyList(), listOf(input.id)), steps.map { it.supplements })
+        val call = answer.calls.values.single()
+        assertEquals(adopted.first().id, call.responseId)
+        assertEquals(LocalResult.Outcome.SUCCESS, call.result?.outcome)
+        check(answer.pending.isEmpty())
+        val text = chat.messageNodes[13].currentMessage.toText()
+        check(text.indexOf("Reading606") < text.indexOf("用户补充") && text.indexOf("Limit616") in 1 until text.indexOf("Answer606"))
+        assertEquals(listOf("Check606", text, "Queue707", "Done707"), chat.currentMessages.takeLast(4).map { it.toText() })
+        val binding = "$id:${answer.id}:${input.id}:${adopted.last().id}"
+        val file = File(evidence, "binding")
+        if (phase == "supplement") file.writeText(binding) else assertEquals(file.readText(), binding)
+        step("originals $binding")
     }
 
     private fun fault(reset: Boolean) {
@@ -261,7 +362,7 @@ class ChatSmokeTest {
     @Test
     fun smoke() {
         val live = phase == "live"
-        assumeTrue(phase in listOf("chat", "restart", "disconnect", "gateway", "reopen", "live"))
+        assumeTrue(phase in listOf("chat", "restart", "disconnect", "gateway", "reopen", "live") || originals && phase in listOf("supplement", "verify"))
         check(Build.HARDWARE.startsWith("ranchu") && context.packageName == "me.rerere.rikkahub.debug")
         if (phase == "chat" || live) check(evidence.mkdir()) else check(evidence.isDirectory)
         val server = if (live) null else MockOpenAIServer(script = ::reply)
@@ -287,7 +388,15 @@ class ChatSmokeTest {
                 }
                 try {
                     when (phase) {
-                        "chat" -> chat()
+                        "chat" -> {
+                            chat()
+                            if (originals) verifyHistory(history)
+                        }
+                        "supplement" -> supplement()
+                        "verify" -> {
+                            verifySupplement()
+                            assertEquals(0, requestCount)
+                        }
                         "restart", "reopen" -> {
                             node(By.textContains(if (phase == "restart") "ReplyLast404" else "Gateway502"))
                             verifyHistory(if (phase == "restart") history else rejected)

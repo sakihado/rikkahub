@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.model
 
-import me.rerere.rikkahub.data.ai.materials
 import me.rerere.rikkahub.data.ai.context.blockVersion
 import me.rerere.rikkahub.data.ai.context.withOmissions
 import me.rerere.rikkahub.data.ai.context.forkStage
@@ -33,6 +32,8 @@ internal fun Conversation.fork(
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.candidates?.any { it.id == messageId } ?: node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
+    val target = messageNodes[nodeIndex]
+    if (target.candidates != null && target.selectedId != messageId) return null
     val source = messageNodes.take(nodeIndex + 1)
     val nodes = source.map { node ->
         val candidates = node.candidates
@@ -52,7 +53,7 @@ internal fun Conversation.fork(
     }
     // Rebind evidence inside every copied alternative, never against a flattened display card.
     fun List<MessageNode>.materials() = flatMap { node ->
-        node.candidates?.flatMap { it.materials() } ?: node.messages
+        node.candidates?.flatMap { it.originalRows() } ?: node.messages
     }
     val originals = source.materials().associateBy { it.id }
     val copies = nodes.materials().associateBy { it.id }
@@ -129,6 +130,8 @@ internal fun Conversation.fork(
 }
 
 private fun HistoryOriginal.forkFiles(copy: (String) -> String): HistoryOriginal = when (this) {
+    is AuthoredText -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
+    is RemoteObservation -> copy(changes = changes.mapValues { it.value.mapLocalFileUrls(copy) })
     is HistoryInput -> copy(parts = parts.map { it.mapLocalFileUrls(copy) })
     is LocalResult -> copy(output = output.map { it.mapLocalFileUrls(copy) })
     is ModelResponse -> copy(blocks = blocks.map { block ->

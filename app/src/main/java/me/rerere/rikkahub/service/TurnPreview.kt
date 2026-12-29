@@ -95,3 +95,12 @@ internal fun UIMessage.interruptedReply(base: UIMessage?, reason: AssistantStopR
     )
     return (if (reason == AssistantStopReason.CANCELLED) safe.withInterruptedTools() else safe).finishReasoning()
 }
+
+/** A v2 stream contains one unconfirmed response only. Preserve the prior committed rows
+ * for both local and SSE observation; never feed this overlay into context or storage. */
+internal fun UIMessage.withPreviewTail(tail: UIMessage): UIMessage {
+    require(id == tail.id)
+    return copy(parts = parts + tail.parts, annotations = annotations + tail.annotations,
+        outputStart = parts.size, committedPartCount = parts.size, lastUsage = null,
+        previewSource = tail.previewSource, emptyRequestSource = null, stopReason = AssistantStopReason.RUNNING)
+}
