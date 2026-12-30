@@ -22,7 +22,9 @@ internal fun Settings.newConversation(
     modelId: Uuid? = null,
 ): Conversation {
     val assistant = assistantId?.let(::getAssistantById) ?: getCurrentAssistant()
-    val empty = Conversation.ofId(id, assistant.id, newConversation = true)
+    val empty = Conversation.ofId(id, assistant.id, newConversation = true).copy(
+        contextState = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 0)),
+    )
     val draft = assistant.presetMessages.fold(empty) { chat, message ->
         val entry = AuthoredText(message.role, message.parts.map { it.asQuotation() })
         chat.addCandidate(Uuid.random(), HistoryCandidate(entry.id, null, listOf(entry)))

@@ -143,7 +143,7 @@ fun ContextPolicyPicker(
                             onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
                         )
                     }
-                    formItem {
+                    if (config.keepRecentAgentSteps > 0) formItem {
                         TrimSlider(
                             title = stringResource(R.string.auto_trim_keep_steps),
                             desc = stringResource(R.string.auto_trim_keep_steps_desc),

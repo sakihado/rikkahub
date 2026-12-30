@@ -87,6 +87,8 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
         if (message.role != MessageRole.ASSISTANT || !tool.isLocallyOwned || tool.toolName != ASK_USER_TOOL_NAME) return null
         // A stored human decision is distinct from the status or absence of a tool receipt.
         if (message.originalSite?.imported == true) return (tool.approvalState as? ToolApprovalState.Answered)?.answer
+        // A copied call in an authored or remote transcript is not a human answer.
+        if (message.originalSite?.let { index !in it.receipts } == true) return null
         if (tool.retired) {
             if (tool.outcomeUnknown || tool.startedAt != null) return null
         } else if (tool.lacksFinalResult) return null

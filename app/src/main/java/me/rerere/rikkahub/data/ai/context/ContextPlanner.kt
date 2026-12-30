@@ -42,8 +42,7 @@ internal object ContextPlanner {
         // A retired step closes a range. The next range can be maintained independently
         // without cutting through a decision, an uncertain result or any of its siblings.
         val finished = groups.values.takeWhile { group -> group.none { it.part.incomplete } }
-        val keep = if (index == messages.lastIndex) keepSteps.coerceAtLeast(1) else 0
-        var remaining = finished.count { group -> group.none { it.part.retiredCall } }
+        val protected = if (index == messages.lastIndex) history.facts.recent(keepSteps) else emptySet()
         return buildList {
             var blocked = false
             for (group in finished) {
@@ -51,7 +50,7 @@ internal object ContextPlanner {
                     blocked = false
                     continue
                 }
-                if (remaining-- <= keep) break
+                if (group.first().batch in protected) break
                 if (group.any { it.hard }) blocked = true
                 if (blocked || group.all { it.covered }) continue
                 val last = group.last()
@@ -71,8 +70,8 @@ internal object ContextPlanner {
         if (history.excluded(question)) return emptyList()
         val rows = history.modelBranch.filter { it.answerOrInput == target.answerOrInput }
         val batches = rows.filter { it.getTools().isNotEmpty() }
-        val keep = if (rows.last() == history.modelBranch.last()) keepSteps.coerceAtLeast(1) else 0
-        return batches.dropLast(keep).mapNotNull { row ->
+        val protected = if (rows.last() == history.modelBranch.last()) history.facts.recent(keepSteps) else emptySet()
+        return batches.takeWhile { row -> history.units(row.id).none { it.batch in protected } }.mapNotNull { row ->
             val tools = row.getTools()
             if (tools.any { !it.isLocallyOwned || it.lacksFinalResult } ||
                 history.limits[row.id]?.cut == false || !row.hasLocalTimeline() ||
@@ -116,7 +115,7 @@ internal class ProtectionWindow(
 ) {
     private val policy = history.state.policy
     val before = budget.inputTokens
-    val keepSteps = (options?.keepSteps ?: policy.keepRecentAgentSteps).coerceAtLeast(1)
+    val keepSteps = options?.keepSteps ?: policy.keepRecentAgentSteps
     val manual = options?.let { ManualSelection(history, it, keepSteps) }
     private val turns = options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
     private val protectActive = options?.protectActive != false

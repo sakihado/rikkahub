@@ -22,6 +22,7 @@ import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.executionState
 import me.rerere.rikkahub.data.ai.context.hasPrefix
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
+import me.rerere.rikkahub.data.ai.tools.sessionActions
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.InformationPolicy
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -182,7 +183,7 @@ private fun List<UIMessagePart>.partList(history: ContextHistory? = null, id: Uu
                     put("retired", part.retired)
                     if (history != null && part.toolName == SESSION_STATE) {
                         val action = ((part.inputAsJson() as? JsonObject)?.get("action") as? JsonPrimitive)?.content
-                        put("sessionAction", action?.takeIf { it in setOf("view", "update", "activate", "release", "end_phase") } ?: "unknown")
+                        put("sessionAction", action?.takeIf { it in sessionActions } ?: "unknown")
                         val committed = history.state.work.any {
                             it.branch.lastOrNull() == (site?.first ?: id) && it.throughParts == (site?.second ?: index) + 1 && history.ids.hasPrefix(it.branch) &&
                                 history.workSources.matches(it)

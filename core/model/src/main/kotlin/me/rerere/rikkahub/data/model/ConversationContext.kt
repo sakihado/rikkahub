@@ -10,6 +10,7 @@ data class ConversationContextPolicy(
     val enabled: Boolean = true,
     // Keep the legacy wire name. Zero follows the workload; positive values are soft preferences.
     val triggerTokens: Int = 0,
+    // Missing in old records means eight, not the adaptive selection used by new chats.
     val keepRecentAgentSteps: Int = 8,
     // Independent of the soft trigger, even with automatic maintenance disabled.
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)

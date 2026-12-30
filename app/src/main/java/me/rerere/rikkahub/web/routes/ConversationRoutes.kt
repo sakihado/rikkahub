@@ -260,7 +260,7 @@ fun Route.conversationRoutes(
                 throw BadRequestException("Invalid maintenance policy")
             }
             if ((policy.triggerTokens != 0 && policy.triggerTokens !in 1000..2_000_000) ||
-                policy.keepRecentAgentSteps !in 1..1000 ||
+                policy.keepRecentAgentSteps !in 0..1000 ||
                 policy.strictInputTokens?.let { it <= 0 } == true) {
                 throw BadRequestException("Invalid maintenance limits")
             }

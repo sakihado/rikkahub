@@ -40,7 +40,7 @@ internal enum class DebugOperation(val arguments: String) {
     SET_TITLE("text"), SET_PROMPT("text"), CLEAR_PROMPT(""),
     CONFIGURE("modelId and/or reasoning"), SEARCH("web and/or builtIn"),
     CONTEXT("messageId, version, command, optional index/text/trimTools"),
-    POLICY("enabled, triggerTokens, keepRecentAgentSteps"),
+    POLICY("enabled, triggerTokens, keepRecentAgentSteps (0 = adaptive)"),
     REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
     MAINTAIN("options and version from debug_read maintenance; confirmModel=true only for a paid SMART plan"),
     TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
@@ -189,7 +189,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
         DebugOperation.POLICY -> ConversationAction.Policy(chat.contextState.policy.copy(
             enabled = bool("enabled"),
             triggerTokens = int("triggerTokens").also { require(it == 0 || it in 1000..2_000_000) },
-            keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 1..1000) },
+            keepRecentAgentSteps = int("keepRecentAgentSteps").also { require(it in 0..1000) },
         ), fields = setOf("enabled", "triggerTokens", "keepRecentAgentSteps"))
         DebugOperation.REVISE, DebugOperation.REMOVE_CHECKPOINT -> ConversationAction.Revise(
             id("checkpointId"), if (operation == DebugOperation.REVISE) string("text") else null, string("version"),

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.agent.StepRequest
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -130,9 +131,11 @@ internal class ContextManager(
         require(!rejected || agent == null)
         val start = System.nanoTime()
         val policy = history.state.policy
-        suspend fun measure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
+        suspend fun measure(
+            value: ContextHistory, receipt: String? = retryReceipt, remind: Boolean = false,
+        ): PreparedModelRequest {
             val t = System.nanoTime()
-            val prepared = project(ContextProjection(value, receipt))
+            val prepared = project(ContextProjection(value, receipt, remind))
             val local = prepared.copy(budget = prepared.budget.forChat(policy.strictInputTokens, previous))
             val result = if (value === history && previous == null && chat != null && provider != null) {
                 local.copy(budget = local.restoreUsage(history, chat, provider))
@@ -154,11 +157,33 @@ internal class ContextManager(
             budget.requireChatFits()
             if (!budget.fits) trace("window_advisory", budget.inputLimit)
         }
+        // The hint is not an input to maintenance. Try it only on the chosen projection, using
+        // the very same compiler pass and dispatch limits; never free space to accommodate it.
+        suspend fun finish(value: ContextHistory, record: MaintenanceRecord? = null): PreparedContext {
+            checkDispatch(request.budget)
+            // A one-off note also breaks exact-prefix calibration on the following request.
+            // Do not spend space just reclaimed from the user's work (or even compile a hint
+            // when the untouched request is at the preferred size or a hard limit).
+            val high = minOf(initial.inputLimit, policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE)
+            if (!rejected && initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
+                request.step.params.tools.any { it.name == SESSION_STATE } && history.facts.remindProgress) {
+                val receipt = if (agent == null) null else record?.result ?: "disabled"
+                try {
+                    val hinted = measure(value, receipt, remind = true)
+                    val budget = hinted.budget.forRewriteOf(initial)
+                    if (budget.fits && budget.canSendChat && budget.inputTokens <= high) {
+                        request = hinted.copy(budget = budget)
+                    }
+                } catch (error: ContextStateException) {
+                    if (!error.budgetExceeded) throw error
+                }
+            }
+            return PreparedContext(request.step, request.budget, value.state, record)
+        }
         if (!policy.enabled) {
             validate(history)
             trace("disabled", initial.inputTokens)
-            checkDispatch(initial)
-            return PreparedContext(request.step, request.budget, history.state)
+            return finish(history)
         }
         val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
@@ -173,8 +198,7 @@ internal class ContextManager(
         plan.deferred?.let { trace(it, initial.inputTokens) }
         if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
             trace(plan.reason ?: "append", initial.inputTokens)
-            checkDispatch(initial)
-            return PreparedContext(request.step, initial, history.state)
+            return finish(history)
         }
         val window = plan.window
         val reason = plan.reason ?: plan.skipReason ?: "local"
@@ -238,8 +262,7 @@ internal class ContextManager(
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
-        checkDispatch(request.budget)
-        return PreparedContext(request.step, request.budget, candidate.state, MaintenanceRecord(
+        return finish(candidate, MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             applied.afterTrim, applied.candidateGroups, applied.relaxed, plan.attempted,

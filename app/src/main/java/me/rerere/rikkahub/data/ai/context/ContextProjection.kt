@@ -29,8 +29,8 @@ internal data class ContextProjection(
     val messages: List<UIMessage>,
     private val summaryText: String? = checkpoint?.handoff,
 ) {
-    constructor(history: ContextHistory, compactionResult: String? = null) : this(
-        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.handoffText(),
+    constructor(history: ContextHistory, compactionResult: String? = null, remind: Boolean = false) : this(
+        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult, remind), history.handoffText(),
     )
 
     fun render(): List<UIMessage> {
@@ -46,9 +46,12 @@ internal data class ContextProjection(
     }
 }
 
+internal const val PROGRESS_HINT = "[Optional: if useful, save findings, ruled-out causes and open questions " +
+    "via session_state alongside the next independent calls. No reply needed.]"
+
 /** Append at the last change, not at every new question. Never insert inside a signed tool batch. */
-private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIMessage> {
-    if (work.agreement == null && work.anchor == null && compactionResult == null) return active
+private fun ContextHistory.withWorkSnapshot(compactionResult: String?, remind: Boolean): List<UIMessage> {
+    if (work.agreement == null && work.anchor == null && work.decisions.isEmpty() && !remind && compactionResult == null) return active
     val notes = mutableMapOf<Int, UIMessage>()
     fun insert(anchor: UIMessage?, kind: String, text: String?) {
         if (text == null) return
@@ -61,7 +64,10 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
     }
     // Agent progress must not move the stable user agreement down the transcript on every update.
     insert(branch.lastOrNull { it.answerOrInput == work.agreement?.branch?.lastOrNull() }, "agreement", work.prompt(agent = false))
-    insert(byId[work.anchor], "session", work.prompt(user = false))
+    // Updating progress must not move or rewrite an earlier, still valid decision snapshot.
+    insert(byId[work.decisionAnchor], "decisions", work.prompt(user = false, agent = false, decisions = true))
+    insert(byId[work.anchor], "session", work.prompt(user = false, decisions = false))
+    if (remind) insert(modelBranch.lastOrNull(), "progress", PROGRESS_HINT)
     if (compactionResult != null) {
         val status = when (compactionResult) {
             "handoff" -> "completed; earlier work handed off."

@@ -29,6 +29,7 @@ import me.rerere.rikkahub.web.routes.commitSince
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.PROGRESS_HINT
 import me.rerere.rikkahub.data.ai.context.ContextBaselineWorkloads
 import me.rerere.rikkahub.data.ai.context.applyCommand
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
@@ -1903,6 +1904,167 @@ class OriginalTurnTest {
         completed(turn(b))
         assertEquals(1, requests.last().count { it.toText() == "first" })
         assertFalse(requests.last().any { it.toText() == "late" })
+    }
+
+    @Test fun `durable accepted receipt without the work commit cannot create a decision on restart`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        send = { listOf(writeCall.copy(toolName = SESSION_STATE,
+            input = """{"action":"decide","scope":"draft phase only","source":"last_user","confirmed":"investigate"}""")) }
+        var failed = false
+        fault = { value ->
+            if (value.contextState.work.isNotEmpty()) {
+                failed = true
+                throw IOException("work commit")
+            }
+        }
+        assertTrue(runCatching { preparedTurn(settings, notes = true) }.isFailure)
+        assertTrue(failed)
+        assertEquals(1, requests.size)
+        assertTrue(ContextHistory(chat).work.decisions.isEmpty())
+        fault = {}
+        assertEquals(LocalResult.Outcome.SUCCESS, reopen().calls.values.single().result?.outcome)
+        assertTrue(chat.contextState.work.isEmpty())
+        submit("continue")
+        send = { text("ok") }
+        preparedTurn(settings, notes = true)
+        assertFalse("draft phase only" in requests.last().toString())
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun `scoped decisions survive a phase and switch with their own evidence not the old phase task`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        fun note(input: String) = writeCall.copy(toolName = SESSION_STATE, input = input)
+        send = { n -> when (n) {
+            1 -> text("Plan B: offline preview, no OCR. Plan A: online preview.")
+            2 -> {
+                val plan = ContextHistory(chat).modelBranch.last { "Plan B:" in it.toText() }.bodyRef()
+                listOf(note("""{"action":"decide","scope":"preview","source":"last_user","basis":"$plan","confirmed":"Plan B: offline preview, no OCR"}"""))
+            }
+            4 -> listOf(
+                note("""{"action":"decide","scope":"billing","source":"last_user","confirmed":"Count all retries"}"""),
+                note("""{"action":"update","progress":"draft only","confirmed":"no edits this time","source":"last_user"}"""),
+            )
+            5 -> listOf(note("""{"action":"end_phase"}"""))
+            else -> text("ok")
+        } }
+        preparedTurn(settings, notes = true)
+        submit("对，是 B")
+        preparedTurn(settings, notes = true)
+        val first = ContextHistory(chat).work.decisions.values.single()
+        assertNotNull(first.basis)
+        assertNotEquals(first.basis, first.source)
+        submit("Count all retries; no edits this time")
+        preparedTurn(settings, notes = true)
+        val both = reopen()
+        val h = ContextHistory(chat)
+        val second = h.work.decisions.values.single { it.id != first.id }
+        assertNull(h.work.task.confirmed)
+        assertNull(h.work.task.progress)
+        val copy = chat.fork(both.id, emptySet()) { it }!!
+        assertEquals(h.work.decisions, ContextHistory(copy).work.decisions)
+        fun snapshot() = requests.last().filter { it.isSynthetic }.joinToString { it.toText() }
+        val other = bindSettings(model.copy(modelId = "other-model"))
+        submit("continue")
+        preparedTurn(other, notes = true)
+        assertTrue(first.text in snapshot() && second.text in snapshot())
+        assertFalse("draft only" in snapshot() || "no edits this time" in snapshot())
+        // The first synthetic message is normally the system prompt, not the decision.
+        fun prefix() = requests.last().let { rows ->
+            val end = rows.indexOfFirst { it.isSynthetic && first.id in it.toText() && second.id in it.toText() }
+            assertTrue(end > 0)
+            rows.take(end + 1).map { Triple(it.id, it.role, it.parts) }
+        }
+        val baseline = prefix()
+        submit("progress?")
+        send = { if (it == 8) listOf(note("""{"action":"update","open":"check the new evidence"}""")) else text("ok") }
+        preparedTurn(other, notes = true)
+        assertEquals(baseline, prefix())
+        assertTrue("check the new evidence" in snapshot())
+        submit("Use local OCR only")
+        send = { if (it == 10) listOf(note("""{"action":"decide","target":"${first.id}","scope":"preview","source":"last_user","confirmed":"Use local OCR only"}""")) else text("ok") }
+        preparedTurn(other, notes = true)
+        reopen()
+        val replacement = ContextHistory(chat).work.decisions.values.single { it.id != second.id }
+        assertEquals(first.id, replacement.target)
+        assertTrue(first.text !in snapshot() && second.text in snapshot() && replacement.text in snapshot())
+        submit("Withdraw the retry decision")
+        send = { if (it == 12) listOf(
+            note("""{"action":"revoke","target":"${second.id}","source":"last_user","reason":"withdrawn"}"""),
+            note("""{"action":"expire","target":"${replacement.id}","reason":"preview work ended"}"""),
+        ) else text("ok") }
+        preparedTurn(other, notes = true)
+        reopen()
+        assertTrue(ContextHistory(chat).work.decisions.isEmpty())
+        assertTrue(first.text !in snapshot() && second.text !in snapshot() && replacement.text !in snapshot())
+        assertEquals(13, requests.size)
+    }
+
+    @Test fun `progress nudge is measured only after six exploration batches across turns and not written to chat`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+            policy = ConversationContextPolicy(enabled = false))) }
+        tools = listOf(Tool("read", "read", isReadOnly = true) { text("investigation evidence ${++reads}") })
+        val read = writeCall.copy(toolName = "read")
+        send = { n -> when (n) {
+            1 -> listOf(read, read.copy(toolCallId = "parallel"))
+            2, 3, 4, 5, 8, 10 -> listOf(read)
+            9 -> listOf(writeCall.copy(toolName = SESSION_STATE, input = """{"action":"view"}"""))
+            else -> text("ok")
+        } }
+        preparedTurn(settings, notes = true)
+        reopen()
+        submit("just chatting")
+        preparedTurn(settings, notes = true)
+        submit("continue investigation")
+        val budgets = preparedTurn(settings, notes = true)
+        assertEquals(4, budgets.size)
+        assertTrue(budgets[1].canSendChat)
+        assertEquals(8, reads)
+        assertEquals(listOf(9), requests.mapIndexedNotNull { i, messages ->
+            (i + 1).takeIf { messages.any { it.isSynthetic && PROGRESS_HINT in it.toText() } }
+        })
+        assertEquals(1, requests[8].count { PROGRESS_HINT in it.toText() })
+        assertTrue("investigation evidence 7" in requests[8].toString())
+        reopen()
+        assertFalse(PROGRESS_HINT in ContextHistory(chat).branch.toString())
+        assertTrue(chat.contextState.records.isEmpty())
+        assertTrue(chat.contextState.work.isEmpty())
+    }
+
+    @Test fun `adopted supplement supports both refs but regeneration cannot see it or the task decision`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        tools = listOf(Tool("read", "read", isReadOnly = true) {
+            live.commitSupplement(target, text("Keep Android 16 compatibility"))!!
+            text("result")
+        })
+        fun note(input: String) = writeCall.copy(toolName = SESSION_STATE, input = input)
+        send = { when (it) {
+            1 -> listOf(writeCall.copy(toolName = "read"),
+                note("""{"action":"update","confirmed":"opening","source":"last_user"}"""))
+            2 -> listOf(note("""{"action":"update","confirmed":"new constraint","source":"last_user"}"""))
+            3 -> {
+                val ref = ContextHistory(chat).modelBranch.last { it.personalInput }.bodyRef()
+                listOf(note("""{"action":"decide","scope":"release","confirmed":"Keep Android 16 compatibility","source":"$ref"}"""))
+            }
+            else -> text("ok")
+        } }
+        preparedTurn(settings, notes = true)
+        reopen()
+        val h = ContextHistory(chat)
+        assertEquals(h.branch.first().bodyRef(), h.state.work.first().patch.source)
+        val adopted = h.modelBranch.single { it.originalSite?.supplement == true }
+        assertEquals(adopted.bodyRef(), h.work.task.source)
+        assertEquals(adopted.bodyRef(), h.work.decisions.values.single().source)
+        val hidden = h.applyCommand(ContextCommand(adopted.id, h.statusFor(adopted.id)!!.version, ContextAction.EXCLUDE), null)
+        assertTrue(hidden.work.decisions.isEmpty())
+        assertFalse("Android 16" in ContextProjection(hidden).render().toString())
+        preparedTurn(settings, notes = true, regenerate = chat.replyNode!!.id)
+        assertEquals(5, requests.size)
+        assertFalse("Android 16" in requests.last().toString())
+        assertTrue(ContextHistory(chat).work.decisions.isEmpty())
     }
 
     @Test fun `real compiler transforms and meters a supplement without publishing it to maintenance`() = scenario {

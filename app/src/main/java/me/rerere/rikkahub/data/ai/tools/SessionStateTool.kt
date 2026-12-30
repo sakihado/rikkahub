@@ -1,9 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import me.rerere.rikkahub.data.ai.context.answerOrInput
-import me.rerere.rikkahub.data.ai.context.personalInput
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.currentCoroutineContext
-import me.rerere.ai.agent.LocalInvocation
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -11,6 +10,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.agent.LocalInvocation
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
@@ -21,21 +21,27 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ACTIVE_LIMIT
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.answerOrInput
+import me.rerere.rikkahub.data.ai.context.bodyText
 import me.rerere.rikkahub.data.ai.context.lacksFinalResult
+import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.ai.history.HistoryEvidence
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkDecision
 import me.rerere.rikkahub.data.model.WorkPatch
 import me.rerere.rikkahub.utils.JsonInstant
-import kotlin.uuid.Uuid
 
 internal const val SESSION_STATE = "session_state"
+internal val sessionActions = listOf("view", "update", "activate", "release", "end_phase", "decide", "revoke", "expire")
 private const val ACCEPTED = "Session change accepted."
 private const val VIEW = "See current session snapshot."
 private const val EMPTY = "Working memory available; empty. Use update to write."
 private const val FULL = "Release an older reference first"
 private const val MISSING = "Unavailable or ambiguous ref"
 private const val DECISION = "Use a user decision source, or proposed instead"
+private const val BASIS = "Include the option definition as basis or quote the self-contained decision"
 private const val INVALID = "No confirmed session change. Check action, short fields and visible source refs."
 
 // Accept both structured negative receipts and old errors with a trace. Never forward the
@@ -44,10 +50,10 @@ private fun rejectionHint(text: String?): String {
     if (text == null || !text.startsWith('{')) return INVALID
     val payload = runCatching { JsonInstant.parseToJsonElement(text) as? JsonObject }.getOrNull()
     val error = (payload?.get("error") as? JsonPrimitive)?.content ?: return INVALID
-    return when (error.substringBefore('\n').removePrefix("[java.lang.IllegalArgumentException] ")) {
+    return when (val reason = error.substringBefore('\n').removePrefix("[java.lang.IllegalArgumentException] ")) {
         FULL -> "Not changed. $FULL (limit $ACTIVE_LIMIT)."
         MISSING -> "Not changed. $MISSING; search conversation_history for a current ref."
-        DECISION -> "Not changed. $DECISION."
+        DECISION, BASIS -> "Not changed. $reason."
         else -> INVALID
     }
 }
@@ -117,27 +123,35 @@ internal class SessionStateTool {
     fun definition(binding: String, current: () -> Pair<ContextHistory, Uuid?>) = Tool(
         name = SESSION_STATE,
         description = """
-            临时记忆 / 会话工作笔记 (session working memory): persists across turns on this branch, not files
-            or memory_* long-term memory. Use directly when asked to test/view/record, or at milestones.
-            view works even when empty. update patches named fields (empty clears); confirmed needs user evidence.
-            Accepted means staged; check the next committed snapshot. Errors do not confirm a change.
-            Independently activate key designs, code or unresolved errors needed across steps, not every read.
-            release lowers priority; neither pins. end_phase clears agent notes and refs, not user agreements;
-            no summary or permission granted.
+            临时记忆 / 会话工作笔记 (session working memory): this branch only, not files or long-term memory.
+            Use when asked to test/view/record. view even when empty. update phase fields (empty clears);
+            confirmed needs user evidence.
+            Save useful findings, ruled-out causes (with evidence), hypotheses to check and next steps;
+            correct stale notes. Prefer alongside independent calls, separately if important. Not every step.
+            decide ONLY for explicit user decisions spanning phases of this task: confirmed, scope, source;
+            spell out the decision, link basis for shorthand answers. Never promote temporary requests or reports.
+            Replace via decide + target; revoke with user source or expire when no longer applicable.
+            end_phase clears phase notes and refs, not decisions or user agreements. No summary or permission.
+            activate key evidence independently; release lowers priority. Neither pins. Accepted means staged;
+            check the next committed snapshot. Errors do not confirm a change.
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
-                        for (action in listOf("view", "update", "activate", "release", "end_phase")) add(JsonPrimitive(action))
+                        for (action in sessionActions) add(JsonPrimitive(action))
                     })
                 })
-                for (key in listOf("goal", "progress", "confirmed", "proposed", "open", "source", "ref")) {
+                for (key in listOf("goal", "progress", "confirmed", "proposed", "open", "source", "ref", "scope", "basis", "target", "reason")) {
                     put(key, buildJsonObject {
                         put("type", "string")
                         put("description", when (key) {
-                            "source" -> "For confirmed: last_user, user message ref or answered ask_user ref"
+                            "source" -> "last_user, personal message ref or answered ask_user ref"
+                            "scope" -> "Task and applicability conditions (decide)"
+                            "basis" -> "Earlier message ref defining the choice, required unless quoting a standalone decision"
+                            "target" -> "Active decision ID to replace, revoke or expire"
+                            "reason" -> "Why revoke or expire"
                             "ref" -> "Comma-separated evidence refs (12 active max). Also call:<unique tool call ID> or path:<unique read path>"
                             else -> "Update $key (max 600 characters)"
                         })
@@ -177,10 +191,10 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         require(value is JsonPrimitive && value.isString && value.content.length <= 600) { "Expected short text for $name" }
         return value.content.trim()
     }
-    fun resolve(value: String?, decision: Boolean = false): String {
+    fun resolve(value: String?, decision: Boolean = false): HistoryEvidence {
         val ref = if (value == "last_user") modelBranch.lastOrNull {
-            it.personalInput
-        }?.bodyRef() else value
+            it.role == MessageRole.USER
+        }?.takeIf { it.personalInput }?.bodyRef() else value
         if (ref.isNullOrBlank()) throw ToolFailure(MISSING)
         val item = modelBranch.evidence(textParts = ref.startsWith("p:")).singleOrNull {
             when {
@@ -198,26 +212,59 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
         val part = source.partIndex?.let { message.parts[it] }
         require(item.name !in setOf(SESSION_STATE, "conversation_history"))
         require(part?.lacksFinalResult != true || item.userAnswer != null)
-        if (decision && item.userAnswer == null && (part != null || !message.personalInput)) {
-            throw ToolFailure(DECISION)
-        }
-        return item.ref
+        if (decision && item.userAnswer.isNullOrBlank() &&
+            (part != null && part !is UIMessagePart.Text || !message.personalInput)) throw ToolFailure(DECISION)
+        return item
     }
-    return when (field("action")) {
+    fun required(name: String) = field(name)?.takeIf { it.isNotEmpty() } ?: throw ToolFailure(INVALID)
+    fun target() = required("target").also { if (it !in work.decisions) throw ToolFailure(MISSING) }
+    return when (val action = field("action")) {
+        "decide" -> {
+            require(args.keys.all { it in setOf("action", "confirmed", "source", "scope", "basis", "target") })
+            val text = required("confirmed")
+            val source = resolve(field("source"), decision = true)
+            val site = source.source()
+            val row = byId.getValue(site.messageId)
+            val basis = field("basis")?.let { resolve(it) }
+            // Short answers like “B” are evidence of assent, not the definition of B. Do not
+            // silently invent a referent from a later message or from the proposed note itself.
+            if (basis != null) {
+                val definition = byId.getValue(basis.source().messageId)
+                if (position(definition) >= position(row) || basis.name != null || definition.bodyText.isBlank()) {
+                    throw ToolFailure(BASIS)
+                }
+            } else {
+                val part = site.partIndex?.let(row.parts::get)
+                val answer = source.userAnswer ?: (part as? UIMessagePart.Text)?.text ?: row.bodyText
+                val question = (part as? UIMessagePart.Tool)?.inputAsJson() as? JsonObject
+                // The answered ask_user reference binds its own question and options, not just “B”.
+                val defined = (question?.get("questions") as? JsonArray)?.isNotEmpty() == true
+                if (!defined && (text !in answer || text.count(Char::isLetterOrDigit) < 6)) throw ToolFailure(BASIS)
+            }
+            WorkPatch(decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE,
+                if ("target" in args) target() else null, text, required("scope"), source.ref, basis?.ref))
+        }
+        "revoke", "expire" -> {
+            val revoke = action == "revoke"
+            require(args.keys.all { it in setOf("action", "target", "reason") || revoke && it == "source" })
+            val status = if (revoke) WorkDecision.Status.REVOKED else WorkDecision.Status.EXPIRED
+            WorkPatch(decision = WorkDecision(Uuid.random().toString(), status, target(), required("reason"),
+                source = if (revoke) resolve(field("source"), decision = true).ref else null))
+        }
         "view" -> null
         "update" -> {
             require(args.keys.all { it in setOf("action", "goal", "progress", "confirmed", "source", "proposed", "open") })
             val confirmed = field("confirmed")
             WorkPatch(
                 goal = field("goal"), progress = field("progress"), confirmed = confirmed,
-                source = if (confirmed.isNullOrEmpty()) null else resolve(field("source"), decision = true),
+                source = if (confirmed.isNullOrEmpty()) null else resolve(field("source"), decision = true).ref,
                 proposed = field("proposed"), open = field("open"),
             ).also { require(it != WorkPatch()) { "No state fields" } }
         }
         "activate", "release" -> {
             val refs = field("ref")?.split(',') ?: throw ToolFailure(MISSING)
             if (refs.size > ACTIVE_LIMIT) throw ToolFailure(FULL)
-            val canonical = refs.map { resolve(it.trim()) }.distinct()
+            val canonical = refs.map { resolve(it.trim()).ref }.distinct()
             val value = canonical.joinToString(",")
             if (field("action") == "release") WorkPatch(release = value) else {
                 if ((work.active + canonical).size > ACTIVE_LIMIT) throw ToolFailure(FULL)

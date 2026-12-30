@@ -56,3 +56,15 @@ fun interface InformationPolicy {
         }
     }
 }
+
+/** A complete following business response is an opportunity to analyse the preceding result.
+ * Never use token growth as a clock. Give ordinary recoverable evidence two such opportunities,
+ * and extend the reference period where recovery is uncertain. Active signals are independent. */
+fun adaptiveBatches(timeline: List<BatchKey>, recoverable: (BatchKey) -> Boolean): Set<BatchKey> = buildSet {
+    for ((age, key) in timeline.asReversed().take(8).withIndex()) {
+        if (age <= 2 || !recoverable(key)) add(key)
+    }
+}
+
+/** Derived from the committed branch on demand, not a stored quota or another model step. */
+fun progressReminderDue(explorations: Int) = explorations > 0 && explorations % 6 == 0

@@ -1,20 +1,24 @@
 package me.rerere.rikkahub.data.ai.context
 
 import kotlin.uuid.Uuid
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.executionSegmentAt
-import me.rerere.ai.util.foldableBatches
-import me.rerere.ai.util.isOmitted
-import me.rerere.ai.util.isDerivedReceipt
-import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.RequestFiles
-import me.rerere.rikkahub.data.model.hasAttachmentOriginal
-import me.rerere.ai.util.hasLocalTimeline
-import me.rerere.ai.util.localResultLimit
 import me.rerere.ai.util.canReferenceServer
+import me.rerere.ai.util.foldableBatches
+import me.rerere.ai.util.hasLocalTimeline
+import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.isDerivedReceipt
+import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.localResultLimit
+import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.hasAttachmentOriginal
+import me.rerere.rikkahub.utils.JsonInstant
 
 /** Derived from the authorized branch, not the transcript, a pending input or an estimated budget. */
 internal class HistoryFacts(private val history: ContextHistory) {
@@ -35,14 +39,51 @@ internal class HistoryFacts(private val history: ContextHistory) {
             }
         }.mapTo(mutableSetOf()) { it.id }
     }
-    // A legacy or server result is not evidence of a completed agent step.
-    val timeline by lazy {
+    // Keep the protocol timeline intact. Only complete, substantive local batches age the working set.
+    private val completed by lazy {
         groups.filter { (key, units) ->
-            key.step != null && key.messageId !in uncertain && units.none { it.part.lacksFinalResult }
-        }.keys.toList()
+            key.step != null && key.messageId !in uncertain && units.none { it.part.lacksFinalResult || it.withheld }
+        }
     }
-    val latest get() = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
-    fun recent(keep: Int) = timeline.takeLast(keep.coerceAtLeast(1)).toSet()
+    private val business by lazy {
+        completed.mapValues { (_, units) -> units.filter { (it.part as? UIMessagePart.Tool)?.business == true } }
+            .filterValues { it.isNotEmpty() }
+    }
+    val timeline by lazy { business.keys.toList() }
+    val latest get() = timeline.lastOrNull()?.takeIf {
+        history.byId.getValue(it.messageId).answerOrInput == messages.lastOrNull()?.answerOrInput
+    }
+    fun recent(keep: Int): Set<BatchKey> {
+        if (keep != 0) return timeline.takeLast(keep.coerceAtLeast(1)).toSet()
+        return adaptiveBatches(timeline) { key ->
+            business.getValue(key).all { unit ->
+                val part = unit.part as UIMessagePart.Tool
+                part.recoverable && part.output.all { it is UIMessagePart.Text }
+            }
+        }
+    }
+
+    /** A mixed batch records only what preceded it, regardless of where the note sits among siblings. */
+    val remindProgress by lazy {
+        val tail = messages.lastOrNull() ?: return@lazy false
+        if (tail.role != MessageRole.ASSISTANT || tail.parts.none { it is UIMessagePart.Tool }) return@lazy false
+        val last = completed.keys.lastOrNull() ?: return@lazy false
+        if (last != latest || last.messageId != tail.id) return@lazy false
+        val reset = history.work.progressAt
+        val marker = reset?.let { history.units(it.branch.last()).getOrNull(it.throughParts - 1)?.batch }
+        var count = 0
+        for (key in timeline.asReversed()) {
+            val units = business.getValue(key)
+            if (reset != null) {
+                val index = history.position(history.byId.getValue(key.messageId))
+                if (index < reset.branch.lastIndex || index == reset.branch.lastIndex &&
+                    (key == marker && reset.patch.endPhase || key != marker && units.last().index < reset.throughParts)) break
+            }
+            if (units.any { it.exploration }) count++ else if (key == last) return@lazy false
+        }
+        progressReminderDue(count)
+    }
+
     val recent by lazy { recent(history.state.policy.keepRecentAgentSteps) }
     private val signals by lazy { history.useSignals(recent) }
     fun signals(batches: Set<BatchKey>) = if (batches == recent) signals else history.useSignals(batches)
@@ -132,4 +173,22 @@ internal class HistoryFacts(private val history: ContextHistory) {
             presentation, recoverable, previous, protections.isEmpty() && unit.canTrim && canFold(unit), anchor(unit),
             tool?.arguments == true, tool?.result == true, tool?.evidence == true)
     }
+}
+
+private val UIMessagePart.Tool.business: Boolean get() {
+    if (!isLocallyOwned || isSessionTool) return false
+    if (toolName != "workspace_shell_output") return true
+    val text = (output.singleOrNull() as? UIMessagePart.Text)?.text ?: return false
+    val result = runCatching { JsonInstant.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    return !(result?.get("output") == JsonPrimitive("") && result["skippedBytes"] == null)
+}
+
+private val nonExploration = setOf(
+    "workspace_edit_file", "workspace_write_file", "workspace_export_file", "workspace_shell_kill", "debug_action",
+)
+
+private val ContextUnit.exploration: Boolean get() {
+    val tool = part as UIMessagePart.Tool
+    if (tool.isDerivedReceipt || tool.decision || tool.toolName in nonExploration) return false
+    return tool.output.any { it !is UIMessagePart.Text || it.text.isNotBlank() }
 }

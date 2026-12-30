@@ -37,7 +37,8 @@ class ResourceSnapshot(
 class SelectionTargets(val input: ResourceSnapshot, private val runway: Int = 0) {
     val target = input.requested?.coerceAtLeast(0) ?: minOf(input.baseline.inputTokens, input.high - minOf(runway, input.high / 3))
     val emergencyTarget = if (input.rejected) target else input.baseline.inputLimit - runway
-    val recentBudget = minOf(maxOf(4096, runway), (input.high - 1024).coerceAtLeast(0))
+    // A burst of tool output changes runway, not the reference value of a complete exchange.
+    val recentBudget = minOf(4096, (input.high - 1024).coerceAtLeast(0))
     fun remaining(now: RequestBudget) = now.inputLimit - runway - now.inputTokens
     fun pressure(now: RequestBudget): String? = when {
         input.requested != null -> if (now.inputTokens > target) "goal" else null

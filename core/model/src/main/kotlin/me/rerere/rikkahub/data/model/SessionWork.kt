@@ -28,4 +28,22 @@ data class WorkPatch(
     val activate: String? = null,
     val release: String? = null,
     val endPhase: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val decision: WorkDecision? = null,
 )
+
+/** One operation on a task decision. The enclosing WorkChange binds its sources and branch.
+ * A revision retires one earlier id; never infer this relationship from similar text. */
+@Serializable
+data class WorkDecision(
+    val id: String,
+    val status: Status,
+    val target: String? = null,
+    val text: String,
+    val scope: String? = null,
+    val source: String? = null,
+    val basis: String? = null,
+) {
+    enum class Status { ACTIVE, REVOKED, EXPIRED }
+}

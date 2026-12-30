@@ -12,6 +12,9 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.UserOrigin
+import me.rerere.ai.ui.OriginalSite
+import me.rerere.rikkahub.service.markDebugSource
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
@@ -284,5 +287,148 @@ class SessionWorkTest {
         val released = pinned.change(WorkPatch(release = ref))
         assertTrue(released.work.active.isEmpty())
         assertFalse(plan(released).permitsTrim(released.units(old.id).single(), relax = true))
+    }
+
+    @Test fun `direct and last_user respect real provenance even for identical text and copied answers`() = runTest {
+        val value = "Keep all raw files"
+        val personal = UIMessage.user(value)
+        val delegated = personal.copy(id = Uuid.random(), parts = personal.parts.markDebugSource())
+        val authored = personal.copy(id = Uuid.random(), originalSite = OriginalSite(Uuid.random(), null, origin = UserOrigin.AUTHORED))
+        val runtime = personal.copy(id = Uuid.random(), originalSite = OriginalSite(Uuid.random(), null, origin = UserOrigin.RUNTIME))
+        val quoted = UIMessage.assistant("").copy(originalSite = OriginalSite(Uuid.random(), null), parts = listOf(
+            UIMessagePart.Tool("ask", "ask_user", "{}", retired = true, approvalState = ToolApprovalState.Answered(value)),
+        ))
+        suspend fun stage(prefix: List<UIMessage>, source: String, basis: String? = null): Boolean {
+            val extra = basis?.let { ", \"basis\":\"$it\"" } ?: ""
+            val call = UIMessagePart.Tool("note", SESSION_STATE,
+                """{"action":"decide","confirmed":"$value","scope":"for this review","source":"$source"$extra}""",
+                startedAt = Clock.System.now(), outcomeUnknown = true, executionScope = "bound")
+            val reply = old.copy(parts = listOf(call))
+            val host = SessionStateTool()
+            val h = ContextHistory(prefix + reply, initial.state)
+            val staged = runCatching { host.definition("bound") { h to reply.id }.execute(call.inputAsJson()) }.isSuccess
+            assertEquals(staged, host.awaitingResult)
+            assertTrue(h.work.decisions.isEmpty())
+            return staged
+        }
+        for (row in listOf(authored, delegated, runtime)) {
+            for (ref in listOf(row.bodyRef(), "last_user")) assertFalse(stage(listOf(personal, row), ref))
+        }
+        assertFalse(stage(listOf(quoted), partRef(quoted.id, 0)))
+        val answerCall = quoted.getTools().single().copy(
+            input = """{"questions":[{"id":"q","question":"Keep all raw files?"}]}""",
+            approvalState = ToolApprovalState.Answered("Yes"),
+        )
+        val answered = quoted.copy(originalSite = null, parts = listOf(answerCall))
+        assertTrue(stage(listOf(answered), partRef(answered.id, 0)))
+        val noAnswer = answered.copy(parts = listOf(answerCall.copy(approvalState = ToolApprovalState.Approved)))
+        assertFalse(stage(listOf(noAnswer), partRef(noAnswer.id, 0)))
+        assertFalse(stage(listOf(UIMessage.assistant(value)), "last_user"))
+        for (ref in listOf("last_user", personal.bodyRef())) assertTrue(stage(listOf(personal), ref))
+        val answer = UIMessage.user("对，是 B")
+        val definition = UIMessage.assistant("B: Keep all raw files")
+        assertFalse(stage(listOf(answer), "last_user"))
+        assertFalse(stage(listOf(answer, definition), answer.bodyRef(), definition.bodyRef()))
+        assertTrue(stage(listOf(definition, answer), "last_user", definition.bodyRef()))
+    }
+
+    @Test fun `only changed committed progress resets exploration and the mixed result always follows it`() {
+        val note = tool.copy(toolName = SESSION_STATE, toolCallId = "note", stepIndex = 2)
+        val poll = tool.copy(toolName = "workspace_shell_output", toolCallId = "poll", stepIndex = 3,
+            output = listOf(UIMessagePart.Text("""{"status":"running","output":""}""")))
+        fun read(n: Int) = tool.copy(toolCallId = "read$n", stepIndex = n)
+        for (mixed in listOf(listOf(note, read(2)), listOf(read(2), note))) {
+            val parts = listOf(read(1)) + mixed + poll + (4..8).map(::read)
+            val raw = ContextHistory(listOf(question, old.copy(parts = parts, committedPartCount = parts.size)), initial.state)
+            val count = parts.indexOf(note) + 1
+            val change = WorkChange(raw.ids, count, checkNotNull(raw.workSources.version(count)), WorkPatch(open = "verify A"))
+            assertFalse(raw.facts.remindProgress) // Seven batches and only a receipt, not a committed note.
+            val h = raw.copy(state = raw.state.copy(work = listOf(change)))
+            assertTrue(h.facts.remindProgress)
+            assertTrue(h.change(WorkPatch(open = "verify A")).facts.remindProgress)
+            assertTrue(h.change(WorkPatch(activate = ref)).facts.remindProgress)
+            assertTrue(h.change(WorkPatch(confirmed = "blue", source = question.bodyRef())).facts.remindProgress)
+            assertFalse(h.change(WorkPatch(open = "verify B")).facts.remindProgress)
+            assertFalse(h.change(WorkPatch(endPhase = true)).facts.remindProgress)
+            assertFalse(h.copy(original = h.original + UIMessage.user("unrelated")).facts.remindProgress)
+            assertFalse(h.copy(original = listOf(question, old)).facts.remindProgress)
+        }
+    }
+
+    @Test fun `hint is optional even when management is off and never forces a rewrite or a retry`() = runTest {
+        val reads = (1..6).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
+        val input = listOf(question, old.copy(parts = reads, committedPartCount = reads.size))
+        suspend fun prepare(limit: Int, enabled: Boolean, capable: Boolean, rejected: Boolean = false): PreparedContext {
+            val h = ContextHistory(input, ConversationContext(policy = ConversationContextPolicy(
+                enabled = enabled, strictInputTokens = limit)))
+            val manager = ContextManager(null) { _, _ -> error("unexpected paid work") }
+            val tools = if (!capable) emptyList() else listOf(SessionStateTool().definition("scope") { error("not called") })
+            return manager.prepare(h, { throw it }, rejected = rejected) { projection ->
+                val messages = projection.render()
+                val cost = if (messages.any { PROGRESS_HINT in it.toText() }) 110 else 100
+                PreparedModelRequest(StepRequest(messages, TextGenerationParams(Model(), tools = tools)),
+                    RequestBudget(cost, 2000, 0, 10000))
+            }
+        }
+        for (enabled in listOf(false, true)) {
+            assertEquals(110, prepare(120, enabled, true).budget.localTokens)
+            val tight = prepare(105, enabled, true)
+            assertEquals(100, tight.budget.localTokens)
+            assertFalse(PROGRESS_HINT in tight.request.messages.toString())
+            assertTrue(tight.state.trimmed.isEmpty() && tight.state.checkpoints.isEmpty())
+            assertEquals(100, prepare(120, enabled, false).budget.localTokens)
+        }
+        assertEquals(100, prepare(120, false, true, rejected = true).budget.localTokens)
+    }
+
+    @Test fun `new chat working set is adaptive but old missing preference remains eight`() {
+        val role = Assistant()
+        val state = Settings(assistants = listOf(role)).newConversation(Uuid.random(), role.id, null).contextState
+        assertEquals(0, readContext(JsonInstant.encodeToString(state)).policy.keepRecentAgentSteps)
+        assertEquals(8, readContext("{}").policy.keepRecentAgentSteps)
+        val reads = (1..8).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
+        val huge = reads.last().copy(output = listOf(UIMessagePart.Text("large".repeat(30000))))
+        val h = ContextHistory(listOf(question, old.copy(parts = reads.dropLast(1) + huge, committedPartCount = 8)), state)
+        assertTrue(h.facts.recent.size in 2..7)
+        assertTrue(h.facts.timeline.takeLast(2).all { it in h.facts.recent })
+        val normal = RequestBudget(10000, 100000, 0, 100)
+        val peak = normal.copy(trend = InputTrend(growth = 40000))
+        val active = h.change(WorkPatch(activate = historyRef(old.id, reads.first())))
+        assertTrue(ProtectionWindow(active, normal).soft(h.facts.timeline.first()))
+        assertEquals(ProtectionWindow(h, normal).recentBudget, ProtectionWindow(h, peak).recentBudget)
+    }
+
+    @Test fun `view after eight batches does not evict business evidence or create a handoff cut`() = runTest {
+        val reads = (1..8).map { tool.copy(toolCallId = "r$it", stepIndex = it) }
+        val view = UIMessagePart.Tool("note", SESSION_STATE, """{"action":"view"}""",
+            listOf(UIMessagePart.Text("See current session snapshot.")), stepIndex = 9)
+        fun after(parts: List<UIMessagePart.Tool>) = ContextHistory(listOf(question,
+            old.copy(parts = parts, committedPartCount = parts.size)), ConversationContext(
+                policy = ConversationContextPolicy(keepRecentAgentSteps = 8)))
+        val onlyView = after(reads + view)
+        val mixed = after(reads + view + tool.copy(toolCallId = "r9", stepIndex = 9))
+        assertEquals((1..8).toList(), onlyView.facts.recent.map { it.step })
+        assertTrue(ContextPlanner.completedPrefixes(onlyView).isEmpty())
+        assertTrue(onlyView.manualTrim(null, 0).state.trimmed.isEmpty())
+        assertEquals((2..9).toList(), mixed.facts.recent.map { it.step })
+        assertEquals(1, ContextPlanner.completedPrefixes(mixed).single().throughParts)
+        assertEquals(0, mixed.manualTrim(null, 0).state.trimmed.single().partIndex)
+        assertEquals(9, ContextProjection(onlyView).render().last().getTools().size)
+
+        // Repeat on the production shape: one immutable response per batch, one answer cursor.
+        fun original(parts: List<UIMessagePart.Tool>): ContextHistory {
+            val time = ContextBaselineWorkloads.fixedInstant
+            val answer = ContextBaselineWorkloads.assistantMessage(77, parts.map {
+                it.copy(startedAt = time, finishedAt = time, executionScope = "scope")
+            }, stepCount = 9)
+            return originalWorkload(listOf(question, answer), onlyView.state)
+        }
+        val viewRows = original(reads + view)
+        assertTrue(ContextPlanner.completedPrefixes(viewRows).isEmpty())
+        assertTrue(viewRows.manualTrim(null, 0).state.trimmed.isEmpty())
+        val mixedRows = original(reads + view + tool.copy(toolCallId = "r9", stepIndex = 9))
+        val first = mixedRows.branch[1].id
+        assertEquals(first, ContextPlanner.completedPrefixes(mixedRows).single().replyId)
+        assertEquals(first, mixedRows.manualTrim(null, 0).state.trimmed.single().messageId)
     }
 }

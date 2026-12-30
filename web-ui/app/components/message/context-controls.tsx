@@ -187,7 +187,8 @@ function ContextPanel({
   const status = statuses.find((s) => s.messageId === page.id);
   const handoff = c.handoffs?.find((h) => h.id === page.handoff);
   const tool = status?.tools.find((t) => t.index === page.index);
-  const [policy, setPolicy] = React.useState(c.contextPolicy);
+  const [initialPolicy] = React.useState(c.contextPolicy);
+  const [policy, setPolicy] = React.useState(initialPolicy);
   const [draft, setDraft] = React.useState(handoff?.handoff ?? status?.summary ?? "");
   const [focus, setFocus] = React.useState("");
   const [trimTools, setTrimTools] = React.useState(
@@ -465,22 +466,35 @@ function ContextPanel({
                     }
                   />
                 </label>
-                <label>
-                  {tr("batches")}{" "}
-                  <input
-                    className="w-20 rounded border p-1"
-                    type="number"
-                    value={policy.keepRecentAgentSteps}
-                    onChange={(e) =>
-                      setPolicy({ ...policy, keepRecentAgentSteps: Number(e.target.value) })
-                    }
-                  />
-                </label>
+                {(initialPolicy?.keepRecentAgentSteps ?? 0) > 0 && (
+                  <label>
+                    {tr("batches")}{" "}
+                    <input
+                      className="w-20 rounded border p-1"
+                      type="number"
+                      min={1}
+                      value={policy.keepRecentAgentSteps}
+                      onChange={(e) =>
+                        setPolicy({ ...policy, keepRecentAgentSteps: Number(e.target.value) })
+                      }
+                    />
+                  </label>
+                )}
                 <Button
-                  disabled={disabled}
+                  disabled={
+                    disabled ||
+                    ((initialPolicy?.keepRecentAgentSteps ?? 0) > 0 &&
+                      policy.keepRecentAgentSteps < 1)
+                  }
                   onClick={() =>
                     run(async () => {
-                      await api.post(`${base}/context-policy`, policy);
+                      const updates = Object.entries(policy).filter(
+                        ([field, value]) =>
+                          value !== initialPolicy?.[field as keyof typeof policy],
+                      );
+                      if (updates.length) {
+                        await api.post(`${base}/context-policy`, Object.fromEntries(updates));
+                      }
                       close();
                     })
                   }

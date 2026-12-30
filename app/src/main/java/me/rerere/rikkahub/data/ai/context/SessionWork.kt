@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.ai.history.committedForRecall
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.SessionAgreement
 import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkDecision
 import me.rerere.rikkahub.data.model.WorkPatch
 import me.rerere.rikkahub.data.model.restoreAttachment
 import kotlin.uuid.Uuid
@@ -61,6 +62,9 @@ internal data class SessionWork(
     val active: Set<String>,
     val phaseEnds: List<WorkChange>,
     val anchor: Uuid?,
+    val decisions: Map<String, WorkDecision>,
+    val decisionAnchor: Uuid?,
+    val progressAt: WorkChange?,
 ) {
     val phaseEnd get() = phaseEnds.lastOrNull()
     // A message ID alone cannot choose between two end_phase receipts in the same reply.
@@ -68,7 +72,14 @@ internal data class SessionWork(
     val boundaries get() = endCounts.keys
     val addressablePhases by lazy { endCounts.filterValues { it == 1 }.keys }
 
-    fun agentText() = buildString {
+    private fun decisionText() = decisions.values.joinToString("\n") { entry ->
+        val refs = listOfNotNull(entry.source, entry.basis).joinToString()
+        "Task decision ${entry.id} [${entry.scope}] ($refs): ${entry.text}"
+    }
+
+    fun agentText(includeTask: Boolean = true, includeDecisions: Boolean = true) = buildString {
+        if (includeDecisions && decisions.isNotEmpty()) appendLine(decisionText())
+        if (!includeTask) return@buildString
         fun field(label: String, value: String?) {
             if (!value.isNullOrBlank()) appendLine("$label: $value")
         }
@@ -80,11 +91,11 @@ internal data class SessionWork(
         field("Active references", active.joinToString())
     }.trimEnd()
 
-    fun prompt(user: Boolean = true, agent: Boolean = true) = buildString {
+    fun prompt(user: Boolean = true, agent: Boolean = true, decisions: Boolean = agent) = buildString {
         if (user && !agreement?.text.isNullOrBlank()) {
             appendLine("User agreement${if (agreement.locked) " (locked)" else ""}: ${agreement.text}")
         }
-        val status = if (agent) agentText() else ""
+        val status = agentText(includeTask = agent, includeDecisions = decisions)
         if (status.isNotEmpty()) appendLine("Committed session working memory — Agent notes (fallible):\n$status")
     }.trimEnd().takeIf { it.isNotEmpty() }?.let {
         "[Session snapshot, not a new request or permission. New user instructions override old notes.]\n$it"
@@ -95,15 +106,29 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     val agreement = state.agreements.lastOrNull { nodeIds.hasPrefix(it.branch) }
     var anchor: Uuid? = null
     var task = WorkPatch()
+    val decisions = linkedMapOf<String, WorkDecision>()
+    var decisionAnchor: Uuid? = null
+    var progressAt: WorkChange? = null
     val active = linkedSetOf<String>()
     val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
         if (!workSources.matches(change)) continue
-        anchor = change.branch.last()
         val patch = change.patch
+        val decision = patch.decision
+        if (decision != null) {
+            // An operation on a missing revision must not turn into an independent decision.
+            if (decision.target != null && decisions.remove(decision.target) == null) continue
+            if (decision.status == WorkDecision.Status.ACTIVE) decisions[decision.id] = decision
+            decisionAnchor = change.branch.last()
+            continue
+        }
+        val before = task
+        val previousRefs = active.toSet()
         if (patch.endPhase) {
             phaseEnds += change
+            progressAt = change
+            anchor = change.branch.last()
             task = WorkPatch()
             active.clear()
             continue
@@ -119,8 +144,12 @@ internal fun ContextHistory.resolveWork(): SessionWork {
         // Canonical aliases never contain commas. A multi-ref change has one durable anchor.
         patch.activate?.let { active.addAll(it.split(',')) }
         patch.release?.let { active.removeAll(it.split(',').toSet()) }
+        if (before != task || previousRefs != active) anchor = change.branch.last()
+        if (before.progress.orEmpty() != task.progress.orEmpty() || before.open.orEmpty() != task.open.orEmpty()) {
+            progressAt = change
+        }
     }
-    return SessionWork(agreement, task, active, phaseEnds, anchor)
+    return SessionWork(agreement, task, active, phaseEnds, anchor, decisions, decisionAnchor, progressAt)
 }
 
 internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version: String): ConversationContext {
