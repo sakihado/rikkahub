@@ -47,7 +47,7 @@
 先由用户在设置中打开「上下文策略研发记录」。它只在本机采集，不授予任何读取或执行权限；重启后开关和授权均不恢复。已写的记录可以等问题出现后再授权某个调试对话调查。撤权不能撤回已读副本。清除操作不改历史、维护结果或用量。见[保存范围](mechanisms/context.md#上下文策略研发记录)。
 
 - 用 `debug_read({"target":"d1","view":"research","limit":6})` 从新到旧查 `events`。用同目标、可选 `stepId` 和返回的 `nextCursor` 作为 `cursor` 往前翻；一次扫描有界，空页仍可能有下一页。游标不是授权。每页复核当前授权、分支、排除和材料权限；缺少可见原件的行可能被隐藏。看正文仍走原有入口。
-- 用 `stepId` 归并主步，`preparationId` 分开输入拒绝后的再准备，`attemptId` 分开真实调用。`baseline` 是不动基线，`compare`、`choice` 是实际比较和提案，`changes` 是该提案涉及的变化。核对 `review`、`result` 的 `COMMITTED` 和 `READY`，再查 `attempt`、`sample`、`read`，不要把提案当提交、把短片段回读当整批恢复。`work` 区分工作记录提交和进入准备的来源，不含正文。
+- 用 `stepId` 归并主步，`preparationId` 分开输入拒绝后的再准备，`attemptId` 分开真实调用。`baseline` 是不动基线，`compare`、`choice` 是实际比较和提案，`changes` 是该提案涉及的变化。核对 `review`、`result` 的 `COMMITTED` 和 `READY`，再查 `attempt`、`sample`、`read`，不要把提案当提交、把短片段回读当整批恢复。`work` 区分工作记录提交和进入准备的来源，不含正文。`staged` 仅表示已处理标记受理，随后应核对 `work.COMMITTED`。`processed` 表示该次选材中实际检查的标记原件：`HELD` 仍受限或无可行变换，`CANDIDATE` 可选但未选，`SELECTED` 进入提案。用 `changes` 和 `result` 核对是否落盘；`fallback` 是不动基线中已失效的折叠或索引，不是新计划主动恢复。
 - `retainedSinceMs` 指目标最早保留的分段起点，`lossesThisProcess` 只提示本进程已知丢弃或滚动，`incompletePage` 提示残行等缺口。它们不能证明日志完整。未评估、缺报、无法计价都不能算零。记录不含工具载荷、路径、原始异常或报文，不是账单、抓包或 `debug_trace` 的补录。
 
 ### 请求结构与导出不是同一权限

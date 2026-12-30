@@ -31,7 +31,7 @@ internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
     private val excluded = source.contextState.excludedMessages
     @Volatile var research: ContextResearch? = null
         get() = field?.takeIf { it.active }
-    val sessionState = SessionStateTool()
+    val sessionState = SessionStateTool { research }
     val compaction = RequestCompactionTool()
 
     fun systemPrompt(nickname: String): String =

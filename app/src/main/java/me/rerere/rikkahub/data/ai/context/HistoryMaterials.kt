@@ -45,6 +45,7 @@ internal fun ContextHistory.useSignals(
     recent: Set<BatchKey>,
 ): Map<Pair<Uuid, Int>, Set<UseSignal>> {
     val explicit = work.active
+    val processed = work.processed
     val task = questionText
     val instructions = task.split('。', '，', ',', ';', '；', '\n').filterNot {
         Regex("(?:不需|不用|无需|不要|不必|do not|don't|no need)", RegexOption.IGNORE_CASE).containsMatchIn(it)
@@ -74,8 +75,8 @@ internal fun ContextHistory.useSignals(
         }
         val key = unit.key
         if (unit.historical()) mark(key, UseSignal.CLOSED_PHASE)
-        if (unit.covered || unit.folded) continue
         val tool = unit.part as? UIMessagePart.Tool ?: continue
+        if ((unit.covered || unit.folded) && (processed.isEmpty() || tool.toolName != "conversation_history")) continue
         val message = byId.getValue(unit.messageId)
         if (message.isSynthetic || unit.index >= (message.committedPartCount ?: message.parts.size)) continue
         val recentUse = !unit.historical() && unit.batch in recent && tool.isLocallyOwned &&
@@ -87,6 +88,7 @@ internal fun ContextHistory.useSignals(
                 if (recentUse) refs.add(ref)
             }
         }
+        if (unit.covered || unit.folded) continue
         if ((comparing || recentUse) && tool.toolName in setOf("workspace_write_file", "workspace_edit_file")) {
             if (comparing) mark(key, UseSignal.COMPARISON)
             if (recentUse) mark(key, UseSignal.RECENT_ACCESS)
@@ -104,7 +106,7 @@ internal fun ContextHistory.useSignals(
         if (recentUse) mark(key, UseSignal.RECENT_ACCESS)
         interest(key)
     }
-    if (explicit.isNotEmpty() || refs.isNotEmpty() || recalls.isNotEmpty()) {
+    if (explicit.isNotEmpty() || processed.isNotEmpty() || refs.isNotEmpty() || recalls.isNotEmpty()) {
         // The alias, not an occurrence of similar text or a matching path, identifies the original.
         for (item in modelBranch.evidence(textParts = (explicit + refs + recalls.keys).any { it.startsWith("p:") })) {
             for (ref in listOfNotNull(item.ref, item.outputRef)) {
@@ -112,10 +114,20 @@ internal fun ContextHistory.useSignals(
             }
             val recalled = item.ref in refs || item.outputRef in refs
             val marked = item.ref in explicit || item.outputRef in explicit
-            if (!recalled && !marked) continue
+            // A later successful lookup invalidates the old judgement even after the copy
+            // slides out of recent protection. A fresh judgement may supersede that lookup.
+            val processedAt = processed[item.ref]
+            val done = processedAt != null && !marked && !recalled && listOfNotNull(item.ref, item.outputRef).none { alias ->
+                recalls[alias].orEmpty().any { (id, index) ->
+                    val pos = position(byId.getValue(id))
+                    pos >= processedAt.branch.size || pos == processedAt.branch.lastIndex && index >= processedAt.throughParts
+                }
+            }
+            if (!recalled && !marked && !done) continue
             val source = item.source()
             for (unit in units(source.messageId)) {
                 val selected = source.partIndex?.let { it == unit.index } ?: (unit.part is UIMessagePart.Text)
+                if (selected && done && !unit.folded && !unit.covered) mark(unit.key, UseSignal.PROCESSED)
                 if (selected && marked) mark(unit.key, UseSignal.EXPLICIT)
                 if (selected && recalled) mark(unit.key, UseSignal.RECALLED)
             }

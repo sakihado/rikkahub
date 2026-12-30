@@ -65,6 +65,7 @@ internal data class SessionWork(
     val decisions: Map<String, WorkDecision>,
     val decisionAnchor: Uuid?,
     val progressAt: WorkChange?,
+    val processed: Map<String, WorkChange>,
 ) {
     val phaseEnd get() = phaseEnds.lastOrNull()
     // A message ID alone cannot choose between two end_phase receipts in the same reply.
@@ -110,6 +111,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     var decisionAnchor: Uuid? = null
     var progressAt: WorkChange? = null
     val active = linkedSetOf<String>()
+    val processed = mutableMapOf<String, WorkChange>()
     val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
@@ -139,6 +141,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
             anchor = change.branch.last()
             task = WorkPatch()
             active.clear()
+            processed.clear()
             continue
         }
         task = WorkPatch(
@@ -150,14 +153,18 @@ internal fun ContextHistory.resolveWork(): SessionWork {
             open = patch.open ?: task.open,
         )
         // Canonical aliases never contain commas. A multi-ref change has one durable anchor.
-        patch.activate?.let { active.addAll(it.split(',')) }
+        patch.processed.filterNot(active::contains).forEach { processed[it] = change }
+        patch.activate?.split(',')?.forEach { ref ->
+            processed.remove(ref)
+            active.add(ref)
+        }
         patch.release?.let { active.removeAll(it.split(',').toSet()) }
         if (before != task || previousRefs != active) anchor = change.branch.last()
         if (before.progress.orEmpty() != task.progress.orEmpty() || before.open.orEmpty() != task.open.orEmpty()) {
             progressAt = change
         }
     }
-    return SessionWork(agreement, task, active, phaseEnds, anchor, decisions, decisionAnchor, progressAt)
+    return SessionWork(agreement, task, active, phaseEnds, anchor, decisions, decisionAnchor, progressAt, processed)
 }
 
 internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version: String): ConversationContext {

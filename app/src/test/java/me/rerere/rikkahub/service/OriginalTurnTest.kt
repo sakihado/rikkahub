@@ -1288,7 +1288,7 @@ class OriginalTurnTest {
                     ConversationHistoryReader(database.archives, chat.id) { current().first.modelBranch },
                     onRead = { local.research?.read(it) },
                 ))
-                tools + history + local.sessionState.definition(note, ::current).boundTo(note) { true } +
+                tools + history + local.sessionState.definition(note, current = ::current).boundTo(note) { true } +
                     local.compaction.definition(compact, ::current).boundTo(compact) { true }
             }
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
@@ -1917,6 +1917,92 @@ class OriginalTurnTest {
         completed(turn(b))
         assertEquals(1, requests.last().count { it.toText() == "first" })
         assertFalse(requests.last().any { it.toText() == "late" })
+    }
+
+    @Test fun `processed is a committed batch judgement not a new model step or permission`() = scenario {
+        val root = Files.createTempDirectory("processed-research").toFile()
+        try {
+            val journal = ContextJournal(backgroundScope, kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)) { root }
+            journal.setEnabled(true)
+            val settings = bindSettings()
+            val policy = ConversationContextPolicy(keepRecentAgentSteps = 0, triggerTokens = 4000, allowHandoff = false)
+            live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy = policy)) }
+            val secret = "PRIVATE-PROCESSED-LOG"
+            tools = listOf(Tool("workspace_shell", "test logs", isReadOnly = true) {
+                reads++
+                text(if (reads <= 2) secret.repeat(500) else "short")
+            })
+            fun shell(id: String) = UIMessagePart.Tool(id, "workspace_shell", "{}")
+            send = { n -> when (n) {
+                1 -> listOf(shell("wrong"), shell("searched"))
+                2 -> listOf(shell("next"), writeCall.copy(toolName = SESSION_STATE,
+                    input = """{"action":"processed","ref":"call:wrong,call:searched"}"""))
+                else -> text("done")
+            } }
+            val budgets = preparedTurn(settings, notes = true, journal = journal)
+            assertEquals(3, budgets.size)
+            assertEquals(3, reads)
+            assertEquals(2, chat.contextState.trimmed.size)
+            assertTrue(budgets.last().localTokens < budgets[1].localTokens)
+            assertFalse(requests.last().any { secret in it.toText() })
+            reopen()
+            val h = ContextHistory(chat)
+            assertEquals(2, h.work.processed.size)
+            assertNull(h.work.progressAt)
+            assertNull(h.work.prompt())
+            val ref = h.work.processed.keys.first()
+            val reader = ConversationHistoryReader(database.archives, chat.id) { h.modelBranch }
+            assertTrue(secret in reader.read(ref, limit = 128).content)
+            testScheduler.runCurrent()
+            val records = root.listFiles()!!.flatMap { it.readLines() }
+            assertFalse(records.any { secret in it || "call:wrong" in it })
+            val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
+            assertEquals(2, events.filterIsInstance<ResearchEvent.Staged>().single().refs.size)
+            assertEquals(2, events.filterIsInstance<ResearchEvent.Work>().single { it.use == WorkUse.COMMITTED }.processed.size)
+            assertEquals(2, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
+                me.rerere.rikkahub.data.ai.context.UseSignal.PROCESSED in it.signals
+            })
+            assertEquals(3, events.filterIsInstance<ResearchEvent.Sample>().size)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun `staged processed refs never survive a failed work commit or replay after reopening`() = scenario {
+        val root = Files.createTempDirectory("processed-staged").toFile()
+        try {
+            val journal = ContextJournal(backgroundScope, kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)) { root }
+            journal.setEnabled(true)
+            val settings = bindSettings()
+            live.update { it.bindConfig(settings) }
+            tools = listOf(Tool("workspace_search", "search", isReadOnly = true) { text("no matches") })
+            send = { n -> if (n == 1) listOf(UIMessagePart.Tool("query", "workspace_search", "{}"))
+                else listOf(writeCall.copy(toolName = SESSION_STATE, input = """{"action":"processed","ref":"call:query"}""")) }
+            var attempted = false
+            fault = { value ->
+                if (value.contextState.work.isNotEmpty()) {
+                    attempted = true
+                    throw IOException("work commit")
+                }
+            }
+            assertTrue(runCatching { preparedTurn(settings, notes = true, journal = journal) }.isFailure)
+            assertTrue(attempted)
+            fault = {}
+            reopen()
+            assertTrue(ContextHistory(chat).work.processed.isEmpty())
+            submit("continue")
+            send = { text("ok") }
+            preparedTurn(settings, notes = true, journal = journal)
+            testScheduler.runCurrent()
+            val events = root.listFiles()!!.flatMap { it.readLines() }.map {
+                kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event
+            }
+            assertEquals(1, events.filterIsInstance<ResearchEvent.Staged>().size)
+            assertTrue(events.filterIsInstance<ResearchEvent.Work>().none { it.processed.isNotEmpty() })
+            assertTrue(ContextHistory(chat).work.processed.isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun `research follows durable decisions replacements and a bounded read without copying evidence`() = scenario {

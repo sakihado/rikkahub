@@ -31,6 +31,10 @@ data class WorkPatch(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val decision: WorkDecision? = null,
+    // Agent judgement only. Canonical tool aliases, bound to the same committed prefix as the note.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val processed: List<String> = emptyList(),
 )
 
 /** One operation on a task decision. The enclosing WorkChange binds its sources and branch.

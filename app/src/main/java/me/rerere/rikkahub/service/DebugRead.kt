@@ -41,6 +41,7 @@ import me.rerere.rikkahub.data.ai.context.RequestBudget
 import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.data.model.replyMarks
@@ -291,13 +292,15 @@ internal suspend fun debugReadView(
             val activeId = chat.replyNode?.currentMessage?.id
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
-            val facts = ContextHistory(chat, inputs.resources.access).facts
+            val authorized = ContextHistory(chat, inputs.resources.access)
+            val facts = authorized.facts
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
                 node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, history.displayCard(message)) }
             }.drop(offset).take(limit + 1).toList()
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
                 put("explicitActiveRefs", history.work.active.size)
+                put("processedJudgements", authorized.work.processed.size)
                 put("automaticActiveParts", facts.inferredActive(information))
                 if (rows.size > limit) put("nextOffset", offset + limit)
                 putJsonArray("messages") {
@@ -489,6 +492,12 @@ private suspend fun ContextJournal.researchPage(
         return row.parts.getOrNull(index)?.let { !access.withholds(it) } == true
     }
     val work by lazy { state.work.associateBy { it.version } }
+    val allowedTools by lazy {
+        history.modelBranch.evidence().filter { item ->
+            val site = item.source()
+            site.partIndex != null && visible(site.messageId, site.partIndex)
+        }.mapTo(hashSetOf()) { it.ref }
+    }
     val page = read(chat.id, stepId, cursor, limit) { row ->
         val link = row.link
         if (steps[link.stepId] != (link.candidateId to link.executionId)) return@read false
@@ -496,10 +505,12 @@ private suspend fun ContextJournal.researchPage(
             is ResearchEvent.Sample -> visible(event.responseId, null)
             is ResearchEvent.Read -> visible(event.originalId, event.index)
             is ResearchEvent.Fallback -> visible(event.originalId, event.index)
+            is ResearchEvent.Processed -> visible(event.originalId, event.index)
+            is ResearchEvent.Staged -> visible(event.originalId, event.index) && event.refs.all { it in allowedTools }
             is ResearchEvent.Changes -> event.items.all { visible(it.originalId, it.index) }
             is ResearchEvent.Work -> {
                 val change = work[event.version.toHexString()]
-                change != null && change.branch.lastOrNull() == event.originalId && history.ids.hasPrefix(change.branch) &&
+                change != null && event.processed.all { it in allowedTools } && change.branch.lastOrNull() == event.originalId && history.ids.hasPrefix(change.branch) &&
                     visible(event.originalId, event.through - 1) && (history.workSources.matches(change) ||
                         event.use == WorkUse.INVALID && change.branch.all { it in materials })
             }

@@ -132,7 +132,9 @@ internal class ProtectionWindow(
     private val groups = facts.groups
     val batches = facts.recent(keepSteps)
     val latest = facts.latest
-    private val signals by lazy { facts.signals(batches) }
+    private val observedSignals = lazy { facts.signals(batches) }
+    private val signals by observedSignals
+    val evaluatedSignals get() = if (observedSignals.isInitialized()) signals else emptyMap()
     private val materials by lazy { signals.mapValues { information.assess(it.value) } }
     fun material(unit: ContextUnit) = materials[unit.key] ?: information.assess(emptySet())
     fun fact(unit: ContextUnit) = facts.fact(unit, signals[unit.key].orEmpty())
@@ -145,7 +147,16 @@ internal class ProtectionWindow(
         it.covered || it.folded || information.redundant(material(it))
     }
 
-    fun soft(batch: BatchKey?) = batch in batches || batch in active
+    // Only a fully processed, independently recoverable business batch can leave the
+    // adaptive reference period early. Never shorten a handoff cut or a manual hold.
+    private fun finished(batch: BatchKey?): Boolean {
+        if (!resources.automatic || keepSteps != 0 || batch == facts.timeline.lastOrNull()) return false
+        return groups[batch].orEmpty().all { unit ->
+            unit.part.recoverable && !unit.hard && UseSignal.PROCESSED in signals[unit.key].orEmpty()
+        }
+    }
+
+    fun soft(batch: BatchKey?) = batch in active || batch in batches && !finished(batch)
 
     fun protected(id: Uuid) = id in kept || id in extra || turns != null && id in recent
 

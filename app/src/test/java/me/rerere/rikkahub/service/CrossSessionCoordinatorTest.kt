@@ -623,6 +623,10 @@ class CrossSessionCoordinatorTest {
             foreign.result(ResearchStage.CANCELLED)
         }
         val old = target.messageNodes.first().selectedId
+        recorder.record { ResearchEvent.Processed(old, 0, me.rerere.rikkahub.data.ai.context.MarkStatus.HELD) }
+        // A staged mark may refer to a different (no longer visible) original. Never let
+        // the surviving receipt lend it visibility after authorization or on a later page.
+        recorder.staged(old, 0, listOf("t:0123456789abcdef0123"))
         recorder.record { ResearchEvent.Read(old, null, "m:0123456789abcdef0123", 10, 64, 2000) }
         testScheduler.runCurrent()
         earlier.setEnabled(false)
@@ -641,6 +645,8 @@ class CrossSessionCoordinatorTest {
         val first = page()
         assertEquals(2, first.getValue("events").jsonArray.size)
         assertTrue(old.toString() in first.toString())
+        assertTrue("HELD" in first.toString())
+        assertFalse("t:0123456789abcdef0123" in first.toString())
         assertFalse(providerApiKey in first.toString())
         val next = first.getValue("nextCursor").jsonPrimitive.content
         assertFalse("CANCELLED" in page(next).toString())

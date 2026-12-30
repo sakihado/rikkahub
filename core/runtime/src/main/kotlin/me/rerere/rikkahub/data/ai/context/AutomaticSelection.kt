@@ -85,7 +85,7 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
             Comparison.REUSE -> 0.10
             else -> option.changes.sumOf { change ->
                 if (change.from.signals.any { it == UseSignal.DUPLICATE || it == UseSignal.SUPERSEDED ||
-                        it == UseSignal.CLOSED_PHASE || it == UseSignal.HISTORY_COPY }) 0.0 else 0.02
+                        it == UseSignal.PROCESSED || it == UseSignal.CLOSED_PHASE || it == UseSignal.HISTORY_COPY }) 0.0 else 0.02
             }.coerceAtMost(1.0)
         }
         val path = PathEstimate(budget.inputTokens, growth, horizon, hits.takeIf { preferred != null },

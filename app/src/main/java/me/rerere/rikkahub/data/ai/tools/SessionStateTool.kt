@@ -25,6 +25,8 @@ import me.rerere.rikkahub.data.ai.context.answerOrInput
 import me.rerere.rikkahub.data.ai.context.bodyText
 import me.rerere.rikkahub.data.ai.context.lacksFinalResult
 import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.ai.context.recoverable
+import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.history.HistoryEvidence
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.evidence
@@ -34,7 +36,7 @@ import me.rerere.rikkahub.data.model.WorkPatch
 import me.rerere.rikkahub.utils.JsonInstant
 
 internal const val SESSION_STATE = "session_state"
-internal val sessionActions = listOf("view", "update", "activate", "release", "end_phase", "decide", "revoke", "expire")
+internal val sessionActions = listOf("view", "update", "activate", "release", "processed", "end_phase", "decide", "revoke", "expire")
 private const val ACCEPTED = "Session change accepted."
 private const val VIEW = "See current session snapshot."
 private const val EMPTY = "Working memory available; empty. Use update to write."
@@ -110,7 +112,7 @@ internal class SessionCall(
 }
 
 /** One exclusive local executor. No transcript scanning on load, continuation or replay. */
-internal class SessionStateTool {
+internal class SessionStateTool(private val research: () -> ContextResearch? = { null }) {
     private class Pending(
         val call: SessionCall,
         val patch: WorkPatch,
@@ -120,7 +122,11 @@ internal class SessionStateTool {
     private var pending: Pending? = null
     val awaitingResult get() = pending != null
 
-    fun definition(binding: String, current: () -> Pair<ContextHistory, Uuid?>) = Tool(
+    fun definition(
+        binding: String,
+        verifyArchive: suspend (String, Long?) -> Unit = { _, _ -> throw ToolFailure(MISSING) },
+        current: () -> Pair<ContextHistory, Uuid?>,
+    ) = Tool(
         name = SESSION_STATE,
         description = """
             临时记忆 / 会话工作笔记 (session working memory): this branch only, not files or long-term memory.
@@ -132,7 +138,9 @@ internal class SessionStateTool {
             spell out the decision, link basis for shorthand answers. Never promote temporary requests or reports.
             Replace via decide + target; revoke with user source or expire when no longer applicable.
             end_phase clears phase notes and refs, not decisions or user agreements. No summary or permission.
-            activate key evidence independently; release lowers priority. Neither pins. Accepted means staged;
+            activate needed refs; release only removes that dependency. Optional processed: batch completed
+            tool results no longer needed alongside other work. Advice only, not progress, deletion or a request
+            to summarize. Keep evidence for comparisons active. Accepted means staged;
             check the next committed snapshot. Errors do not confirm a change.
         """.trimIndent(),
         parameters = {
@@ -152,7 +160,7 @@ internal class SessionStateTool {
                             "basis" -> "Earlier message ref defining the choice, required unless quoting a standalone decision"
                             "target" -> "Active decision ID to replace, revoke or expire"
                             "reason" -> "Why revoke or expire"
-                            "ref" -> "Comma-separated evidence refs (12 active max). Also call:<unique tool call ID> or path:<unique read path>"
+                            "ref" -> "Comma-separated refs (12 active or 12 processed per call). Also call:<unique tool call ID> or path:<unique read path>"
                             else -> "Update $key (max 600 characters)"
                         })
                     })
@@ -162,7 +170,7 @@ internal class SessionStateTool {
         execute = { input ->
             val (history, replyId) = current()
             val call = SessionCall(history, replyId, SESSION_STATE, binding, input, currentCoroutineContext()[LocalInvocation])
-            val patch = beforeToolEffect(INVALID) { history.patch(input.jsonObject) }
+            val patch = beforeToolEffect(INVALID) { history.patch(input.jsonObject, verifyArchive) }
             if (patch == null) {
                 // The actual view is supplied once by the next measured request, never duplicated into history.
                 listOf(UIMessagePart.Text(if (history.work.prompt() == null) EMPTY else VIEW))
@@ -170,6 +178,7 @@ internal class SessionStateTool {
                 check(pending == null)
                 val receipt = listOf(UIMessagePart.Text(ACCEPTED))
                 pending = Pending(call, patch, receipt)
+                if (patch.processed.isNotEmpty()) research()?.staged(history.committedReply.id, call.index, patch.processed)
                 receipt
             }
         },
@@ -185,7 +194,10 @@ internal class SessionStateTool {
     }
 }
 
-private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
+private suspend fun ContextHistory.patch(
+    args: JsonObject,
+    verifyArchive: suspend (String, Long?) -> Unit,
+): WorkPatch? {
     fun field(name: String): String? {
         val value = args[name] ?: return null
         require(value is JsonPrimitive && value.isString && value.content.length <= 600) { "Expected short text for $name" }
@@ -260,6 +272,25 @@ private fun ContextHistory.patch(args: JsonObject): WorkPatch? {
                 source = if (confirmed.isNullOrEmpty()) null else resolve(field("source"), decision = true).ref,
                 proposed = field("proposed"), open = field("open"),
             ).also { require(it != WorkPatch()) { "No state fields" } }
+        }
+        "processed" -> {
+            require(args.keys.all { it == "action" || it == "ref" })
+            val refs = required("ref").split(',')
+            require(refs.size <= ACTIVE_LIMIT)
+            val aliases = refs.map { ref ->
+                val item = resolve(ref.trim())
+                val site = item.source()
+                val index = site.partIndex ?: throw ToolFailure(MISSING)
+                val unit = units(site.messageId).getOrNull(index) ?: throw ToolFailure(MISSING)
+                val tool = unit.part as? UIMessagePart.Tool ?: throw ToolFailure(MISSING)
+                if (unit.withheld || !tool.recoverable || tool.isSessionTool || tool.output.isEmpty() ||
+                    tool.stepIndex == null) throw ToolFailure(MISSING)
+                // The visible receipt of an archived tool is not the full result. Confirm
+                // the same local object the reader would open, without loading its body.
+                item.archive?.let { verifyArchive(requireNotNull(it.archiveId), it.totalBytes) }
+                item.ref
+            }.distinct()
+            WorkPatch(processed = aliases)
         }
         "activate", "release" -> {
             val refs = field("ref")?.split(',') ?: throw ToolFailure(MISSING)

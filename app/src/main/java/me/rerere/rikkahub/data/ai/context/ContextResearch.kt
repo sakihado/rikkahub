@@ -118,13 +118,21 @@ internal sealed interface ResearchEvent {
         init { require(ref.matches(alias)) }
     }
 
+    @Serializable @SerialName("processed")
+    data class Processed(val originalId: Uuid, val index: Int, val status: MarkStatus) : ResearchEvent
+
+    @Serializable @SerialName("staged")
+    data class Staged(val originalId: Uuid, val index: Int, val refs: List<String>) : ResearchEvent {
+        init { require(refs.all(alias::matches)) }
+    }
+
     @Serializable @SerialName("work")
     data class Work(
         val use: WorkUse, val originalId: Uuid, val through: Int, val version: Uuid,
         val fields: Set<NoteField>, val decisionId: Uuid?, val replaces: Uuid?, val status: WorkDecision.Status?,
-        val source: String?, val basis: String?,
+        val source: String?, val basis: String?, val processed: List<String> = emptyList(),
     ) : ResearchEvent {
-        init { require(listOfNotNull(source, basis).all { it.matches(alias) }) }
+        init { require((listOfNotNull(source, basis) + processed).all(alias::matches)) }
     }
 }
 
@@ -257,16 +265,19 @@ internal class ContextResearch(
             continued, usage?.partial, price?.input?.low, price?.input?.high, price?.output)
     }
 
+    fun staged(id: Uuid, index: Int, refs: List<String>) = record { ResearchEvent.Staged(id, index, refs) }
+
     fun work(change: WorkChange, use: WorkUse, fields: Set<NoteField>) = record {
         val decision = change.patch.decision
         ResearchEvent.Work(use, change.branch.last(), change.throughParts, Uuid.parseHex(change.version), fields,
             decision?.id?.let(Uuid::parse), decision?.target?.let(Uuid::parse), decision?.status,
             (decision?.source ?: change.patch.source).takeUnless { use == WorkUse.INVALID },
-            decision?.basis.takeUnless { use == WorkUse.INVALID })
+            decision?.basis.takeUnless { use == WorkUse.INVALID },
+            change.patch.processed.takeIf { use == WorkUse.COMMITTED }.orEmpty())
     }
 }
 
-internal enum class NoteField { GOAL, PROGRESS, CONFIRMED, PROPOSED, OPEN, ACTIVATE, RELEASE, DECISION, END_PHASE }
+internal enum class NoteField { GOAL, PROGRESS, CONFIRMED, PROPOSED, OPEN, ACTIVATE, RELEASE, PROCESSED, DECISION, END_PHASE }
 
 /** Follow the resolver's own validity and replacement checks. Do not replay a tool or re-hash evidence. */
 internal class NoteOrigins {
@@ -314,6 +325,8 @@ internal class NoteOrigins {
     }
 }
 
+internal enum class MarkStatus { HELD, CANDIDATE, SELECTED }
+
 internal enum class WorkUse { COMMITTED, INCLUDED, INVALID }
 
 internal fun ContextResearch.committed(change: WorkChange) = with(change.patch) {
@@ -325,6 +338,7 @@ internal fun ContextResearch.committed(change: WorkChange) = with(change.patch) 
         if (open != null) add(NoteField.OPEN)
         if (activate != null) add(NoteField.ACTIVATE)
         if (release != null) add(NoteField.RELEASE)
+        if (processed.isNotEmpty()) add(NoteField.PROCESSED)
         if (endPhase) add(NoteField.END_PHASE)
         if (decision != null) add(NoteField.DECISION)
     })

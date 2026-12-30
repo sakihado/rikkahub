@@ -244,6 +244,21 @@ internal class HistoryCandidates(
                 groups.isEmpty() -> TrimAvailability.NO_CANDIDATE
                 else -> TrimAvailability.NOT_SELECTED
             })
+        if (observer != null && inspected && window.evaluatedSignals.isNotEmpty()) {
+            val marked = window.evaluatedSignals.filterValues { UseSignal.PROCESSED in it }.keys
+            if (marked.isNotEmpty()) {
+                val selectedKeys = view.targets.mapTo(hashSetOf()) { it.messageId to it.partIndex }
+                val offeredKeys = groups.values.asSequence().flatten().mapTo(hashSetOf()) { it.messageId to it.partIndex }
+                for (key in marked) observer.record {
+                    val status = when (key) {
+                        in selectedKeys -> MarkStatus.SELECTED
+                        in offeredKeys -> MarkStatus.CANDIDATE
+                        else -> MarkStatus.HELD
+                    }
+                    ResearchEvent.Processed(key.first, key.second, status)
+                }
+            }
+        }
         observer?.choice(plan, if (stats != null) groups.keys.sumOf { it.savedTokens } else null)
         return plan
     }

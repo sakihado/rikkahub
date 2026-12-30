@@ -8,10 +8,10 @@ import me.rerere.rikkahub.data.model.TrimmedOutput
 /** A batch belongs to one immutable response, never to the provider's call id. */
 data class BatchKey(val messageId: Uuid, val step: Int?, val fallback: Int)
 
-enum class MaterialUse { DUPLICATE, SUPERSEDED, HISTORICAL, ORDINARY, ACTIVE }
+enum class MaterialUse { DUPLICATE, SUPERSEDED, PROCESSED, HISTORICAL, ORDINARY, ACTIVE }
 enum class UseSignal {
     DUPLICATE, SUPERSEDED, CLOSED_PHASE, HISTORY_COPY, ATTACHMENT, COMPARISON, FULL_READ,
-    RECENT_ACCESS, RECALLED, EXPLICIT,
+    RECENT_ACCESS, RECALLED, EXPLICIT, PROCESSED,
 }
 
 enum class Protection { WITHHELD, PIN, ONCE, DECISION, UNSETTLED, IRRECOVERABLE, PARALLEL, UNCERTAIN, PROTOCOL }
@@ -49,6 +49,7 @@ fun interface InformationPolicy {
                 UseSignal.DUPLICATE in signals -> MaterialUse.DUPLICATE
                 UseSignal.COMPARISON in signals || UseSignal.FULL_READ in signals ||
                     UseSignal.ATTACHMENT in signals -> MaterialUse.ACTIVE
+                UseSignal.PROCESSED in signals -> MaterialUse.PROCESSED
                 UseSignal.SUPERSEDED in signals -> MaterialUse.SUPERSEDED
                 UseSignal.RECENT_ACCESS in signals -> MaterialUse.ACTIVE
                 UseSignal.CLOSED_PHASE in signals || UseSignal.HISTORY_COPY in signals -> MaterialUse.HISTORICAL

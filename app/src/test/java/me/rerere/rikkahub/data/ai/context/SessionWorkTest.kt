@@ -20,6 +20,7 @@ import me.rerere.ai.ui.ToolExecutionOwner
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.partRef
@@ -396,6 +397,153 @@ class SessionWorkTest {
         val active = h.change(WorkPatch(activate = historyRef(old.id, reads.first())))
         assertTrue(ProtectionWindow(active, normal).soft(h.facts.timeline.first()))
         assertEquals(ProtectionWindow(h, normal).recentBudget, ProtectionWindow(h, peak).recentBudget)
+    }
+
+    @Test fun `processed advice competes only after analysis and never against a hold dependency or version change`() = runTest {
+        val raw = initial.copy(state = initial.state.copy(policy = ConversationContextPolicy(
+            keepRecentAgentSteps = 0, triggerTokens = 1200, allowHandoff = false)))
+        val tail = UIMessage.assistant("").copy(parts = listOf(tool.copy(toolCallId = "next", output = listOf(
+            UIMessagePart.Text("done")), stepIndex = 2)), committedPartCount = 1)
+        val source = raw.copy(original = raw.original + tail)
+        val patch = WorkPatch(processed = listOf(ref))
+        val marked = source.change(patch)
+        assertTrue(marked.work.active.isEmpty())
+        assertTrue(marked.change(WorkPatch(endPhase = true)).work.processed.isEmpty())
+        val manager = ContextManager(null) { _, _ -> error("not authorized") }
+        suspend fun prepare(h: ContextHistory) = manager.prepare(h, { throw it }) {
+            StepRequest(it.render().requestHistory(), TextGenerationParams(Model(contextLength = 128000))).measure(null)
+        }
+        assertTrue(prepare(source).state.trimmed.isEmpty())
+        assertTrue(prepare(raw.change(patch)).state.trimmed.isEmpty())
+        assertEquals(old.id, prepare(marked).state.trimmed.single().messageId)
+        assertNull(marked.work.prompt())
+        assertNull(marked.work.progressAt)
+        val explicit = marked.copy(state = marked.state.copy(policy = marked.state.policy.copy(keepRecentAgentSteps = 8)))
+        assertTrue(prepare(explicit).state.trimmed.isEmpty())
+        val off = marked.copy(state = marked.state.copy(policy = marked.state.policy.copy(enabled = false)))
+        assertEquals(prepare(off).request.messages, prepare(source).request.messages)
+        val partial = UIMessagePart.Tool("r", "conversation_history", "{}", listOf(UIMessagePart.Text(
+            """{"action":"read","ref":"$ref","content":"one line"}""")), stepIndex = 3,
+            executionScope = "bound", finishedAt = Clock.System.now())
+        val lookup = marked.copy(original = marked.original + UIMessage.assistant("").copy(parts = listOf(partial), committedPartCount = 1))
+        val readFact = lookup.facts.fact(lookup.units(old.id).single())
+        assertTrue(UseSignal.RECALLED in readFact.signals)
+        assertFalse(UseSignal.PROCESSED in readFact.signals)
+        assertTrue(prepare(lookup).state.trimmed.isEmpty())
+        val activated = marked.change(WorkPatch(activate = ref))
+        assertTrue(activated.work.processed.isEmpty())
+        assertTrue(prepare(activated.change(WorkPatch(release = ref))).state.trimmed.isEmpty())
+        assertTrue(prepare(source.change(WorkPatch(release = ref))).state.trimmed.isEmpty())
+        val pin = marked.applyCommand(ContextCommand(old.id, marked.statusFor(old.id)!!.version, ContextAction.PIN_TOOL, 0), null)
+        assertTrue(prepare(pin).state.trimmed.isEmpty())
+        val changed = marked.copy(original = listOf(question, old.copy(parts = listOf(tool.copy(input = "changed")))) + marked.original.drop(2))
+        assertTrue(changed.work.processed.isEmpty())
+        assertTrue(prepare(changed).state.trimmed.isEmpty())
+        val alternate = marked.copy(original = listOf(question, old.copy(id = Uuid.random())) + marked.original.drop(2))
+        assertTrue(alternate.work.processed.isEmpty())
+        val hidden = marked.copy(state = marked.state.copy(excludedMessages = setOf(old.id)))
+        assertTrue(hidden.work.processed.isEmpty())
+        assertFalse(old in prepare(hidden).request.messages)
+    }
+
+    @Test fun `processed results can release retained arguments without changing an earlier manual owner`() = runTest {
+        val big = tool.copy(toolName = "workspace_shell", input = "script".repeat(3500))
+        val logs = old.copy(parts = listOf(big))
+        val tail = UIMessage.assistant("").copy(parts = listOf(tool.copy(toolCallId = "tail", stepIndex = 2)), committedPartCount = 1)
+        val h = ContextHistory(listOf(question, logs, UIMessage.user("continue"), tail), initial.state.copy(
+            policy = ConversationContextPolicy(keepRecentAgentSteps = 0, allowHandoff = false)))
+        val resultOnly = h.trimmed(h.trimCandidates(null).filter { it.messageId == logs.id }.map { it.copy(foldCall = false) }, manual = true)
+        val marked = resultOnly.change(WorkPatch(processed = listOf(historyRef(old.id, big))))
+        suspend fun run(source: ContextHistory) = ContextManager(null) { _, _ -> error("no summary") }
+            .prepare(source, { throw it }) {
+                StepRequest(it.render().requestHistory(), TextGenerationParams(Model(contextLength = 128000))).measure(null)
+            }
+        val before = run(resultOnly)
+        assertFalse(before.state.trimmed.single().foldCall)
+        val cleaned = run(marked)
+        assertTrue(cleaned.budget.localTokens < before.budget.localTokens - 4000)
+        val saved = cleaned.state.trimmed.single()
+        assertTrue(saved.foldCall)
+        assertEquals(true, saved.resultChoice?.manual)
+    }
+
+    @Test fun `a processed batch is all or nothing and cannot rely on a missing archive`() = runTest {
+        val id = Uuid.random()
+        val archives = ToolOutputStore.inDirectory(temp.root)
+        val stored = archives.write(id, "original output")
+        val archive = tool.copy(output = listOf(UIMessagePart.Text("preview", stored.metadata)))
+        suspend fun accepted(part: UIMessagePart.Tool = archive, refs: String = "call:read"): Boolean {
+            val host = SessionStateTool()
+            val mark = UIMessagePart.Tool("mark", SESSION_STATE, """{"action":"processed","ref":"$refs"}""",
+                startedAt = Clock.System.now(), outcomeUnknown = true, executionScope = "bound")
+            val row = UIMessage.assistant("").copy(parts = listOf(mark), committedPartCount = 1)
+            val h = ContextHistory(listOf(question, old.copy(parts = listOf(part)), UIMessage.user("next"), row), initial.state)
+            val definition = host.definition("bound", verifyArchive = { key, bytes ->
+                archives.withArchive(id, key, bytes) { Unit }
+            }) { h to row.id }
+            val success = runCatching { definition.execute(mark.inputAsJson()) }.isSuccess
+            assertEquals(success, host.awaitingResult)
+            assertTrue(h.work.processed.isEmpty())
+            return success
+        }
+        assertTrue(accepted())
+        assertFalse(accepted(refs = "call:read,call:missing"))
+        assertFalse(accepted(refs = question.bodyRef()))
+        assertFalse(accepted(archive.copy(outcomeUnknown = true)))
+        archives.deleteConversation(id)
+        assertFalse(accepted())
+        assertTrue(accepted(tool))
+    }
+
+    @Test fun `batched processed advice on search wrong file and build log changes only eligible complete projections`() = runTest {
+        val first = listOf("workspace_search", "workspace_read_file", "workspace_shell").mapIndexed { i, name ->
+            tool.copy(toolName = name, toolCallId = "result-$i", output = listOf(UIMessagePart.Text("evidence-$i".repeat(500))))
+        }
+        val later = tool.copy(toolCallId = "new", stepIndex = 2, output = listOf(UIMessagePart.Text("continue")))
+        val results = old.copy(parts = first + later, committedPartCount = 4)
+        val source = ContextHistory(listOf(question, results), initial.state.copy(policy =
+            ConversationContextPolicy(keepRecentAgentSteps = 0, triggerTokens = 3000, allowHandoff = false)))
+        val refs = first.map { historyRef(old.id, it) }
+        val marked = source.change(WorkPatch(processed = refs))
+        val partial = source.change(WorkPatch(processed = refs.take(2)))
+        val active = marked.change(WorkPatch(activate = refs.last()))
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(temp.root), Uuid.random()) { marked.modelBranch }
+        val model = Model(contextLength = 128000)
+        val scope = SampleScope("route", source.ids, emptySet(), InputPreference(3000))
+        val manager = ContextManager(null) { _, _ -> error("not authorized") }
+        for (rates in listOf(null, RequestRates(0.05, 1.25, tier = LongInputTier(3000, 2.0, TierMode.WHOLE)))) {
+            val outlook = MainInputWindow().outlook(scope, rates, 1L)
+            suspend fun run(h: ContextHistory, events: MutableList<ResearchEvent>? = null) = manager.prepare(
+                h, { throw it }, outlook = outlook, research = events?.let { rows ->
+                    ContextResearch({ true }, { rows += it }, { error("unexpected observation failure") })
+                },
+            ) { StepRequest(it.render().requestHistory(), TextGenerationParams(model)).measure(null) }
+            val untouched = run(source)
+            assertEquals(untouched.request.messages, run(partial).request.messages)
+            assertTrue(run(active).state.trimmed.isEmpty())
+            val events = mutableListOf<ResearchEvent>()
+            val result = run(marked, events)
+            assertEquals(result.request.messages, run(marked).request.messages)
+            assertEquals(3, result.state.trimmed.size)
+            assertEquals(3, events.filterIsInstance<ResearchEvent.Processed>().count { it.status == MarkStatus.SELECTED })
+            val path = events.filterIsInstance<ResearchEvent.Path>().single { it.selected }
+            assertEquals(rates == null, path.cost == null)
+            assertTrue(result.budget.localTokens < untouched.budget.localTokens - 3000)
+            // Tiny arguments can remain as protocol pairs. Check payload and retrieval, not call count.
+            val projected = result.request.messages.last()
+            assertEquals(later, projected.getTools().last())
+            val content = projected.parts.filterIsInstance<UIMessagePart.Text>() +
+                projected.getTools().flatMap { it.output }.filterIsInstance<UIMessagePart.Text>()
+            for ((i, ref) in refs.withIndex()) {
+                assertTrue(content.any { ref in it.text })
+                assertFalse(content.any { "evidence-$i" in it.text })
+                assertTrue("evidence-$i" in reader.read(ref, limit = 128).content)
+            }
+            val explicit = marked.copy(state = marked.state.copy(policy = marked.state.policy.copy(keepRecentAgentSteps = 8)))
+            val held = mutableListOf<ResearchEvent>()
+            assertTrue(run(explicit, held).state.trimmed.isEmpty())
+            assertEquals(3, held.filterIsInstance<ResearchEvent.Processed>().count { it.status == MarkStatus.HELD })
+        }
     }
 
     @Test fun `view after eight batches does not evict business evidence or create a handoff cut`() = runTest {
