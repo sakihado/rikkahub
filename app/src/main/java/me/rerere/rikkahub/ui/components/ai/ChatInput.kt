@@ -28,6 +28,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.ui.components.ai.completion.ChatCompletionProvider
@@ -51,7 +52,7 @@ fun ChatInput(
     onChoice: (Choice) -> Unit,
     contextPolicy: ConversationContextPolicy,
     onUsage: () -> Unit,
-    onUpdateContextPolicy: (ConversationContextPolicy) -> Unit,
+    onUpdateContextPolicy: (ConversationAction.Policy) -> Unit,
     onMoreClick: () -> Unit,
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,

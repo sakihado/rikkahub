@@ -138,6 +138,7 @@ internal suspend fun ContextHistory.planMaintenance(
     information: InformationPolicy = InformationPolicy.AGENT,
     policy: ResourcePolicy = WorkloadPolicy,
     research: ContextResearch? = null,
+    outlook: InputOutlook? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
@@ -160,7 +161,7 @@ internal suspend fun ContextHistory.planMaintenance(
         origin == MaintenanceOrigin.AUTOMATIC -> SelectionMode.AUTOMATIC
         else -> SelectionMode.MANUAL
     }
-    val input = resources(initial, mode, options, rejected, remeasure != null, attachmentsOnly)
+    val input = resources(initial, mode, options, rejected, remeasure != null, attachmentsOnly, outlook, information)
     val limits = policy.targets(input)
     require(limits.input === input)
     val window = ProtectionWindow(this, initial, keep, rejected, options, information, input, limits)

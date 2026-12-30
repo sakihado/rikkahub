@@ -139,6 +139,9 @@ export interface ContextPolicy {
   triggerTokens: number;
   strictInputTokens?: number | null;
   keepRecentAgentSteps: number;
+  allowHandoff: boolean;
+  targetPercent: number;
+  expansionPercent: number;
 }
 
 export interface Handoff {

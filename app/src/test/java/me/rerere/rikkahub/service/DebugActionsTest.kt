@@ -298,6 +298,24 @@ class DebugActionsTest {
         assertNull(ConversationAction.Policy(adaptive.policy, setOf("strictInputTokens")).applyTo(current).strictInputTokens)
     }
 
+    @Test fun `explicit policy fields survive reopening and old toggles cannot grant paid access`() {
+        val legacy = JsonInstant.decodeFromString<ConversationContextPolicy>("""{"enabled":true,"keepRecentAgentSteps":17}""")
+        assertTrue(legacy.canHandoff)
+        assertEquals(75, legacy.targetPercent)
+        assertEquals(8, JsonInstant.decodeFromString<ConversationContextPolicy>("{}").keepRecentAgentSteps)
+        val local = legacy.copy(allowHandoff = false, strictInputTokens = 90_000)
+        val patch = action(""""action":"policy","targetPercent":95,"expansionPercent":66""") as ConversationAction.Policy
+        val next = patch.applyTo(local)
+        val reopened = JsonInstant.decodeFromString<ConversationContextPolicy>(JsonInstant.encodeToString(next))
+        assertEquals(local.copy(targetPercent = 95, expansionPercent = 66), reopened)
+        val enable = action(""""action":"policy","enabled":true""") as ConversationAction.Policy
+        assertFalse(enable.applyTo(reopened.copy(enabled = false)).canHandoff)
+        assertEquals(0, patch.applyTo(local.copy(keepRecentAgentSteps = 0)).keepRecentAgentSteps)
+        for (args in listOf("\"targetPercent\":76", "\"expansionPercent\":20", "\"allowHandoff\":true", "\"strictInputTokens\":null")) {
+            assertTrue(runCatching { action(""""action":"policy",$args""") }.isFailure)
+        }
+    }
+
     @Test
     fun `invalid inputs never become commands`() {
         listOf(

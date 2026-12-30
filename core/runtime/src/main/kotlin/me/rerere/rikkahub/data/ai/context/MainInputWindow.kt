@@ -105,11 +105,52 @@ class MainInputWindow {
         selected: RequestBudget,
         rates: RequestRates?,
         now: Long,
-    ): InputComparison {
+    ): InputComparison = outlook(current, rates, now).compare(baseline, selected)
+
+    fun outlook(current: SampleScope, rates: RequestRates?, now: Long): InputOutlook {
         val comparable = scope?.let(current::continues) == true
         val prior = if (comparable) recent else emptyList()
+        return InputOutlook(prior.toList(), prefix.takeIf { comparable }, observedAt, now,
+            current.preference?.let { prior.feedback(it) }, rates)
+    }
+
+    /** Only an adopted main response calls this. Retry attempts and tool receipts are not steps. */
+    fun complete(
+        current: SampleScope,
+        stepId: Uuid?,
+        selected: RequestBudget,
+        comparison: InputComparison,
+        usage: TokenUsage?,
+        bound: Boolean,
+        now: Long,
+    ): MainInputSample? {
+        if (stepId != null && recent.any { it.stepId == stepId }) return null
+        if (scope?.let(current::continues) != true) recent.clear()
+        scope = current
+        val input = usage?.reportedInput
+        val report = selected.classify(input, bound)
+        val read = if (report == InputReport.SINGLE && input != null) {
+            (usage.details?.cacheRead ?: usage.cachedTokens.takeIf { it > 0 })?.takeIf { it in 0..input }
+        } else null
+        prefix = selected.prefix.takeIf { bound }
+        observedAt = now
+        if (recent.size == 20) recent.removeFirst()
+        return MainInputSample(stepId, selected.inputTokens, selected.localTokens, report, input, read, comparison)
+            .also(recent::addLast)
+    }
+}
+
+/** Frozen before selection: neither alternative can claim a different cache age or feedback window. */
+class InputOutlook internal constructor(
+    internal val prior: List<MainInputSample>,
+    private val previous: InputPrefix?,
+    private val observedAt: Long,
+    private val now: Long,
+    val feedback: PreferenceFeedback?,
+    internal val rates: RequestRates?,
+) {
+    fun compare(baseline: RequestBudget, selected: RequestBudget): InputComparison {
         val last = prior.lastOrNull()
-        val previous = prefix.takeIf { comparable }
         val errors = prior.mapNotNull { it.error }
         val expired = previous?.cache?.lifetimeMillis?.let { now < observedAt || now - observedAt >= it }
         val block = previous?.cache?.blockTokens
@@ -139,31 +180,6 @@ class MainInputWindow {
         } else null
         return InputComparison(before, after, baseline.localTokens - selected.localTokens,
             baseline.bodyBytes - selected.bodyBytes, if (old != null && new != null) (old - new).coerceAtLeast(0) else null,
-            growth, current.preference?.let { prior.feedback(it) })
-    }
-
-    /** Only an adopted main response calls this. Retry attempts and tool receipts are not steps. */
-    fun complete(
-        current: SampleScope,
-        stepId: Uuid?,
-        selected: RequestBudget,
-        comparison: InputComparison,
-        usage: TokenUsage?,
-        bound: Boolean,
-        now: Long,
-    ): MainInputSample? {
-        if (stepId != null && recent.any { it.stepId == stepId }) return null
-        if (scope?.let(current::continues) != true) recent.clear()
-        scope = current
-        val input = usage?.reportedInput
-        val report = selected.classify(input, bound)
-        val read = if (report == InputReport.SINGLE && input != null) {
-            (usage.details?.cacheRead ?: usage.cachedTokens.takeIf { it > 0 })?.takeIf { it in 0..input }
-        } else null
-        prefix = selected.prefix.takeIf { bound }
-        observedAt = now
-        if (recent.size == 20) recent.removeFirst()
-        return MainInputSample(stepId, selected.inputTokens, selected.localTokens, report, input, read, comparison)
-            .also(recent::addLast)
+            growth, feedback)
     }
 }

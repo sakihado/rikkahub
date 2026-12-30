@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
-/** Existing workload policy. Only this implementation needs growth and cache observations. */
+/** The online comparison and explicit/manual selection share the same legal offers and review. */
 object WorkloadPolicy : ResourcePolicy {
     private val ResourceSnapshot.horizon get() = if (running.size > 1) 2 else 1
 
@@ -39,13 +39,14 @@ object WorkloadPolicy : ResourcePolicy {
 
     override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
         val input = limits.input
+        if (input.automatic) return AutomaticSelection(limits, offers).choose()
+        // Manual plans (including their idle previews) do not spend automatic preferences.
         val original = offers.original
         val initial = original.budget
         val goal = input.requested != null
         val smart = input.smart
-        val recovery = input.mode == SelectionMode.RECOVERY
         fun unverified(now: RequestBudget): Boolean {
-            if (!smart || goal || input.emergency(now)) return false
+            if (!smart || goal) return false
             if (now.reportedBase == null) return true
             return now.restored && limits.pressure(now.copy(inputTokens = now.localTokens)) != limits.pressure(now)
         }
@@ -68,18 +69,17 @@ object WorkloadPolicy : ResourcePolicy {
         } else null
         var reason = pressure.takeUnless { unknown }
         var local = original
-        var relaxed = false
         val groups = if (input.explicit || input.attachmentsOnly) emptyList() else offers.trims().sortedBy { it.priority }
 
-        suspend fun trim(soft: Boolean) {
+        suspend fun trim() {
             val spare = smart && !goal && reason == null
             val all = !smart && !goal || spare
             val eligible = groups.filter {
-                it.soft == soft && (!spare || it.redundant) && (!smart || it.savedTokens > 0 || local.budget.bodyBytes > local.budget.bodyLimit)
+                !it.soft && (!spare || it.redundant) && (!smart || it.savedTokens > 0 || local.budget.bodyBytes > local.budget.bodyLimit)
             }
             if (spare && !useful(eligible.sumOf { it.savedTokens })) return
             val remaining = eligible.iterator()
-            val target = if (soft) limits.emergencyTarget else limits.target
+            val target = limits.target
             while (remaining.hasNext()) {
                 val before = local.budget
                 if (!all && before.inputTokens <= target && (goal || before.fits)) break
@@ -92,7 +92,7 @@ object WorkloadPolicy : ResourcePolicy {
                     bytes -= next.savedBytes
                     selected += next
                 } while (remaining.hasNext() && (all || tokens > 0 || bytes > 0))
-                val discretionary = !goal && !input.emergency(before)
+                val discretionary = !goal
                 if (smart && discretionary && !worthwhile(Comparison.TRIM_ESTIMATE, selected.sumOf { it.savedTokens })) break
                 val tested = offers.trim(local, selected) ?: break
                 if (smart && (input.canMeasure || !input.online)) {
@@ -101,25 +101,19 @@ object WorkloadPolicy : ResourcePolicy {
                 }
                 if (spare) reason = "redundancy"
                 local = tested
-                if (soft && local.budget.fits || unverified(local.budget)) break
+                if (unverified(local.budget)) break
             }
         }
-        trim(false)
+        trim()
         if (input.attachmentsOnly || input.attachments && (input.explicit || !smart && !goal ||
                 !unverified(local.budget) && limits.pressure(local.budget) != null)) {
             local = offers.omit(local, if (!goal || input.explicit) null else local.budget.inputTokens.toLong() - limits.target)
         }
         if (smart && input.canReuse && !unverified(local.budget) && limits.pressure(local.budget) != null) {
-            for (borrow in listOf(false, true)) {
-                val before = local.budget
-                if (borrow && !input.emergency(before)) break
-                val tested = offers.reuse(local, borrow) ?: break
-                if (tested === local) continue
-                val gain = before.localTokens.toLong() - tested.budget.localTokens
-                if (!tested.budget.improves(before) || !goal && !input.emergency(before) && !worthwhile(Comparison.REUSE, gain)) break
-                local = tested
-                relaxed = borrow
-            }
+            val before = local.budget
+            val tested = offers.reuse(local, false)
+            if (tested != null && tested.budget.improves(before) &&
+                (goal || worthwhile(Comparison.REUSE, before.localTokens.toLong() - tested.budget.localTokens))) local = tested
         }
         var paid: HandoffOption? = null
         var attempted: String? = null
@@ -144,56 +138,31 @@ object WorkloadPolicy : ResourcePolicy {
                 }
                 if (paid == null) local = original // omission cannot replace an explicit handoff
             }
-            recovery -> if (input.emergency(local.budget)) {
-                relaxed = true
-                trim(true)
-            }
             unverified(local.budget) && (pending != null || input.closedPhase) -> deferred = "unverified_input"
             smart && (pending != null || !goal && input.closedPhase) -> {
                 val closed = pending == null
                 if (closed && reason == null) reason = "closed_phase"
-                suspend fun propose(borrow: Boolean, phase: Boolean) = offers.handoff(local,
-                    if (relaxed && input.emergency(local.budget)) limits.emergencyTarget else limits.target, borrow, phase)
-                paid = propose(false, closed)
-                if (input.emergency(local.budget) && paid?.relievesLimits != true) {
-                    relaxed = true
-                    trim(true)
-                    paid = if (!unverified(local.budget) && limits.pressure(local.budget) != null) {
-                        propose(input.emergency(local.budget), false)
-                    } else null
-                }
-                if (input.automatic && !local.budget.fits && paid?.relievesLimits == false) paid = null
-                if (paid != null && !input.emergency(local.budget) && (paid.netTokens <= 0 || !worthwhile(Comparison.HANDOFF, paid.netTokens, paid.cost))) {
+                paid = offers.handoff(local, limits.target, false, closed)
+                if (paid != null && (paid.netTokens <= 0 || !worthwhile(Comparison.HANDOFF, paid.netTokens, paid.cost))) {
                     deferred = "not_worthwhile"
                     paid = null
                 }
                 if (paid != null) {
                     if (closed) reason = "closed_phase"
                     attempted = paid.source
-                    if (!input.emergency(local.budget) && attempted != null && attempted == input.lastUnproductive) {
+                    if (attempted != null && attempted == input.lastUnproductive) {
                         skipped = "same_source"
                         paid = null
                     }
                 }
             }
         }
-        if (smart && !input.rejected && !relaxed && paid == null && input.canMeasure && initial.fits &&
-            local.budget.fits && limits.remaining(local.budget) >= 0) {
-            val restored = offers.restore(local, limits.remaining(local.budget))
-            val fits = restored != null && restored.budget.fits && limits.remaining(restored.budget) >= 0
-            if (restored != null) offers.observer?.compared(Comparison.RESTORE, fits,
-                local.budget.localTokens.toLong() - restored.budget.localTokens, null, null, null)
-            if (restored != null && fits) {
-                local = restored
-                reason = "active_evidence"
-            }
-        }
-        if (!input.automatic && input.mode != SelectionMode.AGENT) {
+        if (input.mode != SelectionMode.AGENT) {
             if (paid == null && local === original && skipped == null) {
                 skipped = deferred ?: if ((smart || goal) && reason == null) "sufficient" else "no_safe_range"
             }
             if (!smart) reason = if (goal) "goal" else "manual"
         }
-        return Selection(local, paid, reason, deferred, skipped, attempted, relaxed)
+        return Selection(local, paid, reason, deferred, skipped, attempted)
     }
 }

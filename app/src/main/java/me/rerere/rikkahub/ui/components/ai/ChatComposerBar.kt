@@ -143,7 +143,7 @@ internal fun ChatComposerBar(
     contextPolicy: ConversationContextPolicy,
     onUsage: () -> Unit,
     onChoice: (Choice) -> Unit,
-    onUpdateContextPolicy: (ConversationContextPolicy) -> Unit,
+    onUpdateContextPolicy: (ConversationAction.Policy) -> Unit,
     onMoreClick: () -> Unit,
     onSendMessage: () -> Unit,
     onLongSendMessage: () -> Unit,

@@ -155,6 +155,7 @@ internal class ContextHistory(
     }
     val workSources by lazy { state.workSources(authorized) }
     var noteOrigins: NoteOrigins? = null
+    var baselineResearch: ContextResearch? = null
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
         if (once.replyId != null) nodeIds == once.branch && nodeIds.lastOrNull() == once.replyId
@@ -357,6 +358,32 @@ internal class ContextHistory(
             if (message.originalSite?.imported == true) project(message) { true }
             else projectUnits(message, { true }) { index, rendered ->
                 slots.getOrPut(message.id) { mutableListOf() }.add(index to rendered)
+            }
+        }
+        baselineResearch?.let { research ->
+            for (id in trims.keys) {
+                if (excluded(id) || id in indexedRows) continue
+                // The row's request display already resolved the intent and protocol group.
+                val resolvedRow = resolved[id]?.takeIf { it.isInitialized() }?.value ?: continue
+                for (unit in resolvedRow) {
+                    val ref = unit.intent ?: continue
+                    if (unit.withheld || unit.covered || unit.pinned || unit.temporary) continue
+                    if (unit.representation == Representation.REFERENCE && (!ref.foldCall || unit.folded) && !ref.indexed) continue
+                    research.record {
+                        val intended = when {
+                            ref.indexed -> Presentation.COMPACT_INDEX
+                            ref.foldCall -> Presentation.SHORT_RECORD
+                            else -> Presentation.RESULT_REFERENCE
+                        }
+                        val effective = when {
+                            unit.folded -> Presentation.SHORT_RECORD
+                            unit.representation == Representation.REFERENCE -> Presentation.RESULT_REFERENCE
+                            unit.representation == Representation.PREVIEW -> Presentation.PREVIEW
+                            else -> Presentation.ORIGINAL
+                        }
+                        ResearchEvent.Fallback(id, unit.index, ref.version?.let { Uuid.parseHex(it) }, intended, effective)
+                    }
+                }
             }
         }
         rows to slots

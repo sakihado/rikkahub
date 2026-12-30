@@ -25,6 +25,7 @@ internal enum class ResearchCode {
     DISABLED, APPEND, UNVERIFIED_INPUT, NOT_WORTHWHILE, SUFFICIENT, NO_SAFE_RANGE, SAME_SOURCE,
     REJECTED, PREFERENCE, HEADROOM, WINDOW, BYTES, REDUNDANCY, CLOSED_PHASE, ACTIVE_EVIDENCE,
     AGENT, HANDOFF, HANDOFF_BUDGET, HANDOFF_FAILED, INSUFFICIENT_GAIN, TRIMMED, RESTORED, REUSED,
+    WAIT_BATCH, REWRITE_COST, PRICE_TIER, PROTECTED_FLOOR, GROWTH, LOCAL_ONLY,
     PROTECTED, LOCAL, LIVE_USAGE, LAST_USAGE, USAGE_OUTLIER, UNKNOWN,
 }
 
@@ -41,6 +42,7 @@ internal sealed interface ResearchEvent {
     data class Prepare(
         val policyVersion: Int, val providerId: Uuid, val modelId: Uuid, val recovery: Boolean,
         val enabled: Boolean, val preference: Int?, val keepSteps: Int, val strict: Int?, val supplements: Int,
+        val allowHandoff: Boolean? = null, val targetPercent: Int? = null, val expansionPercent: Int? = null,
     ) : ResearchEvent
 
     @Serializable @SerialName("baseline")
@@ -53,6 +55,13 @@ internal sealed interface ResearchEvent {
     data class Compare(
         val candidate: Comparison, val accepted: Boolean, val gain: Long?, val cost: Long?,
         val rewrite: Int?, val horizon: Int?,
+    ) : ResearchEvent
+
+    @Serializable @SerialName("path")
+    data class Path(
+        val kind: Comparison, val selected: Boolean, val input: Int, val growth: Int, val horizon: Int,
+        val hits: Int?, val rewrite: Int?, val tier: TierExposure?, val cost: Double?, val extraReads: Double,
+        val reusable: Int?, val waitingLimit: Int?, val premium: Double,
     ) : ResearchEvent
 
     @Serializable @SerialName("choice")
@@ -70,6 +79,10 @@ internal sealed interface ResearchEvent {
         val candidate: Comparison, val tokens: Int? = null, val bytes: Long? = null,
         val handoffNet: Long? = null, val handoffCost: Long? = null, val available: Boolean,
     ) : ResearchEvent
+
+    @Serializable @SerialName("fallback")
+    data class Fallback(val originalId: Uuid, val index: Int, val version: Uuid?,
+        val intended: Presentation, val effective: Presentation) : ResearchEvent
 
     @Serializable @SerialName("changes")
     data class Changes(val handoff: Boolean, val items: List<Change>) : ResearchEvent
@@ -186,6 +199,11 @@ internal class ContextResearch(
 
     fun projecting() { projections++ }
     fun measured(ms: Long) { projectionMs += ms }
+
+    override fun evaluated(candidate: Comparison, selected: Boolean, path: PathEstimate) = record {
+        with(path) { ResearchEvent.Path(candidate, selected, input, growth, horizon, hits, rewrite, tier, cost,
+            extraReads, reusable, waitingLimit, premium) }
+    }
 
     override fun compared(kind: Comparison, accepted: Boolean, gain: Long?, cost: Long?, rewrite: Int?, horizon: Int?) =
         record { ResearchEvent.Compare(kind, accepted, gain, cost, rewrite, horizon) }

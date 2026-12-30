@@ -193,7 +193,7 @@ internal fun buildDebugActionTool(): Tool = Tool(
             for (key in listOf("target", "reason", "text", "messageId", "nodeId", "itemId", "modelId", "checkpointId", "version")) {
                 put(key, field("string"))
             }
-            for (key in listOf("index", "keep", "triggerTokens", "keepRecentAgentSteps")) put(key, field("integer"))
+            for (key in listOf("index", "keep", "triggerTokens", "keepRecentAgentSteps", "targetPercent", "expansionPercent")) put(key, field("integer"))
             for (key in listOf("answer", "web", "builtIn", "enabled", "trimTools")) put(key, field("boolean"))
             putJsonObject("attachments") {
                 put("type", "array")

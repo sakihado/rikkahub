@@ -495,6 +495,7 @@ private suspend fun ContextJournal.researchPage(
         when (val event = row.event) {
             is ResearchEvent.Sample -> visible(event.responseId, null)
             is ResearchEvent.Read -> visible(event.originalId, event.index)
+            is ResearchEvent.Fallback -> visible(event.originalId, event.index)
             is ResearchEvent.Changes -> event.items.all { visible(it.originalId, it.index) }
             is ResearchEvent.Work -> {
                 val change = work[event.version.toHexString()]

@@ -433,12 +433,19 @@ function ContextPanel({
             {policy && (
               <>
                 <label>
-                  <input
-                    type="checkbox"
-                    checked={policy.enabled}
-                    onChange={(e) => setPolicy({ ...policy, enabled: e.target.checked })}
-                  />{" "}
-                  {tr("auto")}
+                  {tr("auto")}{" "}
+                  <select
+                    value={!policy.enabled ? "off" : policy.allowHandoff ? "autoPaid" : "autoLocal"}
+                    onChange={(e) => setPolicy({
+                      ...policy,
+                      enabled: e.target.value !== "off",
+                      allowHandoff: e.target.value === "autoPaid",
+                    })}
+                  >
+                    {["off", "autoLocal", "autoPaid"].map((mode) => (
+                      <option key={mode} value={mode}>{tr(mode)}</option>
+                    ))}
+                  </select>
                 </label>
                 <label>
                   {tr("threshold")}{" "}
@@ -451,6 +458,28 @@ function ContextPanel({
                     }
                   />
                 </label>
+                {policy.triggerTokens > 0 && (
+                  <>
+                    <label>
+                      {tr("targetPercent")}{" "}
+                      <select value={policy.targetPercent} onChange={(e) =>
+                        setPolicy({ ...policy, targetPercent: Number(e.target.value) })
+                      }>
+                        {[60, 70, 75, 80, 90, 95].map((n) => <option key={n} value={n}>{n}%</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      {tr("expansionPercent")}{" "}
+                      <select value={policy.expansionPercent} onChange={(e) =>
+                        setPolicy({ ...policy, expansionPercent: Number(e.target.value) })
+                      }>
+                        {[0, 10, 25, 50, 66].map((n) => (
+                          <option key={n} value={n}>{n === 0 ? tr("adaptive") : `${n}%`}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
                 <label>
                   {tr("strict")}{" "}
                   <input
@@ -493,7 +522,12 @@ function ContextPanel({
                           value !== initialPolicy?.[field as keyof typeof policy],
                       );
                       if (updates.length) {
-                        await api.post(`${base}/context-policy`, Object.fromEntries(updates));
+                        const patch = Object.fromEntries(updates);
+                        if ("enabled" in patch || "allowHandoff" in patch) {
+                          patch.enabled = policy.enabled;
+                          patch.allowHandoff = policy.allowHandoff;
+                        }
+                        await api.post(`${base}/context-policy`, patch);
                       }
                       close();
                     })

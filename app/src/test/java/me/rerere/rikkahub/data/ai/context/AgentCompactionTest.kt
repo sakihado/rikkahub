@@ -49,6 +49,16 @@ class AgentCompactionTest {
         val disabled = noCall.run(ContextHistory(history.original, state.copy(policy = state.policy.copy(enabled = false))))
         assertTrue("disabled" in disabled.notice())
         assertTrue(disabled.state.checkpoints.isEmpty())
+        val localOnly = history.copy(state = state.copy(policy = state.policy.copy(allowHandoff = false,
+            triggerTokens = 1000, targetPercent = 95)))
+        val denied = noCall.run(localOnly)
+        assertTrue("only local" in denied.notice())
+        assertTrue(denied.state.checkpoints.isEmpty())
+        val retry = noCall.prepare(localOnly, {}, rejected = true, retryReceipt = "local_only") {
+            StepRequest(it.render(), TextGenerationParams(model)).measure(null)
+        }
+        assertTrue("only local" in retry.notice())
+        assertTrue(localOnly.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.HANDOFF, null).requiresModel)
         val tight = noCall.run(ContextHistory(history.original, state.copy(policy = state.policy.copy(strictInputTokens = 300))))
         assertEquals("handoff_budget", tight.record?.result)
         assertTrue("limit" in tight.notice())

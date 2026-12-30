@@ -125,6 +125,7 @@ internal class ContextManager(
         previous: InputObservation? = null,
         rejected: Boolean = false,
         agent: AgentCompaction? = null,
+        outlook: InputOutlook? = null,
         retryReceipt: String? = null,
         chat: Conversation? = null,
         research: ContextResearch? = null,
@@ -148,14 +149,23 @@ internal class ContextManager(
             trace("projection_ms", ms.toInt())
             return result
         }
-        var request = measure(history, if (agent != null && !policy.enabled) "disabled" else retryReceipt)
+        val blocked = if (agent != null && !policy.canHandoff) {
+            if (policy.enabled) "local_only" else "disabled"
+        } else null
+        val receipt = blocked ?: retryReceipt
+        history.baselineResearch = research
+        var request = try {
+            measure(history, receipt)
+        } finally {
+            history.baselineResearch = null
+        }
         val initial = request.budget
         research?.record {
             val capacity = initial.capacity
             ResearchEvent.Baseline(initial.measurement(), initial.inputLimit, initial.chatSendLimit, initial.bodyLimit,
                 capacity?.window, capacity?.source, capacity?.providerInputLimit, capacity?.outputReserve)
         }
-        suspend fun remeasure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
+        suspend fun remeasure(value: ContextHistory, receipt: String? = blocked ?: retryReceipt): PreparedModelRequest {
             val next = measure(value, receipt)
             return next.copy(budget = next.budget.forRewriteOf(initial))
         }
@@ -177,9 +187,9 @@ internal class ContextManager(
             val high = minOf(initial.inputLimit, policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE)
             if (!rejected && initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
                 request.step.params.tools.any { it.name == SESSION_STATE } && history.facts.remindProgress) {
-                val receipt = if (agent == null) null else record?.result ?: "disabled"
+                val hintReceipt = blocked ?: if (agent == null) null else record?.result ?: "disabled"
                 try {
-                    val hinted = measure(value, receipt, remind = true)
+                    val hinted = measure(value, hintReceipt, remind = true)
                     val budget = hinted.budget.forRewriteOf(initial)
                     if (budget.fits && budget.canSendChat && budget.inputTokens <= high) {
                         request = hinted.copy(budget = budget)
@@ -196,10 +206,10 @@ internal class ContextManager(
             research?.record { ResearchEvent.Choice(null, SelectionOutcome.UNCHANGED, ResearchCode.DISABLED) }
             return finish(history)
         }
-        val plan = if (agent == null) history.planMaintenance(
+        val plan = if (agent == null || blocked != null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
             model = request.step.params.model, params = request.step.params, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
-            localRecovery = retryReceipt != null, meter = meter, onFailure = onFailure,
+            localRecovery = retryReceipt != null, outlook = outlook, meter = meter, onFailure = onFailure,
             information = information, policy = this.policy, research = research,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
@@ -235,6 +245,7 @@ internal class ContextManager(
         // A provider's input rejection may justify a smaller local view, not a second paid handoff.
         if (plan.requiresModel) {
             try {
+                check(policy.canHandoff && !rejected)
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
                 val accepted = plan.policy.reviewChat(window.resources.mode, request.budget, next.budget)
@@ -256,7 +267,7 @@ internal class ContextManager(
             }
         }
         currentCoroutineContext().ensureActive()
-        if (agent != null && result != "handoff") {
+        if (agent != null && blocked == null && result != "handoff") {
             request = remeasure(history, result)
             // The receipt itself counts. If normal continuation would be blocked, try the
             // ordinary local safety pass, not another paid summary or a false success receipt.

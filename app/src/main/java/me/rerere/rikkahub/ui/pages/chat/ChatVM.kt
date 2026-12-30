@@ -61,7 +61,6 @@ import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.web.ApiException
-import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import kotlin.uuid.Uuid
@@ -556,9 +555,9 @@ class ChatVM(
         }
     }
 
-    fun updateContextPolicy(policy: ConversationContextPolicy) {
+    fun updateContextPolicy(action: ConversationAction.Policy) {
         val id = _conversationId
-        viewModelScope.launch { chatService.perform(id, ConversationAction.Policy(policy)) }
+        viewModelScope.launch { chatService.perform(id, action) }
     }
 
     suspend fun manageContext(command: ContextCommand) = chatService.perform(_conversationId, ConversationAction.Context(command)).context!!

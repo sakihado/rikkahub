@@ -16,9 +16,15 @@ internal fun ContextHistory.resources(
     rejected: Boolean,
     canMeasure: Boolean = false,
     attachmentsOnly: Boolean = false,
+    outlook: InputOutlook? = null,
+    information: InformationPolicy = InformationPolicy.AGENT,
 ) = ResourceSnapshot(baseline, mode, state.policy.triggerTokens, options?.target(baseline.inputTokens), rejected,
     facts.running, work.phaseEnd != null, canMeasure, (canMeasure || options != null) && stages.any { !it.applied },
-    options?.includeAttachments == true, attachmentsOnly, state.lastUnproductiveSource, preview = options != null)
+    options?.includeAttachments == true, attachmentsOnly, state.lastUnproductiveSource, preview = options != null,
+    targetPercent = state.policy.targetPercent, expansionPercent = state.policy.expansionPercent,
+    allowHandoff = mode == SelectionMode.MANUAL || mode == SelectionMode.HANDOFF || state.policy.canHandoff,
+    outlook = outlook, canRestore = state.trimmed.isNotEmpty() || stages.any { it.applied && it.reversible },
+    redundancy = lazy { facts.hasRedundancy(information) })
 
 /** One preparation owns the bindings. A policy can request a projection, not supply a history,
  * a provider or offsets. Reconstruct only from the exact offers issued in this preparation. */
@@ -181,6 +187,7 @@ internal class HistoryCandidates(
     }
 
     override suspend fun handoff(base: LocalOption, target: Int?, borrow: Boolean, closed: Boolean): HandoffOption? {
+        require(input.allowHandoff)
         require(input.mode != SelectionMode.TRIM && input.mode != SelectionMode.RECOVERY && !input.rejected)
         require(!borrow || input.emergency(base.budget))
         val candidate = views.getValue(base).history

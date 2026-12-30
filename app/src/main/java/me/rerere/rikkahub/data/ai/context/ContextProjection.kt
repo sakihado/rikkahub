@@ -71,6 +71,7 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?, remind: B
     if (compactionResult != null) {
         val status = when (compactionResult) {
             "handoff" -> "completed; earlier work handed off."
+            "local_only" -> "skipped; only local maintenance authorized."
             "disabled" -> "skipped; maintenance disabled."
             "same_source" -> "skipped; no new evidence since the last attempt."
             "no_safe_range" -> "skipped; no safe completed range outside protected or recent work."

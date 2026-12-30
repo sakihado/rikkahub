@@ -251,6 +251,17 @@ class ChatRequestFactoryBindingTest {
             manager.getProviderByType(bound.providerSetting)
         }
         val old = turn()
+        var policy = chat.contextState.policy
+        val automatic = ChatTurnContext(old.retry, chat, null, old.scope, { true }, emptyList(),
+            compressionAllowed = { policy.canHandoff })
+        // Withdraw only automatic authorization after compiling the complete summary request.
+        assertTrue(runCatching {
+            automatic.dispatchCompression(chat.currentMessages, "summary", trace = { event, _ ->
+                if (event == "handoff_input") policy = policy.copy(allowHandoff = false)
+            }) { manager.getProviderByType(old.providerSetting) }
+        }.isFailure)
+        assertFalse(policy.canHandoff)
+        assertTrue(bodies.isEmpty())
         send(old)
         live = initial.copy(assistants = listOf(preset.copy(enableRecentChatsReference = false)))
         assertTrue(runCatching { send(old) }.isFailure)

@@ -95,6 +95,12 @@ class RequestRates(
         return PriceRange(estimates.minOf { it.low }, estimates.maxOf { it.high })
     }
 
+    // A comparable path, not a bill. If creation is priced, assume new tokens are written.
+    internal fun projected(size: Int, reusable: Int): Double? {
+        val read = reusable.coerceIn(0, size)
+        return inputCharge(size, read, if (cacheWrite != null) size - read else 0)?.high
+    }
+
     private fun inputCharge(size: Int, read: Int, write: Int): PriceRange? {
         if (read < 0 || write < 0 || read.toLong() + write > size) return null
         val ordinary = size - read - write

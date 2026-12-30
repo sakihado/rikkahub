@@ -1800,7 +1800,15 @@
 
   <!-- Auto trim history tool output -->
   <string name="auto_trim_title">Automatic context maintenance</string>
-  <string name="auto_trim_hint">For this chat only. Trim redundant tool results locally first. Summarizing completed work may use a model request. Originals remain available.</string>
+  <string name="auto_trim_off">Off</string>
+  <string name="auto_trim_local">Local only</string>
+  <string name="auto_trim_paid">Allow handoffs</string>
+  <string name="auto_trim_mode_hint">Local only can trim tool history and reuse existing handoffs without generating summaries.</string>
+  <string name="auto_trim_target">Target share within preference</string>
+  <string name="auto_trim_target_hint">A higher target can retire inactive material earlier. It does not override protection.</string>
+  <string name="auto_trim_expand">Temporary expansion</string>
+  <string name="auto_trim_expand_hint">Stop waiting to batch changes at this overshoot. This is not a send limit.</string>
+  <string name="auto_trim_hint">For this chat only. Originals remain available. Only Allow handoffs may make additional paid summary requests automatically.</string>
   <string name="auto_trim_keep_steps">Keep recent Agent steps</string>
   <string name="auto_trim_keep_steps_desc">Prefer to keep these recent tool batches. Parallel calls count as one batch.</string>
   <string name="auto_trim_keep_steps_value">%1$d Agent steps</string>

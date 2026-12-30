@@ -151,9 +151,9 @@ internal class SessionContext(
         history.noteOrigins = NoteOrigins()
         research.record {
             val policy = history.state.policy
-            ResearchEvent.Prepare(5, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+            ResearchEvent.Prepare(6, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
                 policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
-                step.selectedIds.size)
+                step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
         }
         return research
     }
@@ -190,9 +190,14 @@ internal class SessionContext(
         // This is the first point after the *whole* batch, including any later siblings and notices.
         // An input-rejection retry repeats the receipt, never the agent request.
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
+        fun sampleScope() = with(history.state) {
+            SampleScope(route, history.nodeIds, excludedMessages,
+                policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) })
+        }
+        var outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
         suspend fun evaluate() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
             rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            chat = turn.inputSource, research = turn.scope.research, project = project)
+            chat = turn.inputSource, research = turn.scope.research, outlook = outlook, project = project)
         val prepared = try {
             try {
                 evaluate()
@@ -205,6 +210,7 @@ internal class SessionContext(
                 currentCoroutineContext().ensureActive()
                 turn.scope.research?.result(ResearchStage.STALE)
                 history = history.copy(state = latest.contextState)
+                outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
                 turn.scope.research = beginResearch(history, rejected != null)
                 evaluate()
             }
@@ -244,16 +250,20 @@ internal class SessionContext(
         }
         previousSteps = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
             ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
-        val scope = SampleScope(route, live.nodeIds, result.excludedMessages,
-            result.policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it) })
+        val scope = sampleScope()
         // A recompiled retry is still the same logical step. Keep its original no-change baseline.
         val baseline = input?.baseline?.takeIf { rejected != null } ?: prepared.baseline
         val now = System.currentTimeMillis()
-        val comparison = session.mainInputs.compare(scope, baseline, prepared.budget, turn.rates, now)
+        val comparison = outlook.compare(baseline, prepared.budget)
         val selected = prepared.budget.copy(comparison = comparison)
         input = PendingInput(scope, baseline, selected, now)
         preparedScope = result
-        compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
+        compactionReceipt = when {
+            agent == null -> null
+            !result.policy.enabled -> "disabled"
+            !result.policy.canHandoff -> "local_only"
+            else -> prepared.record?.result
+        }
         turn.scope.research?.let { research ->
             history.noteOrigins?.report(research)
             research.result(ResearchStage.READY, selected, prepared)

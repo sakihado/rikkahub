@@ -264,6 +264,9 @@ class ContextBaselineTest {
             var reply = workload.initialMessages.last()
             var observation: InputObservation? = null
             var lastPrefix: InputPrefix? = null
+            val window = MainInputWindow()
+            val scope = SampleScope(strategy, emptyList(), emptySet(), InputPreference(workload.preferenceTokens))
+            var original: RequestBudget? = null
 
             var compileCount = 0
             var summaryCalls = 0
@@ -296,10 +299,12 @@ class ContextBaselineTest {
                 lateinit var chosen: StepRequest
                 val stepResult = runCatching {
                     if (!fixedWatermarkOnly) {
-                        val prepared = manager.prepare(history, { throw it }, previous = observation, research = research?.invoke()) { projection ->
+                        val prepared = manager.prepare(history, { throw it }, previous = observation,
+                            outlook = window.outlook(scope, null, stepNum.toLong()), research = research?.invoke()) { projection ->
                             compileCount++
                             compiler.compile(projection, params, null).measure(provider, trackPrefix = true, meter = AppRequestMeter)
                         }
+                        original = prepared.baseline
                         if (prepared.state != state) {
                             commitCount++
                             val addedTrims = prepared.state.trimmed.size - state.trimmed.size
@@ -365,9 +370,10 @@ class ContextBaselineTest {
                 val cached = if (lastPrefix != null && currentPrefix != null && currentPrefix.extends(lastPrefix)) {
                     (budget.inputTokens * 85) / 100
                 } else 0
-                observation = budget.observation(
-                    TokenUsage(promptTokens = budget.inputTokens, completionTokens = 128, cachedTokens = cached),
-                )
+                val report = TokenUsage(promptTokens = budget.inputTokens, completionTokens = 128, cachedTokens = cached)
+                observation = budget.observation(report)
+                val now = stepNum.toLong()
+                window.complete(scope, null, budget, window.compare(scope, original ?: budget, budget, null, now), report, true, now)
                 lastPrefix = currentPrefix
                 trajectory += budget.inputTokens
             }
@@ -635,9 +641,18 @@ class ContextBaselineTest {
         val treatment = ContextBaselineWorkloads.c031AppendAfterFoldedBatches(appendServerSearch = true).sample()
 
         val controlStep = StepRequest(ContextProjection(control).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
-        val treatmentStep = StepRequest(ContextProjection(treatment).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+        val events = mutableListOf<ResearchEvent>()
+        val observer = ContextResearch({ true }, { events += it }, { error("lost observation") })
+        val treatmentStep = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("not authorized") }
+            .prepare(treatment.copy(), { throw it }, research = observer) {
+                StepRequest(it.render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            }
+        val fallback = events.filterIsInstance<ResearchEvent.Fallback>()
+        assertEquals(if (originals) 0 else 2, fallback.size)
+        assertEquals(treatmentStep.baseline.localTokens, treatmentStep.budget.localTokens)
+        assertNull(treatmentStep.record)
         val controlWire = capture(provider, controlStep.step)
-        val treatmentWire = capture(provider, treatmentStep.step)
+        val treatmentWire = capture(provider, treatmentStep.request)
 
         val controlHasOld = "fold-1-out" in controlWire || "fold-2-out" in controlWire
         val treatmentHasOld = "fold-1-out" in treatmentWire || "fold-2-out" in treatmentWire
@@ -997,7 +1012,8 @@ class ContextBaselineTest {
         assertNull(samples.last().change.selected.inputCost)
         val committed = checkNotNull(store.persisted)
         observe(committed)
-        assertTrue(committed.contextState.trimmed.isNotEmpty())
+        // Same value and size: the later log preserves more of the ordered prefix on retry.
+        assertEquals("old-2", committed.contextState.trimmed.single().toolCallId)
         if (originals) {
             val facts = committed.messageNodes.last().selectedCandidate!!.originals
             assertEquals(3, facts.count { it is ModelAttempt })
@@ -1225,10 +1241,25 @@ class ContextBaselineTest {
         }
         val expectedJson = resource.readText().trim()
         val frozen = prettyJson.decodeFromString<BaselineSnapshot>(expectedJson)
-        // Only the designated opportunities change. All pre-trim inputs, wire hashes,
-        // long loops, per-item comparators, real dispatch and retry counts stay frozen.
+        // Keep the old trajectories and the fixed watermark as separate controls. The longer
+        // planning horizon only changes the automatic path; a progress hint is also a rewrite.
+        val earlier = frozen.longLoopBacklog.getValue("current_auto")
+        assertEquals(5, earlier.withinPreferenceSteps)
+        val batched = earlier.copy(
+            endTokens = 261141, minTokens = 244034, maxTokens = 271651, withinPreferenceSteps = 24,
+            trimEvents = 4, totalTrimmedItems = 23, prefixRewrites = 11, fullCompileCount = 36, commitCount = 4,
+            trajectory = listOf(271651, 248480, 252539, 256598, 260657, 264759, 268775, 244034,
+                248093, 252152, 256211, 260313, 264329, 268388, 248507, 252566,
+                256625, 260727, 264743, 268802, 248921, 252980, 257039, 261141),
+        )
+        val slidingAuto = frozen.longLoopSliding.getValue("current_auto").copy(fullCompileCount = 48)
         val old = frozen.c031StagedParallelTrim
         val expected = frozen.copy(
+            endToEndParity = frozen.endToEndParity.run {
+                copy(turnWireDigests = turnWireDigests.take(2) + if (originals) "4428c2ac7d0a4cae" else "82f8a9fb22042770")
+            },
+            longLoopBacklog = frozen.longLoopBacklog + ("current_auto" to batched),
+            longLoopSliding = frozen.longLoopSliding + ("current_auto" to slidingAuto),
             compositeSession = frozen.compositeSession.copy(
                 idlePreviewEstimatedNetTokens = if (originals) 35858 else 20735,
                 idlePreviewRemainingTokens = if (originals) 19821 else 34944,
@@ -1247,9 +1278,10 @@ class ContextBaselineTest {
                     treatmentOldPayloadInWire = false)
             },
         )
-        assertEquals("C01 with independently checked C03.1 deltas", expected, snapshot)
+        println("C06 controls $file: " + backlog["current_auto"] + " / " + sliding["current_auto"] + " wire=" + fingerprint(outboundDigests.joinToString(":")))
+        assertEquals("C01 with C03.1 representation and C06 automatic deltas", expected, snapshot)
         assertEquals(190, outboundDigests.size)
-        val expectedWire = if (originals) "e7b9356f6c462f5354b76dd1d4e00b0b" else "752e19b628facebcb8bf2b2bc21b3fe7"
+        val expectedWire = if (originals) "4ce7e32e46401c7a9c4d6b6b69edb5db" else "33e4e1d1bbac1e205bdba87a7f249f1d"
         assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))
     }
 }

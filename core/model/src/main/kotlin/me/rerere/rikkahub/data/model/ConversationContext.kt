@@ -16,7 +16,23 @@ data class ConversationContextPolicy(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val strictInputTokens: Int? = null,
-)
+    // The old enabled switch included automatic handoffs. Keep that grant independent
+    // so an old caller toggling enabled can never turn local-only into paid access.
+    val allowHandoff: Boolean = true,
+    val targetPercent: Int = 75,
+    val expansionPercent: Int = 0,
+) {
+    init {
+        require(targetPercent in targets && expansionPercent in expansions) { "Unsupported context preference" }
+    }
+
+    val canHandoff get() = enabled && allowHandoff
+
+    companion object {
+        val targets = listOf(60, 70, 75, 80, 90, 95)
+        val expansions = listOf(0, 10, 25, 50, 66)
+    }
+}
 
 /** When two independent operations chose different levels, undoing just the
  * stronger one must reveal the owner's earlier result reference, not the original. */

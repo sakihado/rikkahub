@@ -73,7 +73,7 @@ internal class RequestCompactionTool {
                 id?.takeIf { it in history.work.addressablePhases }?.let { HandoffRange.Phase(it) }
             }
             when {
-                !history.state.policy.enabled -> listOf(UIMessagePart.Text(BLOCKED))
+                !history.state.policy.canHandoff -> listOf(UIMessagePart.Text(BLOCKED))
                 pending != null -> listOf(UIMessagePart.Text(DUPLICATE))
                 reason == null || focus == null || phase == null && "phase" in args ||
                     args.keys.any { it !in setOf("reason", "focus", "phase") } -> listOf(UIMessagePart.Text(INVALID))

@@ -83,7 +83,7 @@ const initial: ConversationDto = {
   isGenerating: true,
   handoffs: [],
   maintenance: [],
-  contextPolicy: { enabled: true, triggerTokens: 2000, keepRecentAgentSteps: 4 },
+  contextPolicy: { enabled: true, triggerTokens: 2000, keepRecentAgentSteps: 4, allowHandoff: true, targetPercent: 75, expansionPercent: 0 },
 };
 const snapshot: ConversationSnapshotEventDto = {
   type: "snapshot",

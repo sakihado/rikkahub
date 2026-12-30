@@ -103,7 +103,7 @@ class ChatTurnContext internal constructor(
     val options: ConversationOptions? = null,
     internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent(inputSource.contextState) },
     internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
-    internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
+    internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.canHandoff },
     internal val meter: RequestMeter = AppRequestMeter,
     quote: TargetQuote? = null,
 ) {
@@ -191,7 +191,7 @@ class ChatRequestFactory(
                 scope.requestCurrent(latest, current, checkSearch = options.exposed.search != SearchMode.OFF)
             },
             strictInputLimit = { live().second.contextState.policy.strictInputTokens },
-            compressionAllowed = { live().second.contextState.policy.enabled },
+            compressionAllowed = { live().second.contextState.policy.canHandoff },
             workspaceCurrent = {
                 val expected = options.environment.workspaceKey
                 expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&

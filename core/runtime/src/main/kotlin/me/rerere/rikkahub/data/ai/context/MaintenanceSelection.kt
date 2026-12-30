@@ -17,10 +17,16 @@ class ResourceSnapshot(
     val attachmentsOnly: Boolean,
     val lastUnproductive: String?,
     val preview: Boolean = false,
+    val targetPercent: Int = 75,
+    val expansionPercent: Int = 0,
+    val allowHandoff: Boolean = true,
+    val outlook: InputOutlook? = null,
+    val canRestore: Boolean = true,
+    redundancy: Lazy<Boolean> = lazyOf(true),
 ) {
     val baseline = baseline.forSelection()
     val running by running
-    // No trusted tariff is supplied by this planner. A warm prefix is not a price quote.
+    val hasRedundancy by redundancy
     val online get() = baseline.scope == MeasurementScope.COMPILED_REQUEST
     val explicit get() = mode == SelectionMode.HANDOFF || mode == SelectionMode.AGENT
     val smart get() = !explicit && mode != SelectionMode.TRIM
@@ -76,9 +82,10 @@ class HandoffOption(
 )
 
 /** Observations contain only decisions already made. Never ask an offer to materialize for tracing. */
-enum class Comparison { REDUNDANCY, TRIM_ESTIMATE, TRIM, REUSE, HANDOFF, RESTORE }
+enum class Comparison { UNCHANGED, REDUNDANCY, TRIM_ESTIMATE, TRIM, REUSE, HANDOFF, RESTORE }
 
 fun interface PolicyObserver {
+    fun evaluated(candidate: Comparison, selected: Boolean, path: PathEstimate) {}
     fun compared(kind: Comparison, accepted: Boolean, gain: Long?, cost: Long?, rewrite: Int?, horizon: Int?)
 }
 

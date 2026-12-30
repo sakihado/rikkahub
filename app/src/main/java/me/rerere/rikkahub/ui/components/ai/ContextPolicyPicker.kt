@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.rikkahub.R
@@ -55,7 +56,7 @@ fun ContextPolicyButton(
     onlyIcon: Boolean = false,
     onUsage: () -> Unit,
     config: ConversationContextPolicy,
-    onUpdateConfig: (ConversationContextPolicy) -> Unit,
+    onUpdateConfig: (ConversationAction.Policy) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
@@ -92,8 +93,9 @@ fun ContextPolicyButton(
 fun ContextPolicyPicker(
     config: ConversationContextPolicy,
     onDismissRequest: () -> Unit = {},
-    onUpdateConfig: (ConversationContextPolicy) -> Unit,
+    onUpdateConfig: (ConversationAction.Policy) -> Unit,
 ) {
+    fun update(field: String, next: ConversationContextPolicy) = onUpdateConfig(ConversationAction.Policy(next, setOf(field)))
     val keepIndex = keepStepsTicks.indexOfNearest(config.keepRecentAgentSteps)
     val contextIndex = preferenceKTicks.indexOfNearest(config.triggerTokens / 1000)
 
@@ -124,11 +126,18 @@ fun ContextPolicyPicker(
             )
 
             CardGroup {
-                switchItem(
-                    checked = config.enabled,
-                    onCheckedChange = { onUpdateConfig(config.copy(enabled = it)) },
-                    headlineContent = { Text(stringResource(R.string.auto_trim_title)) },
-                )
+                formItem {
+                    val modes = listOf(R.string.auto_trim_off, R.string.auto_trim_local, R.string.auto_trim_paid)
+                    TrimSlider(
+                        title = stringResource(R.string.auto_trim_title), desc = stringResource(R.string.auto_trim_mode_hint),
+                        ticks = listOf(0, 1, 2), index = if (!config.enabled) 0 else if (config.canHandoff) 2 else 1,
+                        label = { stringResource(modes[it]) },
+                        onSelect = { mode ->
+                            onUpdateConfig(ConversationAction.Policy(config.copy(enabled = mode != 0, allowHandoff = mode == 2),
+                                setOf("enabled", "allowHandoff")))
+                        },
+                    )
+                }
                 if (config.enabled) {
                     formItem {
                         TrimSlider(
@@ -140,8 +149,25 @@ fun ContextPolicyPicker(
                                 if (it == 0) stringResource(R.string.auto_trim_adaptive)
                                 else stringResource(R.string.auto_trim_context_value, it)
                             },
-                            onSelect = { onUpdateConfig(config.copy(triggerTokens = it * 1000)) },
+                            onSelect = { update("triggerTokens", config.copy(triggerTokens = it * 1000)) },
                         )
+                    }
+                    if (config.triggerTokens > 0) {
+                        formItem {
+                            TrimSlider(
+                                title = stringResource(R.string.auto_trim_target), desc = stringResource(R.string.auto_trim_target_hint),
+                                ticks = ConversationContextPolicy.targets, index = ConversationContextPolicy.targets.indexOf(config.targetPercent),
+                                label = { "$it%" }, onSelect = { update("targetPercent", config.copy(targetPercent = it)) },
+                            )
+                        }
+                        formItem {
+                            TrimSlider(
+                                title = stringResource(R.string.auto_trim_expand), desc = stringResource(R.string.auto_trim_expand_hint),
+                                ticks = ConversationContextPolicy.expansions, index = ConversationContextPolicy.expansions.indexOf(config.expansionPercent),
+                                label = { if (it == 0) stringResource(R.string.auto_trim_adaptive) else "$it%" },
+                                onSelect = { update("expansionPercent", config.copy(expansionPercent = it)) },
+                            )
+                        }
                     }
                     if (config.keepRecentAgentSteps > 0) formItem {
                         TrimSlider(
@@ -150,7 +176,7 @@ fun ContextPolicyPicker(
                             ticks = keepStepsTicks,
                             index = keepIndex,
                             label = { stringResource(R.string.auto_trim_keep_steps_value, it) },
-                            onSelect = { onUpdateConfig(config.copy(keepRecentAgentSteps = it)) },
+                            onSelect = { update("keepRecentAgentSteps", config.copy(keepRecentAgentSteps = it)) },
                         )
                     }
                 }
@@ -158,7 +184,7 @@ fun ContextPolicyPicker(
                     checked = config.strictInputTokens != null,
                     onCheckedChange = { enabled ->
                         val limit = config.triggerTokens.takeIf { it > 0 } ?: 64_000
-                        onUpdateConfig(config.copy(strictInputTokens = if (enabled) limit else null))
+                        update("strictInputTokens", config.copy(strictInputTokens = if (enabled) limit else null))
                     },
                     headlineContent = { Text(stringResource(R.string.context_strict_limit)) },
                 )
@@ -170,7 +196,7 @@ fun ContextPolicyPicker(
                             ticks = contextKTicks,
                             index = contextKTicks.indexOfNearest(limit / 1000),
                             label = { stringResource(R.string.auto_trim_context_value, it) },
-                            onSelect = { onUpdateConfig(config.copy(strictInputTokens = it * 1000)) },
+                            onSelect = { update("strictInputTokens", config.copy(strictInputTokens = it * 1000)) },
                         )
                     }
                 }

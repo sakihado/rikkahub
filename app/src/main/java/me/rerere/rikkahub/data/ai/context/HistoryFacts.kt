@@ -55,7 +55,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
     }
     fun recent(keep: Int): Set<BatchKey> {
         if (keep != 0) return timeline.takeLast(keep.coerceAtLeast(1)).toSet()
-        return adaptiveBatches(timeline) { key ->
+        return adaptiveBatches(timeline, history.state.policy) { key ->
             business.getValue(key).all { unit ->
                 val part = unit.part as UIMessagePart.Tool
                 part.recoverable && part.output.all { it is UIMessagePart.Text }
@@ -87,6 +87,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
     val recent by lazy { recent(history.state.policy.keepRecentAgentSteps) }
     private val signals by lazy { history.useSignals(recent) }
     fun signals(batches: Set<BatchKey>) = if (batches == recent) signals else history.useSignals(batches)
+    fun hasRedundancy(policy: InformationPolicy) = signals.values.any { policy.redundant(policy.assess(it)) }
     fun inferredActive(information: InformationPolicy) = signals.values.count { information.assess(it - UseSignal.EXPLICIT) == MaterialUse.ACTIVE }
 
     val running = lazy {

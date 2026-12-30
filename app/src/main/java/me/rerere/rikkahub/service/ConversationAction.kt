@@ -64,19 +64,31 @@ sealed interface ConversationAction {
     data class ApplyPreset(val preview: PresetPreview) : ConversationAction
     data class Context(val command: ContextCommand) : ConversationAction
     data class Agreement(val text: String, val locked: Boolean, val version: String) : ConversationAction
-    data class Policy(val policy: ConversationContextPolicy, val fields: Set<String>? = null) : ConversationAction {
-        // Older Web/debug callers only own the fields they actually supplied. Merge on the latest committed state.
-        val preserveStrict get() = fields != null && "strictInputTokens" !in fields
-
-        internal fun applyTo(current: ConversationContextPolicy): ConversationContextPolicy {
-            if (fields == null) return policy
-            return current.copy(
-                enabled = if ("enabled" in fields) policy.enabled else current.enabled,
-                triggerTokens = if ("triggerTokens" in fields) policy.triggerTokens else current.triggerTokens,
-                keepRecentAgentSteps = if ("keepRecentAgentSteps" in fields) policy.keepRecentAgentSteps else current.keepRecentAgentSteps,
-                strictInputTokens = if (preserveStrict) current.strictInputTokens else policy.strictInputTokens,
-            )
+    data class Policy(val policy: ConversationContextPolicy, val fields: Set<String>) : ConversationAction {
+        init {
+            require(fields.isNotEmpty() && fields.all { field ->
+                when (field) {
+                    "enabled", "allowHandoff", "targetPercent", "expansionPercent" -> true
+                    "triggerTokens" -> policy.triggerTokens == 0 || policy.triggerTokens in 1000..2_000_000
+                    "keepRecentAgentSteps" -> policy.keepRecentAgentSteps in 0..1000
+                    "strictInputTokens" -> policy.strictInputTokens?.let { it > 0 } != false
+                    else -> false
+                }
+            }) { "Invalid maintenance policy" }
         }
+
+        val preserveStrict get() = "strictInputTokens" !in fields
+
+        // Only the fields explicitly edited by this client, never a stale copy of the sheet.
+        internal fun applyTo(current: ConversationContextPolicy) = current.copy(
+            enabled = if ("enabled" in fields) policy.enabled else current.enabled,
+            allowHandoff = if ("allowHandoff" in fields) policy.allowHandoff else current.allowHandoff,
+            triggerTokens = if ("triggerTokens" in fields) policy.triggerTokens else current.triggerTokens,
+            targetPercent = if ("targetPercent" in fields) policy.targetPercent else current.targetPercent,
+            expansionPercent = if ("expansionPercent" in fields) policy.expansionPercent else current.expansionPercent,
+            keepRecentAgentSteps = if ("keepRecentAgentSteps" in fields) policy.keepRecentAgentSteps else current.keepRecentAgentSteps,
+            strictInputTokens = if (preserveStrict) current.strictInputTokens else policy.strictInputTokens,
+        )
     }
     data class Revise(val checkpoint: Uuid, val text: String?, val version: String) : ConversationAction
     data class PreviewMaintenance(val options: MaintenanceOptions) : ConversationAction

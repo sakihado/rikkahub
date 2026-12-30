@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.context
 
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.TrimmedOutput
 
 /** A batch belongs to one immutable response, never to the provider's call id. */
@@ -58,11 +59,19 @@ fun interface InformationPolicy {
 }
 
 /** A complete following business response is an opportunity to analyse the preceding result.
- * Never use token growth as a clock. Give ordinary recoverable evidence two such opportunities,
- * and extend the reference period where recovery is uncertain. Active signals are independent. */
-fun adaptiveBatches(timeline: List<BatchKey>, recoverable: (BatchKey) -> Boolean): Set<BatchKey> = buildSet {
+ * Never use token growth as a clock. Extend the reference period where recovery is uncertain.
+ * This advice never overrides a user's explicit minimum or independent active signals. */
+fun adaptiveBatches(
+    timeline: List<BatchKey>, policy: ConversationContextPolicy, recoverable: (BatchKey) -> Boolean,
+): Set<BatchKey> = buildSet {
+    val referenceAge = when {
+        policy.triggerTokens <= 0 -> 2
+        policy.targetPercent >= 90 -> 1
+        policy.targetPercent <= 70 -> 3
+        else -> 2
+    }
     for ((age, key) in timeline.asReversed().take(8).withIndex()) {
-        if (age <= 2 || !recoverable(key)) add(key)
+        if (age <= referenceAge || !recoverable(key)) add(key)
     }
 }
 

@@ -123,3 +123,48 @@ preserves the non-read operations in full; not all the absolute difference is in
 For the group alone, the locator and count grow by one digit. The test uses only a locator
 found in the outgoing request to search and read specific versions. `OriginalContextTest`
 checks supplement boundaries, archived output, fork, reopened lookup copies and revocation.
+
+## C06 automatic selection vs fixed watermark
+
+On the same 24 business steps as C01, the planner sees a `MainInputWindow` only through the last
+completed step. The fixture reports the previous estimate as actual and 85% cached on extension,
+without claiming a real tariff. Total input is also the equivalent cost **only under a flat rate
+of one, no cache discount**. These two tasks need no extra lookups, summary or control-only
+steps. The 300K controls remain interrupted, not savings. Both frozen JSON files stay unchanged.
+
+| Task / strategy | Within 272K | Min–max | Total input | Trim commits / prefix changes | Full compiles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Backlog unmanaged | 1 | 271651–365008 | 7639908 | 0 / 0 | 24 |
+| Backlog pre-C06 | 5 | 259646–348944 | 7270436 | 1 / 1 | 25 |
+| Backlog fixed | 24 | 79832–271651 | 3134714 | 1 / 1 | 25 |
+| Backlog C06 | 24 | 244034–271651 | 6189030 | 4 / 11 | 36 |
+| Sliding unmanaged | 1 | 271330–364779 | 7633308 | 0 / 0 | 24 |
+| Sliding pre-C06 / fixed | 24 | 267407–271890 | 6455493 | 19 / 19 | 43 |
+| Sliding C06 | 24 | 267407–271890 | 6455493 | 19 / 19 | 48 |
+
+The backlog actions occur on steps 2, 8, 15 and 21. Other prefix changes include adding and
+removing the optional C04 progress hint. Batching near the tail retains much more original
+material than clearing everything eligible (step 2: 248480 vs 79832); the fixed control is
+cheaper at the flat rate. Sliding has no extra room to batch: the output trajectory stays the
+same. Neither test measures whether a model would later want the originals. Separately,
+`AdaptiveContextTest` replays a 64-character excerpt through the actual reader: the initial
+fixture went from 246 to 3128 tokens; now it stays at 246 with and without a trusted anchor.
+`AutomaticSelectionTest` varies tier type, incremental prefix loss and waiting ceiling independently.
+
+One before/after ARM64 PRoot run on the v2 workload, elapsed ms / observed heap delta KiB
+(same GC limitations as above): pre-C06 backlog 1629 / 8694 and sliding 882 / 18579; C06
+backlog 1097 / 68513 and sliding 936 / 30124. In that C06 run the fixed comparator took
+496 / 0 and 912 / 0 respectively. These are diagnostic samples, not a speedup claim.
+Only the final, smaller retry changes in the three-request parity case: the later of the two
+equal-value logs (`old-2`) is referenced to preserve the earlier prefix. The same original is
+still readable; the model, usage, execution, attempts and tool-free manual summary are unchanged.
+
+**Sensitivity, not a bill or a quote fed to selection.** Reprice the same completed requests
+using the fixture's deliberately coarse report (85% cached on an exact extension, **zero** on
+*any* prefix change), read ×0.05 and remaining input written ×1.25. At flat / double whole-input
+above 272K, in thousands of ordinary-input equivalents, backlog costs 2034 / 3729 unmanaged,
+2214 / 3579 pre-C06, 1080 / 1080 fixed and 4592 / 4592 C06. Sliding costs 2032 / 3726 unmanaged
+and 6961 / 6961 for each managed trajectory. Main output is identical and omitted. Under these
+assumptions the compliance gain is **not** a cost gain. Even moving a short reminder forfeits
+all cache in this simulation. Real gateways may reuse a long common prefix; compare actual reports
+and where it broke, rather than pricing every rewrite as a complete miss in the online selector.

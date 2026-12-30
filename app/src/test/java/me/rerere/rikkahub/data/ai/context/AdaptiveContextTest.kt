@@ -11,6 +11,11 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.history.bodyRef
+import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.ToolOutputStore
+import kotlin.uuid.Uuid
+import kotlin.time.Clock
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.tools.workspaceTextPage
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -55,6 +60,51 @@ class AdaptiveContextTest {
         val step = StepRequest(ContextProjection(history).render().requestHistory(), TextGenerationParams(model))
             .measure(provider, trackPrefix = true, meter = AppRequestMeter)
         return checkNotNull(step.budget.observation(TokenUsage(step.budget.inputTokens, 1)))
+    }
+
+    @get:org.junit.Rule val directory = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun `a real 64 character lookup is not a request to restore a folded log`() = runTest {
+        val log = UIMessagePart.Tool("log", "workspace_shell", "{}",
+            listOf(UIMessagePart.Text("line".repeat(2900))), stepIndex = 1)
+        val old = UIMessage.assistant("").copy(parts = listOf(log), committedPartCount = 1)
+        val messages = listOf(UIMessage.user("inspect"), old, UIMessage.user("check one line"))
+        val source = ContextHistory(messages, state)
+        val folded = source.trimmed(source.trimCandidates(null))
+        assertEquals(1, folded.state.trimmed.size)
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(directory.root), Uuid.random()) { folded.modelBranch }
+        val ref = historyRef(old.id, log)
+        val page = reader.read(ref, limit = 64)
+        assertTrue(page.hasMore && page.content.length == 64)
+        val read = UIMessagePart.Tool("check", "conversation_history", "{}", listOf(UIMessagePart.Text(
+            """{"action":"read","ref":"$ref","content":${JsonInstant.encodeToString(page.content)}}""")),
+            stepIndex = 2, executionScope = "scope", finishedAt = Clock.System.now())
+        val history = ContextHistory(messages + UIMessage.assistant("").copy(parts = listOf(read), committedPartCount = 1), folded.state)
+        val baseline = prepare(history.copy(state = folded.state.copy(policy = state.policy.copy(enabled = false))))
+        for (previous in listOf(null, observed(history))) {
+            val result = prepare(history, previous = previous)
+            assertEquals(baseline.budget.inputTokens, result.budget.inputTokens)
+            assertEquals(baseline.request.messages, result.request.messages)
+            assertEquals(folded.state.trimmed, result.state.trimmed)
+            assertNull(prepare(history.copy(state = result.state)).record)
+        }
+    }
+
+    @Test fun `a higher target releases ordinary references sooner but never comparison evidence or an explicit hold`() = runTest {
+        suspend fun run(percent: Int, task: String = "continue", keep: Int = 0): PreparedContext {
+            val raw = pages(false, 3, task)
+            val policy = state.policy.copy(triggerTokens = 4000, targetPercent = percent, keepRecentAgentSteps = keep, allowHandoff = false)
+            val reopened = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(state.copy(policy = policy)))
+            val h = raw.copy(state = reopened)
+            return prepare(h, previous = observed(h))
+        }
+        assertTrue(run(75).state.trimmed.isEmpty())
+        val high = run(95)
+        assertEquals(1, high.state.trimmed.size)
+        assertTrue(high.budget.inputTokens < run(75).budget.inputTokens)
+        assertTrue(run(95, "通读并比较每一页").state.trimmed.isEmpty())
+        assertTrue(run(95, keep = 3).state.trimmed.isEmpty())
     }
 
     @Test

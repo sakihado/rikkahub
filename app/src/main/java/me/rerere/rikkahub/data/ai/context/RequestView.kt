@@ -23,7 +23,7 @@ private fun ContextHistory.view(
 internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int, policy: ResourcePolicy): ContextHistory {
     val applied = stages.filter { it.reversible && it.applied }
     val refs = state.trimmed.filterTo(mutableSetOf()) { ref ->
-        if (ref.manual || ref.owner != null || excluded(ref.messageId)) return@filterTo false
+        if (ref.manual || ref.indexed || ref.owner != null || ref.messageId in indexedRows || excluded(ref.messageId)) return@filterTo false
         val unit = units(ref.messageId).getOrNull(ref.partIndex) ?: return@filterTo false
         (unit.covered || unit.representation == Representation.REFERENCE) && unit.part.callId == ref.toolCallId &&
             (ref.version == null || ref.version == byId.getValue(ref.messageId).blockVersion(ref.partIndex))
@@ -31,7 +31,11 @@ internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int, p
     val originals = view(applied, expanded = true, refs)
     if (originals === this) return this
     val demand = originals.facts.signals(window.batches)
-    fun active(id: Uuid, index: Int) = window.information.assess(demand[id to index].orEmpty()) == MaterialUse.ACTIVE && !originals.units(id)[index].covered
+    fun active(id: Uuid, index: Int): Boolean {
+        // Reading an excerpt protects a present original. Only independent demand can expand it.
+        val signals = demand[id to index].orEmpty() - UseSignal.RECALLED - UseSignal.RECENT_ACCESS
+        return window.information.assess(signals) == MaterialUse.ACTIVE && !originals.units(id)[index].covered
+    }
     val wanted = applied.filter { stage ->
         stage.replaced.orEmpty().any { slice ->
             slice.parts.any { units(slice.messageId)[it].covered && active(slice.messageId, it) }
