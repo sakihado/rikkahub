@@ -320,3 +320,283 @@ runs regain all six hits, but cache and excess cost more than repricing UNKNOWN.
 quote improves C against its own unquoted path, not necessarily against F (see backlog).
 The experiment isolates resource selection as a bundle, not each scoring term or the real
 frequency with which evidence will be needed again.
+
+## C07.1B offline screening
+
+**Falsifiers before the runs** (base `fb7dbb27`, production still `9dba90a2`). Keep FA as the
+strong comparator and CA as an independent control. Alter one decision at a time, including
+when a simpler policy wins. No credit for violating protection, skipping work, a cheaper
+single forecast, or a putative batch not actually collected on a subsequent request.
+
+- Concentrate eligible stock vs a short tail. Keep one ordinary group at the leading or
+  trailing edge only if it can prevent complete extra requests at tolerable carry. Check
+  wrong-edge probes, no return, repeated lookups, processed advice and fresh activation.
+- A shorter prefix alone does not justify waiting. Compare it with the remaining non-reused
+  input relative to doing nothing; drop the gate if its decisions don't improve the task.
+- One over-limit step vs immediate action. Reject a general wait if frequent deviations,
+  early termination or lost eligibility outweigh batching. Require incremental evidence
+  for predicting recoverable growth or looking past outgoing samples over a simple wait.
+- Compare economic tier recognition with both ignoring price and always avoiding a whole
+  crossing when feasible. Include a costly early break, natural invalidation, missing
+  reports and excess-only pricing. Fewer crossings alone is not a win.
+- Vary one preference at a time; separate changed eligibility from changed decisions.
+  Count attempted work, actual holds, misses, rolling compliance and overhead, not knobs.
+
+Run `./tools/fast-check.sh app --tests '*LocalStrategyScreenTest'` (`*LocalStrategyMatrixTest`
+for the A controls). Same XML location and units as A. `LocalStrategyReplay` shares the v2
+converter, actual `ContextManager.prepare`, compiled dispatch guard, offline Responses body
+capture, JSON state round trip and `MainInputWindow`. B varies only discretionary cuts;
+restoration demand, existing stages and capacity pressure go to the production chooser, not
+a manual selector. No production flag, new summary, real model, new Agent loop or device DB.
+`split` compares the first different wire digest, with group identity checked when both
+inspect. `trial` lists remeasured sizes. `matrix` includes scans, full compilations / all
+measurements, completed simulated requests (128 output each plus the extra envelope and
+arguments on a mixed `session_state` call), report coverage, cumulative
+input, hits and rolling min/max, peak overshoot / longest run, trim events / calls, prefix
+loss and post-hoc prices in A order. Missing reports stay missing to the chooser; the offline
+meter can still reprice its own simulated traffic. Timing includes checks and fixture I/O;
+heap delta is not peak allocation. A visible reference or page is not proof of comprehension.
+
+**Separate alternatives starting from F** (`ScreeningPolicy`). F is A's simple watermark, C is
+unmodified `WorkloadPolicy`. Same `InformationPolicy.AGENT`, full eligible groups only.
+
+- TAIL takes the shortest late suffix estimated to cover the gap. FIRST / EDGE leave the
+  oldest / newest *ordinary*, non-redundant eligible group if the rest can meet the target;
+  remeasure and fall back to all if necessary. Position is a proxy, not evidence of need.
+- WAIT keeps one over-limit request before reconsidering, only below the expansion ceiling
+  (automatic: twice the current observed increment, 256 minimum allowance, 10% cap). No second wait while
+  over. SINGLE permits that wait for one group only. LOSS / NET instead trial the all-cut
+  and wait if the structural penalty exceeds one step of carrying the saving. Neither is a
+  tariff. PREDICT alone inspects the pool every step: veto WAIT if the estimated local floor
+  plus business growth minus new recoverable stock would still exceed target. New stock is
+  today's pre-cut amount minus yesterday's **post**-cut balance. Nothing future is spent.
+- RATE vetoes WAIT below the requested measured rate. ROLL changes only that test on a full,
+  completely measured window: look at the 12 staying samples instead of all 20. A separate
+  follow-up, PACED, combines only SINGLE and RATE; compare it to both parents. No assumed
+  future reports. Seeded 15/20 histories are synthetic priors, not extra completed work.
+- AVOID also takes F's all-cut below the preference if it can avoid a known whole-input
+  crossing now. ECON prices those same two alternatives once, using the pre-step reuse
+  estimate (cold start zero; unavailable estimate abstains). Input only; equal outputs cancel.
+  Ordinary preference cuts are unchanged. No extra tier rule for excess-only charging.
+
+### Concentrated stock, position and evidence
+
+UNKNOWN, adaptive, 24 business steps, 272K / 75%, no further evidence needed. All hit 24/24.
+Prices below are **post-hoc** A cache equivalents (including output), not selection inputs.
+`Δwork` is signed, defined below. Time / positive heap delta: one ARM64 JVM sample, ms/KiB.
+
+| Arm | #2 sent | Total input | Cache | Edits / calls | Loss | Δwork | Compile / meas | ms/KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| F | 31832 | 2030886 | 862704 | 1/36 | 259883 | 16177 | 25/29 | 750/18352 |
+| C | 246910 | 6211360 | 1849075 | 4/26 | 150599 | 40551 | 32/36 | 1085/0 |
+| TAIL | 266110 | 6497418 | 2063094 | 22/23 | 279260 | 185870 | 46/46 | 1459/22863 |
+| FIRST | 39864 | 2215622 | 905137 | 1/35 | 251796 | 16122 | 25/29 | 737/30570 |
+| EDGE | 41432 | 2251686 | 923280 | 1/34 | 259883 | 25777 | 25/29 | 750/0 |
+
+For the same prepared step, let `N` be measured size, `P` possible common prefix with the
+last sent projection, 0 = unchanged, 1 = selected. Distinguish `max(0,P0−P1)` (lost prefix),
+`N1−P1` (structurally outside reuse, **including new content**), and `Δwork = (N1−P1)−(N0−P0)`
+(net change of that floor, not an identification of individual retained tokens). `reprocess`
+sums the last two for comparable pairs only, including hint changes. The *simulated* miss
+is `N1−floor(.85 P1)`, charged once; neither loss nor Δwork is a second invoice.
+
+- Backlog #2, 29 groups: F takes all, `(275710,271493) → (31832,11610)`. Loss **259883**,
+  net release **243878**, remaining **20222** vs **4217**, Δwork **16005**. Simulated miss
+  **21964** vs **44941** unchanged. C breaks later at 228466 but still has 18444 outside
+  reuse, then carries the originals. Changing only tool order before #2 makes both prefixes
+  zero; the same F cut has loss 0 and Δwork −243878. No retroactive cache charge.
+- Raw LOSS postpones to #3, just like WAIT: 23 hits, 2063564 input, cache 864567,
+  26/30 vs WAIT 25/29. NET acts at #2, identical to F. Correct accounting prevents an
+  unnecessary wait; it does **not** prove trialling every cut beats F.
+
+Five 512-character pages of one source (equal-width markers in the original, offsets
+1024…5120 after business #2–6). Repeat the first request for evidence while the page is
+visible: no second lookup for that page. Require each missing marker on the next actual
+wire after `conversation_history`; an excerpt does not restore a batch. Controls rerun the
+same marked workload without any demand; identical through #2. Cells: **extra full steps /
+total input / cache**; all finish all 24 business events. Each extra step adds 128 output.
+
+| Demand | F | C | FIRST | EDGE |
+|---|---:|---:|---:|---:|
+| `backlog-1` | 5 / 2261015 / 918431 | 0 / 6211360 / 1849075 | 0 / 2215622 / 905137 | 5 / 2529815 / 990047 |
+| `recent-29-a` | 5 / 2263660 / 919154 | 5 / 7470024 / 2140269 | 5 / 2488556 / 970824 | 0 / 2251686 / 923280 |
+
+FIRST saves 13294 cache units on the repeated early need but costs 42433 with no need.
+EDGE avoids five steps on the late need yet costs 4126 more than F on this tariff.
+On a short 8-event continuation needing both parallel pairs 29 and 30, F and C need two
+extra requests for 29, none for protected 30. EDGE needs neither (646957 vs F 647741
+input; cache 483182 vs 474739). Choosing the wrong end pays for both retention and lookup.
+Positions cannot tell us how often a model will need these facts.
+
+**Continuous adjacent dependence.** `adjacentDependencies` checks the business item three
+batches back after every addition from #2 through #24, without shifting that need when a
+lookup adds a request. At #2 C and EDGE both send 251435. C retains `slide-init-1`, EDGE
+retains `slide-init-7` (the needed item); F takes both. All 24 business steps finish, every
+request hits the watermark. No lookup causes a restoration. Same unquoted, adaptive stream:
+
+| Arm | Extra requests | Input / output | Edits | Compile / meas | Cache with needs | Cache without |
+|---|---:|---:|---:|---:|---:|---:|
+| F | 4 | 7210260 / 3584 | 4 | 32/36 | 2075557 | 1841932 |
+| C | 4 | 7234866 / 3584 | 4 | 36/40 | 2081566 | 1845953 |
+| FIRST | 5 | 7526289 / 3712 | 5 | 34/37 | 2157438 | 1861317 |
+| EDGE | 0 | 6256051 / 3072 | 5 | 29/33 | 1882031 | 1882031 |
+| PACED | 4 | 7210260 / 3584 | 4 | 32/36 | 2075557 | 1841932 |
+
+No claim that three is the real dependency distance. The 193526 saving vs F in the stress
+case becomes a 40099 premium without lookups. With **eight** held and no probes, leaving an
+exception can be particularly bad: FIRST / EDGE need 23 edits each vs F's 19 (cache
+2537777 / 2574430 vs 2416521).
+
+### What one wait buys
+
+UNKNOWN sliding, same 24 additions. Costs in the last two columns are **replayed** cache /
+whole, *not* quotes that the chooser saw. Higher preference adherence and lower total cost
+are distinct results. Every overrun below is isolated. No lookups in this comparison.
+
+| Hold / arm | Hits (min/20) | Peak over | Edits | Input | Loss / Δwork | Compiles / meas | Cache | Whole |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Adaptive F | 24 (20) | 0 | 4 | 6208143 | 138131 / 34502 | 28/32 | 1841932 | 2247919 |
+| Adaptive C | 24 (20) | 0 | 4 | 6224115 | 134482 / 34845 | 32/36 | 1845953 | 2251924 |
+| Adaptive WAIT | 20 (17) | 3953 | 3 | 6287943 | 117817 / 26121 | 27/30 | 1851736 | 2527217 |
+| 8 F | 24 (20) | 0 | 19 | 6455493 | 637866 / 542049 | 43/43 | 2416521 | 3022854 |
+| 8 C | 18 (14) | 741 | 13 | 6479445 | 467220 / 371403 | 48/48 | 2247971 | 3256032 |
+| 8 WAIT | 14 (11) | 4023 | 10 | 6507436 | 381904 / 286130 | 34/36 | 2167431 | 3379871 |
+| 8 SINGLE | 17 (13) | 883 | 12 | 6483437 | 438779 / 342962 | 36/36 | 2219879 | 3295010 |
+| 8 RATE | 17 (14) | 3953 | 13 | 6491468 | 467226 / 371452 | 37/38 | 2250786 | 3261509 |
+
+- With eight held, #2 F takes two to 267407. WAIT sends 275393, takes **three** at #3 to
+  267477. Ten actual waits followed by ten edits, all 24 calls eventually referenced. This
+  saves 249090 cache equivalents but loses ten hits and reverses under whole pricing. SINGLE
+  first waits at #11 (272031), not #2. RATE reduces the drift but still trails F on size.
+- Adaptive F takes seven at #2. WAIT takes eight at #3. Only three of four waits pay out
+  (#3, 11, 18); #24 ends without a batch. It references 23 vs 26 calls and costs **9804
+  more** even under cache pricing. Stop both tasks at #2 with identical prefixes: adaptive
+  F vs WAIT cache 409416 vs 407065; 8 F vs WAIT 434372 vs 407065. The flat inputs are
+  518772 / 538737 vs 546723. No deferred work may be booked as a future saving.
+- Adaptive SINGLE and NET match F. LOSS matches WAIT. With eight held LOSS and NET both
+  match WAIT but need 44 vs 34 compiles. PREDICT matches WAIT for **both** holds, inspecting
+  24 vs 7 / 20 pools. ROLL matches RATE on both ordinary streams. Fewer edits alone do not
+  justify either the extra scans or the trials.
+
+### Replenishment, marks and reversal
+
+- `sameGrowthDifferentRecovery`: three initially recent batches, 20 additions. Move 6000
+  tokens per batch from a shell result into assistant prose, **not** into another cuttable
+  group. First three pre-cut sizes 263464, 271449, 279434 in both. At #3 growth is 7985;
+  recoverable stock grows 15876→23814 vs 3876→5814, so residual growth is **47 vs 6047**.
+  F's measured floors are **255620 vs 273620**. With plentiful recovery, F and C hit 20/20
+  (8 edits, 5246560 input, cache 1766920). WAIT and PREDICT hit 14/20 (5 edits, 5333873,
+  1738036; 11 vs 20 scans). Only the first five of six waits result in a later batch.
+- With scarce recovery **all four hit only 2/20**, 18 consecutive overruns, ending at
+  376430. This is a demonstrated local limit, not authorization to compress prose. PREDICT
+  rejects the #3 wait and matches F (18 edits, 6385330, 2203927); WAIT and C each edit
+  17 times (6391144 / 2195095 and 6387268 / 2194204). The extra forecast correctly
+  distinguishes the workloads but gains no hits and costs more here. Repeat the plentiful
+  stream with `batch-4` activated at #4: same first three wires, WAIT / PREDICT both take
+  only the still-eligible groups, to 263687 instead of 255667. No advance credit for #4.
+- `processedAndActivated`: add `session_state` as a sibling of a business call, validate the
+  receipt and bound change with `SessionStateTool` at simulated start/completion, reopen it
+  with the other state. No separate control-only step. On backlog #2, marking both results
+  of batch 30 costs 26 tokens on this input and makes both eligible. F takes 38 vs 36 calls,
+  sends 22258 vs 31832; over 8 steps, input 512739 vs 579757, output 1059 vs 1024, cache
+  432789 vs 457934. EDGE
+  exempts an ordinary pair, **not** a pair just marked processed. Explicit eight still holds
+  30 through #7; C selects it at #8 when it becomes ninth, not while protected.
+- Now activate just the first sibling at #3. F and EDGE restore **both** via the existing
+  chooser and keep them. F rises to 570861 / 464578 (1090 output) and 11 compiles vs 9 (including the
+  extra restoration probe before delegation). WAIT never evicts that pair but carries the
+  entire backlog one step longer (824339 / 518592). No automatic expansion on the page
+  probes above. This shows that advice can matter and can go stale, not the frequency or
+  utility of asking a real Agent to mark anything.
+
+### Tier sensitivity
+
+Known whole ×2 above 270K, same cache and 128 output as A. F ignores the injection (thus
+also the post-hoc reference); C, AVOID and ECON actually receive it. Whole equivalents:
+
+| Stream | F | C | AVOID | ECON |
+|---|---:|---:|---:|---:|
+| Backlog adaptive, 24 | 1202268 | 1802865 | 604316 | 604316 |
+| Sliding adaptive, 24 | 2247919 | 1832446 | 1805885 | 1805885 |
+| Sliding explicit eight, 24 | 3022854 | 2523920 | 2523920 | 2523920 |
+| Early break, 3 | 526674 | 526674 | 731567 | 526674 |
+| Same start, 10 | 1433267 | 1433267 | 1175656 | 1433267 |
+| Early break, changed tools at #3 | 1076514 | 731649 | 731649 | 731649 |
+| Early break, reports withheld | 526674 | 731567 | 731567 | 526674 |
+
+- Both tier alternatives act at #1 on C01 (backlog 271651→37373, sliding 271330→247372
+  or 267337 with eight held). Same wires; edits 1 / 4 / 24. Knowing the price matters;
+  the economic check alone adds nothing there. Change only WHOLE to EXCESS: both revert
+  to F throughout, including 19 rather than 24 edits for explicit eight. Excess equivalents
+  864768 / 1843686…1845870 / 2418520…2426584; placement within the tail is unknown.
+- `earlyBreak`, preference 300K, 5K tool before 262K of prose. #3 is 270838; AVOID cuts
+  to 265784 but loses 269449 of potential reuse. ECON estimates staying / cutting at
+  129600 / 332133 and declines, saving 204893 over three requests. Continue the **same**
+  three wires per arm: AVOID cuts again at #7; ECON declines eight times, compiles 18 vs
+  12, and costs **257611 more**. A one-request check is not a long-run optimizer.
+- Reorder only the tool table before #3: both prefixes zero, ECON estimates 677095 / 332230
+  and cuts. Instead withhold all reports: the simulator still knows its traffic, ECON does
+  not know reuse and abstains. With UNKNOWN, flat, cache or EXCESS alone none of the four
+  act on the three-step early break. There is no production tariff inferred from these runs.
+
+### Preference response
+
+One setting at a time, UNKNOWN. Full trajectories and the scan/compile, sample and cost
+breakdowns are in `water*`, `rate*`, `feedback*`, `extension*`, `*stay` in the test XML.
+
+- Adaptive sliding 264K / 272K / 288K, 75%: F first acts at #1 / 2 / 6 and edits 6 / 4 / 2
+  times (6112284 / 6208143 / 6439658 input); C edits 6 / 4 / 4 (6128252 / 6224115 /
+  6599457). Both hit all 24 each time. RATE hits 20 / 20 / 22, edits 5 / 3 / 2; at 264K
+  the cache difference from F is just −151, at 272K and 288K it pays more.
+- At 272K, 60/70%, 75/80%, 90/95% give F four / three / two recent batches respectively.
+  At #2 it takes 6 / 7 / 8 groups to 251435 / 247442 / 243449, **all** 24 hit. That's
+  eligibility, not the rate feedback. C can win: at 90/95% it acts again at #9 (F #10),
+  four edits each, cache 1804308 vs 1816409, 32 vs 28 compiles. It is not universally worse.
+- Backlog, 240K, same 271651 start (+13.19%), four additions: F and C edit immediately at
+  every setting. WAIT sends 37373 after editing under automatic or 10%; at 25/50/66% it
+  sends 271651 then 31832. It pays 394071 vs 91523 on cache. Expansion permits a wait,
+  does not make it good, mandatory or a hard cap. No separation among the three high settings.
+
+**Isolating feedback from eligibility.** Keep eight throughout. F is identical at all six
+rates (24 hits, 19 edits). Follow-up PACED intersects SINGLE and RATE: one candidate group
+and no observed rate deficit. It is a comparison against **each** parent, not a fit to future
+step numbers. Hits out of 24 / minimum hits in any complete 20 / edits:
+
+| Requested | RATE | SINGLE | PACED | C |
+|---|---:|---:|---:|---:|
+| 60 | 14/11/10 | 17/13/12 | 17/13/12 | 17/13/12 |
+| 70 | 16/13/12 | 17/13/12 | 17/13/12 | 17/13/12 |
+| 75 | 17/14/13 | 17/13/12 | 18/14/13 | 18/14/13 |
+| 80 | 18/15/14 | 17/13/12 | 19/15/14 | 19/15/14 |
+| 90 | 20/17/15 | 17/13/12 | 21/17/16 | 21/17/16 |
+| 95 | 21/18/16 | 17/13/12 | 22/18/17 | 22/18/17 |
+
+SINGLE is rate-blind under this hold; its unchanged 75% row is the reference, not a
+prediction of adaptive protection. PACED vs SINGLE at 75% buys one hit and a better rolling
+minimum for one more edit and 28092 cache units. Vs RATE it removes the large waits (peak
+3953→741), gains one hit with the same number of edits and saves 2815. It reproduces C's
+wire at each rate with 36–41 rather than 48–52 compiles. At 75%, 37 vs 48 (one sample
+1109 ms / 0 KiB vs 965 ms / 120363 KiB; no timing claim). It still misses the requested
+rolling proportion in several cases, and the savings over F depend on the tariff. PACED
+matches F on the adaptive C01 workloads and both 8K streams, not evidence for a new default.
+
+**Same 15/20, different order.** `sameRatioDifferentExpiringSamples` seeds 4/8 + 11/12 or
+8/8 + 7/12, both ending in a hit. With no comparable growth the automatic 256 allowance
+already prevents waiting at 271330 vs 270K. Fix expansion at 10% for both arms. With 11
+staying hits, RATE and ROLL both wait, finish at 15/20 on the same wire. With seven, ROLL
+acts immediately to 267337 vs RATE's 271330; it initially protects the ratio (15 vs 14),
+then resumes waiting too soon. Over eight new steps it costs 915472 vs 1004796 but ends
+at **12 vs 14** hits in the full window; C ends at 14. Seeing the outgoing samples changes
+behavior but is not a demonstrated improvement in tracking preference.
+
+### Screening decision, not production policy
+
+Nine offline tests, 233 replay paths (including repeated controls), 3865 simulated requests.
+Keep **F vs EDGE** for the uncertain quality / reference trade-off, with **C** as the second
+control. **PACED** is a conditional alternative for explicit holds and repeated single-group
+pressure, not an extra arm when it sends F's wire. Do not combine them. No advancement for
+the short tail, FIRST (narrow reward for repeatedly hitting exactly the first group), broad
+wait, raw / net penalty gates, per-step stock forecast or outgoing-sample heuristic. Keep the
+whole / excess distinction and the two-sided pricing counterexample; neither unconditional
+avoidance nor the one-step economic test wins both horizons. All alternatives remain test
+fixtures only. No conclusion about live quality, billing or real dependency frequency.
