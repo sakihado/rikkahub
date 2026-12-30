@@ -53,6 +53,7 @@ import me.rerere.hugeicons.stroke.Translate
 import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.hugeicons.stroke.WebDesign01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.replyMarks
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -351,13 +352,13 @@ fun ChatMessageActionsSheet(
             }
             if (controls != null && status != null) {
                 if (status.editable && !controls.busy) {
-                    if (!status.excluded && (status.hasBody || status.tools.isNotEmpty())) {
+                    if (status.canProtect) {
                         add(MessageSheetAction(HugeIcons.Clean, if (status.protected) "调整保护" else "保护原文",
                             onClick = { controls.open(ContextPage.Protect(message.id)) }))
                     }
-                    if (status.canSummarize) add(MessageSheetAction(HugeIcons.Clean, "压缩本条消息",
+                    if (status.allows(ContextAction.PREVIEW)) add(MessageSheetAction(HugeIcons.Clean, "压缩本条消息",
                         onClick = { controls.open(ContextPage.Summary(message.id)) }))
-                    if (status.tools.any { it.canTrim }) add(MessageSheetAction(HugeIcons.Clean,
+                    if (status.allows(ContextAction.TRIM)) add(MessageSheetAction(HugeIcons.Clean,
                         stringResource(R.string.context_message_trim_tools),
                         onClick = { controls.open(ContextPage.Trim(message.id)) }))
                     add(MessageSheetAction(HugeIcons.Clean,

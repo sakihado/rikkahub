@@ -88,7 +88,6 @@ internal class SessionContext(
     private var preparedBudget: RequestBudget? = null
     private var preparedScope: ConversationContext? = null
     private var compactionReceipt: String? = null
-    private var attemptedHandoff = false
     private var stageObserver: (String) -> Unit = {}
 
     fun validateBudget() {
@@ -136,7 +135,7 @@ internal class SessionContext(
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
         suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
             rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            alreadyAttempted = attemptedHandoff, chat = turn.inputSource, project = project)
+            chat = turn.inputSource, project = project)
         val prepared = try {
             try {
                 prepareCurrent()
@@ -161,14 +160,18 @@ internal class SessionContext(
         // request makes the loop surface the original provider error without another dispatch.
         if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
             prepared.budget.localTokens >= checkNotNull(preparedBudget).localTokens)) return rejected
-        prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state
         if (result != history.state) {
             val start = System.nanoTime()
-            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT)
+            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT) {
+                check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+                prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
+            }
             trace("commit_ms", elapsed(start).toInt())
+        } else {
+            prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
         }
         val live = history.copy(state = result)
         pending = live.liveRetain.filterTo(mutableSetOf()) { once ->
@@ -179,7 +182,6 @@ internal class SessionContext(
             ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
         preparedBudget = prepared.budget
         preparedScope = result
-        attemptedHandoff = prepared.record?.attemptedSource != null
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
         onPrepared(prepared.request, prepared.budget, live)
         return prepared.request.copy(
@@ -229,7 +231,9 @@ internal class SessionContext(
             val history = ContextHistory(session.committed.value, turn.scope.binding.access)
             val result = manager.compact(history, keep, instructions)
             onStage("persisting")
-            session.commitContext(history, result.state, clearSuggestions = true)
+            session.commitContext(history, result.state, clearSuggestions = true) {
+                check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+            }
         } finally {
             stageObserver = {}
         }
@@ -299,8 +303,7 @@ internal suspend fun runTrackedCompaction(
             manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
         } else manager.applyManual(approved, start)
         reportStage("persisting")
-        validateTarget()
-        session.commitContext(history, compacted.state, clearSuggestions = true)
+        session.commitContext(history, compacted.state, clearSuggestions = true) { validateTarget() }
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
@@ -323,11 +326,13 @@ internal suspend fun ConversationSession.commitContext(
     clearSuggestions: Boolean = false,
     requireIdle: Boolean = false,
     reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
+    validateTarget: (Conversation) -> Unit = {},
 ) {
     currentCoroutineContext().ensureActive()
     val updated = update { latest ->
         if (requireIdle) check(getJob() == null && source.nodeIds.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
+        validateTarget(latest)
         latest.copy(
             contextState = result.copy(policy = latest.contextState.policy),
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
@@ -357,6 +362,13 @@ internal class ConversationContextController(
     private val onCompressionError: (Uuid, Throwable) -> Unit,
 ) {
     private val meter: RequestMeter get() = requestFactory.requestMeter
+
+    private fun requireBinding(latest: Conversation, target: LocalExecutionTarget?, access: DataAccess) {
+        val settings = settingsStore.settingsFlow.value
+        check(settings.localTarget(latest)?.requestKey == target?.requestKey && settings.dataAccess(latest) == access) {
+            "维护目标或访问权限已变化，请重新确认"
+        }
+    }
 
     suspend fun compressConversation(
         session: ConversationSession,
@@ -411,7 +423,8 @@ internal class ConversationContextController(
         if (!preview.canApply) return@withContext preview
         if (plan.requiresModel) {
             synchronized(session) {
-                check(session.getJob() == null && settingsStore.settingsFlow.value.localTarget(chat)?.requestKey == inputs.resources.target?.requestKey) { "维护目标已变化" }
+                check(session.getJob() == null)
+                requireBinding(session.committed.value, inputs.resources.target, inputs.resources.access)
                 history.requireCurrent(session.committed.value, fullBranch = true)
                 launchCompressionJob(
                     session = session,
@@ -425,8 +438,9 @@ internal class ConversationContextController(
             }
         } else {
             val next = ContextManager(null, meter = meter) { _, _ -> error("Local maintenance cannot call a model") }.applyManual(plan, start)
-            check(settingsStore.settingsFlow.value.localTarget(chat)?.requestKey == inputs.resources.target?.requestKey) { "维护目标已变化" }
-            session.commitContext(history, next.state, requireIdle = true)
+            session.commitContext(history, next.state, requireIdle = true) {
+                requireBinding(it, inputs.resources.target, inputs.resources.access)
+            }
         }
         preview
     }
@@ -453,8 +467,9 @@ internal class ConversationContextController(
             context.getString(if (attachmentsOnly) R.string.chat_compact_attachments_nothing else R.string.chat_trim_history_nothing)
         }
         val next = ContextManager(target?.setting, meter = meter) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
-        check(settingsStore.settingsFlow.value.localTarget(conversation)?.requestKey == target?.requestKey) { "维护目标已变化" }
-        session.commitContext(history, next.state, requireIdle = true)
+        session.commitContext(history, next.state, requireIdle = true) {
+            requireBinding(it, target, settings.dataAccess(conversation))
+        }
     }
 
     suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int, version: String? = null) {
@@ -486,6 +501,7 @@ internal class ConversationContextController(
             }
             check(session.getJob() == null) { "生成中，请稍后再操作" }
             val settings = settingsStore.awaitLoaded()
+            history.requireCurrent(session.committed.value, fullBranch = true)
             if (command.action == ContextAction.PREVIEW) {
                 val (messages, prompt) = history.summarySource(command)
                 val turn = settings.compressionInputs(conversation).compressionContext(
@@ -493,13 +509,16 @@ internal class ConversationContextController(
                     live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(conversation.config), compression = true) },
                     meter = meter,
                 )
+                check(turn.bindingIsCurrent() && session.getJob() == null) { "预览目标已变化" }
                 val text = requestFactory.generateCompressionSummary(turn, messages, prompt)
                 check(turn.bindingIsCurrent() && history.matches(session.committed.value)) { "预览期间会话已变化" }
                 return@withContext ContextResponse(text, estimateText(text).toInt())
             }
             val target = settings.localTarget(conversation)
             val next = history.applyCommand(command, target?.setting, target.replayParams(conversation), meter = meter)
-            session.commitContext(history, next.state, requireIdle = true)
+            session.commitContext(history, next.state, requireIdle = true) {
+                requireBinding(it, target, settings.dataAccess(conversation))
+            }
             ContextResponse()
         }
 

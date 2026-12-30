@@ -52,7 +52,7 @@ class ContextV2Test {
                 parts = parts, committedPartCount = parts.size)), state)
         }
         val history = mixed(listOf(server))
-        fun recent(h: ContextHistory) = ProtectionWindow(h, RequestBudget(1, 100000, 0, Long.MAX_VALUE)).batches.map { it.step }
+        fun recent(h: ContextHistory) = h.facts.recent.map { it.step }
         assertEquals((3..10).toList(), recent(history))
         assertEquals(recent(mixed(emptyList())), recent(history))
         assertEquals(listOf(0, 1), history.trimPreview(null).steps.map { it.partIndex })

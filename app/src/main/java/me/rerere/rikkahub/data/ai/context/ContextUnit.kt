@@ -82,8 +82,6 @@ internal val UIMessagePart.recoverable get() = when (this) {
     else -> false
 }
 
-internal data class BatchKey(val messageId: Uuid, val step: Int?, val fallback: Int)
-
 internal enum class Representation { ORIGINAL, PREVIEW, SUMMARY, REFERENCE, COVERED }
 
 /** Coordinates never depend on filtered/projected indices, or on the uniqueness of a provider ID. */
@@ -102,8 +100,18 @@ internal data class ContextUnit(
         BatchKey(messageId, step, if (step == null) index else -1)
     }
     // A request placeholder is not new evidence to trim or summarize into a persistent record.
-    val hard get() = withheld || pinned || temporary || part.decision || part.lacksFinalResult ||
-        (part.callId != null && !part.recoverable && !part.isDerivedReceipt)
+    val key get() = messageId to index
+    val protections: Set<Protection> by lazy {
+        buildSet {
+            if (withheld) add(Protection.WITHHELD)
+            if (pinned) add(Protection.PIN)
+            if (temporary) add(Protection.ONCE)
+            if (part.decision) add(Protection.DECISION)
+            if (part.lacksFinalResult) add(Protection.UNSETTLED)
+            if (part.callId != null && !part.recoverable && !part.isDerivedReceipt) add(Protection.IRRECOVERABLE)
+        }
+    }
+    val hard get() = protections.isNotEmpty()
     val covered get() = representation == Representation.COVERED
     val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable
     val tokens get() = estimateParts(listOf(part)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -154,4 +162,27 @@ data class MessageContextStatus(
     val delegated: Boolean = origin == UserOrigin.DELEGATED
     val whole get() = !excluded && bodyPinned && tools.all { it.pinned }
     val protected get() = !excluded && (bodyPinned || tools.any { it.pinned })
+
+    val visibilityAction get() = if (excluded) ContextAction.INCLUDE else ContextAction.EXCLUDE
+    val canProtect get() = editable && !excluded && (hasBody || tools.isNotEmpty())
+    val canRestore get() = allows(ContextAction.RESTORE) && (coveredCount > 0 || summary != null)
+    val trimCount get() = tools.count { it.canTrim }
+
+    fun allows(action: ContextAction, index: Int = -1): Boolean {
+        val tool = if (index == -1) null else tools.singleOrNull { it.index == index } ?: return false
+        if (action == ContextAction.READ) return tool != null // owner-side read, not model recall
+        if (!editable) return false
+        if (action == visibilityAction) return tool == null
+        if (excluded) return false
+        return when (action) {
+            ContextAction.PIN_ALL, ContextAction.UNPIN_ALL -> tool == null && canProtect
+            ContextAction.PIN_BODY, ContextAction.UNPIN_BODY, ContextAction.RESTORE -> tool == null && hasBody
+            ContextAction.PIN_TOOL, ContextAction.UNPIN_TOOL -> tool != null
+            ContextAction.TRIM -> tool?.canTrim ?: (trimCount > 0)
+            ContextAction.NEXT -> if (tool != null) !tool.pinned else hasBody && !bodyPinned
+            ContextAction.CANCEL_NEXT -> true
+            ContextAction.PREVIEW, ContextAction.SUMMARY -> tool == null && canSummarize
+            else -> false
+        }
+    }
 }

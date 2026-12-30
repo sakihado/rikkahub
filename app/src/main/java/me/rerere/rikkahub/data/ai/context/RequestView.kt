@@ -30,8 +30,8 @@ internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int): 
     }
     val originals = view(applied, expanded = true, refs)
     if (originals === this) return this
-    val demand = originals.materialUses(window.batches)
-    fun active(id: Uuid, index: Int) = demand[id to index] == MaterialUse.ACTIVE && !originals.units(id)[index].covered
+    val demand = originals.facts.signals(window.batches)
+    fun active(id: Uuid, index: Int) = window.information.assess(demand[id to index].orEmpty()) == MaterialUse.ACTIVE && !originals.units(id)[index].covered
     val wanted = applied.filter { stage ->
         stage.replaced.orEmpty().any { slice ->
             slice.parts.any { units(slice.messageId)[it].covered && active(slice.messageId, it) }
@@ -73,7 +73,7 @@ internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int): 
 
 /** Reuse an existing handoff before paying for another one. Current protections always win. */
 internal fun ContextHistory.reuseStages(window: ProtectionWindow, relax: Boolean): ContextHistory {
-    val current = modelBranch.drop(window.current).filter { it.role == me.rerere.ai.core.MessageRole.USER }.map { it.id }
+    val current = facts.inputs
     val live = modelBranch.lastOrNull()?.id
     val reusable = stages.filter { stage ->
         stage.reversible && !stage.applied && stage.replaced.orEmpty().all { slice ->

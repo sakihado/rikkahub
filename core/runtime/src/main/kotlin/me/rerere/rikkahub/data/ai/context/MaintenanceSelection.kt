@@ -1,0 +1,111 @@
+package me.rerere.rikkahub.data.ai.context
+
+/** Origins (including debug) are not permissions. Recovery may only change a local view. */
+enum class SelectionMode { AUTOMATIC, MANUAL, TRIM, HANDOFF, AGENT, RECOVERY }
+
+class ResourceSnapshot(
+    baseline: RequestBudget,
+    val mode: SelectionMode,
+    val trigger: Int,
+    val requested: Int?,
+    val rejected: Boolean,
+    running: Lazy<List<Long>>,
+    val closedPhase: Boolean,
+    val canMeasure: Boolean,
+    val canReuse: Boolean,
+    val attachments: Boolean,
+    val attachmentsOnly: Boolean,
+    val lastUnproductive: String?,
+    val preview: Boolean = false,
+) {
+    val baseline = baseline.forSelection()
+    val running by running
+    // No trusted tariff is supplied by this planner. A warm prefix is not a price quote.
+    val online get() = baseline.scope == MeasurementScope.COMPILED_REQUEST
+    val explicit get() = mode == SelectionMode.HANDOFF || mode == SelectionMode.AGENT
+    val smart get() = !explicit && mode != SelectionMode.TRIM
+    val automatic get() = mode == SelectionMode.AUTOMATIC || mode == SelectionMode.RECOVERY
+    val high = minOf(trigger.takeIf { it > 0 } ?: Int.MAX_VALUE, baseline.inputLimit,
+        if (rejected) baseline.inputTokens else Int.MAX_VALUE)
+
+    // A speculative estimate, a soft preference or a manual size goal cannot lift protection.
+    fun emergency(now: RequestBudget) = online && automatic &&
+        (!now.canSendChat || rejected && now.inputTokens >= baseline.inputTokens)
+}
+
+/** Planning limits are not dispatch limits. A capacity-only strategy needs no forecast. */
+class SelectionTargets(val input: ResourceSnapshot, private val runway: Int = 0) {
+    val target = input.requested?.coerceAtLeast(0) ?: minOf(input.baseline.inputTokens, input.high - minOf(runway, input.high / 3))
+    val emergencyTarget = if (input.rejected) target else input.baseline.inputLimit - runway
+    val recentBudget = minOf(maxOf(4096, runway), (input.high - 1024).coerceAtLeast(0))
+    fun remaining(now: RequestBudget) = now.inputLimit - runway - now.inputTokens
+    fun pressure(now: RequestBudget): String? = when {
+        input.requested != null -> if (now.inputTokens > target) "goal" else null
+        now.bodyBytes > now.bodyLimit -> "bytes"
+        !now.fits -> "window"
+        input.rejected && now.inputTokens >= input.baseline.inputTokens -> "rejected"
+        remaining(now) < 0 -> "headroom"
+        input.trigger > 0 && now.inputTokens >= input.trigger -> "preference"
+        else -> null
+    }
+}
+
+/** Offers have identity only for one preparation. The host retains their projections and original slots. */
+data class MaterialChange(val from: MaterialFact, val to: Presentation)
+class TrimGroup(
+    val changes: List<MaterialChange>,
+    val savedTokens: Long,
+    val savedBytes: Long,
+    val priority: MaterialUse,
+    val redundant: Boolean,
+    val soft: Boolean,
+)
+private fun RequestBudget.forSelection() = copy(costs = costs?.copy(), localMedia = emptyMap())
+
+class LocalOption(budget: RequestBudget, val changes: List<MaterialChange> = emptyList()) {
+    val budget = budget.forSelection()
+}
+class HandoffOption(
+    val base: LocalOption,
+    val changes: List<MaterialChange>,
+    val netTokens: Long,
+    val cost: Long,
+    val relievesLimits: Boolean,
+    val source: String?,
+)
+
+/** Only local queries and remeasurement, never generation, dispatch or persistence. */
+interface MaintenanceCandidates {
+    val original: LocalOption
+    suspend fun trims(): List<TrimGroup>
+    suspend fun trim(base: LocalOption, groups: List<TrimGroup>): LocalOption?
+    suspend fun omit(base: LocalOption, need: Long?): LocalOption
+    suspend fun reuse(base: LocalOption, borrow: Boolean): LocalOption?
+    suspend fun restore(base: LocalOption, room: Int): LocalOption?
+    suspend fun handoff(base: LocalOption, target: Int?, borrow: Boolean, closed: Boolean): HandoffOption?
+}
+
+enum class SelectionOutcome { UNCHANGED, LOCAL, HANDOFF, DEFERRED, UNREACHABLE }
+class Selection(
+    val local: LocalOption,
+    val handoff: HandoffOption? = null,
+    val reason: String? = null,
+    val deferred: String? = null,
+    val skipped: String? = null,
+    val attempted: String? = null,
+    val relaxed: Boolean = false,
+) {
+    val outcome get() = when {
+        handoff != null -> SelectionOutcome.HANDOFF
+        local.changes.isNotEmpty() -> SelectionOutcome.LOCAL
+        skipped != null || !local.budget.canSendChat -> SelectionOutcome.UNREACHABLE
+        deferred != null -> SelectionOutcome.DEFERRED
+        else -> SelectionOutcome.UNCHANGED
+    }
+}
+
+interface ResourcePolicy {
+    fun targets(input: ResourceSnapshot): SelectionTargets = SelectionTargets(input)
+    suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection
+    fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean = false
+}

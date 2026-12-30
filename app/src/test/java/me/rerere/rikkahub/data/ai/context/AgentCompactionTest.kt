@@ -123,10 +123,10 @@ class AgentCompactionTest {
     }
 
     @Test
-    fun `rejection after a handoff attempt does not launch a second paid stage in that step`() = runTest {
+    fun `rejection cannot launch a paid stage even without an earlier handoff`() = runTest {
         val long = UIMessage.assistant("old stage".repeat(5000))
         val h = ContextHistory(listOf(earlier.first(), long) + earlier.map { it.copy(id = Uuid.random()) } + question, state)
-        val result = noCall.prepare(h, {}, rejected = true, alreadyAttempted = true) {
+        val result = noCall.prepare(h, {}, rejected = true) {
             StepRequest(it.render(), TextGenerationParams(model)).measure(null)
         }
         assertTrue(result.state.checkpoints.isEmpty())

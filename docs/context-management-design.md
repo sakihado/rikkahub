@@ -76,8 +76,8 @@
 | 顺序 | 交付结果与独立审阅停点 |
 | --- | --- |
 | C01（已实施） | **C01**：单独验收计量和原版基线，停在消息模型切换前。 |
-| [H01–H05 消息 v2](message-history-design.md#施工地图) | 独立授权。先确定原件身份、接通[执行中补充](message-history-design.md#执行中补充)并验收旧数据导入，再回到本专项。 |
-| C02 → C03 | **C03**：真实发送、手动预览及诊断从同一份事实出发，核心决策能脱离 App 验证，现有行为保持一致。 |
+| [H01–H05 消息 v2](message-history-design.md#施工地图) | 已整体验收，维护者确认真机升级成功、历史检查正常；以 v2 原件和[执行中补充](message-history-design.md#执行中补充)接续。 |
+| C02 → C03 已实施 | **停在 C03，待独立审阅**：真实发送、手动预览及诊断从同一份事实出发，核心决策能脱离 App 验证，现有行为保持一致。 |
 | C03.1 | **C03.1**：单独验收混排、分次整理、持续追加和索引回读，通过后才改工作记忆。 |
 | C04 → C05 → C06 → C07 | **C07**：联验连续工作中的记忆、已处理信号、裁剪与恢复。分别检查已知跨档和价格未知两种情况。 |
 | C08 → C09 | **C09**：有损交接和免摘要退出都能说明保留依据，单独审原文损失与权限。 |
@@ -140,6 +140,8 @@
 - 候选描述从**当前有效表示**到目标表示的变化，能表达仅引用结果、整批短记录和手动选择的紧凑索引，不要求逐级转换。C03 先保持原行为，C03.1 再让这些转换真正参与候选、复测与提交；不能把旧版跳过条件固化为共用契约。
 - **单条命令不是自动策略的一个档位。** 从 `ConversationAction.Context` → `ConversationContextController.manageContext` → `ContextHistory.summarySource/applyCommand` → `commitContext` 收拢规则。保护与解除、排除与纳入、裁剪、单条摘要与恢复按用户明确意图执行，不经过自动水位或付费收益选择。与批量、自动路径共用适用的原件定位、协议约束、安全裁剪候选、计量、状态转换及派生记录失效规则。提交前按最新分支、版本和授权复核，不能把策略搬走却把同一判断留在命令处理器或界面里。
 - C01 已让 `ChatControlSheet` 使用 `RequestMeter`，但页面仍自行构造历史投影并统计附件。将查询交回业务入口，保留用户可控制的原件计数，不按出站占位符计数。Android、Web 和诊断批量预览用同一选区与版本依据；入口保留各自权限、格式和脱敏。提交仍基于最新已提交状态，逐工具落盘不是模型步完成。
+
+**实现入口**：从 `dc6b4d5e` 起核对。`HistoryFacts` 按有效原件提取批次、输入、协议锚点和并存的信号，`MessageContextStatus.allows` 约束单条操作。`HistoryCandidates` 在本次准备内绑定可复测的合法选项；`:core:runtime` 的 `InformationPolicy`、`WorkloadPolicy.choose` 和 `acceptGenerated` 分别负责保留建议、方案选择与生成复核。`MaintenanceSelectionTest` 独立验策略，`SelectionBoundaryTest` 从 App 更换策略并尝试伪造选项；`OriginalContextTest`、`OriginalTurnTest` 查补充、原件重开和提交屏障。`ContextBaselineTest` 继续整份核对两套既有快照。拒绝恢复只能本地处理，即使本步尚未尝试交接；正常交接生成失败的回退另测。未提前开启 C03.1 转换。
 
 **验收与审阅**：单独运行 Runtime 测试，不编译 App、不接真实供应商，验证生产路径实际使用的方案选择。另用 App 合成样本验正常发送、手动预览与执行、主动交接、供应商拒绝和旧数据重开，与 C01 比较最终请求、作用域、模拟服务收到的请求次数（含重试）和提交结果；不可只测新接口。复核 `ProtectionWindow`、`planMaintenance`、调试和页面中原决策点已经退出。拒绝恢复只在允许条件下重试一次且确实变小，不另开付费交接；确认过期、取消或同步提交失败不误用结果。参考 `ContextManagerTest`、`AgentCompactionTest`、`ManualMaintenanceTest`、`TurnEngineTest`。若还需要第二套状态或 App 反向依赖，先修边界，再上新策略。
 

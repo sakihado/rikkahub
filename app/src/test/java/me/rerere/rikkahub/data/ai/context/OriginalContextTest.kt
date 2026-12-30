@@ -182,6 +182,20 @@ class OriginalContextTest {
         val history = ContextHistory(reopened)
         assertEquals(question.id, history.modelBranch[history.modelBranch.questionStart].id)
         assertEquals(other.id, history.modelBranch.last { it.personalInput }.id)
+        val facts = history.facts
+        assertEquals(question.id, facts.question)
+        assertEquals(other.id, facts.personal)
+        assertEquals(setOf(question.id, input.id, other.id), facts.inputs)
+        val calls = history.units.filter { (it.part as? UIMessagePart.Tool)?.isLocallyOwned == true }
+        val before = facts.fact(calls.first())
+        assertEquals(before.batch, facts.fact(calls[1]).batch)
+        assertEquals(question.id to ReplayQuestion(question.id).group, before.anchor)
+        val extended = ReplayQuestion.input(other.id, ReplayQuestion.input(input.id, ReplayQuestion(question.id)))
+        assertEquals(other.id to extended.group, facts.fact(calls.last()).anchor)
+        val hidden = history.command(other.id, ContextAction.EXCLUDE).facts
+        assertEquals(input.id, hidden.personal)
+        assertFalse(other.id in hidden.inputs)
+        assertEquals(other.id to extended.group, hidden.anchor(calls.last()))
         assertEquals(3, history.modelBranch.flatMap { it.getTools() }.count { it.isLocallyOwned })
         for (route in listOf(a, google, a.copy(apiKey = "foreign"), ContextBaselineWorkloads.defaultClaudeProvider(), google, a)) {
             val body = wire(history, route)

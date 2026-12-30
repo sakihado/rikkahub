@@ -17,10 +17,7 @@ internal object ContextPlanner {
         candidates.filter { step ->
             val unit = window.history.units(step.messageId)[step.partIndex]
             window.permitsTrim(unit, relax = true)
-        }.groupBy { window.history.units(it.messageId)[it.partIndex].batch }.values.sortedBy { group ->
-            // Stable within a priority. A duplicate cannot demote an unrelated sibling.
-            group.maxOf { window.material(window.history.units(it.messageId)[it.partIndex]) }
-        }
+        }.groupBy { window.history.units(it.messageId)[it.partIndex].batch }.values.toList()
 
     /** Only cut an append-only reply at the end of a verified, complete step, including its protocol tail. */
     fun completedPrefixes(
@@ -106,10 +103,13 @@ internal object ContextPlanner {
 /** One timeline, including tiny outputs and already folded calls, shared by both maintenance stages. */
 internal class ProtectionWindow(
     val history: ContextHistory,
-    private val budget: RequestBudget,
+    budget: RequestBudget,
     keep: Int = 0,
-    private val rejected: Boolean = false,
+    rejected: Boolean = false,
     options: MaintenanceOptions? = null,
+    val information: InformationPolicy = InformationPolicy.AGENT,
+    val resources: ResourceSnapshot = history.resources(budget, SelectionMode.AUTOMATIC, options, rejected),
+    val limits: SelectionTargets = WorkloadPolicy.targets(resources),
 ) {
     private val policy = history.state.policy
     val before = budget.inputTokens
@@ -118,87 +118,29 @@ internal class ProtectionWindow(
     private val turns = options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
     private val protectActive = options?.protectActive != false
     private val extra = options?.protect.orEmpty().flatMapTo(mutableSetOf()) { history.cards[it]?.ids ?: listOf(it) }
-    val high = minOf(policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE, budget.inputLimit,
-        if (rejected) budget.inputTokens else Int.MAX_VALUE)
+    val high = resources.high
+    val requested = resources.requested
+    val target = limits.target
+    val recentBudget = limits.recentBudget
 
     private val messages = history.modelBranch
-    val current = messages.questionStart
+    private val facts = history.facts
+    val current = facts.current
     val kept = if (keep > 0) history.active.takeLast(keep).mapTo(mutableSetOf()) { it.id } else emptySet()
-    private val groups = history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) }
-    private val materials by lazy { history.materialUses(batches) }
-    fun material(unit: ContextUnit) = materials[unit.messageId to unit.index] ?: MaterialUse.ORDINARY
-    private val locked = groups.filterValues { units -> units.any { it.hard } }.keys
+    private val groups = facts.groups
+    val batches = facts.recent(keepSteps)
+    val latest = facts.latest
+    private val signals by lazy { facts.signals(batches) }
+    private val materials by lazy { signals.mapValues { information.assess(it.value) } }
+    fun material(unit: ContextUnit) = materials[unit.key] ?: information.assess(emptySet())
+    fun fact(unit: ContextUnit) = facts.fact(unit, signals[unit.key].orEmpty())
     private val active by lazy {
         if (!protectActive) return@lazy emptySet()
         groups.filterValues { units -> units.any { material(it) == MaterialUse.ACTIVE } }.keys
     }
-    private val uncertain = messages.filterIndexed { index, message ->
-        val live = message.stopReason == AssistantStopReason.RUNNING ||
-            message.stopReason == AssistantStopReason.AWAITING_APPROVAL
-        when {
-            message.hasUncommittedParts || live && message.committedPartCount == null -> true
-            message.hasLocalTimeline() -> false
-            else -> live || index > current || message.getTools().any { it.stepIndex != null || it.incomplete }
-        }
-    }.mapTo(mutableSetOf()) { it.id }
-    // Settled legacy / server results can be referenced as a whole. Do not invent Agent steps for them.
-    private val timeline = groups.filter { (key, units) ->
-        key.step != null && key.messageId !in uncertain && units.none { it.part.lacksFinalResult }
-    }.keys.toList()
-    val batches = timeline.takeLast(keepSteps).toSet()
-    val latest = timeline.lastOrNull()?.takeIf { it.messageId == messages.lastOrNull()?.id }
 
-    // Plan for the next addition, not a fixed fraction of a model window. Without a comparable
-    // report use the latest complete batches. A run of calls should have room for another two.
-    private val running = timeline.takeLast(2).takeLastWhile { history.byId[it.messageId]?.answerOrInput == history.byId[latest?.messageId]?.answerOrInput }
-    private val horizon = if (running.size > 1) 2 else 1
-    private val runway = run {
-        val batch = running.maxOfOrNull { key ->
-            groups.getValue(key).sumOf {
-                if (it.covered || it.representation == Representation.REFERENCE) 0L else it.tokens.toLong()
-            }
-        } ?: 0L
-        val growth = maxOf(256L, budget.trend.growth.toLong(), batch)
-        // One exceptional result must not empty a small window. This is a cap on speculation,
-        // not a trigger or an output reservation (inputLimit already accounts for output).
-        minOf(budget.inputLimit / 3L, growth * horizon + budget.trend.error).toInt()
-    }
-    val requested = options?.target(before)
-    val target = requested?.coerceAtLeast(0) ?: minOf(budget.inputTokens, high - minOf(runway, high / 3))
-    // When borrowing protected material, release only what is needed to keep working, not
-    // everything above a possibly much smaller user preference.
-    val emergencyTarget = if (rejected) target else budget.inputLimit - runway
-    val recentBudget = minOf(maxOf(4096, runway), (high - 1024).coerceAtLeast(0))
-
-    /** Unknown value is not redundancy, regardless of accumulated size. */
-    fun localBatch(candidates: List<List<TrimmableStepSize>>): List<List<TrimmableStepSize>> = candidates.filter { group ->
-        val first = group.first()
-        val key = history.units(first.messageId)[first.partIndex].batch
-        groups[key].orEmpty().all { it.covered || it.representation == Representation.REFERENCE || material(it) < MaterialUse.ORDINARY }
-    }.takeIf { usefulBatch(it.sumOf { group -> group.sumOf { step -> step.savedTokens } }) }.orEmpty()
-
-    fun usefulBatch(savings: Long) = savings >= 1024 && worthwhile(savings)
-
-    fun remaining(now: RequestBudget) = now.inputLimit - runway - now.inputTokens
-    fun tight(now: RequestBudget) = remaining(now) < 0
-
-    fun pressure(now: RequestBudget): String? = when {
-        requested != null -> if (now.inputTokens > target) "goal" else null
-        now.bodyBytes > now.bodyLimit -> "bytes"
-        !now.fits -> "window"
-        rejected && now.inputTokens >= budget.inputTokens -> "rejected"
-        tight(now) -> "headroom"
-        policy.triggerTokens > 0 && now.inputTokens >= policy.triggerTokens -> "preference"
-        else -> null
-    }
-
-    fun urgent(now: RequestBudget) = !now.canSendChat || rejected && now.inputTokens >= budget.inputTokens
-
-    // The warm-prefix penalty only applies to discretionary rewrites. Never subtract cached tokens
-    // from the input budget. Compare one prefix rewrite with a short horizon of avoided input.
-    fun worthwhile(savings: Long, cost: Long = 0): Boolean {
-        val rewrite = if (budget.trend.warm) budget.trend.cacheRead else 0
-        return savings * (horizon + 1) > cost + rewrite
+    fun redundant(batch: BatchKey?) = groups[batch].orEmpty().all {
+        it.covered || it.representation == Representation.REFERENCE || material(it) < MaterialUse.ORDINARY
     }
 
     fun soft(batch: BatchKey?) = batch in batches || batch in active
@@ -209,14 +151,15 @@ internal class ProtectionWindow(
 
     fun protectsActive(unit: ContextUnit) = protectActive && material(unit) == MaterialUse.ACTIVE
 
+    // The stable preview category describes a range/batch hold, not the target meter's veto.
+    // The actual trim offers already passed facts.trimAllowed and protocol measurement.
     fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && allows(unit) &&
-        unit.messageId !in uncertain && unit.batch !in locked && (relax || unit.batch !in active)
+        facts.batchSafe(unit) && (relax || unit.batch !in active)
 
     var recentTokens = 0
         private set
     val recent = buildSet<Uuid> {
-        // Protect the last complete turn even if its body alone exceeds the soft allowance.
-        if (turns == 0 || turns == null && recentBudget == 0) return@buildSet
+        if (turns == 0) return@buildSet
         var count = 0
         var end = current
         while (end > 0) {
@@ -231,7 +174,7 @@ internal class ProtectionWindow(
                     estimateText(history.summary(message)?.text.orEmpty()).toInt()
                 } else body.sumOf { it.tokens }
             }
-            if (turns?.let { count >= it } ?: (isNotEmpty() && recentTokens + tokens > recentBudget)) break
+            if (turns?.let { count >= it } ?: !information.retainRecent(count, recentTokens, tokens, recentBudget)) break
             count++
             recentTokens += tokens
             addAll(turn.map { it.id })

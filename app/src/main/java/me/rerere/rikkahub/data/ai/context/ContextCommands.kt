@@ -40,15 +40,15 @@ internal fun ContextHistory.validateCommand(command: ContextCommand): MessageCon
     if (!status.editable && command.action != ContextAction.READ) {
         throw ContextArgumentException("MESSAGE_NOT_EDITABLE", "消息尚未完成，无法修改上下文")
     }
-    when (command.action) {
-        ContextAction.READ -> Unit // User-side tool card, not model recall.
-        ContextAction.INCLUDE -> require(status.excluded && command.index == -1)
-        ContextAction.EXCLUDE -> require(!status.excluded && command.index == -1)
-        else -> if (status.excluded) {
-            throw ContextArgumentException("MESSAGE_EXCLUDED", "消息已从上下文中排除，请先重新纳入")
+    if (!status.allows(command.action, command.index)) {
+        when {
+            status.excluded -> throw ContextArgumentException("MESSAGE_EXCLUDED", "消息已从上下文中排除，请先重新纳入")
+            command.action == ContextAction.TRIM -> throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
+            command.action == ContextAction.PREVIEW || command.action == ContextAction.SUMMARY ->
+                throw ContextArgumentException("CANNOT_SUMMARIZE_MESSAGE", "请先解除正文保护，或检查协议限制")
+            else -> throw ContextArgumentException("INVALID_CONTEXT_ACTION", "当前原件不支持该操作")
         }
     }
-    if (command.index != -1) require(status.tools.any { it.index == command.index })
     return status
 }
 
@@ -69,10 +69,8 @@ internal fun ContextHistory.target(command: ContextCommand): UIMessage {
 }
 
 internal fun ContextHistory.summarySource(command: ContextCommand): Pair<List<UIMessage>, String> {
+    require(command.action == ContextAction.PREVIEW)
     val message = target(command)
-    if (!requireNotNull(statusFor(message.id)).canSummarize) {
-        throw ContextArgumentException("CANNOT_SUMMARIZE_MESSAGE", "请先解除正文保护，或检查协议限制")
-    }
     val text = "[Historical ${message.role.name} body]\n${message.bodyText}"
     return listOf(UIMessage.user(text)) to """
         Condense only the supplied historical ${message.role.name} body in its original language.
@@ -123,10 +121,7 @@ internal suspend fun ContextHistory.applyCommand(
         var current = this
         for (id in ids) {
             val row = checkNotNull(current.statusFor(id))
-            if (row.excluded || !row.hasBody && command.action !in setOf(ContextAction.CANCEL_NEXT,
-                    ContextAction.PIN_ALL, ContextAction.UNPIN_ALL)) continue
-            if (command.action == ContextAction.PIN_ALL && !row.hasBody && row.tools.isEmpty()) continue
-            if (command.action == ContextAction.NEXT && row.bodyPinned) continue
+            if (!row.allows(command.action)) continue
             current = current.applyCommand(command.copy(messageId = id, version = row.version), provider, params, meter)
         }
         return current
@@ -160,22 +155,19 @@ internal suspend fun ContextHistory.applyCommand(
         next = next.copy(trimmed = trimmed(targets, manual = true, owner = owner).state.trimmed)
     }
     when (command.action) {
-        ContextAction.PIN_BODY -> { require(status.hasBody); pin(listOf(body)) }
+        ContextAction.PIN_BODY -> pin(listOf(body))
         ContextAction.PIN_ALL -> pin(all)
         ContextAction.UNPIN_BODY -> next = next.copy(pins = next.pins - body)
         ContextAction.UNPIN_ALL -> next = next.copy(pins = next.pins - all.toSet())
         ContextAction.PIN_TOOL -> pin(listOf(requireNotNull(tool)))
         ContextAction.UNPIN_TOOL -> next = next.copy(pins = next.pins - requireNotNull(tool))
         ContextAction.TRIM -> trim(null)
-        ContextAction.NEXT -> {
-            require(source !in state.pins && (source != body || status.hasBody))
-            retain(source)
-        }
+        ContextAction.NEXT -> retain(source)
         ContextAction.CANCEL_NEXT -> next = next.copy(retain = next.retain.filterNotTo(mutableSetOf()) {
             it in liveRetain && (it.source == source || (command.index < 0 && it.source.messageId == message.id))
         })
         ContextAction.SUMMARY -> {
-            require(command.index == -1 && status.canSummarize && command.text.isNotBlank())
+            require(command.text.isNotBlank())
             val previous = summary(message)
             val summary = BodySummary(body, command.text.trim(), previous?.id ?: Uuid.random(), checkpoint?.id)
             if (command.trimTools) trim(summary.id)
@@ -183,7 +175,6 @@ internal suspend fun ContextHistory.applyCommand(
             if (units(message.id).any { it.firstCoverage != null && it.part is me.rerere.ai.ui.UIMessagePart.Text }) retain(body)
         }
         ContextAction.RESTORE -> {
-            require(command.index == -1 && status.hasBody)
             val old = summary(message)
             if (old != null) next = next.copy(
                 summaries = next.summaries - old,

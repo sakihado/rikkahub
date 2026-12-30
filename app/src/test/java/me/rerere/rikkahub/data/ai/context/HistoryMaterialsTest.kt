@@ -122,10 +122,18 @@ class HistoryMaterialsTest {
         assertEquals(listOf(MaterialUse.DUPLICATE, MaterialUse.SUPERSEDED, MaterialUse.ORDINARY,
             MaterialUse.ORDINARY, MaterialUse.ORDINARY, MaterialUse.ORDINARY, MaterialUse.ORDINARY),
             h.units(reply.id).map(plan.window::material))
-        val comparison = source("通读并对比新旧稿").manualTrim(null, 0)
+        val comparing = source("通读并对比新旧稿")
+        val old = comparing.units(reply.id)[1]
+        val expected = comparing.facts.fact(old)
+        assertTrue(expected.signals.containsAll(setOf(UseSignal.COMPARISON, UseSignal.FULL_READ, UseSignal.SUPERSEDED)))
+        val small = ProtectionWindow(comparing, RequestBudget(200, 300, 0, Long.MAX_VALUE))
+        val large = ProtectionWindow(comparing, RequestBudget(200, 300000, 0, Long.MAX_VALUE, trend = InputTrend(cacheRead = 10000)))
+        assertEquals(expected, small.fact(old))
+        assertEquals(expected, large.fact(old))
+        val comparison = comparing.manualTrim(null, 0)
         assertEquals(setOf(0), comparison.state.trimmed.map { it.partIndex }.toSet())
         val excluded = ContextHistory(h.original, state.copy(excludedMessages = setOf(reply.id)))
-        assertTrue(excluded.materialUses().isEmpty())
+        assertTrue(excluded.facts.signals(emptySet()).isEmpty())
     }
 
     @Test
@@ -144,6 +152,10 @@ class HistoryMaterialsTest {
         assertEquals(setOf(2, 3), trimmed.state.trimmed.map { it.partIndex }.toSet())
         assertTrue(trimmed.state.trimmed.all { it.foldCall })
         val sent = trimmed.active.requestHistory().first()
+        val folded = trimmed.facts.fact(trimmed.units(reply.id)[2])
+        assertTrue(folded.previous?.manual == true)
+        assertEquals(Presentation.SHORT_RECORD, folded.presentation)
+        assertFalse(folded.carriesArguments)
         assertEquals(listOf(signed, read(3)), sent.getTools())
         assertEquals(a, sent.executionSourceAt(1))
         assertEquals(null, sent.executionSourceAt(2)) // synthetic receipt, not assistant output

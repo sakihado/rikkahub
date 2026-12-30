@@ -1114,12 +1114,39 @@ class OriginalTurnTest {
         assertTrue(database.repo.hasFileReference(log.url))
     }
 
+    @Test fun `revoked target and failed context flush do not publish a pin in memory or on reopen`() = scenario {
+        completed(turn())
+        val history = ContextHistory(chat)
+        val before = chat.contextState
+        val item = checkNotNull(history.statusFor(history.branch.first().id))
+        val pin = history.applyCommand(ContextCommand(item.messageId, item.version, ContextAction.PIN_BODY), null)
+        assertTrue(pin.state.pins.isNotEmpty())
+        var writes = 0
+        fault = { writes++; throw IOException("context flush") }
+        val rejected = runCatching {
+            live.commitContext(history, pin.state, requireIdle = true) { error("revoked") }
+        }
+        assertEquals("revoked", rejected.exceptionOrNull()?.message)
+        assertEquals(0, writes)
+        assertEquals(before, chat.contextState)
+        val failed = runCatching { live.commitContext(history, pin.state, requireIdle = true) }
+        assertTrue(failed.isFailure)
+        assertTrue(writes > 0)
+        assertEquals(before, chat.contextState)
+        fault = {}
+        reopen()
+        assertEquals(before, chat.contextState)
+    }
+
     @Test fun `last response returns inputs no extra request and queued messages remain independent`() = scenario {
         send = {
             val first = live.commitSupplement(target, text("pending"))!!
             live.commitSupplement(target, text("edit") + log, first)!!
             assertNull(live.commitSupplement(target, null, first))
             live.inbox.enqueue(text("ordinary"))
+            val facts = ContextHistory(chat).facts
+            assertEquals(setOf(facts.question), facts.inputs)
+            assertEquals(facts.question, facts.personal)
             text("done")
         }
         completed(turn())

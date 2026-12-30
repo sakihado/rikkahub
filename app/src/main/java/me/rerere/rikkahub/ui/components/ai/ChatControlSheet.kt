@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import me.rerere.rikkahub.data.ai.localProblem
+import me.rerere.rikkahub.data.ai.historyEstimate
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.rikkahub.service.PresetPreview
@@ -43,23 +44,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
-import me.rerere.rikkahub.data.ai.dataAccess
-import me.rerere.rikkahub.data.ai.replayParams
-import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.ai.util.RequestSizeEstimate
-import me.rerere.ai.agent.expandNotices
-import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.isAttachmentPart
-import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.ai.context.ContextHistory
-import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
 import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.mcp.McpManager
-import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.targetFor
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
@@ -142,23 +133,7 @@ internal fun ChatControlSheet(
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
     val estimate by produceState<RequestSizeEstimate?>(null, conversation, settings, target, requestMeter) {
         value = withContext(Dispatchers.IO) {
-            val params = target.replayParams(conversation.bindConfig(settings))
-            val history = ContextProjection(ContextHistory(conversation, settings.dataAccess(conversation))).render()
-            // The wire view contains placeholders instead of omitted attachments. Count
-            // user controls on the visible originals, not on their protocol representation.
-            var count = 0
-            var omitted = 0
-            fun countAttachment(part: UIMessagePart) {
-                if (!part.isAttachmentPart()) return
-                count++
-                if (part.isOmitted()) omitted++
-            }
-            for (message in history) for (part in message.parts) {
-                if (part is UIMessagePart.Tool && part.isLocallyOwned) part.output.forEach(::countAttachment)
-                else countAttachment(part)
-            }
-            requestMeter.estimateHistoryBytes(history.requestHistory().expandNotices(), provider, params)
-                .copy(attachmentCount = count, omittedCount = omitted)
+            conversation.historyEstimate(settings, requestMeter)
         }
     }
 

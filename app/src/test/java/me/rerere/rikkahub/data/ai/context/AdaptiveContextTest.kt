@@ -108,7 +108,7 @@ class AdaptiveContextTest {
         val history = ContextHistory(pages.original.dropLast(1) + reply.copy(parts = parts, committedPartCount = parts.size),
             state.copy(policy = state.policy.copy(triggerTokens = 272000, keepRecentAgentSteps = 8)))
         val model = large.copy(contextLength = 1000000)
-        assertEquals(MaterialUse.ORDINARY, history.materialUses()[reply.id to 1])
+        assertEquals(MaterialUse.ORDINARY, InformationPolicy.AGENT.assess(history.facts.fact(history.units(reply.id)[1]).signals))
         val result = prepare(history, model, previous = observed(history, model))
         assertEquals(listOf(0), result.state.trimmed.map { it.partIndex })
         assertTrue(result.request.messages.last().parts.contains(parts[12]))

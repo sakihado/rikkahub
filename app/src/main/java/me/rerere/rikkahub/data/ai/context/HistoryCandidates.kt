@@ -1,0 +1,204 @@
+package me.rerere.rikkahub.data.ai.context
+
+import kotlinx.coroutines.CancellationException
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.util.AttachmentSize
+import me.rerere.ai.util.HistoryTrimStats
+import me.rerere.ai.util.TrimmableStepSize
+import me.rerere.rikkahub.data.ai.UnmeasuredAttachment
+
+internal fun ContextHistory.resources(
+    baseline: RequestBudget,
+    mode: SelectionMode,
+    options: MaintenanceOptions?,
+    rejected: Boolean,
+    canMeasure: Boolean = false,
+    attachmentsOnly: Boolean = false,
+) = ResourceSnapshot(baseline, mode, state.policy.triggerTokens, options?.target(baseline.inputTokens), rejected,
+    facts.running, work.phaseEnd != null, canMeasure, (canMeasure || options != null) && stages.any { !it.applied },
+    options?.includeAttachments == true, attachmentsOnly, state.lastUnproductiveSource, preview = options != null)
+
+/** One preparation owns the bindings. A policy can request a projection, not supply a history,
+ * a provider or offsets. Reconstruct only from the exact offers issued in this preparation. */
+internal class HistoryCandidates(
+    private val window: ProtectionWindow,
+    private val provider: ProviderSetting?,
+    private val model: Model,
+    private val params: TextGenerationParams,
+    private val meter: RequestMeter,
+    private val remeasure: (suspend (ContextHistory) -> PreparedModelRequest)?,
+    private val instructions: String,
+    private val range: HandoffRange?,
+    private val onFailure: (Exception) -> Unit,
+) : MaintenanceCandidates {
+    private class View(
+        val history: ContextHistory,
+        val measured: PreparedModelRequest? = null,
+        val targets: List<TrimmableStepSize> = emptyList(),
+        val attachments: List<AttachmentSize> = emptyList(),
+    )
+
+    private val history = window.history
+    private val input = window.resources
+    override val original = LocalOption(input.baseline)
+    private val views = mutableMapOf(original to View(history))
+    private val paid = mutableMapOf<HandoffOption, HandoffPlan>()
+    private val groups = mutableMapOf<TrimGroup, List<TrimmableStepSize>>()
+    private var stats: HistoryTrimStats? = null
+    private var failure: String? = null
+
+    override suspend fun trims(): List<TrimGroup> {
+        require(!input.explicit && !input.attachmentsOnly)
+        if (stats == null) {
+            if (input.smart && history.units.none { it.canTrim && window.allows(it) &&
+                    (input.emergency(input.baseline) || !window.soft(it.batch)) }) return emptyList()
+            val sizes = history.trimStats(provider, params = params, meter = meter)
+            stats = sizes
+            for (steps in ContextPlanner.trim(window, history.trimCandidates(sizes))) {
+                val units = steps.map { history.units(it.messageId)[it.partIndex] }
+                val key = units.first().batch
+                val soft = window.soft(key)
+                if (soft && (key == window.latest || !input.emergency(input.baseline))) continue
+                val changes = units.zip(steps) { unit, step ->
+                    MaterialChange(window.fact(unit), if (step.foldCall) Presentation.SHORT_RECORD else Presentation.RESULT_REFERENCE)
+                }
+                val group = TrimGroup(changes, steps.sumOf { it.savedTokens }, steps.sumOf { it.savedBytes },
+                    units.maxOf(window::material), window.redundant(key), soft)
+                groups[group] = steps
+            }
+        }
+        return groups.keys.toList()
+    }
+
+    private suspend fun project(
+        base: LocalOption,
+        next: ContextHistory,
+        changes: List<MaterialChange>,
+        targets: List<TrimmableStepSize> = emptyList(),
+        attachments: List<AttachmentSize> = emptyList(),
+    ): LocalOption? {
+        val before = views.getValue(base)
+        if (next === before.history) return base
+        val measured = try {
+            remeasure?.invoke(next)
+        } catch (_: UnmeasuredAttachment) {
+            return null // Never substitute arithmetic for an unmeasurable compiled request.
+        }
+        val budget = measured?.budget ?: if (!input.online) {
+            input.baseline.copy(inputTokens = ContextProjection(next).historyTokens(provider, params, meter))
+        } else {
+            // Some callers only inspect the proposal. Such a projection cannot authorize dispatch.
+            base.budget.copy(inputTokens = (base.budget.inputTokens - targets.sumOf { it.savedTokens }).coerceAtLeast(0).toInt(),
+                bodyBytes = (base.budget.bodyBytes - targets.sumOf { it.savedBytes }).coerceAtLeast(0))
+        }
+        val option = LocalOption(budget, base.changes + changes)
+        views[option] = View(next, measured, before.targets + targets, before.attachments + attachments)
+        return option
+    }
+
+    override suspend fun trim(base: LocalOption, groups: List<TrimGroup>): LocalOption? {
+        val view = views.getValue(base)
+        require(!input.explicit && !input.attachmentsOnly && groups.isNotEmpty() && groups.distinct().size == groups.size)
+        val targets = groups.flatMap { group ->
+            require(!group.soft || input.emergency(base.budget))
+            requireNotNull(this.groups[group]) { "Unknown or partial protocol group" }
+        }
+        require(targets.none { it in view.targets })
+        require(targets.all { view.history.facts.trimAllowed(view.history.units(it.messageId)[it.partIndex]) })
+        val next = view.history.trimmed(targets, manual = window.manual != null || input.mode == SelectionMode.TRIM)
+        return project(base, next, groups.flatMap { it.changes }, targets)
+    }
+
+    override suspend fun omit(base: LocalOption, need: Long?): LocalOption {
+        require(!input.online && (input.attachmentsOnly || input.attachments))
+        val view = views.getValue(base)
+        var remaining = need ?: Long.MAX_VALUE
+        val available = window.attachmentTargets(provider, model, meter).takeWhile { item ->
+            val select = remaining > 0L
+            remaining -= history.units(item.messageId)[item.partIndex].tokens
+            select
+        }
+        if (available.isEmpty()) return base
+        val changes = available.map { MaterialChange(window.fact(history.units(it.messageId)[it.partIndex]), Presentation.OMITTED) }
+        return checkNotNull(project(base, view.history.omitting(available), changes, attachments = available))
+    }
+
+    private fun changes(before: ContextHistory, next: ContextHistory) = before.units.mapNotNull { unit ->
+        val updated = next.units(unit.messageId)[unit.index]
+        if (unit.representation == updated.representation) null
+        else MaterialChange(before.facts.fact(unit), next.facts.fact(updated).presentation)
+    }
+
+    override suspend fun reuse(base: LocalOption, borrow: Boolean): LocalOption? {
+        require(input.smart && input.canReuse && (!borrow || input.emergency(base.budget)))
+        val before = views.getValue(base).history
+        val next = before.reuseStages(window, borrow)
+        if (next === before) return base
+        return project(base, next, changes(before, next))
+    }
+
+    override suspend fun restore(base: LocalOption, room: Int): LocalOption? {
+        require(input.smart && !input.rejected && remeasure != null)
+        val before = views.getValue(base).history
+        val next = before.restoreActive(window, room)
+        if (next === before) return null
+        return try {
+            project(base, next, changes(before, next))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onFailure(error)
+            null
+        }
+    }
+
+    override suspend fun handoff(base: LocalOption, target: Int?, borrow: Boolean, closed: Boolean): HandoffOption? {
+        require(input.mode != SelectionMode.TRIM && input.mode != SelectionMode.RECOVERY && !input.rejected)
+        require(!borrow || input.emergency(base.budget))
+        val candidate = views.getValue(base).history
+        val capacity = HandoffBudget(model, provider, base.budget.takeIf { target != null }, target ?: window.target,
+            history.state.policy.strictInputTokens, params, meter)
+        val phase = if (closed) history.work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) } else null
+        val plan = try {
+            candidate.handoffPlan(window, explicit = input.explicit, relax = borrow, budget = capacity,
+                instructions = instructions, range = range ?: phase)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (input.explicit || input.automatic && !base.budget.canSendChat) throw error
+            failure = "handoff_failed"
+            onFailure(error)
+            null
+        } ?: return null
+        val source = when (input.mode) {
+            SelectionMode.AGENT -> plan.agentSource() ?: return null
+            SelectionMode.HANDOFF -> null
+            else -> fingerprint(plan.projection.messages.joinToString { "${it.id}:${it.version()}" } + model.id + ":" + window.high + instructions)
+        }
+        val changes = plan.slices.flatMap { slice ->
+            slice.parts.map { index -> MaterialChange(candidate.facts.fact(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
+        }
+        val offer = HandoffOption(base, changes, plan.estimatedNetTokens, plan.inputTokens.toLong() + capacity.reserve,
+            capacity.canRelieveLimits(plan, base.budget), source)
+        paid[offer] = plan
+        return offer
+    }
+
+    fun resolve(choice: Selection, origin: MaintenanceOrigin, intent: MaintenanceIntent, policy: ResourcePolicy): MaintenancePlan {
+        val selected = choice.local
+        val view = requireNotNull(views[selected]) { "Selection is not from this preparation" }
+        val handoff = choice.handoff?.let {
+            require(it.base === selected)
+            requireNotNull(paid[it]) { "Unverified handoff" }
+        }
+        require(!input.explicit || handoff != null || selected === original)
+        require(!input.canMeasure || selected === original || view.measured != null)
+        val saved = input.baseline.localTokens.toLong() - selected.budget.localTokens
+        return MaintenancePlan(policy, choice, origin, intent, window, stats ?: HistoryTrimStats.Empty, view.targets,
+            view.history, view.measured, handoff, saved + (handoff?.estimatedNetTokens ?: 0L), groups.size,
+            selected.budget.localTokens, choice.relaxed, choice.attempted, failure ?: choice.skipped, view.attachments,
+            choice.reason, choice.deferred)
+    }
+}

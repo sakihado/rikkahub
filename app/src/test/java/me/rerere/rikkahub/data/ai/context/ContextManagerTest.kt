@@ -37,11 +37,11 @@ class ContextManagerTest {
         assertSame(step, measured.step)
         assertEquals(1536, measured.budget.inputLimit)
         val window = ProtectionWindow(history, measured.budget)
-        assertEquals("preference", window.pressure(measured.budget))
+        assertEquals("preference", window.limits.pressure(measured.budget))
         val adaptive = ProtectionWindow(ContextHistory(history.original, ConversationContext()), measured.budget)
-        assertNull(adaptive.pressure(measured.budget))
-        assertEquals("window", adaptive.pressure(measured.budget.copy(inputTokens = 1537)))
-        assertEquals("bytes", adaptive.pressure(measured.budget.copy(bodyLimit = 1024)))
+        assertNull(adaptive.limits.pressure(measured.budget))
+        assertEquals("window", adaptive.limits.pressure(measured.budget.copy(inputTokens = 1537)))
+        assertEquals("bytes", adaptive.limits.pressure(measured.budget.copy(bodyLimit = 1024)))
     }
 
     @Test
@@ -49,11 +49,11 @@ class ContextManagerTest {
         val source = ContextHistory(history.original, ConversationContext())
         val normal = RequestBudget(95_000, 100_000, 0, 100)
         val window = ProtectionWindow(source, normal)
-        assertNull(window.pressure(normal))
+        assertNull(window.limits.pressure(normal))
         val busy = ProtectionWindow(source, normal.copy(trend = InputTrend(growth = 4_000, error = 2_000)))
-        assertEquals("headroom", busy.pressure(normal))
+        assertEquals("headroom", busy.limits.pressure(normal))
         assertEquals(94_000, busy.target)
-        assertNull(busy.pressure(normal.copy(inputTokens = busy.target)))
+        assertNull(busy.limits.pressure(normal.copy(inputTokens = busy.target)))
         assertTrue(window.target > busy.target)
     }
 
@@ -181,10 +181,21 @@ class ContextManagerTest {
     fun `failed handoff keeps original when possible but never dispatches an oversized request`() = runTest {
         val manager = ContextManager(null) { _, _ -> error("handoff failed") }
         var failure: Exception? = null
-        val result = manager.prepare(history, { failure = it }, rejected = true) { it.request(1400) }
+        val retry = manager.prepare(history, { throw it }, rejected = true) { it.request(1400) }
+        assertSame(state, retry.state)
+        assertEquals(history.original, retry.request.messages)
+        // Ordinary preparation can still try a handoff and fall back on generation failure.
+        val old = UIMessage.assistant("证".repeat(24000))
+        val source = ContextHistory(listOf(UIMessage.user("past"), old, UIMessage.user("recent"),
+            UIMessage.assistant("recent answer"), UIMessage.user("now")), state)
+        val result = manager.prepare(source, { failure = it }) {
+            val step = StepRequest(it.render(), TextGenerationParams(Model(contextLength = 64000)))
+            val measured = step.measure(null)
+            measured.copy(budget = measured.budget.copy(reportedBase = measured.budget.inputTokens))
+        }
         assertEquals("handoff failed", failure?.message)
         assertSame(state, result.state)
-        assertEquals(history.original, result.request.messages)
+        assertEquals(source.original, result.request.messages)
         assertTrue(runCatching { manager.prepare(history, {}) { it.request(1700) } }.isFailure)
         assertNull(history.checkpoint)
     }

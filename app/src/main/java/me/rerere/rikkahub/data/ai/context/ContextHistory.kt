@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.context
 
 import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.ai.util.originalReplayLimits
 import me.rerere.rikkahub.data.ai.contextMaterials
@@ -28,6 +29,8 @@ import kotlin.uuid.Uuid
 internal val Conversation.maintenanceTarget get() =
     "$id:$assistantId:${config?.modelChoice}:${config?.acp != null}:${config?.bindingProblem}:" +
         fingerprint(me.rerere.rikkahub.utils.JsonInstant.encodeToString(config?.role))
+
+internal data class AttachmentSummary(val count: Int, val omitted: Int)
 
 /** A snapshot scoped to the selected branch. Cursor validation is separate from unit visibility. */
 internal class ContextHistory(
@@ -59,6 +62,22 @@ internal class ContextHistory(
     private val visibleIds = modelBranch.mapTo(hashSetOf()) { it.id }
     fun excluded(id: Uuid) = id !in visibleIds
 
+    /** Counts user-visible originals from the canonical branch, not placeholders in a request projection. */
+    fun attachmentSummary(): AttachmentSummary {
+        var count = 0
+        var omitted = 0
+        fun countPart(part: UIMessagePart) {
+            if (!part.isAttachmentPart()) return
+            count++
+            if (part.isOmitted()) omitted++
+        }
+        for (message in modelBranch) for (part in message.parts) {
+            if (part is UIMessagePart.Tool && part.isLocallyOwned) part.output.forEach(::countPart)
+            else countPart(part)
+        }
+        return AttachmentSummary(count, omitted)
+    }
+
     // A notice can follow the response. Only the local call's own durable row can confirm it.
     val committedReply get() = committed.last { it.originalSite == null || it.role == MessageRole.ASSISTANT }.also {
         check(!excluded(it.id) && it.committedPartCount == it.parts.size &&
@@ -66,6 +85,7 @@ internal class ContextHistory(
     }
 
     val ids = branch.map { it.id }
+    val facts by lazy { HistoryFacts(this) }
     val limits by lazy { modelBranch.originalReplayLimits() }
     val modelPositions by lazy { modelBranch.withIndex().associate { it.value.id to it.index } }
     private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
@@ -352,7 +372,7 @@ internal class ContextHistory(
         val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
         val trimmable = if (excluded) emptySet() else message.inspectToolPayloads(
             replay = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
-            include = { items[it].canTrim && limits[message.id]?.trim != false },
+            include = { facts.trimAllowed(items[it]) },
             allowFold = { parallel[items[it].batch] == 1 && limits[message.id]?.fold != false },
         ).steps.mapTo(mutableSetOf()) { it.partIndex }
         val body = when {

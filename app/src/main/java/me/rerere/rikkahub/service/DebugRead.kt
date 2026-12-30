@@ -20,10 +20,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.executionState
-import me.rerere.rikkahub.data.ai.context.MaterialUse
-import me.rerere.rikkahub.data.ai.context.materialUses
 import me.rerere.rikkahub.data.ai.context.hasPrefix
-import me.rerere.rikkahub.data.ai.context.ProtectionWindow
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -228,15 +225,14 @@ internal suspend fun debugReadView(
             val activeId = chat.replyNode?.currentMessage?.id
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
-            val recent = ProtectionWindow(history, RequestBudget(0, 1, 0, Long.MAX_VALUE)).batches
-            val automatic = history.materialUses(recent, explicit = emptySet())
+            val facts = history.facts
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
                 node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, history.displayCard(message)) }
             }.drop(offset).take(limit + 1).toList()
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
                 put("explicitActiveRefs", history.work.active.size)
-                put("automaticActiveParts", automatic.values.count { it == MaterialUse.ACTIVE })
+                put("automaticActiveParts", facts.inferredActive)
                 if (rows.size > limit) put("nextOffset", offset + limit)
                 putJsonArray("messages") {
                     rows.take(limit).forEach { (node, index, message) ->

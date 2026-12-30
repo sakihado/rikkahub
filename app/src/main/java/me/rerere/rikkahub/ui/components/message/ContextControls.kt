@@ -306,7 +306,7 @@ private fun ContextSheet(
                     fun command(action: ContextAction, index: Int = -1, text: String = "", trim: Boolean = false) =
                         ContextCommand(id, originalVersion, action, index, text, trim)
                     fun apply(action: ContextAction, index: Int = -1, text: String = "", trim: Boolean = false) {
-                        run { execute(command(action, index, text, trim)).also { dismiss() }; Unit }
+                        run { execute(command(action, index, text, trim)).let { dismiss() } }
                     }
                     when (page) {
                         is ContextPage.Exclusion -> {
@@ -319,7 +319,7 @@ private fun ContextSheet(
                                 Text(stringResource(R.string.context_message_exclude_protection))
                             }
                             Button(enabled = canWrite, onClick = {
-                                apply(if (status.excluded) ContextAction.INCLUDE else ContextAction.EXCLUDE)
+                                apply(status.visibilityAction)
                             }) {
                                 Text(stringResource(if (status.excluded) R.string.context_message_include else R.string.context_message_exclude))
                             }
@@ -327,7 +327,7 @@ private fun ContextSheet(
                         is ContextPage.Protect -> {
                             Heading("原文保护")
                             Text("正文保护不阻止工具裁剪。整条保护保留原本有效的预览，不展开超大归档。")
-                            if (status.hasBody) Button(enabled = canWrite, onClick = {
+                            if (status.allows(ContextAction.PIN_BODY)) Button(enabled = canWrite, onClick = {
                                 apply(if (status.bodyPinned) ContextAction.UNPIN_BODY else ContextAction.PIN_BODY)
                             }) { Text(if (status.bodyPinned) "取消正文保护" else "保护消息正文") }
                             if (status.tools.isNotEmpty()) OutlinedButton(enabled = canWrite,
@@ -337,27 +337,27 @@ private fun ContextSheet(
                         }
                         is ContextPage.Trim -> {
                             Heading("裁剪本条工具结果")
-                            Text("仅处理本条内可回读且有收益的材料，最多 ${status.tools.count { it.canTrim }} 项。正文不变。")
-                            Button(enabled = canWrite, onClick = { apply(ContextAction.TRIM) }) { Text("确认裁剪") }
+                            Text("仅处理本条内可回读且有收益的材料，最多 ${status.trimCount} 项。正文不变。")
+                            Button(enabled = canWrite && status.allows(ContextAction.TRIM), onClick = { apply(ContextAction.TRIM) }) { Text("确认裁剪") }
                         }
                         is ContextPage.Summary -> {
                             Heading("压缩本条消息")
                             var focus by remember { mutableStateOf("") }
                             var draft by remember { mutableStateOf(status.summary.orEmpty()) }
-                            var trim by remember { mutableStateOf(status.summary == null && status.tools.any { it.canTrim }) }
+                            var trim by remember { mutableStateOf(status.summary == null && status.allows(ContextAction.TRIM)) }
                             Text("原文约 ${status.bodyTokens} · 工具约 ${status.tools.sumOf { it.tokens }} tokens")
-                            if (status.tools.any { it.canTrim }) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            if (status.allows(ContextAction.TRIM)) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Checkbox(trim, { trim = it }); Text("同时裁剪可恢复的工具结果")
                             }
                             OutlinedTextField(focus, { focus = it }, Modifier.fillMaxWidth(), label = { Text("额外指令（可选）") })
-                            Button(enabled = canWrite && status.canSummarize, onClick = {
+                            Button(enabled = canWrite && status.allows(ContextAction.SUMMARY), onClick = {
                                 run { draft = execute(command(ContextAction.PREVIEW, text = focus)).text }
                             }) { Text(if (draft.isEmpty()) "生成摘要" else "从原文重新生成") }
                             if (draft.isNotEmpty() || status.summary != null) {
                                 OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), label = { Text("摘要预览与编辑") }, maxLines = 12)
                                 val tokens = estimateText(draft)
                                 Text("约 $tokens tokens · 预计节省 ${status.bodyTokens - tokens}")
-                                Button(enabled = canWrite && status.canSummarize && draft.isNotBlank(),
+                                Button(enabled = canWrite && status.allows(ContextAction.SUMMARY) && draft.isNotBlank(),
                                     onClick = { apply(ContextAction.SUMMARY, text = draft, trim = trim) }) {
                                     Text(if (tokens >= status.bodyTokens) "无正文收益，仍应用" else "确认应用")
                                 }
@@ -377,10 +377,10 @@ private fun ContextSheet(
                                     offset = response.nextOffset
                                 }
                             }) { Text(if (start == 0) "查看上次结果" else "下一页") } }
-                            if (!status.excluded) FlowRow {
-                                if (tool.canTrim) TextButton(enabled = canWrite,
+                            if (status.allows(ContextAction.PIN_TOOL, tool.index)) FlowRow {
+                                if (status.allows(ContextAction.TRIM, tool.index)) TextButton(enabled = canWrite,
                                     onClick = { apply(ContextAction.TRIM, tool.index) }) { Text("裁剪结果") }
-                                if (!tool.pinned) TextButton(enabled = canWrite, onClick = {
+                                if (status.allows(ContextAction.NEXT, tool.index)) TextButton(enabled = canWrite, onClick = {
                                     apply(if (tool.temporary) ContextAction.CANCEL_NEXT else ContextAction.NEXT, tool.index)
                                 }) { Text(if (tool.temporary) "取消下次保留" else "下次带上") }
                                 TextButton(enabled = canWrite, onClick = {
@@ -406,10 +406,10 @@ private fun ContextSheet(
                                     Text(stringResource(if (status.excluded) R.string.context_message_include else R.string.context_message_exclude))
                                 }
                                 if (!status.excluded) {
-                                    TextButton(onClick = { open(ContextPage.Protect(id)) }) { Text("原文保护") }
-                                    if (status.canSummarize) TextButton(onClick = { open(ContextPage.Summary(id)) }) {
+                                    if (status.canProtect) TextButton(onClick = { open(ContextPage.Protect(id)) }) { Text("原文保护") }
+                                    if (status.allows(ContextAction.SUMMARY)) TextButton(onClick = { open(ContextPage.Summary(id)) }) {
                                         Text(if (status.summary == null) "压缩本条" else "编辑或重新生成") }
-                                    if (status.hasBody && (status.coveredCount > 0 || status.summary != null)) {
+                                    if (status.canRestore) {
                                         TextButton(enabled = canWrite, onClick = { apply(ContextAction.RESTORE) }) { Text("恢复原文") }
                                     }
                                     if (status.temporary) TextButton(enabled = canWrite,

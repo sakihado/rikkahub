@@ -8,6 +8,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.projectParts
 import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.CompletedBatch
 import me.rerere.rikkahub.data.model.CoveredSlice
@@ -103,7 +104,7 @@ internal suspend fun ContextHistory.handoffPlan(
         val group = range.filterNot { it.covered }
         val available = group.filterNot {
             it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
-                it.part.isAttachmentPart() && window.material(it) == MaterialUse.ACTIVE ||
+                it.part.isAttachmentPart() && !it.part.isOmitted() ||
                 !relax && it.batch in window.batches
         }
         if (available.isEmpty()) return

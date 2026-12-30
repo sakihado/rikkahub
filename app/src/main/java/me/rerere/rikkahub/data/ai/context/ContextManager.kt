@@ -32,6 +32,8 @@ internal class ContextManager(
     private val validate: (ContextHistory) -> Unit = {},
     private val manualParams: TextGenerationParams = TextGenerationParams(manualModel, customHeaders = manualModel.customHeaders),
     private val meter: RequestMeter = RequestMeter.PROVIDERLESS,
+    private val information: InformationPolicy = InformationPolicy.AGENT,
+    private val policy: ResourcePolicy = WorkloadPolicy,
     private val handoff: suspend (ContextProjection, String) -> String,
 ) {
     init {
@@ -64,7 +66,7 @@ internal class ContextManager(
         range: HandoffRange? = null,
     ): ContextHistory {
         val start = System.nanoTime()
-        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range, params = manualParams, meter = meter)
+        val plan = history.planMaintenance(origin, MaintenanceIntent.HANDOFF, provider, keep, instructions, manualModel, range = range, params = manualParams, meter = meter, information = information, policy = policy)
         return applyManual(plan, start)
     }
 
@@ -82,7 +84,8 @@ internal class ContextManager(
         currentCoroutineContext().ensureActive()
         validate(history)
         var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider, manualParams, meter) else plan.afterTrim
-        val noGain = plan.requiresModel && plan.intent == MaintenanceIntent.SMART && after >= plan.afterTrim
+        val local = plan.selection.local.budget
+        val noGain = plan.requiresModel && !plan.policy.acceptGenerated(window.resources.mode, local, local.copy(inputTokens = after))
         if (noGain) {
             result = plan.candidate
             after = plan.afterTrim
@@ -121,10 +124,10 @@ internal class ContextManager(
         rejected: Boolean = false,
         agent: AgentCompaction? = null,
         retryReceipt: String? = null,
-        alreadyAttempted: Boolean = false,
         chat: Conversation? = null,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
+        require(!rejected || agent == null)
         val start = System.nanoTime()
         val policy = history.state.policy
         suspend fun measure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
@@ -160,10 +163,11 @@ internal class ContextManager(
         val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
             model = request.step.params.model, params = request.step.params, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
-            localRecovery = retryReceipt != null || rejected && alreadyAttempted, meter = meter, onFailure = onFailure,
+            localRecovery = retryReceipt != null, meter = meter, onFailure = onFailure,
+            information = information, policy = this.policy,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
-            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range, meter = meter,
+            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range, meter = meter, information = information, policy = this.policy,
         )
         validate(history)
         plan.deferred?.let { trace(it, initial.inputTokens) }
@@ -173,7 +177,7 @@ internal class ContextManager(
             return PreparedContext(request.step, initial, history.state)
         }
         val window = plan.window
-        val reason = checkNotNull(plan.reason)
+        val reason = plan.reason ?: plan.skipReason ?: "local"
         trace(reason, window.high)
         trace("target", window.target)
         trace("recent_tokens", window.recentTokens)
@@ -198,7 +202,7 @@ internal class ContextManager(
             try {
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
-                if (next.budget.fits && (agent != null || next.budget.improves(request.budget))) {
+                if (next.budget.fits && plan.policy.acceptGenerated(window.resources.mode, plan.selection.local.budget, LocalOption(next.budget).budget)) {
                     request = next
                     candidate = compressed
                     result = "handoff"
@@ -224,6 +228,7 @@ internal class ContextManager(
                     MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
                     model = request.step.params.model, params = request.step.params, budget = request.budget, localRecovery = true,
                     remeasure = { remeasure(it, result) }, meter = meter, onFailure = onFailure,
+                    information = information, policy = this.policy,
                 )
                 request = applied.measured ?: request
                 candidate = applied.candidate
@@ -267,7 +272,7 @@ internal suspend fun ContextHistory.trimCandidates(
 ) = trimCandidates(trimStats(provider, meter = meter))
 
 internal fun ContextHistory.trimCandidates(stats: HistoryTrimStats): List<TrimmableStepSize> =
-    stats.steps.filter { !it.trimmed && units(it.messageId)[it.partIndex].canTrim }
+    stats.steps.filter { !it.trimmed && facts.trimAllowed(units(it.messageId)[it.partIndex]) }
 
 internal suspend fun ContextHistory.manualTrim(
     provider: ProviderSetting?,

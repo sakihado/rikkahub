@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -31,4 +32,14 @@ internal fun Conversation.displayUsage(settings: Settings, limit: Int?, meter: R
             ContextProjection(ContextHistory(this, settings.dataAccess(this)))
                 .historyTokens(target?.setting, target.replayParams(bindConfig(settings)), meter)
         }
+    }
+
+/** Local estimate only. Count controls on selected originals, not protocol placeholders. */
+internal suspend fun Conversation.historyEstimate(settings: Settings, meter: RequestMeter) =
+    settings.localTarget(this).let { target ->
+        val history = ContextHistory(this, settings.dataAccess(this))
+        val attachments = history.attachmentSummary()
+        meter.estimateHistoryBytes(ContextProjection(history).render().requestHistory().expandNotices(),
+            target?.setting, target.replayParams(bindConfig(settings)))
+            .copy(attachmentCount = attachments.count, omittedCount = attachments.omitted)
     }
