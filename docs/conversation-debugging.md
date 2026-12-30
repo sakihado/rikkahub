@@ -55,6 +55,7 @@
 
 - v2 维护 `rows` 是当前可用的原件，不是气泡。优先成对使用同一行的 `messageId`、`cuts`（原件内块数）。指定回答候选的 `MESSAGE` 作用于整组；若用候选坐标的 `BATCHES`，只接受可对应到完整响应的截止位置。确认必须复用预览的目标、选区和版本，不能沿用另一次预览的编号。
 - `intent` 默认 `SMART`，也可 `TRIM_ONLY`、`HANDOFF`。`scope` 默认 `AUTO`，或 `ALL`；`BEFORE`、`MESSAGE`、`PHASE`、`BATCHES` 要求 `messageId`，阶段用结束消息，批次还需 `throughParts`（取自该回复的 `cuts`，不是工具序号）。`protect` 为本次额外保护的消息 ID 列表，`protectActive` 默认 true，`includeAttachments` 默认 false。
+- `compactReads=true` 只适用于 `TRIM_ONLY` + `MAX`、保护活跃资料且不省略附件。预览的 `indexedCalls` 是将共用索引的操作数，不是索引数。未指定时不启用。
 - `goal` 为 `AUTO`、`MAX`、`RELEASE` 或 `SIZE`，后两者要求正整数 `tokens`。交接可附 `focus`。执行另需授权：`debug_action(target, action="maintain", options=原选项, version=预览版本)`。智能计划显示需要模型时，确认费用后额外传 `confirmModel=true`；明确的 `HANDOFF` 自身即申请模型调用。预览版本不是授权。失效后重新预览，不自动重试。
 - 调用 `debug_conversation` 检查执行终态，模型任务由目标压缩任务报告完成，不把调度成功当作写入。`debug_read(view="context")` 的 `maintenance` 含主 Agent 请求的交接结果，`followUp` 是维护后缓存读和回读次数，不包含历史参数。旧命令的 `keep` 仍是可见消息数。
 

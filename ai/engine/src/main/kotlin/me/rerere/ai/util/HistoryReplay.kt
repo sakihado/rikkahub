@@ -2,8 +2,10 @@ package me.rerere.ai.util
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.agent.advanceQuestion
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.ReplayQuestion
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.projectParts
@@ -38,8 +40,8 @@ private fun UIMessagePart.plainForServerPrefix(): Boolean = when (this) {
     else -> plainText()
 }
 
-/** Mixed transcripts retain call envelopes and every server block. Only a plain prefix
- * separated from the first server item by a complete local batch can be shortened. */
+/** Legacy transcripts and handoff cuts need a provable prefix. Result replacement in
+ * an immutable response can also be safe without permitting a cut there. */
 fun UIMessage.localPrefixLimit(): Int {
     val first = parts.indexOfFirst { it is UIMessagePart.ServerTool }
     if (first < 0) return parts.size
@@ -49,10 +51,24 @@ fun UIMessage.localPrefixLimit(): Int {
     return parts.indexOfFirst { it is UIMessagePart.Tool && it.stepIndex == guard }
 }
 
+private fun UIMessagePart.plainContext() = plainText() || this is UIMessagePart.Reasoning && metadata.isNullOrEmpty()
+
+/** In v2 a leading completed server item is not a sibling or a local result. Keep the
+ * whole response envelope (including the server item); only change the local output.
+ * Never infer this from adjacency in a merged transcript or from a destination dropping it. */
+fun UIMessage.localResultLimit(): Int {
+    if (originalSite?.stepId == null) return localPrefixLimit()
+    if (parts.none { it is UIMessagePart.ServerTool }) return parts.size
+    val first = parts.indexOfFirst { it is UIMessagePart.Tool }
+    if (first < 0 || !hasLocalTimeline() || parts.take(first).any { !it.plainContext() && !it.plainForServerPrefix() } ||
+        parts.drop(first).any { it !is UIMessagePart.Tool || !it.plainForServerPrefix() }) return 0
+    return parts.size
+}
+
 /** Only replace a complete plain batch. Thinking, signatures and protocol tails belong to their own step. */
 fun UIMessage.foldableBatches(tail: Boolean, eligible: (Int) -> Boolean): List<IntRange> {
     if (role != MessageRole.ASSISTANT || committedPartCount != null && committedPartCount != parts.size ||
-        !hasReliableSteps()) return emptyList()
+        !hasReliableSteps() || partialToolSteps.isNotEmpty()) return emptyList()
     val calls = parts.indices.filter { parts[it] is UIMessagePart.Tool }
     fun tool(i: Int) = parts[i] as UIMessagePart.Tool
     val groups = calls.groupBy { tool(it).stepIndex }.values.toList()
@@ -67,10 +83,7 @@ fun UIMessage.foldableBatches(tail: Boolean, eligible: (Int) -> Boolean): List<I
             if (live && (committedPartCount == null || last == calls.last())) continue
             // Keep ordinary thinking verbatim; it is not a saving. Opaque reasoning metadata
             // (signatures, encrypted reasoning or structured details) locks its own step.
-            if (last - first + 1 != group.size || prefix.any { i ->
-                    val part = parts[i]
-                    !part.plainText() && !(part is UIMessagePart.Reasoning && part.metadata.isNullOrEmpty())
-                }) continue
+            if (last - first + 1 != group.size || prefix.any { !parts[it].plainContext() }) continue
             // Removing the result boundary would prepend receipt text to the next assistant
             // block. Do not put anything in front of a signed thought or a protocol-only part.
             val next = groups.getOrNull(n + 1)
@@ -129,7 +142,7 @@ fun UIMessage.renderHistoryTrim(
             origins.add(index)
             val part = parts[index++]
             when {
-                !part.isHistoryTrimmed() || part.foldRequested -> add(part)
+                !part.isHistoryTrimmed() -> add(part)
                 part is UIMessagePart.Tool && part.canTrimClientTool() -> {
                     val retained = part.metadata?.minus(setOf("trimmed", "trimmed_bytes", "context_ref", "fold_call"))
                     add(part.copy(output = listOf(reference(part.historyMarker(fallback))),
@@ -147,26 +160,54 @@ fun UIMessage.renderHistoryTrim(
     return projectParts(rendered, origins::get)
 }
 
-/** The existing conservative mixed-protocol restrictions apply across a whole answer, not
- * just inside each newly independent response. Never infer a batch from neighboring calls. */
-data class ReplayLimits(val trim: Boolean, val fold: Boolean)
+/** A result reference keeps the native envelope. A short record also removes a result
+ * boundary. Neither permission proves that the entire preceding history can be handed off. */
+data class ReplayLimits(val trim: Boolean, val fold: Boolean, val cut: Boolean)
 
 fun List<UIMessage>.originalReplayLimits(): Map<kotlin.uuid.Uuid, ReplayLimits> = buildMap {
-    val answers = this@originalReplayLimits.filter { it.originalSite?.questionId != null }
-        .groupBy { checkNotNull(it.originalSite).candidateId }
+    val answers = mutableMapOf<kotlin.uuid.Uuid, MutableList<UIMessage>>()
+    val anchored = mutableSetOf<kotlin.uuid.Uuid>()
+    var input: ReplayQuestion? = null
+    for (row in this@originalReplayLimits) {
+        input = row.advanceQuestion(input)
+        val site = row.originalSite ?: continue
+        if (site.questionId == null) continue
+        answers.getOrPut(site.candidateId) { mutableListOf() }.add(row)
+        val segment = row.executionSegments.singleOrNull() ?: continue
+        if (segment.intact && segment.start == 0 && segment.endExclusive == row.parts.size &&
+            segment.matchesAnchor(input?.last) && (site.replayGroup == null || site.replayGroup == input?.group)) {
+            anchored += row.id
+        }
+    }
     for (rows in answers.values) {
         val firstServer = rows.indexOfFirst { row -> row.parts.any { it is UIMessagePart.ServerTool } }
         val mixed = firstServer >= 0 && rows.size > 1
+        // Retain the conservative prefix rule for a handoff, not for local output references.
         val guard = if (mixed && rows.all { row -> row.parts.all { it.plainForServerPrefix() } }) {
             rows.take(firstServer).indexOfLast { it.getTools().isNotEmpty() }
         } else -1
         for ((i, row) in rows.withIndex()) {
+            val site = checkNotNull(row.originalSite)
+            val calls = row.parts.indices.filter { row.parts[it] is UIMessagePart.Tool }
+            val paired = site.stepId != null && calls.isNotEmpty() && row.committedPartCount == row.parts.size &&
+                row.executionSegments.singleOrNull()?.let { it.start == 0 && it.endExclusive == row.parts.size } == true &&
+                row.partialToolSteps.isEmpty() && row.hasLocalTimeline() && calls.all { index ->
+                    val tool = row.parts[index] as UIMessagePart.Tool
+                    index in site.receipts && tool.stepIndex == row.stepCount && tool.isLocallyOwned &&
+                        tool.isExecuted && !tool.retired && !tool.outcomeUnknown && !tool.isInterrupted
+                }
             val next = rows.getOrNull(i + 1)
-            val boundary = next == null || next.parts.all { part ->
-                part.plainText() || part is UIMessagePart.Tool && part.followingPartCount == 0 &&
+            val boundary = next == null || next.role == MessageRole.USER || next.parts.all { part ->
+                part.plainContext() || part is UIMessagePart.Tool && part.followingPartCount == 0 &&
                     part.metadata.orEmpty().keys.all { it in presentationKeys }
             }
-            put(row.id, ReplayLimits(trim = !mixed || i < guard, fold = !mixed && boundary))
+            // A transport failure or denial can have an unstructured error as its only
+            // evidence. Preserve it and the parallel group; SUCCESS still says nothing
+            // about a returned shell exit code, which belongs in the marker itself.
+            val returned = paired && calls.all { it in site.successfulCalls }
+            val trim = if (calls.isEmpty()) !mixed else returned && row.localResultLimit() == row.parts.size
+            val fold = returned && row.id in anchored && boundary && row.parts.none { it is UIMessagePart.ServerTool }
+            put(row.id, ReplayLimits(trim, fold, cut = paired && row.id in anchored && (!mixed || i < guard)))
         }
     }
 }

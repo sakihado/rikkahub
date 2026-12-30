@@ -470,7 +470,7 @@ internal class ConversationContextController(
         check(!session.isGenerating) { context.getString(R.string.chat_trim_history_blocked_generating) }
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
-        val history = ContextHistory(conversation)
+        val history = ContextHistory(conversation, settings.dataAccess(conversation))
         val target = settings.localTarget(conversation)
         history.requireConfirmed(version, target?.model, target?.requestKey)
         val model = target?.model ?: Model()
@@ -528,9 +528,10 @@ internal class ConversationContextController(
                 return@withContext ContextResponse(text, estimateText(text).toInt())
             }
             val target = settings.localTarget(conversation)
-            val next = history.applyCommand(command, target?.setting, target.replayParams(conversation), meter = meter)
+            val access = settings.dataAccess(conversation)
+            val next = history.applyCommand(command, target?.setting, target.replayParams(conversation), meter, trimAccess = access)
             session.commitContext(history, next.state, requireIdle = true) {
-                requireBinding(it, target, settings.dataAccess(conversation))
+                requireBinding(it, target, access)
             }
             ContextResponse()
         }

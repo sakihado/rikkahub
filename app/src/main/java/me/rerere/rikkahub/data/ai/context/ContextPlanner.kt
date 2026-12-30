@@ -75,7 +75,7 @@ internal object ContextPlanner {
         return batches.dropLast(keep).mapNotNull { row ->
             val tools = row.getTools()
             if (tools.any { !it.isLocallyOwned || it.lacksFinalResult } ||
-                history.limits[row.id]?.trim == false || !row.hasLocalTimeline() ||
+                history.limits[row.id]?.cut == false || !row.hasLocalTimeline() ||
                 row.localPrefixLimit() < row.parts.size || history.units(row.id).none { !it.covered }) return@mapNotNull null
             CompletedBatch(question, row.id, row.parts.size, tools.last().toolCallId)
         }
@@ -84,13 +84,16 @@ internal object ContextPlanner {
     fun completedPrefix(history: ContextHistory): CompletedBatch? = completedPrefixes(history).lastOrNull()
 
     /** A manual tail is a lower bound. Never leave a reply detached from its request. */
-    fun compactableCount(messages: List<UIMessage>, keep: Int): Int {
+    fun compactableCount(messages: List<UIMessage>, keep: Int, regenerating: Uuid? = null): Int {
         var cut = (messages.size - keep.coerceAtLeast(0)).coerceAtLeast(0)
         val lastUser = messages.indexOfLast { it.startsTurn }
         val open = messages.withIndex().indexOfFirst { (index, message) ->
             val inLatestTurn = lastUser < 0 || index >= lastUser
+            // Settlement is historical. A superseded v2 stop cannot own a later question;
+            // the unresolved operation itself stays hard evidence (including UNKNOWN).
+            val mayOwnExecution = inLatestTurn || message.originalSite?.stepId == null || message.answerOrInput == regenerating
             message.stopReason == AssistantStopReason.RUNNING ||
-                message.stopReason == AssistantStopReason.AWAITING_APPROVAL ||
+                mayOwnExecution && message.stopReason == AssistantStopReason.AWAITING_APPROVAL ||
                 message.hasUncommittedParts ||
                 (inLatestTurn && (message.parts.any { it.incomplete } || message.canContinueFromBreakpoint()))
         }
@@ -140,7 +143,7 @@ internal class ProtectionWindow(
     }
 
     fun redundant(batch: BatchKey?) = groups[batch].orEmpty().all {
-        it.covered || it.representation == Representation.REFERENCE || information.redundant(material(it))
+        it.covered || it.folded || information.redundant(material(it))
     }
 
     fun soft(batch: BatchKey?) = batch in batches || batch in active
@@ -153,8 +156,8 @@ internal class ProtectionWindow(
 
     // The stable preview category describes a range/batch hold, not the target meter's veto.
     // The actual trim offers already passed facts.trimAllowed and protocol measurement.
-    fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = unit.canTrim && allows(unit) &&
-        facts.batchSafe(unit) && (relax || unit.batch !in active)
+    fun permitsTrim(unit: ContextUnit, relax: Boolean = false) = facts.trimAllowed(unit) && allows(unit) &&
+        (relax || unit.batch !in active)
 
     var recentTokens = 0
         private set
@@ -185,6 +188,6 @@ internal class ProtectionWindow(
         val stop = (0 until current).firstOrNull { i ->
             messages[i].id in kept || !relax && messages[i].id in recent
         } ?: current
-        return ContextPlanner.compactableCount(messages, messages.size - stop)
+        return ContextPlanner.compactableCount(messages, messages.size - stop, history.state.regeneratingReplyId)
     }
 }

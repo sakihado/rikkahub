@@ -5,6 +5,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.model.BodySummary
 import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -86,22 +87,26 @@ internal suspend fun ContextHistory.applyCommand(
     provider: ProviderSetting?,
     params: TextGenerationParams? = null,
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
+    trimAccess: DataAccess? = null,
 ): ContextHistory {
     suspend fun trim(ids: Set<Uuid>, owner: Uuid? = null): ContextHistory {
         val slot = command.index.takeIf { it >= 0 }
-        val targets = trimCandidates(trimStats(provider, slot, params, meter)).filter {
+        // The command was confirmed against the owner's message. Never substitute the
+        // owner's full transcript for the current model grant when pricing a trim.
+        val scoped = trimAccess?.let(::forAccess) ?: this
+        val targets = scoped.trimCandidates(scoped.trimStats(provider, slot, params, meter)).filter {
             it.messageId in ids && (slot == null || it.partIndex == slot)
         }
         if (owner == null && targets.isEmpty()) {
             throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
         }
-        return trimmed(targets, manual = true, owner = owner)
+        return scoped.trimmed(targets, manual = true, owner = owner)
     }
     val card = cards[command.messageId]
     if (card != null) {
         validateCommand(command)
         if (command.index >= 0 || command.action == ContextAction.SUMMARY) {
-            return applyCommand(resolve(command), provider, params, meter)
+            return applyCommand(resolve(command), provider, params, meter, trimAccess)
         }
         val ids = card.ids.toSet()
         if (command.action == ContextAction.EXCLUDE) {
@@ -148,7 +153,7 @@ internal suspend fun ContextHistory.applyCommand(
         next = next.copy(pins = next.pins + sources,
             retain = next.retain.filterNotTo(mutableSetOf()) { it in liveRetain && it.source in sources },
             trimmed = next.trimmed.mapTo(mutableSetOf()) { ref ->
-                if (sources.any { it.messageId == ref.messageId && it.index == ref.partIndex }) ref.copy(owner = null) else ref
+                if (sources.any { it.messageId == ref.messageId && it.index == ref.partIndex }) ref.copy(owner = null, resultChoice = null) else ref
             })
     }
     when (command.action) {
@@ -172,10 +177,20 @@ internal suspend fun ContextHistory.applyCommand(
             if (units(message.id).any { it.firstCoverage != null && it.part is me.rerere.ai.ui.UIMessagePart.Text }) retain(body)
         }
         ContextAction.RESTORE -> {
+            if (tool != null) {
+                val choice = checkNotNull(units(message.id)[tool.index].intent)
+                return copy(state = next.copy(trimmed = next.trimmed - choice))
+            }
             val old = summary(message)
             if (old != null) next = next.copy(
                 summaries = next.summaries - old,
-                trimmed = next.trimmed.filterNotTo(mutableSetOf()) { it.owner == old.id },
+                trimmed = next.trimmed.mapNotNullTo(mutableSetOf()) { ref ->
+                    when (old.id) {
+                        ref.owner -> ref.undoFold()
+                        ref.resultChoice?.owner -> ref.copy(resultChoice = null)
+                        else -> ref
+                    }
+                },
             )
             if (!status.bodyPinned) retain(body)
         }

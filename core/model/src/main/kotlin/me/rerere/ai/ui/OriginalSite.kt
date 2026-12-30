@@ -22,6 +22,8 @@ data class OriginalSite(
     val replayGroup: String? = null,
     val inputView: String? = null,
     val imported: Boolean = false,
+    // Executor receipts, not an assertion about a command's exit status or returned data.
+    val successfulCalls: Set<Int> = emptySet(),
 ) {
     val personal get() = origin == UserOrigin.USER
     val supplement get() = personal && questionId != null

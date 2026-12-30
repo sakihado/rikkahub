@@ -5,6 +5,10 @@ import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UserOrigin
 import me.rerere.ai.ui.ReplayQuestion
@@ -521,6 +525,10 @@ class OriginalContextTest {
         assertEquals(Presentation.WITHHELD, withheld.presentation)
         assertFalse(withheld.carriesArguments || withheld.carriesResult || withheld.recoverable)
         assertFalse("archive-preview" in wire(denied))
+        val owner = ContextHistory(base)
+        val command = ContextCommand(response.id, owner.statusFor(response.id)!!.version, ContextAction.TRIM, 0)
+        assertTrue(runCatching { owner.applyCommand(command, a, params, AppRequestMeter, trimAccess = DataAccess()) }
+            .exceptionOrNull() is ContextArgumentException)
         val trimmed = granted.command(response.id, ContextAction.TRIM, 0)
         val ref = Regex("t:[0-9a-f]{20}").find(wire(trimmed))!!.value
         val again = step()
@@ -838,5 +846,179 @@ class OriginalContextTest {
             }
         }
         assertEquals(listOf(false, false, true, false), observed)
+    }
+
+    @Test fun `index scopes end at adopted supplements and lookup copies lose access with their originals`() = isolated {
+        val grant = DataAccess(historyScope = chat.assistantId)
+        val archive = archives.write(chat.id, "only-in-archive-" + "x".repeat(40000))
+        val preview = UIMessagePart.Text("private-preview-".repeat(100), archive.metadata)
+        val responseIds = mutableListOf<Uuid>()
+        var source = chat.copy(contextState = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1)))
+        for (i in 1..4) {
+            val read = call(name = "conversation_read").copy(arguments = """{"conversation_id":"same-object"}""")
+            val batch = if (i == 3) step(input) else step()
+            val response = ModelResponse(batch.id, listOf(read))
+            responseIds.add(response.id)
+            val receipt = if (i == 1) LocalResult(read.id, LocalResult.Outcome.SUCCESS, listOf(preview))
+                else result(read, """{"total":1,"messages":[{"text":"version-$i-${"x".repeat(800)}"}]}""")
+            source = if (i == 3) source.append(input, batch, response, receipt) else source.append(batch, response, receipt)
+        }
+        val tail = step()
+        val last = call("last")
+        val saved = repo.insertConversation(source.append(tail, ModelResponse(tail.id, listOf(last)), result(last, "last-visible")))
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX, compactReads = true)
+        val initial = ContextHistory(saved, grant)
+        val plan = initial.planMaintenance(MaintenanceOrigin.USER, options.intent, a, model = model,
+            options = options, params = params, meter = AppRequestMeter)
+        val indexed = ContextManager(a, meter = AppRequestMeter) { _, _ -> error("paid") }.applyManual(plan, System.nanoTime())
+        assertEquals(4, plan.targets.count { it.compact })
+        assertTrue(saved.contextState.trimmed.isEmpty())
+        repo.commitConversation(saved, saved.copy(contextState = indexed.state))
+        val reopened = reopen(saved.id)
+        var view = ContextHistory(reopened, grant)
+        val body = wire(view)
+        val groups = Regex("g:[a-f0-9]{20}").findAll(body).map { it.value }.toList()
+        assertEquals(2, groups.distinct().size)
+        val supplement = body.indexOf("android-constraint")
+        assertTrue(body.indexOf(groups.first()) < supplement && supplement < body.indexOf(groups.last()))
+        assertTrue("last-visible" in body && "private-preview" !in body && "version-" !in body)
+        assertTrue(view.checkpoints.isEmpty())
+        val other = a.copy(apiKey = "other")
+        assertTrue(groups.all { it in wire(view, other) })
+        assertEquals(body, wire(view))
+        fun tool(id: Uuid) = createConversationHistoryTool(ConversationHistoryReader(archives, id) { view.modelBranch }, { view })
+        val lookup = tool(saved.id)
+        fun search(group: String, offset: Int) = buildJsonObject {
+            put("action", "search"); put("stage", group); put("limit", 1); put("offset", offset)
+        }
+        fun parse(parts: List<UIMessagePart>) = JsonInstant.parseToJsonElement((parts.single() as UIMessagePart.Text).text).jsonObject
+        val page = parse(lookup.execute(search(groups.first(), 0)))
+        assertTrue("version-2" in page.toString() && "version-3" !in page.toString())
+        assertTrue("version-4" in parse(lookup.execute(search(groups.last(), 0))).toString())
+        val args = search(groups.first(), page.getValue("next_offset").jsonPrimitive.int)
+        val hits = lookup.execute(args)
+        val hit = parse(hits).getValue("results").jsonArray.single().jsonObject
+        fun read(field: String) = buildJsonObject { put("action", "read"); put("ref", hit.getValue(field)) }
+        val original = lookup.execute(read("ref"))
+        assertTrue("same-object" in original.toString() && "only-in-archive" in original.toString())
+        assertTrue(parse(lookup.execute(read("output_ref"))).getValue("content").jsonPrimitive.content.startsWith("only-in-archive"))
+        val searchCall = call("search", "conversation_history").copy(arguments = args.toString())
+        val readCall = call("read", "conversation_history").copy(arguments = read("ref").toString())
+        val again = step()
+        repo.commitConversation(reopened, reopened.append(again, ModelResponse(again.id, listOf(searchCall, readCall)),
+            LocalResult(searchCall.id, LocalResult.Outcome.SUCCESS, hits), LocalResult(readCall.id, LocalResult.Outcome.SUCCESS, original)))
+        val loaded = reopen(saved.id)
+        val active = ContextHistory(loaded, grant)
+        assertTrue("only-in-archive" in wire(active))
+        val fork = repo.insertConversation(loaded.fork(answer.id, emptySet()) { error("not a file") }!!)
+        archives.copyReferenced(saved.id, fork.id, setOf(archive.archiveId))
+        val excluded = active.command(responseIds.first(), ContextAction.EXCLUDE)
+        val alternate = loaded.addCandidate(node, HistoryCandidate.answer(question.id))
+        for (limited in listOf(excluded, ContextHistory(alternate, grant), ContextHistory(loaded, DataAccess()))) {
+            view = limited
+            assertTrue(runCatching { lookup.execute(args) }.isFailure)
+            assertTrue(runCatching { lookup.execute(read("ref")) }.isFailure)
+            assertTrue(runCatching { lookup.execute(read("output_ref")) }.isFailure)
+            val sent = wire(view)
+            assertFalse(groups.first() in sent || "only-in-archive" in sent || "private-preview" in sent)
+        }
+        archives.deleteConversation(saved.id)
+        view = ContextHistory(reopen(fork.id), grant)
+        assertEquals(hits, tool(fork.id).execute(args))
+        assertEquals(original, tool(fork.id).execute(read("ref")))
+        assertEquals(0, loaded.messageNodes.last().selectedCandidate!!.originals.count { it is CallDispatch })
+    }
+
+    @Test fun `a retired unexecuted original cannot fence off later questions while unresolved evidence stays put`() = isolated {
+        val blocked = call(name = "workspace_shell").copy(requiresDecision = true, arguments = """{"command":"prior-publish"}""")
+        val first = step()
+        val start = ExecutionStart(chat.id, first.source, 1, "fixture", id = first.executionId)
+        val sent = ModelAttempt(first.id)
+        val response = ModelResponse(first.id, listOf(blocked), attemptId = sent.id)
+        val waiting = chat.append(start, first, sent, response, ExecutionEnd(run, AssistantStopReason.AWAITING_APPROVAL))
+        val pending = ContextHistory(waiting)
+        assertTrue(pending.units(response.id).single().hard)
+        assertEquals(0, ContextPlanner.compactableCount(pending.modelBranch, 0))
+        val old = waiting.append(RetiredCall(blocked.id))
+        val alternative = HistoryCandidate.answer(question.id)
+        val later = HistoryInput(InputOrigin.User, text("later-independent"))
+        val work = step().copy(executionId = Uuid.random())
+        val long = ModelResponse(work.id, listOf(ResponseBlock.Content(UIMessagePart.Text("finished-log".repeat(5000)))))
+        val saved = repo.insertConversation(old.addCandidate(node, alternative)
+            .addCandidate(Uuid.random(), HistoryCandidate.input(later))
+            .addCandidate(Uuid.random(), HistoryCandidate.answer(later.id).append(*settled(work, long)))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("next-question")))))
+        val selected = reopen(saved.id).selectBranch(node, 0)
+        val h = ContextHistory(selected)
+        assertEquals(AssistantStopReason.AWAITING_APPROVAL, h.byId.getValue(response.id).stopReason)
+        assertTrue(h.units(response.id).single().hard)
+        assertTrue("NOT_EXECUTED" in wire(h))
+        val manager = ContextManager(a, manualModel = model, meter = AppRequestMeter) { projection, _ ->
+            val material = projection.render().requestHistory().toString()
+            assertTrue("later-independent" in material && "finished-log" in material)
+            assertFalse("prior-publish" in material || "next-question" in material)
+            "later completed"
+        }
+        val result = manager.compact(h, 1, "", range = HandoffRange.Messages(later.id, long.id))
+        val final = wire(result)
+        assertTrue("NOT_EXECUTED" in final && "prior-publish" in final && "next-question" in final)
+        assertTrue("later completed" in final && "finished-log" !in final)
+        val ambiguous = chat.append(start, first, sent,
+            response.copy(blocks = listOf(blocked.copy(requiresDecision = false))), CallDispatch(run, blocked.id),
+            ExecutionEnd(run, AssistantStopReason.ERROR))
+        val unknown = ContextHistory(ambiguous)
+        assertTrue(unknown.units(response.id).single().hard)
+        assertTrue("UNKNOWN" in wire(unknown))
+        assertTrue(unknown.trimCandidates(null).isEmpty())
+    }
+
+    @Test fun `mixed response trims local output without cutting the prefix or changing server replay`() = isolated {
+        val search = ContextBaselineWorkloads.responsesServerSearch("hosted", "server-query", "server-result")
+        val local = call("local", "workspace_shell").copy(arguments = """{"command":"inspect"}""")
+        val sibling = call("sibling")
+        val last = call("latest")
+        val sent = step()
+        val tail = step()
+        val long = "local-output-".repeat(1500)
+        val parent = ExecutionStart(chat.id, sent.source, 1, "fixture", id = run)
+        val firstAttempt = ModelAttempt(sent.id)
+        val nextAttempt = ModelAttempt(tail.id)
+        val server = ResponseBlock.Content(search)
+        val response = ModelResponse(sent.id, listOf(server, local), attemptId = firstAttempt.id)
+        fun build(blocks: List<ResponseBlock>, outcome: LocalResult.Outcome) = chat.append(parent, sent, firstAttempt,
+            response.copy(blocks = blocks), LocalResult(local.id, outcome, text(long)),
+            *if (sibling in blocks) arrayOf(result(sibling, "other-output")) else emptyArray(),
+            tail, nextAttempt, ModelResponse(tail.id, listOf(last), attemptId = nextAttempt.id),
+            result(last, "latest-output"), ExecutionEnd(run, AssistantStopReason.COMPLETED))
+            .copy(contextState = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1)))
+        val base = ContextHistory(build(listOf(server, local), LocalResult.Outcome.SUCCESS))
+        assertTrue(ContextPlanner.completedPrefixes(base).isEmpty())
+        val manual = base.command(response.id, ContextAction.TRIM, 1)
+        assertFalse(manual.state.trimmed.single().foldCall)
+        for (target in listOf(a, a.copy(apiKey = "foreign"), a)) {
+            val prior = wire(base, target)
+            val after = wire(manual, target)
+            assertTrue("local-output" in prior && "local-output" !in after && "server-result" in after)
+            assertEquals(target == a, "server-query" in after)
+            val order = listOf("server-result", "inspect", "ref=t:", "latest-output").map { after.indexOf(it) }
+            assertTrue(order.zipWithNext().all { it.first < it.second })
+            assertTrue(after.toByteArray().size < prior.toByteArray().size - 15000)
+        }
+        val forced = base.copy(state = base.state.copy(policy = base.state.policy.copy(strictInputTokens = 1000)))
+        val actual = ContextManager(a, meter = AppRequestMeter) { _, _ -> error("no handoff") }.prepare(forced, { throw it }) {
+            StepRequest(it.render().requestHistory(), params).measure(a, meter = AppRequestMeter)
+        }
+        assertEquals(wire(manual), ContextBaselineWorkloads.captureWireBody(a, actual.request))
+        assertTrue(actual.budget.canSendChat)
+        val opaque = ResponseBlock.Content(UIMessagePart.Reasoning("private", metadata = OpenAIReasoningMetadata("rs_a", "sealed").toMetadata()))
+        for (unsafe in listOf(build(listOf(opaque, server, local), LocalResult.Outcome.SUCCESS),
+                build(listOf(local, server, sibling), LocalResult.Outcome.SUCCESS),
+                build(listOf(local), LocalResult.Outcome.FAILED))) {
+            val guarded = ContextHistory(unsafe)
+            assertTrue(guarded.trimCandidates(a, AppRequestMeter).isEmpty())
+            assertFalse(guarded.statusFor(response.id)!!.allows(ContextAction.TRIM))
+            assertTrue("local-output" in wire(guarded))
+        }
     }
 }

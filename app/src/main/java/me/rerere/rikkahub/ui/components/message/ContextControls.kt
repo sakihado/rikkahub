@@ -366,7 +366,18 @@ private fun ContextSheet(
                         is ContextPage.Tool -> {
                             val tool = status.tools.find { it.index == page.index } ?: return@Column
                             Heading(tool.name)
-                            Text("${representation(tool.representation)} · 约 ${tool.tokens} tokens · ${tool.facts}")
+                            val view = when (tool.rendition) {
+                                "COMPACT_INDEX" -> "紧凑索引，参数和结果可回读"
+                                "SHORT_RECORD" -> "短记录，参数和结果可回读"
+                                "RESULT_REFERENCE" -> "结果引用，客户端调用仍带参数"
+                                else -> representation(tool.representation)
+                            }
+                            Text("$view · 原件约 ${tool.tokens} tokens · ${tool.facts}")
+                            when (tool.fallback) {
+                                "GROUP" -> Text("并行组仅部分可收起，保留调用配对。")
+                                "PROTOCOL" -> Text("当前回放边界需要保留更多协议结构。")
+                                "INDEX" -> Text("可合并的读取不足，改用逐项短记录。")
+                            }
                             var output by remember { mutableStateOf("") }
                             var offset by remember { mutableStateOf<Int?>(0) }
                             if (output.isNotEmpty()) SelectionContainer { Text(output) }
@@ -378,6 +389,8 @@ private fun ContextSheet(
                                 }
                             }) { Text(if (start == 0) "查看上次结果" else "下一页") } }
                             if (status.allows(ContextAction.PIN_TOOL, tool.index)) FlowRow {
+                                if (status.allows(ContextAction.RESTORE, tool.index)) TextButton(enabled = canWrite,
+                                    onClick = { apply(ContextAction.RESTORE, tool.index) }) { Text("恢复本项") }
                                 if (status.allows(ContextAction.TRIM, tool.index)) TextButton(enabled = canWrite,
                                     onClick = { apply(ContextAction.TRIM, tool.index) }) { Text("裁剪结果") }
                                 if (status.allows(ContextAction.NEXT, tool.index)) TextButton(enabled = canWrite, onClick = {

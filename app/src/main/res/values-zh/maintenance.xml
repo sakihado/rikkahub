@@ -17,6 +17,8 @@
   <string name="maintenance_tokens">目标 tokens</string>
   <string name="maintenance_keep_turns">保留最近问答</string>
   <string name="maintenance_keep_steps">保留最近工具批次</string>
+  <string name="maintenance_index_reads">将连续的普通读取和查询合并为紧凑索引</string>
+  <string name="maintenance_indexed">%1$d 项操作将共用定位入口。你仍可在消息详情查看原件；模型需要历史工具才能按需回读。</string>
   <string name="maintenance_protect_active">保护活跃资料</string>
   <string name="maintenance_include_attachments">允许省略可恢复的旧附件</string>
   <string name="maintenance_choose_message">选择消息编号</string>

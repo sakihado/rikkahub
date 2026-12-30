@@ -99,3 +99,27 @@ mapped one-to-one; no fields are stripped from the regression digests.
   the reduced retry and the tool-free compression legend. The retry otherwise has identical
   JSON, with three main dispatches, one rejection, one local result, two adopted responses,
   one committed trim and no automatic summary. Idle preview remains 2282 / 1506 net.
+
+## C03.1 local representations
+
+`ContextBaselineTest` starts with the frozen `baseline.json` and `originals.json`, not a
+fresh snapshot. It applies only the reviewed deltas and still compares every metric and
+the ordered digest of 190 mock HTTP bodies per variant. The unchanged legacy aggregates
+cannot establish independent responses in a mixed transcript. They do support upgrading
+a complete parallel batch; the composite preview can also release its 40 large arguments.
+
+| Same v2 task | Before (`c919c215`) | C03.1 |
+| --- | --- | --- |
+| Eligible local steps: plain / after 4 / search first / after 4 with omitted thought | 10 / 3 / 0 / 0 | 10 / 10 / 10 / 10; mixed inputs 7,508 → 1,578 tokens, 31,675 → 7,566 wire bytes |
+| Direct / staged parallel trim | 302 / 4,409 tokens | 302 / 302 tokens; 1,207 bytes either way, no second saving |
+| Append a local call without / with a server item | 2,358 / 10,522 tokens | 2,358 / 2,392 tokens; 9,654 / 9,825 bytes |
+| Composite idle preview, same 55,679-token history | 4 targets, 7,264 net | 50 targets, 35,858 net; no summary |
+
+`CompactReadsTest` additionally uses the same no-handoff design discussion and frozen
+fixture tool definitions. With 10 / 50 / 200 reads, one group entry and ordinary trimming
+of eligible non-read operations give **524 / 524 / 524** estimated tokens and
+**2,407 / 2,407 / 2,408** wire bytes. The separate per-item record comparator above
+preserves the non-read operations in full; not all the absolute difference is index cost.
+For the group alone, the locator and count grow by one digit. The test uses only a locator
+found in the outgoing request to search and read specific versions. `OriginalContextTest`
+checks supplement boundaries, archived output, fork, reopened lookup copies and revocation.

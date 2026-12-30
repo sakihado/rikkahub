@@ -481,6 +481,14 @@ class ContextBaselineTest {
             )
             val afterStep = StepRequest(ContextProjection(plan.candidate).render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
             val afterWire = capture(provider, afterStep.step)
+            if (originals) {
+                assertFalse("shell-log-" in afterWire || "internal scratch thought" in afterWire)
+                assertTrue("shell-latest" in afterWire)
+                assertEquals(name != "pure_local", "srv-doc" in afterWire)
+                assertEquals(10, Regex("ref=t:").findAll(afterWire).count())
+                assertTrue(plan.targets.all { it.toolName == "workspace_shell" && !it.foldCall })
+                assertFalse(plan.requiresModel)
+            }
             out[name] = MixedTrimMetrics(
                 trimCount = plan.targets.size,
                 beforeTokens = beforeStep.budget.inputTokens,
@@ -490,12 +498,14 @@ class ContextBaselineTest {
                 beforeWireDigest = fingerprint(beforeWire).take(16),
             )
         }
-        // Fix exact pre-C03.1 anti-example behavior:
-        assertEquals(10, out.getValue("pure_local").trimCount)
-        assertEquals(3, out.getValue("server_after_4").trimCount)
-        assertEquals(0, out.getValue("server_at_start").trimCount)
-        assertEquals(0, out.getValue("server_after_4_with_unreplayed_thought").trimCount)
-        // Byte-for-byte identical pre-trim wire payload, yet old localPrefixLimit drops 3 -> 0!
+        // The aggregated legacy fixture cannot prove the response boundaries. The
+        // immutable workload can: every independent local result, never the server item.
+        if (originals) for (item in out.values) {
+            assertEquals(10, item.trimCount)
+            assertTrue(item.afterTokens < item.beforeTokens - 5000)
+            assertTrue(item.afterWireBytes < item.beforeWireBytes - 20000)
+        }
+        // A thought omitted on this target changes neither the baseline nor the opportunity.
         assertEquals(
             out.getValue("server_after_4").beforeWireDigest,
             out.getValue("server_after_4_with_unreplayed_thought").beforeWireDigest,
@@ -537,15 +547,21 @@ class ContextBaselineTest {
         assertTrue(siblingUntouched)
         assertFalse(afterSingle.state.trimmed.single().foldCall)
 
-        // Then ALL + TRIM_ONLY + MAX on afterSingle: old behavior cannot upgrade to foldCall=true!
+        // After a single result reference the whole group is now in scope.
         val stagedPlan = afterSingle.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, model = model, options = maxTrim, params = params, meter = AppRequestMeter)
         val (stagedTokens, stagedWire) = measureHistory(stagedPlan.candidate)
 
-        // Running max trim a second time stays stuck at the exact same token count.
+        // No second credit for an already folded group.
         val secondPlan = stagedPlan.candidate.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, model = model, options = maxTrim, params = params, meter = AppRequestMeter)
         val (secondTokens, _) = measureHistory(secondPlan.candidate)
 
-        assertTrue("Staged trim must remain stuck far above direct max trim in pre-C03.1", stagedTokens > directTokens + 3_000)
+        assertEquals(directTokens, stagedTokens)
+        assertEquals(directWire, stagedWire)
+        assertEquals(directPlan.candidate.state.trimmed, stagedPlan.candidate.state.trimmed)
+        assertEquals(2, stagedPlan.targets.size)
+        assertEquals(0, secondPlan.targets.size)
+        assertEquals(0L, secondPlan.estimatedNetTokens)
+        assertEquals((singleTokens - stagedTokens).toLong(), stagedPlan.estimatedNetTokens)
         assertEquals(stagedTokens, secondTokens)
 
         return StagedTrimMetrics(
@@ -580,20 +596,19 @@ class ContextBaselineTest {
                 val wire = ContextBaselineWorkloads.captureWireBody(provider, step.step)
                 assertEquals(origin == provider, "web_search_call" in wire)
                 assertEquals(origin == provider, "late query" in wire)
-                assertTrue("late snippet" in wire && "fold-1-out" in wire && "fold-2-out" in wire)
+                assertTrue("late snippet" in wire && "keep-3-out" in wire)
+                if (history === converted) {
+                    assertTrue("fold-1-out" !in wire && "fold-2-out" !in wire && "fold-1-in" !in wire && "fold-2-in" !in wire)
+                    assertEquals(2, Regex("ref=t:").findAll(wire).count())
+                }
                 step.budget.inputTokens to wire
             }
-            if (origin == provider) assertEquals(pairs.first(), pairs.last()) else {
-                val (oldCost, oldBody) = pairs.first()
-                val (newCost, newBody) = pairs.last()
+            val (oldCost, oldBody) = pairs.first()
+            val (newCost, newBody) = pairs.last()
+            assertTrue(newCost < oldCost - 6000 && newBody.length < oldBody.length - 24000)
+            if (origin != provider) {
                 val search = converted.branch.single { it.parts.any { part -> part is UIMessagePart.ServerTool } }
-                val oldAddress = if (source == null) "history://message/${row.id}/tool/srv-late"
-                    else "history://message/${row.id}/part/3"
-                val newAddress = "history://message/${search.id}/part/0"
-                assertTrue(oldAddress in oldBody && newAddress in newBody)
-                assertEquals(oldBody.replace(oldAddress, newAddress), newBody)
-                assertEquals(if (source == null) 10524 else 10522, oldCost)
-                assertEquals(10522, newCost)
+                assertTrue("history://message/${search.id}/part/0" in newBody)
             }
         }
     }
@@ -613,14 +628,18 @@ class ContextBaselineTest {
         val treatmentWire = capture(provider, treatmentStep.step)
 
         val controlHasOld = "fold-1-out" in controlWire || "fold-2-out" in controlWire
-        val treatmentHasOld = "fold-1-out" in treatmentWire && "fold-2-out" in treatmentWire
-        // Pre-C03.1 anti-example: markers are still in state.trimmed, yet treatment re-injects both old batches!
+        val treatmentHasOld = "fold-1-out" in treatmentWire || "fold-2-out" in treatmentWire
+        // The immutable responses prove the appended search is unrelated.
         assertEquals(2, control.state.trimmed.size)
         assertEquals(2, treatment.state.trimmed.size)
         assertFalse(controlHasOld)
-        assertTrue(treatmentHasOld)
         assertFalse("web_search_call" in treatmentWire || "late query" in treatmentWire)
-        assertTrue(treatmentStep.budget.inputTokens > controlStep.budget.inputTokens + 6_000)
+        if (originals) {
+            assertFalse(treatmentHasOld)
+            assertTrue(treatmentStep.budget.inputTokens - controlStep.budget.inputTokens in 1..100)
+            assertTrue(treatmentWire.length - controlWire.length in 1..500)
+            assertTrue("late snippet" in treatmentWire && "append-4" in treatmentWire)
+        }
 
         return AppendFoldMetrics(
             controlMarkersRetained = control.state.trimmed.size,
@@ -1052,20 +1071,42 @@ class ContextBaselineTest {
             endToEndParity = runEndToEndTurnParityBaseline(),
         )
 
-        val actualJson = prettyJson.encodeToString(snapshot)
         println("=== C01_BASELINE_PERF backlog=$backlogPerf sliding=$slidingPerf ===")
 
         val resource = javaClass.classLoader?.getResource("context-c01-baseline/$file")
         if (resource == null) {
             println("=== C01_BASELINE_SNAPSHOT_BEGIN ===")
-            println(actualJson)
+            println(prettyJson.encodeToString(snapshot))
             println("=== C01_BASELINE_SNAPSHOT_END ===")
             throw AssertionError("Missing app/src/test/resources/context-c01-baseline/$file; capture the printed snapshot.")
         }
         val expectedJson = resource.readText().trim()
-        assertEquals("C01 deterministic baseline diverged from recorded snapshot", expectedJson, actualJson.trim())
+        val frozen = prettyJson.decodeFromString<BaselineSnapshot>(expectedJson)
+        // Only the designated opportunities change. All pre-trim inputs, wire hashes,
+        // long loops, per-item comparators, real dispatch and retry counts stay frozen.
+        val old = frozen.c031StagedParallelTrim
+        val expected = frozen.copy(
+            compositeSession = frozen.compositeSession.copy(
+                idlePreviewEstimatedNetTokens = if (originals) 35858 else 20735,
+                idlePreviewRemainingTokens = if (originals) 19821 else 34944,
+                idlePreviewTargetCount = if (originals) 50 else 44,
+                idleDecisionCounts = mapOf("ACTIVE" to 8, "CURRENT" to 1,
+                    "OUTSIDE_RANGE" to if (originals) 11 else 17, "TRIM" to if (originals) 50 else 44),
+            ),
+            c031MixedServerAndThought = frozen.c031MixedServerAndThought.mapValues { (name, item) ->
+                if (!originals || name == "pure_local") item else item.copy(trimCount = 10,
+                    afterTokens = 1578, afterWireBytes = 7566)
+            },
+            c031StagedParallelTrim = old.copy(afterStagedMaxTokens = old.directMaxTokens,
+                afterStagedMaxWireBytes = old.directMaxWireBytes, afterSecondMaxTokens = old.directMaxTokens),
+            c031AppendRestoresFolded = frozen.c031AppendRestoresFolded.run {
+                if (!originals) this else copy(treatmentTokens = 2392, treatmentWireBytes = 9825,
+                    treatmentOldPayloadInWire = false)
+            },
+        )
+        assertEquals("C01 with independently checked C03.1 deltas", expected, snapshot)
         assertEquals(190, outboundDigests.size)
-        val expectedWire = if (originals) "6a6f844bd7f7c51df4e88ba1ebaf11cd" else "8b2ef654b25b56e987370e4c83ad19d6"
+        val expectedWire = if (originals) "e7b9356f6c462f5354b76dd1d4e00b0b" else "752e19b628facebcb8bf2b2bc21b3fe7"
         assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))
     }
 }

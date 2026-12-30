@@ -15,6 +15,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.readGroup
 import me.rerere.rikkahub.data.ai.context.sourceSlices
 import me.rerere.rikkahub.data.ai.context.stage
 import me.rerere.rikkahub.data.ai.context.stageRef
@@ -53,7 +54,7 @@ internal fun createConversationHistoryTool(
                     put("type", type)
                     put("description", description)
                 })
-                if (stages != null) field("stage", "string", "Handoff: index for stage list or s:… for summary. Search: s:… to restrict to originals used by a stage; omit query to list refs.")
+                if (stages != null) field("stage", "string", "Handoff: index for stage list or s:… for summary. Search: s:… for stage originals or g:… for a read group; omit query to list refs.")
                 field("query", "string", "Search literal (case insensitive, max 512); omit with filters to list calls")
                 field("tool", "string", "Search filter: exact tool name")
                 field("path", "string", "Search filter: substring of a recorded path or cwd argument; no file access")
@@ -72,7 +73,7 @@ internal fun createConversationHistoryTool(
         val args = input.jsonObject
         val limit = args["limit"]?.jsonPrimitive?.intOrNull
         val offset = args["offset"]?.jsonPrimitive?.intOrNull ?: 0
-        val stage = args["stage"]?.jsonPrimitive?.contentOrNull
+        val stage = args["stage"]?.let { requireNotNull(it.jsonPrimitive.contentOrNull) { "Invalid lookup scope" } }
         val payload = when (args["action"]?.jsonPrimitive?.contentOrNull) {
             "handoff" -> if (stage == null) requireNotNull(handoff) { "Handoff unavailable" }.invoke()
                 else stagePage(requireNotNull(stages), stage, offset, limit)
@@ -82,13 +83,17 @@ internal fun createConversationHistoryTool(
                     query, limit ?: 10, offset,
                     tool = args["tool"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
                     path = args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                    callsOnly = stage?.startsWith("g:") == true,
                     stage = stage?.let { ref ->
-                        { requireNotNull(stages).invoke().run { sourceSlices(stage(ref)) } }
+                        { requireNotNull(stages).invoke().run {
+                            if (ref.startsWith("g:")) readGroup(ref).slices else sourceSlices(stage(ref))
+                        } }
                     },
                 )
                 buildJsonObject {
                     put("action", "search")
                     put("query", query)
+                    if (stage?.startsWith("g:") == true) put("stage", stage)
                     put("offset_unit", "hits")
                     put("has_more", page.nextOffset != null)
                     page.nextOffset?.let { put("next_offset", it) }

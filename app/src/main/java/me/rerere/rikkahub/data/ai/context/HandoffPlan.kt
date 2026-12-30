@@ -101,6 +101,9 @@ internal suspend fun ContextHistory.handoffPlan(
     var tokens = 0L
     var bytes = 0L
     suspend fun select(message: UIMessage, range: List<ContextUnit> = units(message.id)) {
+        // A shared locator is not one short record per source. Do not re-expand it
+        // into a paid request or sell the same saving again for each response.
+        if (message.id in indexedRows) return
         val group = range.filterNot { it.covered }
         val available = group.filterNot {
             it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||

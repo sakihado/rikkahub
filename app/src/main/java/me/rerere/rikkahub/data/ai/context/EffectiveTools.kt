@@ -54,6 +54,10 @@ internal class EffectiveTools(private val history: ContextHistory, private val t
             result[unit.key] = payload
         }
         for (row in history.modelBranch) {
+            if (row.id in history.indexedRows) {
+                for (slot in row.parts.indices) result[row.id to slot] = Payload(Presentation.COMPACT_INDEX, false, false)
+                continue
+            }
             for ((slot, part) in history.renderedTools(row.id)) {
                 if (part is UIMessagePart.Text) describe(row.id, slot, part)
                 else if (part !is UIMessagePart.Tool || part.isLocallyOwned) {

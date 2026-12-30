@@ -41,6 +41,9 @@ data class TrimmableStepSize(
     val trimmed: Boolean,
     val foldCall: Boolean = false,
     val savedTokens: Long = 0,
+    /** Already referenced outputs can still participate in an atomic fold. */
+    val changes: Boolean = !trimmed,
+    val compact: Boolean = false,
 )
 
 /** 当前上下文窗口内工具/搜索输出的体积汇总 */
@@ -104,7 +107,7 @@ fun UIMessagePart.hasSideEffectTool(): Boolean {
  * - 排除 [ToolApprovalState.Denied]：其输出是用户拒绝执行及附带的指导原因，替换成“请重新调用工具”会误导模型再次触发被拒操作。
  */
 fun UIMessagePart.Tool.canTrimClientTool(): Boolean {
-    if (!isLocallyOwned || !isExecuted || isInterrupted || outcomeUnknown || output.any { it !is UIMessagePart.Text }) return false
+    if (retired || !isLocallyOwned || !isExecuted || isInterrupted || outcomeUnknown || output.any { it !is UIMessagePart.Text }) return false
     if (toolName == ASK_USER_TOOL_NAME || isDerivedReceipt) return false
     return when (approvalState) {
         ToolApprovalState.Auto,
@@ -166,10 +169,10 @@ fun UIMessage.inspectToolPayloads(
     visible: UIMessage = this,
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
-    val prefixLimit = localPrefixLimit()
+    val prefixLimit = localResultLimit()
     val evidence = replay?.evidenceCalls(this).orEmpty()
     val folds = foldableBatches(tail) { index ->
-        include(index) && if (parts[index].isHistoryTrimmed()) parts[index].foldRequested else allowFold(index)
+        include(index) && (parts[index].foldRequested || allowFold(index))
     }.filter { group ->
         val marked = parts[group.first].foldRequested
         group.all { parts[it].foldRequested == marked } &&
@@ -184,6 +187,9 @@ fun UIMessage.inspectToolPayloads(
     fun original(i: Int, tool: UIMessagePart.Tool, output: PayloadCost? = null): PayloadCost = if (i in evidence) {
         tool.historyEvidence(toolReference(i)).text.cost()
     } else tool.callCost() + (output ?: result(tool))
+    fun referenced(i: Int, tool: UIMessagePart.Tool): PayloadCost = if (i in evidence) {
+        original(i, tool.copy(output = listOf(UIMessagePart.Text(marker(i)))))
+    } else tool.callCost() + marker(i).cost()
     var index = 0
     while (index < parts.size) {
         val i = index++
@@ -193,20 +199,23 @@ fun UIMessage.inspectToolPayloads(
         val group = folds[i]
         if (group != null) {
             val after = group.joinToString("\n", transform = ::marker).cost()
+            val folded = part.foldRequested
             val outputs = group.map { result(parts[it] as UIMessagePart.Tool) }
-            val before = group.fold(PayloadCost()) { sum, j ->
-                sum + original(j, parts[j] as UIMessagePart.Tool, outputs[j - i])
+            // Price the current rendition, including a previously replaced output in
+            // native or downgraded evidence. A folded group is visible but earns zero.
+            val before = if (folded) after else group.fold(PayloadCost()) { sum, j ->
+                val call = parts[j] as UIMessagePart.Tool
+                sum + if (call.isHistoryTrimmed()) referenced(j, call) else original(j, call, outputs[j - i])
             }
             val gain = before - after
-            if (trimmed || before.bytes >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES && gain.bytes > 0 && gain.tokens > 0) {
-                // The group is indivisible: charge its net gain once, even for a tiny parallel sibling.
+            if (folded || gain.bytes > 0 && gain.tokens > 0) {
                 for (j in group) {
                     val call = parts[j] as UIMessagePart.Tool
                     val share = if (j == i) gain else PayloadCost()
                     steps += TrimmableStepSize(id, messageIndex, j, call.toolCallId, call.stepIndex, call.toolName,
-                        outputs[j - i].bytes, share.bytes, trimmed, true, share.tokens)
+                        outputs[j - i].bytes, share.bytes, call.isHistoryTrimmed(), true, share.tokens, changes = !folded)
                 }
-                active += if (trimmed) after.bytes else before.bytes
+                active += before.bytes
                 index = group.last + 1
                 continue
             }
@@ -246,14 +255,13 @@ fun UIMessage.inspectToolPayloads(
         active += output.bytes
         if (part.foldRequested || !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
         val gain = if (part is UIMessagePart.Tool && i in evidence) {
-            val after = part.copy(output = listOf(UIMessagePart.Text(marker(i))))
-            original(i, part) - original(i, after)
+            original(i, part) - referenced(i, part)
         } else output - marker(i).cost()
         // A sealed server result can relieve a transport limit without saving any input tokens.
         if (!trimmed && (gain.bytes <= 0 || gain.tokens <= 0 && part !is UIMessagePart.ServerTool)) continue
         if (trimmed) active -= gain.bytes
         steps += TrimmableStepSize(id, messageIndex, i, callId, (part as? UIMessagePart.Tool)?.stepIndex,
-            name, output.bytes, gain.bytes, trimmed, false, gain.tokens)
+            name, output.bytes, if (trimmed) 0 else gain.bytes, trimmed, false, if (trimmed) 0 else gain.tokens)
     }
     return HistoryTrimStats(active, steps)
 }

@@ -17,6 +17,8 @@
   <string name="maintenance_tokens">Tokens</string>
   <string name="maintenance_keep_turns">Keep recent turns</string>
   <string name="maintenance_keep_steps">Keep recent tool batches</string>
+  <string name="maintenance_index_reads">Group routine reads and searches into a compact index</string>
+  <string name="maintenance_indexed">%1$d operations will share lookup markers. Review originals in message details. Model lookup requires history tools.</string>
   <string name="maintenance_protect_active">Protect active evidence</string>
   <string name="maintenance_include_attachments">Allow omission of recoverable older attachments</string>
   <string name="maintenance_choose_message">Select message number</string>

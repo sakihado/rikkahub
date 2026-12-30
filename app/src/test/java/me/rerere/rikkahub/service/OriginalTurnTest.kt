@@ -2,6 +2,9 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.context.originalWorkload
 import me.rerere.rikkahub.data.ai.context.requireApproval
+import me.rerere.rikkahub.data.ai.context.ContextManager
+import me.rerere.rikkahub.data.ai.context.MaintenanceScope
+import me.rerere.rikkahub.data.ai.context.MaintenanceGoal
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
@@ -1292,6 +1295,47 @@ class OriginalTurnTest {
             }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
         })
         return budgets
+    }
+
+    @Test fun `a committed read index survives cold start and the next real turn never repeats a lookup`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+            policy = ConversationContextPolicy(enabled = false, keepRecentAgentSteps = 1))) }
+        tools = listOf(Tool("workspace_read_file", "read", isReadOnly = true) {
+            reads++
+            text("""{"path":"/same","startLine":1,"endLine":1,"totalLines":1,"hasMore":false,"text":"payload-$reads-${"x".repeat(2000)}"}""")
+        })
+        send = { n ->
+            if (n <= 4) listOf(UIMessagePart.Tool("read-$n", "workspace_read_file", """{"path":"/same"}"""))
+            else text("finding-$n")
+        }
+        assertEquals(5, preparedTurn(settings).size)
+        assertEquals(4, reads)
+        val before = reopen()
+        val inputs = settings.compressionInputs(chat)
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX, compactReads = true)
+        val (plan, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.USER,
+            access = inputs.resources.access)
+        assertEquals(3, preview.indexedCalls)
+        assertFalse(preview.requiresModel)
+        preview.requireApproval(options, preview.version, false)
+        val updated = ContextManager(null) { _, _ -> error("no summary") }.applyManual(plan, System.nanoTime())
+        live.commitContext(plan.window.history, updated.state, requireIdle = true)
+        assertEquals(before, reopen())
+        assertEquals(5, requests.size)
+        assertEquals(4, reads)
+        submit("continue with these findings")
+        val next = preparedTurn(settings).single()
+        val outbound = requests.last().joinToString { it.parts.toString() }
+        assertTrue(next.canSendChat)
+        assertEquals(1, Regex("stage=g:[a-f0-9]{20}").findAll(outbound).count())
+        assertFalse((1..3).any { "payload-$it-" in outbound })
+        assertTrue("payload-4-" in outbound && "finding-5" in outbound && "continue with these findings" in outbound)
+        assertEquals(4, reads)
+        assertEquals(6, requests.size)
+        assertTrue(reopen().originals.none { it is CallDispatch || it is LocalResult })
+        assertEquals(3, chat.contextState.trimmed.count { it.indexed })
     }
 
     @Test fun restoredObservationSurvivesOnlyTheNewAnswerCursor() = scenario {

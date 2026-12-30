@@ -14,7 +14,7 @@ private fun ContextHistory.view(
     val ids = stages.mapTo(mutableSetOf()) { it.id }
     return copy(state = state.copy(
         checkpoints = state.checkpoints.map { if (it.id in ids) it.copy(expanded = expanded) else it },
-        trimmed = state.trimmed - restore,
+        trimmed = (state.trimmed - restore) + restore.mapNotNull { it.undoFold() },
     ))
 }
 
@@ -23,7 +23,7 @@ private fun ContextHistory.view(
 internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int, policy: ResourcePolicy): ContextHistory {
     val applied = stages.filter { it.reversible && it.applied }
     val refs = state.trimmed.filterTo(mutableSetOf()) { ref ->
-        if (ref.manual || ref.owner != null || ref.messageId in state.excludedMessages) return@filterTo false
+        if (ref.manual || ref.owner != null || excluded(ref.messageId)) return@filterTo false
         val unit = units(ref.messageId).getOrNull(ref.partIndex) ?: return@filterTo false
         (unit.covered || unit.representation == Representation.REFERENCE) && unit.part.callId == ref.toolCallId &&
             (ref.version == null || ref.version == byId.getValue(ref.messageId).blockVersion(ref.partIndex))

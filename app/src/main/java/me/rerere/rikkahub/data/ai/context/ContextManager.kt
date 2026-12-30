@@ -263,7 +263,9 @@ internal suspend fun ContextHistory.trimStats(
     allowFold = { id, index -> limits[id]?.fold != false && units(id)[index].canTrim && (single == null || index == single) },
 ) { id, index ->
     val unit = units(id)[index]
-    limits[id]?.trim != false && !unit.covered && unit.part.recoverable
+    id !in indexedRows && limits[id]?.trim != false && !unit.covered && unit.part.recoverable
+}.let { stats ->
+    if (readIndexes.isEmpty()) stats else stats.copy(activeBytes = stats.activeBytes + readIndexes.sumOf { it.text.toByteArray().size.toLong() })
 }
 
 internal suspend fun ContextHistory.trimCandidates(
@@ -272,7 +274,7 @@ internal suspend fun ContextHistory.trimCandidates(
 ) = trimCandidates(trimStats(provider, meter = meter))
 
 internal fun ContextHistory.trimCandidates(stats: HistoryTrimStats): List<TrimmableStepSize> =
-    stats.steps.filter { !it.trimmed && facts.trimAllowed(units(it.messageId)[it.partIndex]) }
+    stats.steps.filter { it.changes && facts.trimAllowed(units(it.messageId)[it.partIndex]) }
 
 internal suspend fun ContextHistory.manualTrim(
     provider: ProviderSetting?,
@@ -289,6 +291,7 @@ internal suspend fun ContextHistory.trimPreview(
 ): HistoryTrimStats {
     val plan = planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, provider, keep, meter = meter)
     val positions = active.mapIndexed { index, message -> message.id to index }.toMap()
-    val steps = plan.stats.steps.filter { it.trimmed } + plan.targets
+    val selected = plan.targets.mapTo(mutableSetOf()) { it.messageId to it.partIndex }
+    val steps = plan.stats.steps.filter { it.trimmed && (it.messageId to it.partIndex) !in selected } + plan.targets
     return plan.stats.copy(steps = steps.map { it.copy(messageIndex = positions.getValue(it.messageId)) })
 }

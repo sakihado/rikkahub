@@ -56,6 +56,8 @@ internal fun MaintenanceDialog(
     var protect by remember { mutableStateOf("") }
     var active by remember { mutableStateOf(true) }
     var attachments by remember { mutableStateOf(false) }
+    val allowIndex = intent == MaintenanceIntent.TRIM_ONLY && goal == MaintenanceGoal.MAX && active && !attachments
+    var compact by remember(allowIndex) { mutableStateOf(false) }
     var focus by remember { mutableStateOf("") }
     var rows by remember { mutableStateOf<List<MaintenanceRow>>(emptyList()) }
     val anchor = rows.firstOrNull { it.number == number.toIntOrNull() }
@@ -63,7 +65,8 @@ internal fun MaintenanceDialog(
         fun String.optional() = takeIf { it.isNotBlank() }?.toInt()
         val ids = protect.split(',', '，', ' ').filter { it.isNotBlank() }.map { n -> rows.first { it.number == n.toInt() }.messageId }
         MaintenanceOptions(intent, scope, anchor?.messageId, through.optional(), turns.optional(), steps.optional(),
-            active, attachments, ids, goal, amount.optional(), if (intent == MaintenanceIntent.TRIM_ONLY) "" else focus)
+            active, attachments, ids, goal, amount.optional(), if (intent == MaintenanceIntent.TRIM_ONLY) "" else focus,
+            compactReads = compact)
     }.getOrNull()
     var plan by remember(options, busy) { mutableStateOf<MaintenancePreview?>(null) }
     var error by remember(options, busy) { mutableStateOf<String?>(null) }
@@ -128,6 +131,7 @@ internal fun MaintenanceDialog(
             NumberField(R.string.maintenance_keep_steps, steps) { steps = it }
             Toggle(R.string.maintenance_protect_active, active) { active = it }
             Toggle(R.string.maintenance_include_attachments, attachments) { attachments = it }
+            if (allowIndex) Toggle(R.string.maintenance_index_reads, compact) { compact = it }
             OutlinedTextField(protect, { protect = it }, label = { Text(stringResource(R.string.maintenance_protect)) })
             if (intent != MaintenanceIntent.TRIM_ONLY) {
                 OutlinedTextField(focus, { if (it.length <= 4096) focus = it }, label = { Text(stringResource(R.string.maintenance_focus)) })
@@ -180,6 +184,7 @@ private fun PlanDetails(plan: MaintenancePreview) {
     Text(stringResource(maintenanceReason(plan.reason)), style = MaterialTheme.typography.titleSmall)
     Text(stringResource(R.string.maintenance_summary, plan.estimatedNetTokens, plan.before, plan.counts["TRIM"] ?: 0,
         plan.attachments, plan.counts["HANDOFF"] ?: 0))
+    if (plan.indexedCalls > 0) Text(stringResource(R.string.maintenance_indexed, plan.indexedCalls))
     if (plan.reused > 0) Text(stringResource(R.string.maintenance_reused, plan.reused))
     val changed = plan.rows.filter { it.trim > 0 || it.handoff > 0 }
     if (changed.isNotEmpty()) Text(changed.joinToString { "#${it.number}" })

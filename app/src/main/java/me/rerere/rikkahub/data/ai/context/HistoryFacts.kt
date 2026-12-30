@@ -12,7 +12,7 @@ import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.RequestFiles
 import me.rerere.rikkahub.data.model.hasAttachmentOriginal
 import me.rerere.ai.util.hasLocalTimeline
-import me.rerere.ai.util.localPrefixLimit
+import me.rerere.ai.util.localResultLimit
 import me.rerere.ai.util.canReferenceServer
 import me.rerere.rikkahub.data.model.ContextSource
 
@@ -60,8 +60,9 @@ internal class HistoryFacts(private val history: ContextHistory) {
 
     fun batchSafe(unit: ContextUnit) = unit.messageId !in uncertain && unit.batch !in locked
 
-    fun trimAllowed(unit: ContextUnit) = unit.canTrim && !history.excluded(unit.messageId) &&
-        history.limits[unit.messageId]?.trim != false && batchSafe(unit)
+    fun trimAllowed(unit: ContextUnit, compact: Boolean = false) =
+        (unit.canTrim || compact && unit.folded && unit.intent?.indexed == false) && !history.excluded(unit.messageId) &&
+            history.limits[unit.messageId]?.trim != false && batchSafe(unit)
 
     /** Preserve the recorded anchor even if the current question has changed. */
     fun anchor(unit: ContextUnit): Pair<Uuid?, String?> {
@@ -71,7 +72,6 @@ internal class HistoryFacts(private val history: ContextHistory) {
 
     private val local by lazy { EffectiveTools(history, null) }
     private val originals by lazy { history.original.associateBy { it.id } }
-    private val trims by lazy { history.state.trimmed.associateBy { it.messageId to it.partIndex } }
     private val foldable by lazy {
         messages.associate { row ->
             row.id to row.foldableBatches(row.id == messages.lastOrNull()?.id) { i ->
@@ -80,7 +80,22 @@ internal class HistoryFacts(private val history: ContextHistory) {
             }.flatMapTo(mutableSetOf()) { it }
         }
     }
-    private val prefix by lazy { messages.associate { it.id to it.localPrefixLimit() } }
+    fun canFold(unit: ContextUnit) = history.limits[unit.messageId]?.fold != false &&
+        unit.index in foldable.getValue(unit.messageId)
+
+    /** Explain a passive change to a saved choice separately from restoreActive. */
+    fun fallback(unit: ContextUnit): String? {
+        val intent = unit.intent ?: return null
+        if (unit.withheld || unit.pinned || unit.temporary || unit.covered) return null
+        return when {
+            unit.representation != Representation.REFERENCE -> "PROTOCOL"
+            intent.foldCall && !unit.folded -> if (canFold(unit) || unit.batch in locked) "GROUP" else "PROTOCOL"
+            intent.indexed && unit.messageId !in history.indexedRows -> "INDEX"
+            else -> null
+        }
+    }
+
+    private val prefix by lazy { messages.associate { it.id to it.localResultLimit() } }
     fun fact(
         unit: ContextUnit, uses: Set<UseSignal> = signals[unit.key].orEmpty(),
         tools: EffectiveTools = local, files: RequestFiles = RequestFiles.NONE,
@@ -88,9 +103,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
         val row = history.byId.getValue(unit.messageId)
         require(!history.excluded(row.id))
         val version = originals.getValue(row.id).blockVersion(unit.index)
-        val previous = trims[unit.key]?.takeIf {
-            it.toolCallId == unit.part.callId && (it.version == version || it.version == null && row.originalSite == null)
-        }
+        val previous = unit.intent?.takeIf { it.version == version || it.version == null && row.originalSite == null }
         val limits = history.limits[row.id]
         val protections = buildSet {
             addAll(unit.protections)
@@ -116,8 +129,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
             else -> part.isAttachmentPart() && part.hasAttachmentOriginal(files)
         }
         return MaterialFact(ContextSource(row.id, unit.index, version), unit.batch, protections, uses,
-            presentation, recoverable, previous, protections.isEmpty() && limits?.fold != false &&
-                unit.canTrim && unit.index in foldable.getValue(row.id), anchor(unit),
+            presentation, recoverable, previous, protections.isEmpty() && unit.canTrim && canFold(unit), anchor(unit),
             tool?.arguments == true, tool?.result == true, tool?.evidence == true)
     }
 }

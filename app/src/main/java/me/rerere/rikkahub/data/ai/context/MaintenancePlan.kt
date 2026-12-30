@@ -97,7 +97,7 @@ internal class MaintenancePlan(
             val next = candidate.units(unit.messageId)[unit.index]
             val reason = when {
                 covered[unit.messageId]?.contains(unit.index) == true || !unit.covered && next.covered -> MaintenanceDecision.HANDOFF
-                unit.covered && !next.covered || unit.representation == Representation.REFERENCE && next.canTrim -> MaintenanceDecision.ACTIVE
+                unit.covered && !next.covered || unit.representation == Representation.REFERENCE && next.representation != Representation.REFERENCE -> MaintenanceDecision.ACTIVE
                 (unit.messageId to unit.index) in trims -> MaintenanceDecision.TRIM
                 unit.pinned -> MaintenanceDecision.PIN
                 unit.temporary -> MaintenanceDecision.ONCE
@@ -148,6 +148,8 @@ internal suspend fun ContextHistory.planMaintenance(
         scope = MeasurementScope.IDLE_HISTORY,
     )
     require(range == null || intent == MaintenanceIntent.HANDOFF)
+    require(options?.compactReads != true || intent == MaintenanceIntent.TRIM_ONLY && budget == null &&
+        origin in setOf(MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG) && !attachmentsOnly)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val mode = when {
         rejected || localRecovery -> SelectionMode.RECOVERY

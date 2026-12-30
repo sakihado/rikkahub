@@ -20,6 +20,7 @@ class ConversationHistoryReader(
         offset: Int = 0,
         tool: String? = null,
         path: String? = null,
+        callsOnly: Boolean = false,
         stage: (() -> List<CoveredSlice>)? = null,
     ): ConversationHistorySearch {
         val needle = query.trim()
@@ -35,7 +36,7 @@ class ConversationHistoryReader(
         for (item in messages.evidence(sources)) {
             currentCoroutineContext().ensureActive()
             // Previous recall results duplicate the evidence and can outlive its visibility.
-            if (item.name == "conversation_history") continue
+            if (item.name == "conversation_history" || callsOnly && item.name == null) continue
             if (tool != null && item.name != tool || path != null && item.path?.contains(path) != true) continue
             val source by lazy { item.source() }
             fun hit(ref: String, match: HistoryMatch): Boolean {

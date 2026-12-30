@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.omitAttachments
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -204,5 +205,104 @@ class HistoryMaterialsTest {
         assertTrue(pinned.planMaintenance(MaintenanceOrigin.DEBUG, MaintenanceIntent.TRIM_ONLY,
             null, keep = 1, attachmentsOnly = true).attachments.isEmpty())
         assertEquals(messages, h.active)
+    }
+
+    @Test fun `manual and automatic upgrades price only what native or text evidence still carries`() = runTest {
+        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().run { originalWorkload(original, state) }
+        val id = base.branch[1].id
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        for (target in listOf(model, model.copy(abilities = emptyList()))) {
+            val params = TextGenerationParams(target)
+            suspend fun ContextHistory.command(index: Int) = applyCommand(
+                ContextCommand(id, statusFor(id)!!.version, ContextAction.TRIM, index), provider, params, AppRequestMeter)
+            suspend fun ContextHistory.measured() = StepRequest(ContextProjection(this).render().requestHistory(), params)
+                .measure(provider, meter = AppRequestMeter)
+            val one = base.command(0)
+            val referenced = one.command(1)
+            assertTrue(referenced.state.trimmed.none { it.foldCall })
+            assertFalse(referenced.statusFor(id)!!.allows(ContextAction.TRIM, 0))
+            assertTrue(referenced.statusFor(id)!!.allows(ContextAction.TRIM))
+            val before = referenced.measured()
+            val request = ContextBaselineWorkloads.captureWireBody(provider, before.step)
+            assertTrue("script-a-source" in request && "script-b-source" in request)
+            assertEquals(target == model, "function_call" in request)
+            val after = referenced.command(-1).measured()
+            val offered = referenced.trimCandidates(referenced.trimStats(provider, params = params, meter = AppRequestMeter))
+            assertEquals(2, offered.size)
+            assertEquals(before.budget.bodyBytes - after.budget.bodyBytes, offered.sumOf { it.savedBytes })
+            assertEquals((before.budget.inputTokens - after.budget.inputTokens).toLong(), offered.sumOf { it.savedTokens })
+            val limited = referenced.copy(state = referenced.state.copy(policy = referenced.state.policy.copy(
+                enabled = true, strictInputTokens = 1000)))
+            val result = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("not paid") }
+                .prepare(limited, { throw it }) {
+                    StepRequest(it.render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+                }
+            assertEquals(after.budget.inputTokens, result.budget.inputTokens)
+            assertEquals(2, result.record!!.trimmed)
+            val wire = ContextBaselineWorkloads.captureWireBody(provider, result.request)
+            assertFalse("script-a-source" in wire || "script-b-source" in wire || "out-a" in wire || "out-b" in wire)
+            assertTrue("script_a.sh" in wire && "script_b.sh" in wire && "exitCode=0" in wire)
+            assertTrue(result.state.trimmed.all { it.foldCall && !it.manual && it.resultChoice?.manual == true })
+            assertEquals(referenced.state.trimmed, result.state.trimmed.mapNotNull { it.undoFold() }.toSet())
+            val selected = limited.copy(state = result.state)
+            val restored = selected.restoreActive(ProtectionWindow(selected, result.budget,
+                information = InformationPolicy { MaterialUse.ACTIVE }), 100000, WorkloadPolicy)
+            assertEquals(referenced.state.trimmed, restored.state.trimmed)
+        }
+    }
+
+    @Test fun `summary rollback reveals earlier manual result and no unrequested sibling`() = runTest {
+        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().run { originalWorkload(original, state) }
+        val row = base.branch[1]
+        // A response can have a body before its parallel declarations.
+        val parts = listOf(UIMessagePart.Text("historical report")) + row.parts
+        val site = checkNotNull(row.originalSite)
+        val report = row.copy(parts = parts, committedPartCount = parts.size,
+            executionSegments = row.executionSegments.map { it.copy(endExclusive = parts.size) },
+            originalSite = site.copy(receipts = site.receipts.mapKeys { it.key + 1 },
+                successfulCalls = site.successfulCalls.mapTo(mutableSetOf()) { it + 1 }))
+        val full = base.copy(original = base.original.map { if (it.id == row.id) report else it })
+        suspend fun ContextHistory.action(action: ContextAction, index: Int = -1) = applyCommand(
+            ContextCommand(row.id, statusFor(row.id)!!.version, action, index, text = "brief", trimTools = true), null)
+        val single = full.action(ContextAction.TRIM, 1)
+        val combined = single.action(ContextAction.SUMMARY)
+        assertEquals(2, combined.state.trimmed.count { it.foldCall && it.owner != null })
+        val saved = combined.copy(state = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(combined.state)))
+        val rolledBack = saved.action(ContextAction.RESTORE)
+        assertEquals(single.state.trimmed, rolledBack.state.trimmed)
+        val tools = rolledBack.active.requestHistory()[1].getTools()
+        assertFalse("out-a" in tools.first().output.toString())
+        assertTrue("out-b" in tools.last().output.toString())
+    }
+
+    @Test fun `an opaque boundary only falls back to paired references and a partial restore never restores its sibling`() = runTest {
+        val sample = ContextBaselineWorkloads.c031ParallelLargeScriptPair()
+        val base = originalWorkload(sample.original, sample.state)
+        val row = base.branch[1]
+        val signed = GoogleThoughtMetadata("sealed-part").toMetadata()
+        val folded = base.manualTrim(null, 0)
+        val next = folded.branch.last()
+        val tool = next.getTools().single().copy(metadata = signed)
+        val guarded = folded.copy(original = folded.original.dropLast(1) + next.copy(parts = listOf(tool)))
+        val pair = guarded.active.requestHistory()[1].getTools()
+        assertEquals(2, pair.size)
+        assertTrue(pair.all { "script-" in it.input && "ref=t:" in it.output.toString() })
+        assertTrue(guarded.units(row.id).all { guarded.facts.fact(it).presentation == Presentation.RESULT_REFERENCE })
+        assertTrue(guarded.state.trimmed.all { it.foldCall })
+        assertTrue(guarded.active.requestHistory().last().getTools().single().metadata == signed)
+        assertTrue(folded.active.requestHistory()[1].getTools().isEmpty())
+        val restricted = guarded.copy(state = guarded.state.copy(policy = guarded.state.policy.copy(strictInputTokens = 900)))
+        val error = runCatching {
+            ContextManager(null) { _, _ -> error("no summary") }.prepare(restricted, { throw it }) {
+                StepRequest(it.render().requestHistory(), TextGenerationParams(Model(contextLength = 16000))).measure(null)
+            }
+        }.exceptionOrNull()
+        assertEquals("INPUT_WINDOW_EXCEEDED", (error as? ContextStateException)?.errorCode)
+        val partial = folded.applyCommand(ContextCommand(row.id, folded.statusFor(row.id)!!.version, ContextAction.RESTORE, 0), null)
+        val outbound = partial.active.requestHistory()[1].getTools()
+        assertTrue("out-a" in outbound.first().output.toString())
+        assertTrue("out-b" !in outbound.last().output.toString() && "ref=t:" in outbound.last().output.toString())
+        assertEquals(folded.active.requestHistory(), partial.manualTrim(null, 0).active.requestHistory())
     }
 }

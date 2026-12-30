@@ -45,6 +45,8 @@ internal class ContextHistory(
         conversation.messageNodes.contextMaterials(), conversation.contextState, conversation.maintenanceTarget, access, conversation.messageNodes, conversation.pendingToolCalls,
     )
 
+    fun forAccess(grant: DataAccess) = ContextHistory(original, state, idleTarget, grant, directory, pendingCalls)
+
     // Keep the same visibility through trims, restores and remeasurement. Null is the user's
     // transcript; a model with neither grant receives an explicit empty DataAccess instead.
     fun copy(state: ConversationContext = this.state, original: List<UIMessage> = this.original) =
@@ -185,7 +187,7 @@ internal class ContextHistory(
 
     private fun resolve(message: UIMessage): List<ContextUnit> {
         val summary = summary(message)
-        val marked = trims[message.id].orEmpty().associateBy { it.partIndex }
+        val marked = trims[message.id].orEmpty().groupBy { it.partIndex }
         val hasIntent = state.pins.isNotEmpty() || temporary.isNotEmpty()
         val body = if (hasIntent) message.bodySource() else null
         val items = message.parts.mapIndexed { index, part ->
@@ -201,35 +203,46 @@ internal class ContextHistory(
             val once = source != null && source in temporary
             val useSummary = text && summary != null && !pin
             val override = useSummary && (order[summary.after] ?: -1) >= (order[last[key]] ?: 0)
-            val ref = marked[index]
+            val ref = marked[index]?.singleOrNull()?.takeIf {
+                it.toolCallId == part.callId && (it.version == null && message.originalSite == null ||
+                    it.version == message.blockVersion(index))
+            }
             val withheld = access?.withholds(part) == true
             val representation = when {
                 withheld || pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
-                !once && ref != null && (!ref.foldCall || limits[message.id]?.fold != false) && part.callId == ref.toolCallId && part.recoverable &&
-                    (part !is UIMessagePart.ServerTool || message.canReferenceServer()) &&
-                    (ref.version == null && message.originalSite == null || ref.version == message.blockVersion(index)) -> Representation.REFERENCE
+                !once && ref != null && part.recoverable && limits[message.id]?.trim != false &&
+                    (part !is UIMessagePart.ServerTool || message.canReferenceServer()) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
             }
-            ContextUnit(message.id, index, part, pin, once, first[key], representation, withheld)
+            ContextUnit(message.id, index, part, pin, once, first[key], representation, withheld, ref)
         }
-        if (marked.values.none { it.foldCall }) return items
+        if (items.none { it.intent?.foldCall == true }) return items
         // Re-check membership on every new snapshot. A pin, edit, restore or changed prefix may break a batch.
-        val valid = message.foldableBatches(message.id == modelBranch.lastOrNull()?.id) { i ->
-            marked[i]?.foldCall == true && items[i].representation == Representation.REFERENCE
-        }.flatMapTo(mutableSetOf()) { it }
+        val valid = if (limits[message.id]?.fold == false) emptySet() else {
+            message.foldableBatches(message.id == modelBranch.lastOrNull()?.id) { i ->
+                items[i].intent?.foldCall == true && items[i].representation == Representation.REFERENCE
+            }.flatMapTo(mutableSetOf()) { it }
+        }
         return items.map { unit ->
-            if (unit.representation == Representation.REFERENCE && marked[unit.index]?.foldCall == true && unit.index !in valid) {
-                unit.copy(representation = unit.part.normalRepresentation())
-            } else unit
+            when {
+                unit.index in valid -> unit.copy(folded = true)
+                // A legacy mixed reply has no independent response witness. In v2 a broken fold
+                // keeps its authorized result references, never a guess at a smaller native group.
+                unit.representation == Representation.REFERENCE && unit.intent?.foldCall == true &&
+                    message.originalSite == null -> unit.copy(representation = unit.part.normalRepresentation())
+                else -> unit
+            }
         }
     }
 
     /** Full transcript for UI. Only the copy used for tool cards carries presentation metadata. */
     fun display(message: UIMessage): UIMessage {
-        val refs = trims[message.id].orEmpty().filter { ref ->
-            units(message.id).getOrNull(ref.partIndex)?.representation == Representation.REFERENCE
+        if (message.id !in trims) return message
+        val refs = units(message.id).mapNotNull { unit ->
+            if (unit.representation != Representation.REFERENCE) null
+            else unit.intent?.copy(foldCall = unit.folded)
         }
         return message.markTrimmedOutputs(refs)
     }
@@ -318,9 +331,16 @@ internal class ContextHistory(
         return marked.projectParts(parts, origins::get)
     }
 
+    val readIndexes by lazy { visibleIndexes() }
+    val indexedRows by lazy {
+        buildMap { for (group in readIndexes) for (slice in group.slices) put(slice.messageId, group) }
+    }
+
     private val requestRows by lazy {
         val slots = mutableMapOf<Uuid, MutableList<Pair<Int, UIMessagePart>>>()
         val rows = modelBranch.mapNotNull { message ->
+            val group = indexedRows[message.id]
+            if (group != null) return@mapNotNull if (group.first == message.id) group.marker(message) else null
             if (message.originalSite?.imported == true) project(message) { true }
             else projectUnits(message, { true }) { index, rendered ->
                 slots.getOrPut(message.id) { mutableListOf() }.add(index to rendered)
@@ -388,11 +408,11 @@ internal class ContextHistory(
             ) &&
             message.parts.none { it.incomplete } && !message.hasUncommittedParts
         val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
-        fun eligible(single: Boolean) = if (excluded) emptySet() else message.inspectToolPayloads(
+        fun eligible(single: Boolean) = if (excluded) emptySet() else display(message).inspectToolPayloads(
             replay = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
             include = { facts.trimAllowed(items[it]) },
             allowFold = { (!single || parallel[items[it].batch] == 1) && limits[message.id]?.fold != false },
-        ).steps.mapTo(mutableSetOf()) { it.partIndex }
+        ).steps.filter { it.changes }.mapTo(mutableSetOf()) { it.partIndex }
         val trimmable = eligible(single = true)
         val whole = if (parallel.values.any { it > 1 }) eligible(single = false) else trimmable
         val body = when {
@@ -415,7 +435,15 @@ internal class ContextHistory(
                     unit.pinned && !excluded, unit.temporary && !excluded,
                     unit.index in trimmable, unit.tokens,
                     if (excluded || unit.withheld || unit.part.isDerivedReceipt) "" else message.historyRef(unit.index),
-                    unit.part.executionFacts())
+                    unit.part.executionFacts(),
+                    rendition = when {
+                        excluded || unit.representation != Representation.REFERENCE -> null
+                        unit.messageId in indexedRows -> Presentation.COMPACT_INDEX.name
+                        unit.folded -> Presentation.SHORT_RECORD.name
+                        unit.part is UIMessagePart.ServerTool -> null
+                        else -> Presentation.RESULT_REFERENCE.name
+                    },
+                    fallback = if (excluded) null else facts.fallback(unit))
             },
             covered.mapNotNull { last[it.messageId to it.index] }.maxByOrNull { order.getValue(it) }?.let { owner ->
                 if (checkpoints[order.getValue(owner)].evidence == null) baseline?.id else owner
@@ -453,14 +481,23 @@ internal class ContextHistory(
     }
 
     fun trimmed(targets: List<TrimmableStepSize>, manual: Boolean = false, owner: Uuid? = null): ContextHistory {
-        val refs = targets.mapNotNull { target ->
-            if (excluded(target.messageId)) return@mapNotNull null
-            val unit = units(target.messageId).getOrNull(target.partIndex) ?: return@mapNotNull null
-            if (!unit.canTrim || unit.part.callId != target.toolCallId) return@mapNotNull null
-            TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes, byId.getValue(unit.messageId).blockVersion(unit.index), manual, owner,
-                foldCall = target.foldCall)
+        if (targets.isEmpty()) return this
+        val refs = targets.map { target ->
+            val unit = units(target.messageId)[target.partIndex]
+            require(unit.part.callId == target.toolCallId && facts.trimAllowed(unit, target.compact))
+            require(unit.representation != Representation.REFERENCE || target.foldCall)
+            val previous = unit.intent
+            // If restoring a sibling broke an old fold, rejoining the complete group
+            // must not transfer the old sibling's manual choice to automation/a summary.
+            if (previous?.foldCall == true && !target.compact) return@map previous
+            val base = if (previous != null && !previous.foldCall &&
+                (manual != previous.manual || owner != previous.owner)) {
+                ResultChoice(previous.manual, previous.owner)
+            } else previous?.resultChoice
+            TrimmedOutput(unit.messageId, target.toolCallId, unit.index, target.bytes,
+                byId.getValue(unit.messageId).blockVersion(unit.index), manual, owner,
+                foldCall = target.foldCall, resultChoice = base, indexed = target.compact)
         }
-        if (refs.isEmpty()) return this
         val updated = refs.mapTo(mutableSetOf()) { it.messageId to it.partIndex }
         val retained = state.trimmed.filterNotTo(mutableSetOf()) { (it.messageId to it.partIndex) in updated }
         return copy(state = state.copy(trimmed = retained + refs))

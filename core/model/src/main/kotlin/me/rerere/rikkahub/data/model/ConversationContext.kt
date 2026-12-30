@@ -17,6 +17,12 @@ data class ConversationContextPolicy(
     val strictInputTokens: Int? = null,
 )
 
+/** When two independent operations chose different levels, undoing just the
+ * stronger one must reveal the owner's earlier result reference, not the original. */
+@Serializable
+data class ResultChoice(val manual: Boolean, val owner: Uuid?)
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class TrimmedOutput(
     val messageId: Uuid,
@@ -27,7 +33,15 @@ data class TrimmedOutput(
     val manual: Boolean = false,
     val owner: Uuid? = null,
     val foldCall: Boolean = false,
-)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val resultChoice: ResultChoice? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val indexed: Boolean = false,
+) {
+    fun undoFold(): TrimmedOutput? = resultChoice?.let {
+        copy(manual = it.manual, owner = it.owner, foldCall = false, resultChoice = null, indexed = false)
+    }
+}
 
 /** Legacy rolling handoffs depend on a parent. Independent stages depend only on their evidence. */
 @Serializable

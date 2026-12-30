@@ -12,6 +12,7 @@ import me.rerere.ai.util.canTrimServerTool
 import me.rerere.rikkahub.data.ai.history.archive
 import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.rikkahub.data.model.ContextSource
+import me.rerere.rikkahub.data.model.TrimmedOutput
 import kotlin.uuid.Uuid
 
 internal val TERMINAL_INTERRUPTED_STOPS = setOf(
@@ -94,6 +95,8 @@ internal data class ContextUnit(
     val firstCoverage: Uuid?,
     val representation: Representation,
     val withheld: Boolean = false,
+    val intent: TrimmedOutput? = null,
+    val folded: Boolean = false,
 ) {
     val batch: BatchKey? get() = part.callId?.let {
         val step = (part as? UIMessagePart.Tool)?.stepIndex
@@ -113,7 +116,10 @@ internal data class ContextUnit(
     }
     val hard get() = protections.isNotEmpty()
     val covered get() = representation == Representation.COVERED
-    val canTrim get() = !hard && !covered && representation != Representation.REFERENCE && part.recoverable
+    // A result-only reference still carries the call. The meter, not this coarse
+    // predicate, proves a profitable complete group and checks the selected scope.
+    val canTrim get() = !hard && !covered && part.recoverable &&
+        (representation != Representation.REFERENCE || part is UIMessagePart.Tool && !folded)
     val tokens get() = estimateParts(listOf(part)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 
@@ -132,6 +138,9 @@ data class ToolContextStatus(
     val tokens: Int,
     val ref: String,
     val facts: String,
+    // Preserve the REFERENCE wire category while distinguishing what survives in the local projection.
+    val rendition: String? = null,
+    val fallback: String? = null,
 )
 
 @Serializable
@@ -196,7 +205,7 @@ data class MessageContextStatus(
         return when (action) {
             ContextAction.PIN_ALL, ContextAction.UNPIN_ALL -> tool == null && canProtect
             ContextAction.PIN_BODY, ContextAction.UNPIN_BODY -> tool == null && hasBody
-            ContextAction.RESTORE -> tool == null && hasBody
+            ContextAction.RESTORE -> if (tool == null) hasBody else tool.representation == "REFERENCE"
             ContextAction.PIN_TOOL, ContextAction.UNPIN_TOOL -> tool != null
             ContextAction.TRIM -> tool?.canTrim ?: (trimCount > 0)
             ContextAction.NEXT -> if (tool != null) !tool.pinned else hasBody && !bodyPinned

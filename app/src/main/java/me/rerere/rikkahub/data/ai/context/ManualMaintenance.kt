@@ -34,8 +34,12 @@ data class MaintenanceOptions(
     val goal: MaintenanceGoal = MaintenanceGoal.AUTO,
     val tokens: Int? = null,
     val focus: String = "",
+    // Opt-in representation only. Never infer a wider scope from old TRIM_ONLY/MAX options.
+    val compactReads: Boolean = false,
 ) {
     init {
+        require(!compactReads || intent == MaintenanceIntent.TRIM_ONLY && goal == MaintenanceGoal.MAX &&
+            protectActive && !includeAttachments)
         require((scope in setOf(MaintenanceScope.AUTO, MaintenanceScope.ALL)) == (messageId == null))
         require((scope == MaintenanceScope.BATCHES) == (throughParts != null) && (throughParts ?: 1) > 0)
         require((goal == MaintenanceGoal.RELEASE || goal == MaintenanceGoal.SIZE) == (tokens != null) && (tokens ?: 1) > 0)
@@ -169,6 +173,7 @@ data class MaintenancePreview(
     val counts: Map<String, Int>,
     val rows: List<MaintenanceRow>,
     val nextOffset: Int? = null,
+    val indexedCalls: Int = 0,
 )
 
 internal fun MaintenancePlan.preview(
@@ -197,13 +202,14 @@ internal fun MaintenancePlan.preview(
         append(history.maintenanceVersion(model, requestKey)).append(':').append(JsonInstant.encodeToString(options))
         append(':').append(estimatedNetTokens).append(':').append(handoff?.inputTokens).append(':').append(handoff?.slices)
         for (entry in reused) append(":s:${entry.id}")
-        for (step in targets) append(":t:${step.messageId}:${step.partIndex}:${step.foldCall}")
+        for (step in targets) append(":t:${step.messageId}:${step.partIndex}:${step.foldCall}:${step.compact}")
+        if (options.compactReads) for (group in candidate.readIndexes) append(":g:${group.ref}")
         for (item in attachments) append(":a:${item.messageId}:${item.partIndex}:${item.bytes}")
     })
     return MaintenancePreview(version, skipReason ?: reason ?: "sufficient", window.before, estimatedNetTokens,
         shortfall, requiresModel, handoff?.inputTokens, attachments.size, reused.size,
         requiresModel || candidate !== history, decisions.values.groupingBy { it.name }.eachCount(),
-        rows, (offset + rows.size).takeIf { it < history.modelBranch.size })
+        rows, (offset + rows.size).takeIf { it < history.modelBranch.size }, targets.count { it.compact })
 }
 
 internal fun MaintenancePreview.requireApproval(options: MaintenanceOptions, confirmed: String, confirmModel: Boolean) {

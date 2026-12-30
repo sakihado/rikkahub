@@ -36,7 +36,8 @@ internal class HistoryReceipts(private val history: ContextHistory) {
 
     private fun JsonObject.field(name: String) = (this[name] as? JsonPrimitive)?.content
 
-    private fun hasStage(ref: String?) = ref == null || ref == "index" || ref in stages
+    private fun hasStage(ref: String?) = ref == null || ref == "index" || ref in stages ||
+        ref.startsWith("g:") && history.readIndexes.singleOrNull { it.ref == ref } != null
 
     private fun valid(row: JsonObject): Boolean {
         if (!hasStage(row.field("stage"))) return false

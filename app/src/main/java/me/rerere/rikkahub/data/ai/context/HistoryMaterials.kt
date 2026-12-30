@@ -74,7 +74,7 @@ internal fun ContextHistory.useSignals(
         }
         val key = unit.key
         if (unit.historical()) mark(key, UseSignal.CLOSED_PHASE)
-        if (unit.covered || unit.representation == Representation.REFERENCE) continue
+        if (unit.covered || unit.folded) continue
         val tool = unit.part as? UIMessagePart.Tool ?: continue
         val message = byId.getValue(unit.messageId)
         if (message.isSynthetic || unit.index >= (message.committedPartCount ?: message.parts.size)) continue

@@ -66,17 +66,26 @@ internal class HistoryCandidates(
             if (input.smart && history.units.none { it.canTrim && window.allows(it) &&
                     (input.emergency(input.baseline) || !window.soft(it.batch)) }) return emptyList()
             val sizes = history.trimStats(provider, params = params, meter = meter)
-            stats = sizes
-            for (steps in ContextPlanner.trim(window, history.trimCandidates(sizes))) {
+            val compact = window.compactReads(provider, params, meter)
+            val indexed = compact.flatten().mapTo(mutableSetOf()) { it.messageId }
+            val regular = history.trimCandidates(sizes).filterNot { it.messageId in indexed }
+            stats = if (indexed.isEmpty()) sizes else sizes.copy(
+                steps = sizes.steps.filterNot { it.messageId in indexed } + compact.flatten(),
+            )
+            for (steps in compact + ContextPlanner.trim(window, regular)) {
                 val units = steps.map { history.units(it.messageId)[it.partIndex] }
                 val key = units.first().batch
                 val soft = window.soft(key)
                 if (soft && (key == window.latest || !input.emergency(input.baseline))) continue
                 val changes = units.zip(steps) { unit, step ->
-                    MaterialChange(history.effective(unit), if (step.foldCall) Presentation.SHORT_RECORD else Presentation.RESULT_REFERENCE)
+                    MaterialChange(history.effective(unit), when {
+                        step.compact -> Presentation.COMPACT_INDEX
+                        step.foldCall -> Presentation.SHORT_RECORD
+                        else -> Presentation.RESULT_REFERENCE
+                    })
                 }
                 val group = TrimGroup(changes, steps.sumOf { it.savedTokens }, steps.sumOf { it.savedBytes },
-                    units.maxOf(window::material), window.redundant(key), soft)
+                    units.maxOf(window::material), units.all { window.redundant(it.batch) }, soft)
                 groups[group] = steps
             }
         }
@@ -117,7 +126,7 @@ internal class HistoryCandidates(
             requireNotNull(this.groups[group]) { "Unknown or partial protocol group" }
         }
         require(targets.none { it in view.targets })
-        require(targets.all { view.history.facts.trimAllowed(view.history.units(it.messageId)[it.partIndex]) })
+        require(targets.all { view.history.facts.trimAllowed(view.history.units(it.messageId)[it.partIndex], it.compact) })
         val next = view.history.trimmed(targets, manual = window.manual != null || input.mode == SelectionMode.TRIM)
         return project(base, next, groups.flatMap { it.changes }, targets)
     }
@@ -138,7 +147,7 @@ internal class HistoryCandidates(
 
     private fun changes(before: ContextHistory, next: ContextHistory) = before.units.mapNotNull { unit ->
         val updated = next.units(unit.messageId)[unit.index]
-        if (unit.representation == updated.representation) null
+        if (unit.representation == updated.representation && unit.folded == updated.folded) null
         else MaterialChange(before.effective(unit), next.effective(updated).presentation)
     }
 

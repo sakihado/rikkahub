@@ -127,7 +127,7 @@ private fun maintenanceSchema() = buildJsonObject {
         put("goal", choice(MaintenanceGoal.entries.map { it.name }))
         for (key in listOf("throughParts", "tokens", "keepTurns", "keepSteps")) put(key, field("integer"))
         for (key in listOf("messageId", "focus")) put(key, field("string"))
-        for (key in listOf("protectActive", "includeAttachments")) put(key, field("boolean"))
+        for (key in listOf("protectActive", "includeAttachments", "compactReads")) put(key, field("boolean"))
         putJsonObject("protect") { put("type", "array"); put("items", field("string")) }
     }
 }

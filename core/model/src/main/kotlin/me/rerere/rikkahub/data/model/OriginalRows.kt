@@ -55,12 +55,14 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
                 }
                 number++
                 val joins = mutableMapOf<Int, String>()
+                val successful = mutableSetOf<Int>()
                 val parts = fact.blocks.mapIndexed { index, block -> when (block) {
                     is ResponseBlock.Content -> block.part
                     is ResponseBlock.External -> block.part.copy(retired = true,
                         owner = if (block.part.isLocallyOwned) ToolExecutionOwner.UNKNOWN else block.part.owner)
                     is ResponseBlock.Call -> {
                         val call = calls.getValue(block.id)
+                        if (call.result?.outcome == LocalResult.Outcome.SUCCESS) successful += index
                         joins[index] = "${block.id}:${call.decision?.id}:${call.result?.id}:${call.result?.outcome}"
                         if (call.review != null) joins[index] = "${joins[index]}:${call.review.id}:${call.receipt?.id}"
                         val tail = (index + 1 until fact.blocks.size).takeWhile { fact.blocks[it] !is ResponseBlock.Call }.size
@@ -71,7 +73,7 @@ fun HistoryCandidate.originalRows(questionSelected: Boolean = true): List<UIMess
                     fact.id, MessageRole.ASSISTANT, parts, fact.annotations, createdAt = fact.at.local(),
                     // Older rows can only attest to the intact original group. Never infer
                     // a smaller signed group from today's exclusions.
-                    originalSite = site.copy(stepId = step.id, receipts = joins, responseAt = fact.at,
+                    originalSite = site.copy(stepId = step.id, receipts = joins, responseAt = fact.at, successfulCalls = successful,
                         replayGroup = if (fact.withoutInput) null else fact.replayGroup ?: question?.group),
                     stepCount = number, committedPartCount = parts.size,
                     stopReason = if (fact === last) reason else AssistantStopReason.COMPLETED,
