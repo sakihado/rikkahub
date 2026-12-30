@@ -16,6 +16,9 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
+import me.rerere.rikkahub.data.ai.context.ContextResearch
+import me.rerere.rikkahub.data.ai.context.ResearchStage
+import me.rerere.ai.util.HttpException
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import kotlin.uuid.Uuid
@@ -55,6 +58,10 @@ class UsageRecorder(
         provider: Provider<T>, tag: UsageTag, prices: AttemptPrices? = null,
     ): Provider<T> = UsageRecordingProvider(provider, tag, prices)
 
+    internal fun <T : ProviderSetting> wrap(
+        provider: Provider<T>, tag: UsageTag, prices: AttemptPrices, research: () -> ContextResearch?,
+    ): Provider<T> = UsageRecordingProvider(provider, tag, prices, research)
+
     private suspend fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
         if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
         val attemptKey = currentCoroutineContext()[GenerationBinding]?.usageRecordId.takeIf { tag.source == UsageSource.CHAT }
@@ -79,23 +86,47 @@ class UsageRecorder(
         }
     }
 
+    private class TracedAttempt(val research: ContextResearch, val id: Uuid)
+
     private inner class UsageRecordingProvider<T : ProviderSetting>(
         private val delegate: Provider<T>,
         private val tag: UsageTag,
         private val prices: AttemptPrices?,
+        private val currentResearch: (() -> ContextResearch?)? = null,
     ) : Provider<T> by delegate {
+        private suspend fun begin(): TracedAttempt? {
+            val research = currentResearch?.invoke() ?: return null
+            val summary = tag.source == UsageSource.COMPRESSION
+            val id = if (summary) Uuid.random() else currentCoroutineContext()[GenerationBinding]?.attemptId ?: return null
+            research.attempt(id, summary, ResearchStage.DISPATCH)
+            return TracedAttempt(research, id)
+        }
+
+        private fun finish(attempt: TracedAttempt?, usage: TokenUsage?, continued: Boolean, failure: Throwable? = null) {
+            val price = prices?.observe(usage, continued)
+            if (attempt == null) return
+            val stage = when (failure) {
+                null -> ResearchStage.RETURNED
+                is kotlinx.coroutines.CancellationException -> ResearchStage.CANCELLED
+                is HttpException -> ResearchStage.REJECTED
+                else -> ResearchStage.FAILED
+            }
+            attempt.research.attempt(attempt.id, tag.source == UsageSource.COMPRESSION, stage, usage, continued, price)
+        }
+
         override suspend fun generateText(
             providerSetting: T,
             messages: List<UIMessage>,
             params: TextGenerationParams,
         ): TextGenerationResult {
+            val attempt = begin()
             val result = try {
                 delegate.generateText(providerSetting, messages, params)
             } catch (e: Exception) {
-                prices?.observe(null, false)
+                finish(attempt, null, false, e)
                 throw e
             }
-            prices?.observe(result.usage, result.continuation != null)
+            finish(attempt, result.usage, result.continuation != null)
             result.usage?.let { record(tag, providerSetting, params, it) }
             return result
         }
@@ -105,24 +136,29 @@ class UsageRecorder(
             messages: List<UIMessage>,
             params: TextGenerationParams,
         ): Flow<StreamChunk> {
+            val attempt = begin()
             val upstream = try {
                 delegate.streamText(providerSetting, messages, params)
             } catch (e: Exception) {
-                prices?.observe(null, false)
+                finish(attempt, null, false, e)
                 throw e
             }
             return flow {
                 // 同一次请求里的 usage 是逐步更新的快照，按 merge 合并；中途取消或出错时已经产生的用量也要记下
                 var usage: TokenUsage? = null
                 var continued = false
+                var failure: Throwable? = null
                 try {
                     upstream.collect { chunk ->
                         if (chunk is StreamChunk.Usage) usage = usage.merge(chunk.usage)
                         if (chunk is StreamChunk.Finish && chunk.continuation != null) continued = true
                         emit(chunk)
                     }
+                } catch (error: Throwable) {
+                    failure = error
+                    throw error
                 } finally {
-                    prices?.observe(usage, continued)
+                    finish(attempt, usage, continued, failure)
                     usage?.let { record(tag, providerSetting, params, it) }
                 }
             }

@@ -75,8 +75,16 @@ class HandoffOption(
     val source: String?,
 )
 
+/** Observations contain only decisions already made. Never ask an offer to materialize for tracing. */
+enum class Comparison { REDUNDANCY, TRIM_ESTIMATE, TRIM, REUSE, HANDOFF, RESTORE }
+
+fun interface PolicyObserver {
+    fun compared(kind: Comparison, accepted: Boolean, gain: Long?, cost: Long?, rewrite: Int?, horizon: Int?)
+}
+
 /** Only local queries and remeasurement, never generation, dispatch or persistence. */
 interface MaintenanceCandidates {
+    val observer: PolicyObserver? get() = null
     val materials: List<MaterialFact> get() = emptyList()
     val original: LocalOption
     suspend fun trims(): List<TrimGroup>

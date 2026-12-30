@@ -108,6 +108,11 @@ import me.rerere.workspace.WorkspaceLayout
 import me.rerere.rikkahub.data.ai.tools.REQUEST_COMPACTION
 import me.rerere.rikkahub.data.ai.tools.boundTo
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ResearchCode
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.ResearchRow
+import me.rerere.rikkahub.data.ai.context.WorkUse
+import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import kotlinx.coroutines.CoroutineStart
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.changeCandidate
@@ -1266,6 +1271,7 @@ class OriginalTurnTest {
         prompt: String = "system",
         notes: Boolean = false,
         regenerate: Uuid? = null,
+        journal: ContextJournal? = null,
         observe: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     ): List<RequestBudget> {
         val budgets = mutableListOf<RequestBudget>()
@@ -1278,13 +1284,17 @@ class OriginalTurnTest {
                 fun current() = ContextHistory(chat, local.binding.access) to live.replyMessageId.value
                 val note = local.toolBinding(SESSION_STATE)
                 val compact = local.toolBinding(REQUEST_COMPACTION, local.compaction.execution)
-                tools + local.sessionState.definition(note, ::current).boundTo(note) { true } +
+                val history = if (journal == null) emptyList() else listOf(createConversationHistoryTool(
+                    ConversationHistoryReader(database.archives, chat.id) { current().first.modelBranch },
+                    onRead = { local.research?.read(it) },
+                ))
+                tools + history + local.sessionState.definition(note, ::current).boundTo(note) { true } +
                     local.compaction.definition(compact, ::current).boundTo(compact) { true }
             }
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
                 { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
             val maintenance = SessionContext(live, context, { _, _, _, _ -> error("unexpected summary") }, "summary",
-                onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
+                journal = journal, onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
                     val project = compiler.preparation(context.providerSetting, context.chatParams(executors), null, context.meter)
@@ -1907,6 +1917,58 @@ class OriginalTurnTest {
         completed(turn(b))
         assertEquals(1, requests.last().count { it.toText() == "first" })
         assertFalse(requests.last().any { it.toText() == "late" })
+    }
+
+    @Test fun `research follows durable decisions replacements and a bounded read without copying evidence`() = scenario {
+        val root = Files.createTempDirectory("decision-research").toFile()
+        try {
+            val journal = ContextJournal(backgroundScope, kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)) { root }
+            journal.setEnabled(true)
+            val settings = bindSettings()
+            live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+                policy = ConversationContextPolicy(enabled = false))) }
+            fun note(input: String) = writeCall.copy(toolName = SESSION_STATE, input = input)
+            val secret = "PRIVATE-NOTE-AND-PATH-/tmp/result.txt"
+            send = { n -> when (n) {
+                1 -> listOf(note("""{"action":"decide","scope":"$secret","source":"last_user","confirmed":"investigate"}"""))
+                2 -> listOf(note("""{"action":"update","progress":"$secret"}"""))
+                3 -> {
+                    val earlier = ContextHistory(chat).work.decisions.keys.single()
+                    listOf(note("""{"action":"decide","target":"$earlier","scope":"updated","source":"last_user","confirmed":"investigate"}"""))
+                }
+                4 -> listOf(UIMessagePart.Tool("payload", "workspace_read_file", """{"path":"$secret"}"""))
+                5 -> {
+                    val ref = ConversationHistoryReader(database.archives, chat.id) { ContextHistory(chat).modelBranch }
+                        .search("", tool = "workspace_read_file").hits.single().ref
+                    listOf(UIMessagePart.Tool("recall", "conversation_history", """{"action":"read","ref":"$ref","offset":4,"limit":64}"""))
+                }
+                else -> text("done")
+            } }
+            tools = listOf(Tool("workspace_read_file", "read", isReadOnly = true) { text(secret.repeat(100)) })
+            preparedTurn(settings, notes = true, journal = journal)
+            testScheduler.runCurrent()
+            val records = root.listFiles()!!.flatMap { it.readLines() }
+            assertFalse(records.any { secret in it || "investigate" in it || "workspace_read_file" in it })
+            val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
+            val notes = events.filterIsInstance<ResearchEvent.Work>()
+            val committed = notes.filter { it.use == WorkUse.COMMITTED }
+            assertEquals(3, committed.size)
+            assertEquals(committed.first().decisionId, committed.last().replaces)
+            val last = notes.filter { it.use == WorkUse.INCLUDED && it.decisionId != null }.last()
+            assertEquals(committed.last().decisionId, last.decisionId)
+            assertNotNull(last.source)
+            val read = events.filterIsInstance<ResearchEvent.Read>().single()
+            assertEquals(64, read.length)
+            assertEquals(4, read.offset)
+            assertTrue(read.total > 2000)
+            assertTrue(requests.last().any { secret in it.toText() })
+            assertEquals(6, requests.size)
+            assertEquals(6, events.filterIsInstance<ResearchEvent.Sample>().size)
+            assertTrue(events.filterIsInstance<ResearchEvent.Choice>().all { it.reason == ResearchCode.DISABLED })
+            assertTrue(reopen().originals.filterIsInstance<ModelResponse>().any { it.id == read.originalId })
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun `durable accepted receipt without the work commit cannot create a decision on restart`() = scenario {

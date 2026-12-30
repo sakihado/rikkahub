@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.ai.history.HistorySource
 internal fun createConversationHistoryTool(
     reader: ConversationHistoryReader,
     stages: (() -> ContextHistory)? = null,
+    onRead: (me.rerere.rikkahub.data.ai.history.ConversationHistoryRead) -> Unit = {},
     handoff: (suspend () -> JsonObject)? = null,
 ): Tool = Tool(
     name = "conversation_history",
@@ -121,6 +122,7 @@ internal fun createConversationHistoryTool(
                     tail = args["tail"]?.jsonPrimitive?.booleanOrNull ?: false,
                 )
                 require(result.source.toolName != "conversation_history") { "Read the original evidence instead" }
+                onRead(result)
                 buildJsonObject {
                     put("action", "read")
                     source(result.ref, result.source)

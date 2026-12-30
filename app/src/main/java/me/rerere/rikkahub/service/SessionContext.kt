@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.ContextResearch
+import me.rerere.rikkahub.data.ai.context.NoteOrigins
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.ResearchLink
+import me.rerere.rikkahub.data.ai.context.ResearchStage
+import me.rerere.rikkahub.data.ai.context.committed
 import me.rerere.rikkahub.data.ai.context.locate
 import me.rerere.rikkahub.data.ai.context.resolve
 import me.rerere.rikkahub.data.ai.context.answerOrInput
@@ -86,8 +92,13 @@ internal class SessionContext(
     generateSummary: suspend (ChatTurnContext, List<UIMessage>, String, ContextTrace) -> String,
     private val compressing: String,
     private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
-    private val trace: ContextTrace = { _, _ -> },
+    private val journal: ContextJournal? = null,
+    private val diagnosticTrace: ContextTrace = { _, _ -> },
 ) {
+    private val trace: ContextTrace = { kind, count ->
+        turn.scope.research?.timing(kind, count)
+        diagnosticTrace(kind, count)
+    }
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
     private class PendingInput(val scope: SampleScope, val baseline: RequestBudget, val budget: RequestBudget, val time: Long)
@@ -131,22 +142,60 @@ internal class SessionContext(
         }
     }
 
+    private fun beginResearch(history: ContextHistory, recovery: Boolean): ContextResearch? {
+        if (journal == null || !journal.enabled.value) return null
+        val candidate = session.replyMessageId.value ?: return null
+        val step = session.liveSupplementStep.value ?: return null
+        val link = ResearchLink(session.id, candidate, step.executionId, step.stepId, Uuid.random())
+        val research = journal.open(link) ?: return null
+        history.noteOrigins = NoteOrigins()
+        research.record {
+            val policy = history.state.policy
+            ResearchEvent.Prepare(5, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+                policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
+                step.selectedIds.size)
+        }
+        return research
+    }
+
     suspend fun prepare(
         messages: List<UIMessage>,
         rejected: StepRequest?,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): StepRequest {
+        turn.scope.research = null
+        try {
+            return prepareCurrent(messages, rejected, project)
+        } catch (error: Exception) {
+            turn.scope.research?.result(when {
+                error is CancellationException -> ResearchStage.CANCELLED
+                error is ContextStateException && error.errorCode == "STALE_MAINTENANCE" -> ResearchStage.STALE
+                else -> ResearchStage.BLOCKED
+            })
+            throw error
+        }
+    }
+
+    private suspend fun prepareCurrent(
+        messages: List<UIMessage>,
+        rejected: StepRequest?,
+        project: suspend (ContextProjection) -> PreparedModelRequest,
+    ): StepRequest {
         var history = ContextHistory(messages, session.committed.value.contextState, access = turn.scope.binding.access)
-        if (rejected != null && !history.state.policy.enabled) return rejected
+        turn.scope.research = beginResearch(history, rejected != null)
+        if (rejected != null && !history.state.policy.enabled) {
+            turn.scope.research?.result(ResearchStage.NO_RECOVERY)
+            return rejected
+        }
         // This is the first point after the *whole* batch, including any later siblings and notices.
         // An input-rejection retry repeats the receipt, never the agent request.
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
-        suspend fun prepareCurrent() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
+        suspend fun evaluate() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
             rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            chat = turn.inputSource, project = project)
+            chat = turn.inputSource, research = turn.scope.research, project = project)
         val prepared = try {
             try {
-                prepareCurrent()
+                evaluate()
             } catch (stale: ContextStateException) {
                 // Only the pre-execution validation can request a policy refresh. Never retry a billed summary
                 // or redirect an active agent to another branch.
@@ -154,8 +203,10 @@ internal class SessionContext(
                 if (stale.errorCode != "STALE_MAINTENANCE" || !history.matches(latest) ||
                     history.state.policy == latest.contextState.policy) throw stale
                 currentCoroutineContext().ensureActive()
+                turn.scope.research?.result(ResearchStage.STALE)
                 history = history.copy(state = latest.contextState)
-                prepareCurrent()
+                turn.scope.research = beginResearch(history, rejected != null)
+                evaluate()
             }
         } catch (e: Exception) {
             trace(if (e is CancellationException) "cancelled" else "blocked", 1)
@@ -167,13 +218,18 @@ internal class SessionContext(
         // A dynamic tail or new local estimate alone is not a recovery. Returning the rejected
         // request makes the loop surface the original provider error without another dispatch.
         if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
-            prepared.budget.localTokens >= checkNotNull(preparedBudget).localTokens)) return rejected
+            prepared.budget.localTokens >= checkNotNull(preparedBudget).localTokens)) {
+            turn.scope.research?.result(ResearchStage.NO_RECOVERY, prepared.budget, prepared)
+            return rejected
+        }
         val result = prepared.record?.let { record ->
             prepared.state.withRecord(record)
         } ?: prepared.state
         if (result != history.state) {
             val start = System.nanoTime()
-            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT) {
+            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = {
+                turn.scope.research?.result(ResearchStage.COMMITTED, prepared = prepared)
+            }) {
                 check(turn.bindingIsCurrent()) { "Conversation environment changed" }
                 prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
             }
@@ -198,6 +254,10 @@ internal class SessionContext(
         input = PendingInput(scope, baseline, selected, now)
         preparedScope = result
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
+        turn.scope.research?.let { research ->
+            history.noteOrigins?.report(research)
+            research.result(ResearchStage.READY, selected, prepared)
+        }
         onPrepared(prepared.request, selected, live)
         return prepared.request.copy(
             windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)),
@@ -215,7 +275,7 @@ internal class SessionContext(
             val history = session.replyHistory(message.answerOrInput)
             val change = stateTool.committed(message, history) ?: error("Session change lost its execution scope")
             session.commitContext(history, history.state.copy(work = history.state.work + change),
-                reason = ConversationWriteReason.CHECKPOINT)
+                reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = { turn.scope.research?.committed(change) })
         }
         val step = input ?: return
         if ((message.stepCount ?: 0) <= previousSteps) return
@@ -224,7 +284,9 @@ internal class SessionContext(
         val bound = message.windowKey != null
         session.inputObservation = step.budget.observation(message.lastUsage.takeIf { bound })
         session.mainInputs.complete(step.scope, message.originalSite?.stepId, step.budget,
-            checkNotNull(step.budget.comparison), message.lastUsage, bound, step.time)
+            checkNotNull(step.budget.comparison), message.lastUsage, bound, step.time)?.let { sample ->
+            turn.scope.research?.record { ResearchEvent.Sample(message.id, sample.report, sample.reported, sample.cacheRead) }
+        }
         input = null
         preparedScope = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }

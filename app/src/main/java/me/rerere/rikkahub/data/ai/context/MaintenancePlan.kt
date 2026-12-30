@@ -137,6 +137,7 @@ internal suspend fun ContextHistory.planMaintenance(
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
     information: InformationPolicy = InformationPolicy.AGENT,
     policy: ResourcePolicy = WorkloadPolicy,
+    research: ContextResearch? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
@@ -164,7 +165,7 @@ internal suspend fun ContextHistory.planMaintenance(
     require(limits.input === input)
     val window = ProtectionWindow(this, initial, keep, rejected, options, information, input, limits)
     val offers = HistoryCandidates(window, provider, model, params, meter, remeasure, instructions,
-        window.manual?.range ?: range, onFailure, policy)
+        window.manual?.range ?: range, onFailure, policy, research)
     val choice = policy.choose(limits, offers)
     currentCoroutineContext().ensureActive()
     return offers.resolve(choice, origin, intent)

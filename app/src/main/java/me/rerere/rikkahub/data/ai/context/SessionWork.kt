@@ -113,16 +113,24 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
-        if (!workSources.matches(change)) continue
+        if (!workSources.matches(change)) {
+            noteOrigins?.invalid(change)
+            continue
+        }
         val patch = change.patch
         val decision = patch.decision
         if (decision != null) {
             // An operation on a missing revision must not turn into an independent decision.
-            if (decision.target != null && decisions.remove(decision.target) == null) continue
+            if (decision.target != null && decisions.remove(decision.target) == null) {
+                noteOrigins?.invalid(change)
+                continue
+            }
+            noteOrigins?.accepted(change)
             if (decision.status == WorkDecision.Status.ACTIVE) decisions[decision.id] = decision
             decisionAnchor = change.branch.last()
             continue
         }
+        noteOrigins?.accepted(change)
         val before = task
         val previousRefs = active.toSet()
         if (patch.endPhase) {

@@ -12,7 +12,11 @@ import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelAttempt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.nio.file.Files
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import me.rerere.rikkahub.service.ContextJournal
+import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -235,6 +239,8 @@ class ContextBaselineTest {
      */
     private suspend fun runLongLoopComparison(
         workload: ContextBaselineWorkloads.LongLoopWorkload,
+        research: (() -> ContextResearch?)? = null,
+        autoOnly: Boolean = false,
     ): Pair<Map<String, ContextBaselineWorkloads.LongLoopMetrics>, Map<String, Pair<Long, Long>>> {
         val provider = ContextBaselineWorkloads.defaultResponsesProvider()
         val tools = ContextBaselineWorkloads.baselineTools()
@@ -290,7 +296,7 @@ class ContextBaselineTest {
                 lateinit var chosen: StepRequest
                 val stepResult = runCatching {
                     if (!fixedWatermarkOnly) {
-                        val prepared = manager.prepare(history, { throw it }, previous = observation) { projection ->
+                        val prepared = manager.prepare(history, { throw it }, previous = observation, research = research?.invoke()) { projection ->
                             compileCount++
                             compiler.compile(projection, params, null).measure(provider, trackPrefix = true, meter = AppRequestMeter)
                         }
@@ -397,6 +403,7 @@ class ContextBaselineTest {
             "current_auto" to Triple(400_000, true, false),
             "simple_fixed_watermark" to Triple(400_000, true, true),
         )) {
+            if (autoOnly && key != "current_auto") continue
             val (metrics, timing) = replay(key, triple.first, triple.second, triple.third)
             results[key] = metrics
             perf[key] = timing
@@ -838,7 +845,12 @@ class ContextBaselineTest {
         return results
     }
 
-    private suspend fun kotlinx.coroutines.test.TestScope.runEndToEndTurnParityBaseline(): EndToEndParityMetrics {
+    private suspend fun kotlinx.coroutines.test.TestScope.runEndToEndTurnParityBaseline(
+        journal: ContextJournal? = null,
+        chatId: Uuid = ContextBaselineWorkloads.fixedUuid(9320),
+        betweenSteps: suspend () -> Unit = {},
+        observe: (Conversation) -> Unit = {},
+    ): EndToEndParityMetrics {
         val model = ContextBaselineWorkloads.defaultModel(idSeed = 9020, modelId = "parity-model", providerInputLimit = 128_000)
         val providerSetting = ContextBaselineWorkloads.defaultResponsesProvider(idSeed = 9120, apiKey = "parity-key")
             .copy(models = listOf(model))
@@ -855,7 +867,7 @@ class ContextBaselineTest {
         val a1 = ContextBaselineWorkloads.assistantMessage(701, listOf(oldCall, oldCall2, UIMessagePart.Text("Checked old logs.")), stepCount = 2)
         val q2 = ContextBaselineWorkloads.userMessage(702, "Now read module 3 and finish.")
         val initial = Conversation(
-            id = ContextBaselineWorkloads.fixedUuid(9320),
+            id = chatId,
             assistantId = assistant.id,
             messageNodes = listOf(q1, a1, q2).map { it.toMessageNode() },
             contextState = ConversationContext(
@@ -871,6 +883,7 @@ class ContextBaselineTest {
         val tools = listOf(
             me.rerere.ai.core.Tool("inspect_mod", "Inspect a module", isReadOnly = true) {
                 toolDispatches++
+                betweenSteps()
                 listOf(UIMessagePart.Text(ContextBaselineWorkloads.asciiBlock("mod3-result", 600)))
             },
         )
@@ -940,11 +953,11 @@ class ContextBaselineTest {
             val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools)
             val params = TextGenerationParams(model, tools = tools, sessionId = chat.id.toString())
             prices = turn.chatPrices
-            val recorded = recorder.wrap(fakeProvider, UsageTag(UsageSource.CHAT, conversationId = chat.id), prices)
+            val recorded = recorder.wrap(fakeProvider, UsageTag(UsageSource.CHAT, conversationId = chat.id), prices, scope::research)
             val maintenance = SessionContext(session, turn, { _, _, _, _ ->
                 summaryCalls++
                 "unexpected summary"
-            }, "compressing")
+            }, "compressing", journal = journal)
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(recorded, providerSetting, history, tools, stream = false,
@@ -983,6 +996,7 @@ class ContextBaselineTest {
         assertTrue(samples.last().change.savedBytes > 0)
         assertNull(samples.last().change.selected.inputCost)
         val committed = checkNotNull(store.persisted)
+        observe(committed)
         assertTrue(committed.contextState.trimmed.isNotEmpty())
         if (originals) {
             val facts = committed.messageNodes.last().selectedCandidate!!.originals
@@ -1055,6 +1069,110 @@ class ContextBaselineTest {
             compressionWireDigest = fingerprint(compWire).take(16),
             compressionHasChatTools = hasChatTools,
         )
+    }
+
+    @Test
+    fun `two unobserved turns can share a writer while one waits for its tool`() = runTest {
+        originals = true
+        val root = Files.createTempDirectory("context-overlap").toFile()
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val journal = ContextJournal(backgroundScope, dispatcher) { root }
+            journal.setEnabled(true)
+            val chats = mutableListOf<Conversation>()
+            runEndToEndTurnParityBaseline(journal, Uuid.random(), betweenSteps = {
+                runEndToEndTurnParityBaseline(journal, Uuid.random()) { chats += it }
+            }) { chats += it }
+            testScheduler.runCurrent()
+            assertEquals(2, chats.size)
+            val reopened = ContextJournal(backgroundScope, dispatcher) { root }
+            for (chat in chats) {
+                val answer = chat.messageNodes.last().selectedCandidate!!
+                val step = answer.originals.filterIsInstance<ModelAttempt>().last().stepId
+                val page = reopened.read(chat.id, step, null, 20) { it.event is ResearchEvent.Attempt }
+                assertEquals(4, page.rows.size)
+                assertTrue(page.rows.all { it.link.candidateId == answer.id && it.link.stepId == step })
+                assertEquals(2, page.rows.map { it.link.preparationId }.distinct().size)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `research on off and disk failure preserve the same long loop and rejected step`() = runTest {
+        originals = true
+        val root = Files.createTempDirectory("context-research").toFile()
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val loopId = Uuid.random()
+            val candidate = Uuid.random()
+            val run = Uuid.random()
+            val normal = ContextJournal(backgroundScope, dispatcher) { root }
+            var diskAvailable = false
+            val broken = ContextJournal(backgroundScope, dispatcher) {
+                check(diskAvailable) { "simulated private disk failure" }
+                root.resolve("recovered")
+            }
+            val times = mutableListOf<Long>()
+            lateinit var committed: Conversation
+            suspend fun replay(journal: ContextJournal): Triple<ContextBaselineWorkloads.LongLoopMetrics, EndToEndParityMetrics, List<String>> {
+                outboundDigests.clear()
+                val start = System.nanoTime()
+                val loop = runLongLoopComparison(ContextBaselineWorkloads.longLoopSlidingOneBatchPerStep(),
+                    research = { journal.open(ResearchLink(loopId, candidate, run, Uuid.random(), Uuid.random())) }, autoOnly = true)
+                val parity = runEndToEndTurnParityBaseline(journal) { committed = it }
+                testScheduler.runCurrent()
+                times += elapsed(start)
+                return Triple(loop.first.getValue("current_auto"), parity, outboundDigests.toList())
+            }
+            // Warm up the compiler and mock HTTP stack before comparing wall times.
+            replay(normal)
+            times.clear()
+            val off = replay(normal)
+            assertTrue(root.listFiles()!!.isEmpty())
+            assertEquals(24, off.first.stepsCompleted)
+            normal.setEnabled(true)
+            assertEquals(off, replay(normal))
+            normal.setEnabled(false)
+            val answer = checkNotNull(committed.messageNodes.last().selectedCandidate)
+            val attempts = answer.originals.filterIsInstance<ModelAttempt>()
+            val reopened = ContextJournal(backgroundScope, dispatcher) { root }
+            val rows = mutableListOf<ResearchRow>()
+            var cursor: String? = null
+            do {
+                val page = reopened.read(committed.id, null, cursor, 3) { true }
+                assertFalse(page.incomplete)
+                rows += page.rows
+                cursor = page.next
+            } while (cursor != null)
+            assertTrue(rows.all { it.link.candidateId == answer.id })
+            assertEquals(2, rows.map { it.link.stepId }.distinct().size)
+            assertEquals(3, rows.map { it.link.preparationId }.distinct().size)
+            val events = rows.asReversed().map { it.event }
+            val calls = events.filterIsInstance<ResearchEvent.Attempt>()
+            assertEquals(attempts.map { it.id }, calls.filter { it.stage == ResearchStage.DISPATCH }.map { it.attemptId })
+            assertEquals(attempts[1].id, calls.single { it.stage == ResearchStage.REJECTED }.attemptId)
+            assertNull(calls.single { it.stage == ResearchStage.REJECTED }.input)
+            assertEquals(listOf(3500, 1200), events.filterIsInstance<ResearchEvent.Sample>().map { it.reported })
+            assertEquals(1, events.filterIsInstance<ResearchEvent.Prepare>().count { it.recovery })
+            assertTrue(events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.any { change ->
+                committed.contextState.trimmed.any { it.messageId == change.originalId && it.partIndex == change.index }
+            })
+            assertTrue(events.filterIsInstance<ResearchEvent.Result>().any { it.stage == ResearchStage.COMMITTED })
+            assertTrue(events.filterIsInstance<ResearchEvent.Result>().any { it.stage == ResearchStage.READY && it.projections > 1 })
+            val text = root.listFiles()!!.joinToString { it.readText() }
+            for (secret in listOf("old1.log", "parity-key", "parity-model", "inspect_mod", "Module 3", "too long", "mod3-result")) {
+                assertFalse(secret in text)
+            }
+            broken.setEnabled(true)
+            assertEquals(off, replay(broken))
+            diskAvailable = true
+            assertTrue(broken.read(committed.id, null, null, 1) { true }.lossesThisProcess > 0)
+            println("C05.1 synthetic sliding + parity: off/on/fault ms=$times bytes=${root.listFiles()!!.filter { it.isFile }.sumOf { it.length() }}")
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

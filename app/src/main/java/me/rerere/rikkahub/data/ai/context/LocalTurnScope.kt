@@ -29,6 +29,8 @@ internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
     val cwd = source.workspaceCwd
     val hostAccess = source.workspaceHostAccess && !me.rerere.rikkahub.BuildConfig.IS_PLAY_STORE
     private val excluded = source.contextState.excludedMessages
+    @Volatile var research: ContextResearch? = null
+        get() = field?.takeIf { it.active }
     val sessionState = SessionStateTool()
     val compaction = RequestCompactionTool()
 

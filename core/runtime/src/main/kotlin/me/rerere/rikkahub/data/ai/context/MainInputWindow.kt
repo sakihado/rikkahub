@@ -65,7 +65,9 @@ class InputForecast internal constructor(
     private val rates: RequestRates?,
 ) {
     val tier get() = rates?.tier?.exposure(size)
-    val inputCost by lazy { rates?.forecast(size, reuse.possible ?: size.last) }
+    private val cost = lazy { rates?.forecast(size, reuse.possible ?: size.last) }
+    val inputCost by cost
+    val evaluatedCost get() = if (cost.isInitialized()) cost.value else null
 }
 
 data class InputComparison(

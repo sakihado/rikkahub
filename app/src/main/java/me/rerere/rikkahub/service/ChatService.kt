@@ -787,8 +787,14 @@ class ChatService(
     override suspend fun deleteFolder(folderId: Uuid) =
         metadataController.deleteFolder(folderId)
 
-    override suspend fun deleteConversation(conversationId: Uuid) =
-        conversationStore.deleteConversation(conversationId, crossSessionCoordinator::revokeConversation)
+    override suspend fun deleteConversation(conversationId: Uuid) {
+        try {
+            conversationStore.deleteConversation(conversationId, crossSessionCoordinator::revokeConversation)
+        } finally {
+            // The store can be interrupted after the main deletion but before auxiliary cleanup.
+            diagnostics.contextJournal.clear(conversationId)
+        }
+    }
 
     override fun translateMessage(conversationId: Uuid, message: UIMessage, targetLanguage: Locale) {
         postTurnCoordinator.translateMessage(conversationId, message, targetLanguage)

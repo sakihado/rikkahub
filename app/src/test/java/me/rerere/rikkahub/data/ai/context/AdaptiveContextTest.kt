@@ -280,7 +280,18 @@ class AdaptiveContextTest {
         val estimate = RequestBudget(70000, 100000, 0, Long.MAX_VALUE, trend = InputTrend(growth = 33000))
         for (origin in listOf(MaintenanceOrigin.AUTOMATIC, MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG)) {
             val options = if (origin == MaintenanceOrigin.AUTOMATIC) null else MaintenanceOptions()
-            val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate, options = options, meter = AppRequestMeter)
+            val events = mutableListOf<ResearchEvent>()
+            val research = if (origin == MaintenanceOrigin.AUTOMATIC) {
+                ContextResearch({ true }, { events += it }, { error("lost observation") })
+            } else null
+            val plan = source.planMaintenance(origin, MaintenanceIntent.SMART, provider, budget = estimate,
+                options = options, meter = AppRequestMeter, research = research)
+            if (research != null) {
+                val choice = events.filterIsInstance<ResearchEvent.Choice>().single()
+                assertEquals(SelectionOutcome.DEFERRED, choice.outcome)
+                assertEquals(ResearchCode.UNVERIFIED_INPUT, choice.deferred)
+                assertNull(choice.releasable)
+            }
             assertEquals("unverified_input", plan.deferred)
             assertNull(plan.handoff)
             val anchored = source.planMaintenance(origin, MaintenanceIntent.SMART, provider,

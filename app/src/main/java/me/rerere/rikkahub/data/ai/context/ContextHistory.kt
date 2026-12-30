@@ -154,6 +154,7 @@ internal class ContextHistory(
         ids.indexOfFirst { it !in visited }.let { if (it < 0) ids.size else it }
     }
     val workSources by lazy { state.workSources(authorized) }
+    var noteOrigins: NoteOrigins? = null
     val work by lazy { resolveWork() }
     val liveRetain = state.retain.filter { once ->
         if (once.replyId != null) nodeIds == once.branch && nodeIds.lastOrNull() == once.replyId

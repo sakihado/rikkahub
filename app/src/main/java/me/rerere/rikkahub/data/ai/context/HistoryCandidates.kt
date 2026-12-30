@@ -33,6 +33,7 @@ internal class HistoryCandidates(
     private val range: HandoffRange?,
     private val onFailure: (Exception) -> Unit,
     private val policy: ResourcePolicy,
+    override val observer: ContextResearch? = null,
 ) : MaintenanceCandidates {
     private class View(
         val history: ContextHistory,
@@ -96,6 +97,7 @@ internal class HistoryCandidates(
         base: LocalOption,
         next: ContextHistory,
         changes: List<MaterialChange>,
+        kind: Comparison? = null,
         targets: List<TrimmableStepSize> = emptyList(),
         attachments: List<AttachmentSize> = emptyList(),
     ): LocalOption? {
@@ -104,6 +106,7 @@ internal class HistoryCandidates(
         val measured = try {
             remeasure?.invoke(next)
         } catch (_: UnmeasuredAttachment) {
+            if (kind != null) observer?.record { ResearchEvent.Candidate(kind, available = false) }
             return null // Never substitute arithmetic for an unmeasurable compiled request.
         }
         val budget = measured?.budget ?: if (!input.online) {
@@ -112,6 +115,9 @@ internal class HistoryCandidates(
             // Some callers only inspect the proposal. Such a projection cannot authorize dispatch.
             base.budget.copy(inputTokens = (base.budget.inputTokens - targets.sumOf { it.savedTokens }).coerceAtLeast(0).toInt(),
                 bodyBytes = (base.budget.bodyBytes - targets.sumOf { it.savedBytes }).coerceAtLeast(0))
+        }
+        if (kind != null) observer?.record {
+            ResearchEvent.Candidate(kind, budget.localTokens, budget.bodyBytes, available = true)
         }
         val option = LocalOption(budget, base.changes + changes)
         views[option] = View(next, measured, before.targets + targets, before.attachments + attachments)
@@ -128,7 +134,7 @@ internal class HistoryCandidates(
         require(targets.none { it in view.targets })
         require(targets.all { view.history.facts.trimAllowed(view.history.units(it.messageId)[it.partIndex], it.compact) })
         val next = view.history.trimmed(targets, manual = window.manual != null || input.mode == SelectionMode.TRIM)
-        return project(base, next, groups.flatMap { it.changes }, targets)
+        return project(base, next, groups.flatMap { it.changes }, Comparison.TRIM, targets)
     }
 
     override suspend fun omit(base: LocalOption, need: Long?): LocalOption {
@@ -156,7 +162,7 @@ internal class HistoryCandidates(
         val before = views.getValue(base).history
         val next = before.reuseStages(window, borrow)
         if (next === before) return base
-        return project(base, next, changes(before, next))
+        return project(base, next, changes(before, next), Comparison.REUSE)
     }
 
     override suspend fun restore(base: LocalOption, room: Int): LocalOption? {
@@ -165,7 +171,7 @@ internal class HistoryCandidates(
         val next = before.restoreActive(window, room, policy)
         if (next === before) return null
         return try {
-            project(base, next, changes(before, next))
+            project(base, next, changes(before, next), Comparison.RESTORE)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -191,7 +197,11 @@ internal class HistoryCandidates(
             failure = "handoff_failed"
             onFailure(error)
             null
-        } ?: return null
+        }
+        if (plan == null) {
+            observer?.record { ResearchEvent.Candidate(Comparison.HANDOFF, available = false) }
+            return null
+        }
         val source = when (input.mode) {
             SelectionMode.AGENT -> plan.agentSource() ?: return null
             SelectionMode.HANDOFF -> null
@@ -202,6 +212,8 @@ internal class HistoryCandidates(
         }
         val offer = HandoffOption(base, changes, plan.estimatedNetTokens, plan.inputTokens.toLong() + capacity.reserve,
             capacity.canRelieveLimits(plan, base.budget), source)
+        observer?.record { ResearchEvent.Candidate(Comparison.HANDOFF, handoffNet = offer.netTokens,
+            handoffCost = offer.cost, available = true) }
         paid[offer] = plan
         return offer
     }
@@ -216,7 +228,7 @@ internal class HistoryCandidates(
         require(!input.explicit || handoff != null || selected === original)
         require(!input.canMeasure || selected === original || view.measured != null)
         val saved = input.baseline.localTokens.toLong() - selected.budget.localTokens
-        return MaintenancePlan(policy, choice, origin, intent, window, stats ?: HistoryTrimStats.Empty, view.targets,
+        val plan = MaintenancePlan(policy, choice, origin, intent, window, stats ?: HistoryTrimStats.Empty, view.targets,
             view.history, view.measured, handoff, saved + (handoff?.estimatedNetTokens ?: 0L), groups.size,
             selected.budget.localTokens, choice.relaxed, choice.attempted, failure ?: choice.skipped, view.attachments,
             choice.reason, choice.deferred, when {
@@ -225,5 +237,7 @@ internal class HistoryCandidates(
                 groups.isEmpty() -> TrimAvailability.NO_CANDIDATE
                 else -> TrimAvailability.NOT_SELECTED
             })
+        observer?.choice(plan, if (stats != null) groups.keys.sumOf { it.savedTokens } else null)
+        return plan
     }
 }

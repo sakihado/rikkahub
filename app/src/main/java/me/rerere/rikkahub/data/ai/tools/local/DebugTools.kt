@@ -142,6 +142,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
         maintenance: free local plan, options default SMART; PHASE uses the end messageId, BATCHES a reply messageId and throughParts from cuts. RELEASE/SIZE use tokens. Protect by message ID.
         handoff: checkpointId for summary text. request: latest prepared step, budget, final message shapes and source projection (newest first, last 256 each,
         first 64 parts per message). dump: paginated readback of an approved dump_request JSON export (optional requestId) when no local workspace is bound.
+        research: private context decisions, newest first on the visible branch. Optional stepId; pass nextCursor as cursor, even for empty pages. Best effort, not billing.
         Match by messageId, not position. ORIGINAL/SUMMARY/REFERENCE/COVERED/EXCLUDED; ONCE means one-time retention. Excluded messages expose only metadata.
         Use nextOffset for more (characters for message/handoff/dump, rows otherwise). limit 1-20 rows. All indices are zero-based.
     """.trimIndent(),
@@ -150,6 +151,8 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
             put("target", field("string"))
             put("options", maintenanceSchema())
             put("view", field("string", DebugView.entries.map { it.name }))
+            put("stepId", field("string"))
+            put("cursor", field("string"))
             put("messageId", field("string"))
             put("checkpointId", field("string"))
             put("requestId", field("string"))

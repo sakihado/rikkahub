@@ -137,7 +137,7 @@ class AttemptPrices(private val rates: RequestRates?) {
     var totals = AttemptTotals()
         private set
 
-    fun observe(usage: TokenUsage?, continued: Boolean) {
+    fun observe(usage: TokenUsage?, continued: Boolean): RequestCharge? {
         // A combined total cannot be put through a per-request tier as one large request.
         val price = if (usage?.partial == false && !(continued && rates?.tier != null)) {
             usage.details?.let { rates?.reported(it) }
@@ -149,5 +149,6 @@ class AttemptPrices(private val rates: RequestRates?) {
             incomplete = totals.incomplete + if (price?.total == null) 1 else 0,
             known = if (amount == null) totals.known else totals.known?.plus(amount) ?: amount,
         )
+        return price
     }
 }

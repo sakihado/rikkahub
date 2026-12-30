@@ -49,11 +49,18 @@ object WorkloadPolicy : ResourcePolicy {
             if (now.reportedBase == null) return true
             return now.restored && limits.pressure(now.copy(inputTokens = now.localTokens)) != limits.pressure(now)
         }
-        fun worthwhile(gain: Long, cost: Long = 0): Boolean {
+        fun worthwhile(kind: Comparison, gain: Long, cost: Long = 0): Boolean {
             val rewrite = if (initial.trend.warm) initial.trend.cacheRead else 0
-            return gain * (input.horizon + 1) > cost + rewrite
+            val horizon = input.horizon
+            val accept = gain * (horizon + 1) > cost + rewrite
+            offers.observer?.compared(kind, accept, gain, cost, rewrite, horizon)
+            return accept
         }
-        fun useful(gain: Long) = gain >= 1024 && worthwhile(gain)
+        fun useful(gain: Long): Boolean {
+            if (gain >= 1024) return worthwhile(Comparison.REDUNDANCY, gain)
+            offers.observer?.compared(Comparison.REDUNDANCY, false, gain, null, null, null)
+            return false
+        }
         val pressure = limits.pressure(initial)
         val unknown = unverified(initial)
         var deferred = if (unknown && (pressure != null || limits.pressure(initial.copy(inputTokens = initial.localTokens)) != null)) {
@@ -86,11 +93,11 @@ object WorkloadPolicy : ResourcePolicy {
                     selected += next
                 } while (remaining.hasNext() && (all || tokens > 0 || bytes > 0))
                 val discretionary = !goal && !input.emergency(before)
-                if (smart && discretionary && !worthwhile(selected.sumOf { it.savedTokens })) break
+                if (smart && discretionary && !worthwhile(Comparison.TRIM_ESTIMATE, selected.sumOf { it.savedTokens })) break
                 val tested = offers.trim(local, selected) ?: break
                 if (smart && (input.canMeasure || !input.online)) {
                     val gain = before.localTokens.toLong() - tested.budget.localTokens
-                    if (input.canMeasure && !tested.budget.improves(before) || discretionary && !worthwhile(gain) || spare && !useful(gain)) break
+                    if (input.canMeasure && !tested.budget.improves(before) || discretionary && !worthwhile(Comparison.TRIM, gain) || spare && !useful(gain)) break
                 }
                 if (spare) reason = "redundancy"
                 local = tested
@@ -109,7 +116,7 @@ object WorkloadPolicy : ResourcePolicy {
                 val tested = offers.reuse(local, borrow) ?: break
                 if (tested === local) continue
                 val gain = before.localTokens.toLong() - tested.budget.localTokens
-                if (!tested.budget.improves(before) || !goal && !input.emergency(before) && !worthwhile(gain)) break
+                if (!tested.budget.improves(before) || !goal && !input.emergency(before) && !worthwhile(Comparison.REUSE, gain)) break
                 local = tested
                 relaxed = borrow
             }
@@ -156,7 +163,7 @@ object WorkloadPolicy : ResourcePolicy {
                     } else null
                 }
                 if (input.automatic && !local.budget.fits && paid?.relievesLimits == false) paid = null
-                if (paid != null && !input.emergency(local.budget) && (paid.netTokens <= 0 || !worthwhile(paid.netTokens, paid.cost))) {
+                if (paid != null && !input.emergency(local.budget) && (paid.netTokens <= 0 || !worthwhile(Comparison.HANDOFF, paid.netTokens, paid.cost))) {
                     deferred = "not_worthwhile"
                     paid = null
                 }
@@ -173,7 +180,10 @@ object WorkloadPolicy : ResourcePolicy {
         if (smart && !input.rejected && !relaxed && paid == null && input.canMeasure && initial.fits &&
             local.budget.fits && limits.remaining(local.budget) >= 0) {
             val restored = offers.restore(local, limits.remaining(local.budget))
-            if (restored != null && restored.budget.fits && limits.remaining(restored.budget) >= 0) {
+            val fits = restored != null && restored.budget.fits && limits.remaining(restored.budget) >= 0
+            if (restored != null) offers.observer?.compared(Comparison.RESTORE, fits,
+                local.budget.localTokens.toLong() - restored.budget.localTokens, null, null, null)
+            if (restored != null && fits) {
                 local = restored
                 reason = "active_evidence"
             }

@@ -208,6 +208,9 @@ class ChatDiagnostics internal constructor(
     constructor(scope: CoroutineScope, diagnosticsDir: () -> File) : this(scope, diagnosticsDir, ContinuousDebug())
 
     private val journal = DiagnosticJournal(scope, diagnosticsDir)
+    internal val contextJournal = ContextJournal(scope) {
+        File(diagnosticsDir(), "context")
+    }
     private val revisions = MutableStateFlow(0L)
     private val pendingCards = MutableStateFlow<Map<String, Long>>(emptyMap())
     internal val cardDeadlines = pendingCards.asStateFlow()

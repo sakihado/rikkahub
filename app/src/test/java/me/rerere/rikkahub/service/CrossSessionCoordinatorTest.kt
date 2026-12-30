@@ -34,6 +34,9 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.ResearchLink
+import me.rerere.rikkahub.data.ai.context.ResearchStage
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -598,6 +601,59 @@ class CrossSessionCoordinatorTest {
             }
         } as Interceptor.Chain
 
+    @Test
+    fun `post restart research reads only selected authorized originals and revocation ends pagination`() = runTest {
+        val harness = TestHarness(backgroundScope).apply { initialize() }
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val earlier = ContextJournal(backgroundScope, dispatcher) { File(harness.diagnosticsDir, "context") }
+        earlier.setEnabled(true)
+        val target = harness.targetSession.update {
+            it.withTestResponse(checkNotNull(harness.settingsFlow.value.selectedSource(it)),
+                listOf(ResponseBlock.Content(UIMessagePart.Text(providerApiKey))),
+                reason = me.rerere.ai.ui.AssistantStopReason.COMPLETED)
+        }
+        val answer = target.messageNodes.last().selectedCandidate!!
+        val step = answer.originals.filterIsInstance<me.rerere.rikkahub.data.model.ModelStep>().single()
+        val link = ResearchLink(target.id, answer.id, step.executionId, step.id, Uuid.random())
+        val recorder = checkNotNull(earlier.open(link))
+        val foreignId = Uuid.random()
+        val foreign = checkNotNull(earlier.open(link.copy(conversationId = foreignId)))
+        repeat(4) {
+            recorder.result(ResearchStage.READY)
+            foreign.result(ResearchStage.CANCELLED)
+        }
+        val old = target.messageNodes.first().selectedId
+        recorder.record { ResearchEvent.Read(old, null, "m:0123456789abcdef0123", 10, 64, 2000) }
+        testScheduler.runCurrent()
+        earlier.setEnabled(false)
+        assertFalse(harness.diagnostics.isTracked(target.id))
+        assertFalse(harness.diagnostics.contextJournal.enabled.value)
+        suspend fun page(cursor: String? = null, id: Uuid = step.id) = JsonInstant.parseToJsonElement(
+            harness.coordinator.readDebug(harness.observerId, buildJsonObject {
+                put("target", "d1"); put("view", "research"); put("stepId", id.toString()); put("limit", 2)
+                if (cursor != null) put("cursor", cursor)
+            })
+        ).jsonObject
+        assertTrue("error" in page())
+        assertEquals("d1", harness.coordinator.authorizeDiagnostics(harness.observerId, target.id))
+        assertFalse(harness.diagnostics.isTracked(foreignId))
+        assertNull(harness.diagnostics.latestCapture(harness.observerId, "d1"))
+        val first = page()
+        assertEquals(2, first.getValue("events").jsonArray.size)
+        assertTrue(old.toString() in first.toString())
+        assertFalse(providerApiKey in first.toString())
+        val next = first.getValue("nextCursor").jsonPrimitive.content
+        assertFalse("CANCELLED" in page(next).toString())
+        assertEquals(2, page(next).getValue("events").jsonArray.size)
+        assertTrue(page(id = Uuid.random()).getValue("events").jsonArray.isEmpty())
+        harness.targetSession.update { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(old))) }
+        assertFalse(old.toString() in page().toString())
+        harness.targetSession.update { it.copy(contextState = it.contextState.copy(excludedMessages = setOf(answer.id))) }
+        assertTrue(page(next).getValue("events").jsonArray.isEmpty())
+        harness.coordinator.revokeDiagnostics(harness.observerId, target.id)
+        assertEquals("unknown_target", page(next).getValue("error").jsonPrimitive.content)
+    }
+
     private inner class TestHarness(
         private val scope: kotlinx.coroutines.CoroutineScope,
         private val workspaceRoot: File? = null,
@@ -628,7 +684,7 @@ class CrossSessionCoordinatorTest {
 
         val observerId: Uuid = Uuid.random()
         val targetId: Uuid = Uuid.random()
-        private val diagnosticsDir = Files.createTempDirectory("coord-diag").toFile()
+        val diagnosticsDir = Files.createTempDirectory("coord-diag").toFile()
         val diagnostics = ChatDiagnostics(scope, { diagnosticsDir }, ContinuousDebug { 100L })
 
         private val initialObserver = Conversation.ofId(observerId, assistantId = observerAssistant.id)

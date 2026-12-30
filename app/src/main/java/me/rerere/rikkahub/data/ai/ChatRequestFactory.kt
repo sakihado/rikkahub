@@ -34,6 +34,8 @@ import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
+import me.rerere.rikkahub.data.ai.context.measurement
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
@@ -335,7 +337,7 @@ class ChatRequestFactory(
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.inputSource.assistantId, turn.conversationId),
-                turn.summaryPrices,
+                turn.summaryPrices, turn.scope::research,
             )
         }
         if (isIncompleteHandoff(result.finishReason)) {
@@ -369,6 +371,7 @@ internal suspend fun ChatTurnContext.dispatchCompression(
         compressionMessages(allowed, prompt), scope.binding.params(), providerSetting, strictInputLimit(),
     )
     trace("handoff_input", prepared.budget.inputTokens)
+    scope.research?.record { ResearchEvent.Summary(prepared.budget.measurement()) }
     prepared.budget.requireFits()
     fun checkBinding() {
         check(bindingIsCurrent() && compressionAllowed()) { "Compression authorization changed" }
@@ -397,7 +400,7 @@ internal fun ChatTurnContext.agentRequest(
     provider = recorder.wrap(
         manager.getProviderByType(providerSetting),
         UsageTag(UsageSource.CHAT, inputSource.assistantId, conversationId),
-        chatPrices,
+        chatPrices, scope::research,
     ),
     providerSetting = providerSetting,
     messages = messages,

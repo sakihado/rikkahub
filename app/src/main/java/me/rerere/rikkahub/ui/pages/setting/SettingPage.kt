@@ -35,6 +35,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import me.rerere.rikkahub.service.ChatDiagnostics
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -298,12 +301,32 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
 
             item("renderDiagnostics") {
                 val enabled = RenderDiagnostics.active != null
+                val journal = koinInject<ChatDiagnostics>().contextJournal
+                val recording by journal.enabled.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
+                val context = LocalContext.current
                 CardGroup {
                     switchItem(
                         checked = enabled,
                         onCheckedChange = RenderDiagnostics::setEnabled,
                         headlineContent = { Text(stringResource(R.string.setting_page_render_sampling)) },
                         supportingContent = { Text(stringResource(R.string.setting_page_render_sampling_desc)) },
+                    )
+                    switchItem(
+                        checked = recording,
+                        onCheckedChange = journal::setEnabled,
+                        headlineContent = { Text(stringResource(R.string.setting_context_research)) },
+                        supportingContent = { Text(stringResource(R.string.setting_context_research_desc)) },
+                    )
+                    item(
+                        headlineContent = { Text(stringResource(R.string.setting_context_research_clear)) },
+                        onClick = {
+                            scope.launch {
+                                val message = if (journal.clear()) R.string.setting_context_research_cleared
+                                    else R.string.setting_context_research_clear_failed
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
+                        },
                     )
                 }
             }

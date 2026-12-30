@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.WorkUse
+import me.rerere.rikkahub.data.ai.context.withholds
+import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.model.transcriptRows
@@ -43,7 +49,7 @@ import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, MAINTENANCE, HANDOFF, REQUEST, DUMP }
+internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, MAINTENANCE, HANDOFF, REQUEST, DUMP, RESEARCH }
 
 private fun UIMessagePart.kind() = when (this) {
     is UIMessagePart.Text -> "text"
@@ -264,6 +270,7 @@ internal suspend fun debugReadView(
     queryOptions: suspend () -> ConversationOptions = { chat.options(inputs, false, ToolEnvironment()) },
     meter: RequestMeter = AppRequestMeter,
     information: InformationPolicy = InformationPolicy.AGENT,
+    journal: ContextJournal? = null,
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -276,6 +283,9 @@ internal suspend fun debugReadView(
         if (text.length - offset > body.length) put("nextOffset", offset + body.length)
     }
     return when (view) {
+        DebugView.RESEARCH -> checkNotNull(journal).researchPage(chat, inputs,
+            if ("stepId" in args) Uuid.parse(args.stringArg("stepId")) else null,
+            if ("cursor" in args) args.stringArg("cursor") else null, limit)
         DebugView.MESSAGES -> {
             val resumeId = chat.continuableId(inputs.resources.target?.source, running)
             val activeId = chat.replyNode?.currentMessage?.id
@@ -452,6 +462,64 @@ internal suspend fun debugReadView(
             val requestId = if ("requestId" in args) args.stringArg("requestId") else null
             val exported = dump?.invoke(requestId) ?: return buildJsonObject { put("available", false) }
             page(exported)
+        }
+    }
+}
+
+/** The files are not an authorization index. Match each step back to a still selected candidate;
+ * old material coordinates are released only on the current, authorized branch. */
+private suspend fun ContextJournal.researchPage(
+    chat: Conversation, inputs: LocalOptions, stepId: Uuid?, cursor: String?, limit: Int,
+): JsonObject {
+    val access = inputs.resources.access
+    val state = chat.contextState
+    val history = ContextHistory(chat, access)
+    val steps = buildMap {
+        for (node in chat.messageNodes) {
+            val answer = node.selectedCandidate ?: continue
+            if (answer.id in state.excludedMessages || answer.questionId in state.excludedMessages ||
+                answer.originals.any { it.id in state.excludedMessages }) continue
+            for (step in answer.originals.filterIsInstance<ModelStep>()) put(step.id, answer.id to step.executionId)
+        }
+    }
+    val materials = history.modelBranch.associateBy { it.id }
+    fun visible(id: Uuid, index: Int?): Boolean {
+        val row = materials[id] ?: return false
+        if (index == null) return true
+        return row.parts.getOrNull(index)?.let { !access.withholds(it) } == true
+    }
+    val work by lazy { state.work.associateBy { it.version } }
+    val page = read(chat.id, stepId, cursor, limit) { row ->
+        val link = row.link
+        if (steps[link.stepId] != (link.candidateId to link.executionId)) return@read false
+        when (val event = row.event) {
+            is ResearchEvent.Sample -> visible(event.responseId, null)
+            is ResearchEvent.Read -> visible(event.originalId, event.index)
+            is ResearchEvent.Changes -> event.items.all { visible(it.originalId, it.index) }
+            is ResearchEvent.Work -> {
+                val change = work[event.version.toHexString()]
+                change != null && change.branch.lastOrNull() == event.originalId && history.ids.hasPrefix(change.branch) &&
+                    visible(event.originalId, event.through - 1) && (history.workSources.matches(change) ||
+                        event.use == WorkUse.INVALID && change.branch.all { it in materials })
+            }
+            else -> true
+        }
+    }
+    return buildJsonObject {
+        put("retainedSinceMs", page.retainedSince)
+        put("incompletePage", page.incomplete)
+        put("lossesThisProcess", page.lossesThisProcess)
+        put("bestEffort", true)
+        page.next?.let { put("nextCursor", it) }
+        putJsonArray("events") {
+            for (row in page.rows) add(buildJsonObject {
+                put("time", row.time)
+                put("candidateId", row.link.candidateId.toString())
+                put("executionId", row.link.executionId.toString())
+                put("stepId", row.link.stepId.toString())
+                put("preparationId", row.link.preparationId.toString())
+                put("detail", Json.encodeToJsonElement<ResearchEvent>(row.event))
+            })
         }
     }
 }

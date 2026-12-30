@@ -160,7 +160,7 @@ class ChatToolFactory(
         }
         register(createConversationHistoryTool(ConversationHistoryReader(
             currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
-        ), stages = { currentHistory().first }, handoff = currentHandoff))
+        ), stages = { currentHistory().first }, onRead = { scope.research?.read(it) }, handoff = currentHandoff))
         register(scope.sessionState.definition(scope.toolBinding(SESSION_STATE), currentHistory))
         if (live().second.contextState.policy.enabled) {
             // Unlike a user-approved operation, an unexecuted request must not transfer to a new run.

@@ -195,10 +195,15 @@ internal class CrossSessionCoordinator(
                 running = session.getJob() != null,
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
                 meter = host.requestMeter,
+                journal = diagnostics.contextJournal,
             ) {
                 host.createHistoryReader(id) { chat.messageNodes.flatMap { node -> node.candidates?.flatMap { it.originalRows() } ?: node.messages } }
             }
             refreshDiagnostics(session)
+            // File reads may have suspended across a branch change, exclusion or data revocation.
+            if (args.stringArg("view").equals("research", ignoreCase = true) &&
+                (session.committed.value !== chat || !session.existsInDatabase ||
+                    host.resources(chat).access != inputs.resources.access)) return@withLoadedSession denied
             // Archive reads may have suspended while the user revoked access.
             if (diagnostics.snapshotFor(observer, target)?.conversationId == id) view.toString() else denied
         }

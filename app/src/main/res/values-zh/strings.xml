@@ -1972,6 +1972,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_debug_auto_summary">连续调试 · %1$s · %2$s</string>
   <string name="chat_debug_auto_sending">正在执行调试动作</string>
   <string name="action_close">关闭</string>
+  <string name="setting_context_research">上下文策略研发记录</string>
+  <string name="setting_context_research_desc">记录本机所有客户端驱动主会话的决策和用量，不含正文。助手只可调查已授权的目标。最多 128 MiB，重启后停止；关闭不清除已有记录。</string>
+  <string name="setting_context_research_clear">清除上下文策略研发记录</string>
+  <string name="setting_context_research_cleared">已清除上下文策略研发记录</string>
+  <string name="setting_context_research_clear_failed">部分研发记录未能清除</string>
   <string name="setting_page_render_sampling">渲染性能诊断</string>
   <string name="setting_page_render_sampling_desc">在内存中记录全应用的帧与组件耗时，不含聊天内容或会话 ID。已授权的助手可读取近期记录。关闭即清空，重启后默认关闭。</string>
   <string name="assistant_page_local_tools_global_diagnostics_title">全局诊断</string>

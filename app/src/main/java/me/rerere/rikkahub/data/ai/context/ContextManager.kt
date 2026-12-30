@@ -127,6 +127,7 @@ internal class ContextManager(
         agent: AgentCompaction? = null,
         retryReceipt: String? = null,
         chat: Conversation? = null,
+        research: ContextResearch? = null,
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         require(!rejected || agent == null)
@@ -136,16 +137,24 @@ internal class ContextManager(
             value: ContextHistory, receipt: String? = retryReceipt, remind: Boolean = false,
         ): PreparedModelRequest {
             val t = System.nanoTime()
+            research?.projecting()
             val prepared = project(ContextProjection(value, receipt, remind))
             val local = prepared.copy(budget = prepared.budget.forChat(policy.strictInputTokens, previous))
             val result = if (value === history && previous == null && chat != null && provider != null) {
                 local.copy(budget = local.restoreUsage(history, chat, provider))
             } else local
-            trace("projection_ms", elapsed(t).toInt())
+            val ms = elapsed(t)
+            research?.measured(ms)
+            trace("projection_ms", ms.toInt())
             return result
         }
         var request = measure(history, if (agent != null && !policy.enabled) "disabled" else retryReceipt)
         val initial = request.budget
+        research?.record {
+            val capacity = initial.capacity
+            ResearchEvent.Baseline(initial.measurement(), initial.inputLimit, initial.chatSendLimit, initial.bodyLimit,
+                capacity?.window, capacity?.source, capacity?.providerInputLimit, capacity?.outputReserve)
+        }
         suspend fun remeasure(value: ContextHistory, receipt: String? = retryReceipt): PreparedModelRequest {
             val next = measure(value, receipt)
             return next.copy(budget = next.budget.forRewriteOf(initial))
@@ -184,16 +193,17 @@ internal class ContextManager(
         if (!policy.enabled) {
             validate(history)
             trace("disabled", initial.inputTokens)
+            research?.record { ResearchEvent.Choice(null, SelectionOutcome.UNCHANGED, ResearchCode.DISABLED) }
             return finish(history)
         }
         val plan = if (agent == null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
             model = request.step.params.model, params = request.step.params, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
             localRecovery = retryReceipt != null, meter = meter, onFailure = onFailure,
-            information = information, policy = this.policy,
+            information = information, policy = this.policy, research = research,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
-            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range, meter = meter, information = information, policy = this.policy,
+            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range, meter = meter, information = information, policy = this.policy, research = research,
         )
         validate(history)
         plan.deferred?.let { trace(it, initial.inputTokens) }
@@ -227,7 +237,9 @@ internal class ContextManager(
             try {
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
-                if (plan.policy.reviewChat(window.resources.mode, request.budget, next.budget)) {
+                val accepted = plan.policy.reviewChat(window.resources.mode, request.budget, next.budget)
+                research?.record { ResearchEvent.Review(request.budget.localTokens, next.budget.localTokens, accepted) }
+                if (accepted) {
                     request = next
                     candidate = compressed
                     result = "handoff"
@@ -253,7 +265,7 @@ internal class ContextManager(
                     MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
                     model = request.step.params.model, params = request.step.params, budget = request.budget, localRecovery = true,
                     remeasure = { remeasure(it, result) }, meter = meter, onFailure = onFailure,
-                    information = information, policy = this.policy,
+                    information = information, policy = this.policy, research = research,
                 )
                 request = applied.measured ?: request
                 candidate = applied.candidate

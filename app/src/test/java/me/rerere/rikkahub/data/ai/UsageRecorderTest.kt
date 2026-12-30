@@ -10,6 +10,9 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.TokenDetails
 import me.rerere.ai.core.TokenUsage
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
+import me.rerere.rikkahub.data.ai.context.ContextResearch
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.ResearchStage
 import me.rerere.rikkahub.data.ai.context.PriceRange
 import me.rerere.rikkahub.data.ai.context.RequestRates
 import me.rerere.ai.provider.Model
@@ -87,12 +90,26 @@ class UsageRecorderTest {
             emit(StreamChunk.Usage(usage))
             if (attempts == 1) error("broken after reporting")
         })
-        val main = recorder.wrap(provider, tag, chat)
-        repeat(3) { n ->
-            assertEquals(n == 2, runCatching { main.streamText(setting, emptyList(), params).toList() }.isSuccess)
+        val attemptsLog = mutableListOf<ResearchEvent>()
+        val research = ContextResearch({ true }, { attemptsLog += it }, { error("lost observation") })
+        val main = recorder.wrap(provider, tag, chat) { research }
+        val ids = List(3) { Uuid.random() }
+        for ((n, id) in ids.withIndex()) {
+            kotlinx.coroutines.withContext(me.rerere.ai.provider.GenerationBinding({}, null, id)) {
+                assertEquals(n == 2, runCatching { main.streamText(setting, emptyList(), params).toList() }.isSuccess)
+            }
         }
-        recorder.wrap(provider, tag.copy(source = UsageSource.COMPRESSION), summary)
+        recorder.wrap(provider, tag.copy(source = UsageSource.COMPRESSION), summary) { research }
             .generateText(setting, emptyList(), params)
+        val pairs = attemptsLog.filterIsInstance<ResearchEvent.Attempt>().chunked(2)
+        assertEquals(4, pairs.size)
+        assertTrue(pairs.all { (start, end) -> start.stage == ResearchStage.DISPATCH && start.attemptId == end.attemptId })
+        assertEquals(ids, pairs.filterNot { it.first().summary }.map { it.first().attemptId })
+        val results = pairs.map { it.last() }
+        assertEquals(listOf(29.0, null, 29.0, 29.0), results.map { it.priceLow })
+        assertEquals(listOf(15.0, null, 15.0, 15.0), results.map { it.outputCost })
+        assertEquals(listOf(80, null, 80, 80), results.map { it.cacheRead })
+        assertEquals(results.last(), results.single { it.summary })
         assertTrue(dao.records.isEmpty())
         assertEquals(3, chat.totals.attempts)
         assertEquals(1, chat.totals.missing)

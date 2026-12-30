@@ -30,7 +30,7 @@
 | 队列 | `queue` | `edit_queued`、`remove_queued`、`resume_queue` |
 | 请求导出 | `dump`（只读已批准的导出） | `dump_request`（必须本机单次批准） |
 | 配置 | `config` | `set_title`、`set_prompt`、`clear_prompt`、`configure`（模型与推理等级）、`search` |
-| 上下文 | `context`、`maintenance`、`handoff`、`request` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
+| 上下文 | `context`、`maintenance`、`handoff`、`request`、`research` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
 
 - `send`、`edit` 和 `edit_queued` 可用 `attachments:[{"messageId":"…","index":1}]` 重用目标中已有的图片、音频、视频或文档。不能传入任意文件路径。编辑是替换内容，保留附件时显式提供引用。
 - `config` 是下轮选择，`request` 是准备好的请求。`messages.sources` 按原部件下标标出来源和接续点，`lastSource` 对应最后请求，不代表整条用量归属。工具看 `state` 和 `retired`，`UNKNOWN` 不能当成失败重做。仅对最新读取的 `canContinue=true` 回复发 `continue`（历史重新生成时不一定是最后一个节点）；历史中的待批记录不代表当前正在等待审批。同目标等待审批仍由用户处理，换目标明确继续才会关闭旧待批操作。排除的回复先重新纳入。读取不授权。
@@ -40,6 +40,14 @@
 - `context` 对应聊天页的上下文命令。预览摘要会请求模型，归为执行。消息级操作用 `context.version`，修订交接摘要用 `branchVersion`。同一目标的依赖动作应逐个发起，重新读取版本。
 - `request.inputComparison` 是本次准备时的只读对照。`baseline`、`selected` 分别是不动与最终选择，`savedTokens` 和 `savedBytes` 分开看。`recent` 仅在指定水位时出现，统计**此前**的主逻辑步，`hits / measured / steps` 是实测达标、可信报告和全部样本数；`estimatedHits` 是独立估算。`priorChat`、`priorSummary` 仅累计本轮在此次准备前已结束的请求尝试，`missing` 表示无用量，`incomplete` 包括缺价和明细不足；已知费用不是完整账单。缓存与费用未知时不按零解读。见[观测口径](mechanisms/context.md#主请求的只读对照)。
 - `request` 只保留目标被观察时最近一次准备完成的模型请求结构、估算预算与投影；两组列表各取最近 256 条，每条最多列出前 64 个部件，倒序分页。纯文本 USER 行的 `sourceTextExact` 按部件与原文逐字比较；仅当选中的系统提示确有变量展开时，`systemExpansionMatches` 比较最终 System 的首段与展开值。缺失字段不代表通过，不输出正文、散列或变量值。它不是 HTTP 抓包，不代表服务端一定收到或采纳。诊断事件日志不写消息正文；模型请求结构只存在内存中。
+
+### 事后调查上下文决定
+
+先由用户在设置中打开「上下文策略研发记录」。它只在本机采集，不授予任何读取或执行权限；重启后开关和授权均不恢复。已写的记录可以等问题出现后再授权某个调试对话调查。撤权不能撤回已读副本。清除操作不改历史、维护结果或用量。见[保存范围](mechanisms/context.md#上下文策略研发记录)。
+
+- 用 `debug_read({"target":"d1","view":"research","limit":6})` 从新到旧查 `events`。用同目标、可选 `stepId` 和返回的 `nextCursor` 作为 `cursor` 往前翻；一次扫描有界，空页仍可能有下一页。游标不是授权。每页复核当前授权、分支、排除和材料权限；缺少可见原件的行可能被隐藏。看正文仍走原有入口。
+- 用 `stepId` 归并主步，`preparationId` 分开输入拒绝后的再准备，`attemptId` 分开真实调用。`baseline` 是不动基线，`compare`、`choice` 是实际比较和提案，`changes` 是该提案涉及的变化。核对 `review`、`result` 的 `COMMITTED` 和 `READY`，再查 `attempt`、`sample`、`read`，不要把提案当提交、把短片段回读当整批恢复。`work` 区分工作记录提交和进入准备的来源，不含正文。
+- `retainedSinceMs` 指目标最早保留的分段起点，`lossesThisProcess` 只提示本进程已知丢弃或滚动，`incompletePage` 提示残行等缺口。它们不能证明日志完整。未评估、缺报、无法计价都不能算零。记录不含工具载荷、路径、原始异常或报文，不是账单、抓包或 `debug_trace` 的补录。
 
 ### 请求结构与导出不是同一权限
 
