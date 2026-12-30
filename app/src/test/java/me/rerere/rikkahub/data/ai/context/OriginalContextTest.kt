@@ -1,5 +1,11 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.ai.ui.ServerToolMetadata
+import me.rerere.ai.ui.ServerToolProtocol
+import me.rerere.ai.ui.ServerToolStatus
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UserOrigin
 import me.rerere.ai.ui.ReplayQuestion
 import me.rerere.ai.ui.UIMessage
@@ -781,4 +787,56 @@ class OriginalContextTest {
         }
     }
 
+    @Test fun `Claude evidence carries only result text actually emitted by this slot`() = runTest {
+        val claude = ContextBaselineWorkloads.defaultClaudeProvider()
+        val query = "synthetic-private-query"
+        val sealed = "synthetic-sealed-result"
+        val title = "readable-search-title"
+        val observed = mutableListOf<Boolean>()
+        for (case in listOf("empty", "opaque", "readable", "duplicate")) {
+            val args = buildJsonObject { put("query", query) }
+            val output = buildJsonArray {
+                if (case != "empty") add(buildJsonObject {
+                    put("type", "web_search_result")
+                    put("encrypted_content", sealed)
+                    if (case != "opaque") put("title", title)
+                })
+            }
+            val server = UIMessagePart.ServerTool("hosted", "web_search", input = args, output = output,
+                status = ServerToolStatus.COMPLETED, metadata = ServerToolMetadata(ServerToolProtocol.ANTHROPIC_MESSAGES,
+                    call = buildJsonObject {
+                        put("type", "server_tool_use"); put("id", "hosted"); put("name", "web_search"); put("input", args)
+                    }, result = buildJsonObject {
+                        put("type", "web_search_tool_result"); put("tool_use_id", "hosted"); put("content", output)
+                    }).toMetadata())
+            val step = step(route = claude)
+            val response = ModelResponse(step.id, listOf(ResponseBlock.Content(server),
+                ResponseBlock.Content(UIMessagePart.Text(if (case == "duplicate") title else "answer"))))
+            val snapshot = ContextHistory(chat.append(*settled(step, response)).addCandidate(Uuid.random(),
+                HistoryCandidate.input(HistoryInput(InputOrigin.User, text("continue")))))
+            for (route in listOf(claude, a)) {
+                val native = route == claude
+                val body = wire(snapshot, route)
+                assertEquals(native, "web_search_tool_result" in body)
+                assertEquals(native, query in body)
+                assertEquals(native && case != "empty", sealed in body)
+                if (!native) {
+                    assertTrue("Historical server tool evidence" in body)
+                    assertEquals(if (case == "readable" || case == "duplicate") 1 else 0, Regex(title).findAll(body).count())
+                }
+                val inspect = object : ResourcePolicy {
+                    override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+                        val fact = offers.materials.single { it.source.messageId == response.id && it.source.index == 0 }
+                        assertEquals(!native, fact.evidenceOnly)
+                        assertEquals(native, fact.carriesArguments)
+                        if (native) assertTrue(fact.carriesResult) else observed += fact.carriesResult
+                        return Selection(offers.original)
+                    }
+                }
+                snapshot.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, route,
+                    model = model, params = params, meter = AppRequestMeter, policy = inspect)
+            }
+        }
+        assertEquals(listOf(false, false, true, false), observed)
+    }
 }

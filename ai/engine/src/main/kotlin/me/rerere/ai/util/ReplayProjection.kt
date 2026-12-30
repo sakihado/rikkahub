@@ -35,11 +35,12 @@ private class ProjectedHistory(val key: ReplayKey, private val values: List<UIMe
 fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: ReplayQuestion? = null): List<UIMessage> =
     project(messages, precedingUser, null)
 
-/** Observe a fresh history projection at the original input slots, before dropped thoughts shift indices. */
+/** Observe tools at the original input slots, before dropped thoughts shift indices.
+ * The last argument describes only the body appended to downgraded server evidence, not a native envelope. */
 fun ReplayTarget.project(
     messages: List<UIMessage>,
     precedingUser: ReplayQuestion?,
-    observe: ((UIMessage, Int, UIMessagePart?) -> Unit)?,
+    observe: ((UIMessage, Int, UIMessagePart?, serverEvidenceHasResult: Boolean) -> Unit)?,
 ): List<UIMessage> {
     if (provider == null || messages is ProjectedHistory && messages.key == key) return messages
     var user = precedingUser
@@ -162,7 +163,9 @@ internal fun UIMessage.toolReference(index: Int): String? {
 }
 
 internal fun ReplayTarget.projectMessage(
-    message: UIMessage, user: ReplayQuestion?, observe: ((UIMessage, Int, UIMessagePart?) -> Unit)? = null,
+    message: UIMessage,
+    user: ReplayQuestion?,
+    observe: ((UIMessage, Int, UIMessagePart?, serverEvidenceHasResult: Boolean) -> Unit)? = null,
 ): UIMessage? = with(message) {
     if (parts.none { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool || it is UIMessagePart.Reasoning ||
             !it.metadata.isNullOrEmpty() || it.isAttachmentPart() }) return message
@@ -194,6 +197,7 @@ internal fun ReplayTarget.projectMessage(
             ProviderProtocol.GOOGLE_INTERACTIONS -> true
             else -> false
         }
+        var serverEvidenceHasResult = false
         val view = when (part) {
             is UIMessagePart.Reasoning -> when {
                 !native || !nativeThought(part) -> null
@@ -203,7 +207,9 @@ internal fun ReplayTarget.projectMessage(
                 else -> part
             }
             is UIMessagePart.ServerTool -> if (native && !ignore && key.nativeServer && nativeServer(part, protocol, thoughts?.currentOrigin)) part else {
-                part.historyEvidence(toolReference(i)) { text -> parts.any { it is UIMessagePart.Text && text in it.text } }
+                val evidence = part.serverEvidence(toolReference(i)) { text -> parts.any { it is UIMessagePart.Text && text in it.text } }
+                serverEvidenceHasResult = evidence.carriesResult
+                evidence.part
             }
             is UIMessagePart.Tool -> when {
                 !part.isLocallyOwned -> null
@@ -224,7 +230,7 @@ internal fun ReplayTarget.projectMessage(
             }
             else -> attachment(part, keepSignature, role)
         }
-        if (part is UIMessagePart.Tool || part is UIMessagePart.ServerTool) observe?.invoke(message, i, view)
+        if (part is UIMessagePart.Tool || part is UIMessagePart.ServerTool) observe?.invoke(message, i, view, serverEvidenceHasResult)
         if (view !== part && projected == null) {
             projected = parts.subList(0, i).toMutableList()
             positions = MutableList(i) { it }

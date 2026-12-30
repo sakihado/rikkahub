@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
@@ -265,6 +266,14 @@ internal suspend fun Conversation.manualPlan(
     return plan to preview.copy(version = fingerprint("$maintenanceTarget:$grant:${preview.version}"))
 }
 
+internal suspend fun ConversationSession.handoffBinding(turn: ChatTurnContext): (ConversationContext?) -> Unit {
+    val owner = currentCoroutineContext().job
+    return { confirmed ->
+        check(getJob() === owner) { "上下文维护任务已变化" }
+        check(turn.bindingIsCurrent(confirmed)) { "会话或维护模型已变化，请重新确认" }
+    }
+}
+
 internal suspend fun runTrackedCompaction(
     session: ConversationSession,
     target: LocalExecutionTarget,
@@ -275,7 +284,7 @@ internal suspend fun runTrackedCompaction(
     onRefresh: (ConversationSession, String?) -> Unit = { _, _ -> },
     version: String? = null,
     range: HandoffRange? = null,
-    validateTarget: () -> Unit = {},
+    validateTarget: (confirmed: ConversationContext?) -> Unit = {},
     params: TextGenerationParams = TextGenerationParams(target.model, customHeaders = target.model.customHeaders),
     approved: MaintenancePlan? = null,
     access: DataAccess = DataAccess(),
@@ -300,7 +309,7 @@ internal suspend fun runTrackedCompaction(
         val manager = ContextManager(target.setting, trace, target.model, manualParams = params, meter = meter, validate = { source ->
             source.requireConfirmed(version, target.model, target.requestKey)
             source.requireCurrent(session.committed.value, fullBranch = true)
-            validateTarget()
+            validateTarget(null)
         }) { projection, prompt ->
             reportStage("summarizing")
             summarize(projection, prompt, trace)
@@ -309,7 +318,9 @@ internal suspend fun runTrackedCompaction(
             manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
         } else manager.applyManual(approved, start)
         reportStage("persisting")
-        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = { persisted = true }) { validateTarget() }
+        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = { persisted = true }) {
+            validateTarget(if (persisted) compacted.state else null)
+        }
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
@@ -583,7 +594,7 @@ internal class ConversationContextController(
                     access = turn.scope.binding.access,
                     start = start,
                     meter = turn.meter,
-                    validateTarget = { check(turn.bindingIsCurrent()) { "会话或维护模型已变化，请重新确认" } },
+                    validateTarget = session.handoffBinding(turn),
                 ) { source, instructions, trace ->
                     requestFactory.generateCompressionSummary(
                         turn,

@@ -53,6 +53,7 @@ import me.rerere.rikkahub.data.ai.transformers.WorkspaceEnvironmentReader
 import me.rerere.rikkahub.data.ai.transformers.renderBook
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -75,8 +76,9 @@ internal fun compressionBindingCurrent(
     snapshot: Conversation,
     resources: LocalResources,
     current: Conversation,
+    expectedState: ConversationContext = snapshot.contextState,
 ): Boolean = scope.requestCurrent(resources, current) &&
-    current.messageNodes == snapshot.messageNodes && current.contextState == snapshot.contextState &&
+    current.messageNodes == snapshot.messageNodes && current.contextState == expectedState &&
     current.config?.searchMode == snapshot.config?.searchMode &&
     current.config?.role == snapshot.config?.role && current.config?.modelChoice == snapshot.config?.modelChoice &&
     resources.target?.model == scope.binding.target.model
@@ -92,14 +94,19 @@ class ChatTurnContext internal constructor(
     internal val inputSource: Conversation,
     internal val compiler: PromptCompiler?,
     internal val scope: LocalTurnScope,
-    internal val bindingIsCurrent: () -> Boolean,
+    bindingIsCurrent: (ConversationContext) -> Boolean,
     val tools: List<Tool>,
     val options: ConversationOptions? = null,
-    internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent() },
+    internal val workspaceCurrent: suspend () -> Boolean = { bindingIsCurrent(inputSource.contextState) },
     internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
     internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
     internal val meter: RequestMeter = AppRequestMeter,
 ) {
+    private val checkBinding = bindingIsCurrent
+
+    /** Dispatch and retries always use the original snapshot. Only a confirmed handoff advances the expected state. */
+    internal fun bindingIsCurrent(confirmed: ConversationContext? = null) = checkBinding(confirmed ?: inputSource.contextState)
+
     val conversationId get() = inputSource.id
     internal val target get() = scope.binding.target
     val role get() = scope.binding.role
@@ -124,9 +131,9 @@ internal fun TurnInputs.compressionContext(
     val scope = LocalTurnScope(resources, conversation)
     return ChatTurnContext(
         retry, conversation, null, scope,
-        bindingIsCurrent = {
+        bindingIsCurrent = { expected ->
             val (latest, current) = live()
-            compressionBindingCurrent(scope, conversation, latest, current)
+            compressionBindingCurrent(scope, conversation, latest, current, expected)
         },
         tools = emptyList(), compressionAllowed = { true },
         strictInputLimit = { live().second.contextState.policy.strictInputTokens },

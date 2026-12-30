@@ -68,15 +68,18 @@ internal class EffectiveTools(private val history: ContextHistory, private val t
             describe(row.id, slot, part, original.isHistoryTrimmed() && part !== original)
             if (part.callId != null) remaining.getOrPut(row.id) { ArrayDeque() }.addLast(slot)
         }
-        target?.project(trimmed.expandNotices(), null) { row, index, emitted ->
+        target?.project(trimmed.expandNotices(), null) { row, index, emitted, serverEvidenceHasResult ->
             val slot = remaining[row.id]?.removeFirstOrNull() ?: return@project
             val key = row.id to slot
             val prior = result[key] ?: return@project
             if (emitted == null) result.remove(key)
             else if (emitted is UIMessagePart.Text) {
-                result[key] = if (row.parts[index] is UIMessagePart.ServerTool) Payload(Presentation.EVIDENCE, false, prior.result, true)
-                else Payload(if (prior.presentation == Presentation.ORIGINAL) Presentation.EVIDENCE else prior.presentation,
-                    prior.arguments, prior.result, true)
+                result[key] = if (row.parts[index] is UIMessagePart.ServerTool) {
+                    Payload(Presentation.EVIDENCE, false, serverEvidenceHasResult, true)
+                } else {
+                    Payload(if (prior.presentation == Presentation.ORIGINAL) Presentation.EVIDENCE else prior.presentation,
+                        prior.arguments, prior.result, true)
+                }
             }
         }
         result

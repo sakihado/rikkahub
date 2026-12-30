@@ -1,5 +1,18 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.originalWorkload
+import me.rerere.rikkahub.data.ai.context.requireApproval
+import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
+import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
+import me.rerere.rikkahub.data.ai.compressionContext
+import me.rerere.rikkahub.data.ai.compressionInputs
+import me.rerere.rikkahub.data.ai.compressionSummaryOrNull
+import me.rerere.rikkahub.data.ai.dispatchCompression
+import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
+import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.model.bindConfig
+import java.nio.file.Files
 import me.rerere.ai.provider.Modality
 import me.rerere.rikkahub.data.ai.context.omitting
 import me.rerere.ai.util.AttachmentSize
@@ -2640,4 +2653,91 @@ class OriginalTurnTest {
         assertFalse(ContextProjection(ContextHistory(chat)).render().any { it.id == id })
     }
 
+    @Test fun `direct manual handoff acknowledges its own context change`() = manualHandoff(preview = false)
+    @Test fun `approved manual handoff acknowledges its own context change`() = manualHandoff(preview = true)
+
+    @Test fun `target loss before handoff commit blocks persistence`() = manualHandoff(true, Revoke.AFTER_GENERATION)
+    @Test fun `target loss during handoff commit blocks continuation not the write`() = manualHandoff(false, Revoke.DURING_WRITE)
+
+    @Test fun `handoff losing its task slot stops after acknowledgement`() = manualHandoff(true, Revoke.OWNER)
+
+    private enum class Revoke { AFTER_GENERATION, DURING_WRITE, OWNER }
+
+    private fun manualHandoff(preview: Boolean, revoke: Revoke? = null) = scenario {
+        val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = true)
+        val settings = sample.settings
+        val initial = sample.conversation.originalWorkload().bindConfig(settings)
+        open(database.repo.insertConversation(initial))
+        val source = chat
+        val inputs = settings.compressionInputs(source)
+        var current = settings
+        val turn = inputs.compressionContext(source) {
+            current.liveTurn(chat, checkNotNull(source.config), compression = true)
+        }
+        fun revokeTarget() { current = settings.copy(providers = emptyList()) }
+        if (revoke == Revoke.DURING_WRITE) fault = { revokeTarget() }
+        if (revoke == Revoke.OWNER) fault = { live.setJob(null, cancelPrevious = false) }
+        val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, keepTurns = 0)
+        val plan = if (!preview) null else {
+            val (approved, shown) = source.manualPlan(turn.target, options, MaintenanceOrigin.USER,
+                access = turn.scope.binding.access, meter = turn.meter)
+            assertTrue(shown.requiresModel)
+            shown.requireApproval(options, shown.version, true)
+            approved
+        }
+        val dir = Files.createTempDirectory("handoff-diagnostics").toFile()
+        try {
+            val diagnostics = ChatDiagnostics(backgroundScope) { dir }
+            val observer = Uuid.random()
+            val targetId = checkNotNull(diagnostics.authorize(observer, source.id, DebugTargetSnapshot(source.id, "")))
+            val key = source.debugScopeKey(settings.localResources(source))
+            val proposal = diagnostics.ensureProposal(observerId = observer, toolCallId = "manual",
+                target = targetId, preview = "manual", reason = "handoff", targetVersion = "v1",
+                action = ConversationAction.Compress("", keep = 0), scopeKey = key)
+            val id = proposal.requestId
+            diagnostics.consumeProposal(observer, "manual", approved = true, expectedId = id)
+            assertTrue(diagnostics.schedule(proposal, key, null) {
+                diagnostics.updateRequest(id, DebugRequestStatus.ACCEPTED, id)
+            })
+            val marker = "Retained verified handoff 0371"
+            send = {
+                if (revoke == Revoke.AFTER_GENERATION) revokeTarget()
+                text(marker)
+            }
+            val job = async(start = CoroutineStart.LAZY) {
+                runCatching {
+                    runTrackedCompaction(live, turn.target, 0, "", diagnostics, debugRequestId = id,
+                        approved = plan, params = turn.scope.binding.params(), access = turn.scope.binding.access,
+                        meter = turn.meter, validateTarget = live.handoffBinding(turn),
+                    ) { projection, instructions, trace ->
+                        val response = turn.dispatchCompression(projection.render(), buildCompressPrompt(instructions), trace) { provider }
+                        checkNotNull(response.message.compressionSummaryOrNull())
+                    }
+                }
+            }
+            live.setJob(job, activity = SessionActivity.Compressing)
+            val execution = job.await()
+            val record = checkNotNull(diagnostics.request(id))
+            assertEquals(1, requests.size)
+            val saved = revoke != Revoke.AFTER_GENERATION
+            assertEquals(saved, record.persisted)
+            assertEquals(source.messageNodes, chat.messageNodes)
+            assertEquals(source.config, chat.config)
+            assertEquals(source.contextState.checkpoints.size + (if (saved) 1 else 0), chat.contextState.checkpoints.size)
+            val reopened = database.reopen(chat.id)
+            assertEquals(chat.contextState, reopened.contextState)
+            assertEquals(saved, ContextProjection(ContextHistory(reopened)).render().requestHistory().any { marker in it.toText() })
+            if (revoke == null) {
+                execution.getOrThrow()
+                assertEquals(DebugExecution.COMPLETED, record.execution)
+                assertEquals("completed", record.stage)
+            } else {
+                assertTrue(execution.isFailure)
+                assertEquals(DebugExecution.FAILED, record.execution)
+                assertEquals(if (saved) "persisting" else "summarizing", record.stage)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

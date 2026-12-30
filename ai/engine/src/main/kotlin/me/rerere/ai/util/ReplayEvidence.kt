@@ -105,12 +105,18 @@ fun UIMessagePart.Tool.historyEvidence(ref: String?): UIMessagePart.Text = UIMes
     }
 })
 
-fun UIMessagePart.ServerTool.historyEvidence(ref: String?, visible: (String) -> Boolean = { false }): UIMessagePart.Text {
-    val result = readableResult()
-    return UIMessagePart.Text(buildString {
+fun UIMessagePart.ServerTool.historyEvidence(ref: String?, visible: (String) -> Boolean = { false }): UIMessagePart.Text =
+    serverEvidence(ref, visible).part
+
+internal class ServerEvidence(val part: UIMessagePart.Text, val carriesResult: Boolean)
+
+internal fun UIMessagePart.ServerTool.serverEvidence(ref: String?, visible: (String) -> Boolean): ServerEvidence {
+    val result = readableResult().takeIf { it.isNotEmpty() && !visible(it) }
+    val part = UIMessagePart.Text(buildString {
         append("[Historical server tool evidence: $toolName; ${executionState()}")
         if (ref != null) append("; ref=$ref")
         append(']')
-        if (result.isNotEmpty() && !visible(result)) append('\n').append(result)
+        if (result != null) append('\n').append(result)
     })
+    return ServerEvidence(part, result != null)
 }
