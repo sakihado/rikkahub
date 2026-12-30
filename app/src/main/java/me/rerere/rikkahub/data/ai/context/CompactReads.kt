@@ -34,17 +34,22 @@ internal suspend fun ProtectionWindow.compactReads(
     }
     val current = history.active.associateBy { it.id }
     return runs.mapNotNull { group ->
-        val before = group.slices.map { current.getValue(it.messageId) }.requestHistory()
+        // Existing indexes can connect new reads. Only offer changed responses, and
+        // charge each old locator once, not its hidden calls (or their full outputs).
+        val changes = group.slices.filterNot { it.messageId in history.indexedRows }
+        if (changes.isEmpty()) return@mapNotNull null
+        val before = group.slices.map { history.indexedRows[it.messageId]?.first ?: it.messageId }
+            .distinct().map(current::getValue).requestHistory()
         val after = listOf(group.marker(history.byId.getValue(group.first)))
         val tokens = meter.historyTokens(before, provider, params).toLong() - meter.historyTokens(after, provider, params)
         if (tokens <= 0) return@mapNotNull null
         val bytes = meter.estimateHistoryBytes(before, provider, params).bytes - meter.estimateHistoryBytes(after, provider, params).bytes
         if (bytes <= 0) return@mapNotNull null
-        group.slices.flatMap { slice ->
+        changes.flatMap { slice ->
             slice.parts.map { i ->
                 val unit = history.units(slice.messageId)[i]
                 val call = unit.part as UIMessagePart.Tool
-                val first = slice.messageId == group.first && i == 0
+                val first = slice == changes.first() && i == 0
                 val size = (call.output.single() as UIMessagePart.Text).text.toByteArray().size.toLong()
                 TrimmableStepSize(slice.messageId, history.modelPositions.getValue(slice.messageId), i, call.toolCallId,
                     call.stepIndex, call.toolName, size, if (first) bytes else 0, unit.representation == Representation.REFERENCE,

@@ -53,6 +53,14 @@ fun UIMessage.localPrefixLimit(): Int {
 
 private fun UIMessagePart.plainContext() = plainText() || this is UIMessagePart.Reasoning && metadata.isNullOrEmpty()
 
+/** None of these can witness a separator before a signed assistant block. */
+private fun UIMessagePart.transparentToReplay() = when (this) {
+    is UIMessagePart.Reasoning -> metadata.isNullOrEmpty()
+    is UIMessagePart.Text -> plainText() && text.isEmpty()
+    is UIMessagePart.Tool -> !isLocallyOwned
+    else -> false
+}
+
 /** In v2 a leading completed server item is not a sibling or a local result. Keep the
  * whole response envelope (including the server item); only change the local output.
  * Never infer this from adjacency in a merged transcript or from a destination dropping it. */
@@ -164,7 +172,10 @@ fun UIMessage.renderHistoryTrim(
  * boundary. Neither permission proves that the entire preceding history can be handed off. */
 data class ReplayLimits(val trim: Boolean, val fold: Boolean, val cut: Boolean)
 
-fun List<UIMessage>.originalReplayLimits(): Map<kotlin.uuid.Uuid, ReplayLimits> = buildMap {
+/** Visibility affects adjacency, never the original proof of pairing or a handoff cut. */
+fun List<UIMessage>.originalReplayLimits(
+    visibleParts: (UIMessage) -> List<UIMessagePart> = { it.parts },
+): Map<kotlin.uuid.Uuid, ReplayLimits> = buildMap {
     val answers = mutableMapOf<kotlin.uuid.Uuid, MutableList<UIMessage>>()
     val anchored = mutableSetOf<kotlin.uuid.Uuid>()
     var input: ReplayQuestion? = null
@@ -186,7 +197,11 @@ fun List<UIMessage>.originalReplayLimits(): Map<kotlin.uuid.Uuid, ReplayLimits> 
         val guard = if (mixed && rows.all { row -> row.parts.all { it.plainForServerPrefix() } }) {
             rows.take(firstServer).indexOfLast { it.getTools().isNotEmpty() }
         } else -1
-        for ((i, row) in rows.withIndex()) {
+        // A fold removes a tool_result boundary. Claude skips unsigned reasoning and
+        // joins adjacent assistant messages: receipt text must not precede signed thinking.
+        var canPrependRecord = true
+        for (i in rows.indices.reversed()) {
+            val row = rows[i]
             val site = checkNotNull(row.originalSite)
             val calls = row.parts.indices.filter { row.parts[it] is UIMessagePart.Tool }
             val paired = site.stepId != null && calls.isNotEmpty() && row.committedPartCount == row.parts.size &&
@@ -196,18 +211,20 @@ fun List<UIMessage>.originalReplayLimits(): Map<kotlin.uuid.Uuid, ReplayLimits> 
                     index in site.receipts && tool.stepIndex == row.stepCount && tool.isLocallyOwned &&
                         tool.isExecuted && !tool.retired && !tool.outcomeUnknown && !tool.isInterrupted
                 }
-            val next = rows.getOrNull(i + 1)
-            val boundary = next == null || next.role == MessageRole.USER || next.parts.all { part ->
-                part.plainContext() || part is UIMessagePart.Tool && part.followingPartCount == 0 &&
-                    part.metadata.orEmpty().keys.all { it in presentationKeys }
-            }
             // A transport failure or denial can have an unstructured error as its only
             // evidence. Preserve it and the parallel group; SUCCESS still says nothing
             // about a returned shell exit code, which belongs in the marker itself.
             val returned = paired && calls.all { it in site.successfulCalls }
             val trim = if (calls.isEmpty()) !mixed else returned && row.localResultLimit() == row.parts.size
-            val fold = returned && row.id in anchored && boundary && row.parts.none { it is UIMessagePart.ServerTool }
+            val fold = returned && row.id in anchored && canPrependRecord && row.parts.none { it is UIMessagePart.ServerTool }
             put(row.id, ReplayLimits(trim, fold, cut = paired && row.id in anchored && (!mixed || i < guard)))
+
+            val visible = visibleParts(row)
+            if (visible.all { it.transparentToReplay() }) continue
+            canPrependRecord = row.role == MessageRole.USER || visible.all { part ->
+                part.plainContext() || part is UIMessagePart.Tool && part.followingPartCount == 0 &&
+                    part.metadata.orEmpty().keys.all { it in presentationKeys }
+            }
         }
     }
 }

@@ -88,7 +88,6 @@ internal class ContextHistory(
 
     val ids = branch.map { it.id }
     val facts by lazy { HistoryFacts(this) }
-    val limits by lazy { modelBranch.originalReplayLimits() }
     val modelPositions by lazy { modelBranch.withIndex().associate { it.value.id to it.index } }
     private val positions by lazy { ids.withIndex().associate { it.value to it.index } }
     fun position(message: UIMessage) = positions.getValue(message.id)
@@ -185,12 +184,21 @@ internal class ContextHistory(
     fun units(id: Uuid) = resolved[id]?.value.orEmpty()
     val units by lazy { modelBranch.flatMap { units(it.id) } }
 
-    private fun resolve(message: UIMessage): List<ContextUnit> {
+    val limits by lazy {
+        modelBranch.originalReplayLimits { row ->
+            // Applied slices alone are not visibility: pins, NEXT and a newer body
+            // summary may put parts back. Resolve coverage before applying trim flags.
+            if (last.isEmpty() || row.parts.indices.none { (row.id to it) in last }) row.parts
+            else classify(row, allowReference = false).filterNot { it.covered }.map { it.part }
+        }
+    }
+
+    private fun classify(message: UIMessage, allowReference: Boolean): List<ContextUnit> {
         val summary = summary(message)
         val marked = trims[message.id].orEmpty().groupBy { it.partIndex }
         val hasIntent = state.pins.isNotEmpty() || temporary.isNotEmpty()
         val body = if (hasIntent) message.bodySource() else null
-        val items = message.parts.mapIndexed { index, part ->
+        return message.parts.mapIndexed { index, part ->
             val key = message.id to index
             val text = part is UIMessagePart.Text
             val source = when {
@@ -212,12 +220,16 @@ internal class ContextHistory(
                 withheld || pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
-                !once && ref != null && part.recoverable && limits[message.id]?.trim != false &&
+                allowReference && !once && ref != null && part.recoverable &&
                     (part !is UIMessagePart.ServerTool || message.canReferenceServer()) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
             }
             ContextUnit(message.id, index, part, pin, once, first[key], representation, withheld, ref)
         }
+    }
+
+    private fun resolve(message: UIMessage): List<ContextUnit> {
+        val items = classify(message, allowReference = message.id in trims && limits[message.id]?.trim != false)
         if (items.none { it.intent?.foldCall == true }) return items
         // Re-check membership on every new snapshot. A pin, edit, restore or changed prefix may break a batch.
         val valid = if (limits[message.id]?.fold == false) emptySet() else {
@@ -487,9 +499,11 @@ internal class ContextHistory(
             require(unit.part.callId == target.toolCallId && facts.trimAllowed(unit, target.compact))
             require(unit.representation != Representation.REFERENCE || target.foldCall)
             val previous = unit.intent
-            // If restoring a sibling broke an old fold, rejoining the complete group
-            // must not transfer the old sibling's manual choice to automation/a summary.
-            if (previous?.foldCall == true && !target.compact) return@map previous
+            // Only an independent manual trim claims the whole rejoined batch. An
+            // automatic trim or a body summary cannot take over a sibling's choice.
+            if (previous?.foldCall == true && !target.compact) {
+                return@map if (manual && owner == null) previous.copy(manual = true, owner = null) else previous
+            }
             val base = if (previous != null && !previous.foldCall &&
                 (manual != previous.manual || owner != previous.owner)) {
                 ResultChoice(previous.manual, previous.owner)

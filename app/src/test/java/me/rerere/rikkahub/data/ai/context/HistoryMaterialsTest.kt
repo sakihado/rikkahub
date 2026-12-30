@@ -252,6 +252,41 @@ class HistoryMaterialsTest {
         }
     }
 
+    @Test fun `manual max after restoring one parallel call survives automatic active evidence recovery`() = runTest {
+        val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().run { originalWorkload(original, state) }
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val model = ContextBaselineWorkloads.defaultModel()
+        val params = TextGenerationParams(model, sessionId = ContextBaselineWorkloads.fixedUuid(410).toString())
+        suspend fun ContextHistory.prepare(limit: Int?): PreparedContext {
+            val scope = copy(state = state.copy(policy = state.policy.copy(enabled = true, strictInputTokens = limit)))
+            val manager = ContextManager(provider, meter = AppRequestMeter, information = InformationPolicy { MaterialUse.ACTIVE }) {
+                _, _ -> error("no handoff")
+            }
+            return manager.prepare(scope, { throw it }) {
+                StepRequest(it.render().requestHistory(), params).measure(provider, meter = AppRequestMeter)
+            }
+        }
+        val auto = base.prepare(1000)
+        assertEquals(2, auto.state.trimmed.count { it.foldCall && !it.manual })
+        val selected = base.copy(state = auto.state)
+        // Prove this very same next preparation would restore automatic choices.
+        assertTrue(selected.prepare(null).state.trimmed.isEmpty())
+        val id = base.branch[1].id
+        val partial = selected.applyCommand(ContextCommand(id, selected.statusFor(id)!!.version, ContextAction.RESTORE, 0), null)
+        val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+        val plan = partial.planMaintenance(MaintenanceOrigin.USER, max.intent, provider, model = model,
+            options = max, params = params, meter = AppRequestMeter)
+        assertEquals(2, plan.targets.size)
+        val manual = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no handoff") }
+            .applyManual(plan, System.nanoTime())
+        val saved = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(manual.state))
+        val next = manual.copy(state = saved).prepare(null)
+        val wire = ContextBaselineWorkloads.captureWireBody(provider, next.request)
+        assertEquals(ContextBaselineWorkloads.captureWireBody(provider, auto.request), wire)
+        assertEquals(auto.budget.localTokens, next.budget.localTokens)
+        assertEquals(2, next.state.trimmed.count { it.manual && it.owner == null && it.foldCall })
+    }
+
     @Test fun `summary rollback reveals earlier manual result and no unrequested sibling`() = runTest {
         val base = ContextBaselineWorkloads.c031ParallelLargeScriptPair().run { originalWorkload(original, state) }
         val row = base.branch[1]
@@ -274,6 +309,15 @@ class HistoryMaterialsTest {
         val tools = rolledBack.active.requestHistory()[1].getTools()
         assertFalse("out-a" in tools.first().output.toString())
         assertTrue("out-b" in tools.last().output.toString())
+
+        // A later independent whole-group trim must instead survive deleting the summary.
+        val independent = saved.action(ContextAction.RESTORE, 1).action(ContextAction.TRIM).action(ContextAction.RESTORE)
+        val provider = ContextBaselineWorkloads.defaultResponsesProvider()
+        val params = TextGenerationParams(ContextBaselineWorkloads.defaultModel())
+        suspend fun ContextHistory.wire() = ContextBaselineWorkloads.captureWireBody(provider,
+            StepRequest(ContextProjection(this).render().requestHistory(), params))
+        assertEquals(full.action(ContextAction.TRIM).wire(), independent.wire())
+        assertEquals(2, independent.state.trimmed.count { it.manual && it.owner == null && it.foldCall })
     }
 
     @Test fun `an opaque boundary only falls back to paired references and a partial restore never restores its sibling`() = runTest {

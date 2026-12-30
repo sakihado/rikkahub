@@ -126,6 +126,53 @@ class CompactReadsTest {
         assertTrue(costs.last().second - costs.first().second in -8..8)
     }
 
+    private suspend fun ContextHistory.rejoin(direct: ContextHistory): ContextHistory {
+        val before = measure().budget
+        val plan = plan()
+        val applied = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("paid") }
+            .applyManual(plan, System.nanoTime()).reopen()
+        val body = applied.wire()
+        assertEquals(direct.wire(), body)
+        assertEquals(1, locator.findAll(body).count())
+        val after = applied.measure().budget
+        assertEquals((before.inputTokens - after.inputTokens).toLong(), plan.estimatedNetTokens)
+        assertEquals(plan.estimatedNetTokens, plan.targets.sumOf { it.savedTokens })
+        assertEquals(before.bodyBytes - after.bodyBytes, plan.targets.sumOf { it.savedBytes })
+        assertEquals(1, plan.targets.count { it.compact && it.savedTokens > 0 })
+        assertTrue(plan.targets.all { it.compact && it.messageId !in indexedRows })
+        val again = applied.plan()
+        assertTrue(again.targets.isEmpty())
+        assertEquals(0L, again.estimatedNetTokens)
+        return applied
+    }
+
+    @Test fun `one restored read rejoins both old indexes or the remaining singleton`() = runTest {
+        for (count in listOf(10, 2)) {
+            val indexed = fixture(count).plan().candidate
+            val id = indexed.branch[count / 2].id
+            val restored = indexed.applyCommand(ContextCommand(id, indexed.statusFor(id)!!.version, ContextAction.RESTORE, 0), null).reopen()
+            val split = locator.findAll(restored.wire()).map { it.value }.toList()
+            assertEquals(if (count == 2) 0 else 2, split.size)
+            assertTrue(restored.plan(compact.copy(protect = listOf(id))).targets.isEmpty())
+            val rejoined = restored.rejoin(indexed)
+            assertEquals(indexed.state.trimmed, rejoined.state.trimmed)
+            assertTrue(split.all { obsolete -> runCatching { rejoined.readGroup(obsolete) }.isFailure })
+        }
+    }
+
+    @Test fun `one read leaving recent protection extends the existing index without charging it twice`() = runTest {
+        val full = fixture(4)
+        val prefix = full.copy(original = full.original.take(4)).plan().candidate
+        val old = locator.find(prefix.wire())!!.value
+        assertEquals(2, prefix.readGroup(old).count)
+        val extended = prefix.copy(original = full.original.take(5))
+        val merged = extended.rejoin(full.copy(original = extended.original).plan().candidate)
+        assertEquals(3, merged.readGroup(locator.find(merged.wire())!!.value).count)
+        val body = merged.wire()
+        assertTrue("File4.kt" in body && "File3.kt" !in body)
+        assertTrue(runCatching { merged.readGroup(old) }.isFailure)
+    }
+
     @Test fun `manual scope exceptions and one time retention break runs but do not grant compacting to automation`() = runTest {
         val base = fixture(10)
         val keep = base.branch[5]

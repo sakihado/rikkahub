@@ -61,7 +61,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
     fun batchSafe(unit: ContextUnit) = unit.messageId !in uncertain && unit.batch !in locked
 
     fun trimAllowed(unit: ContextUnit, compact: Boolean = false) =
-        (unit.canTrim || compact && unit.folded && unit.intent?.indexed == false) && !history.excluded(unit.messageId) &&
+        (unit.canTrim || compact && unit.folded) && !history.excluded(unit.messageId) &&
             history.limits[unit.messageId]?.trim != false && batchSafe(unit)
 
     /** Preserve the recorded anchor even if the current question has changed. */

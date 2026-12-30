@@ -31,6 +31,7 @@ import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.executionSource
+import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.UIMessagePart
@@ -792,6 +793,79 @@ class OriginalContextTest {
             val revoked = source.manualPlan(null, options, MaintenanceOrigin.DEBUG, access = DataAccess(), meter = meter).second
             assertNotEquals(granted.version, revoked.version)
             assertTrue(runCatching { revoked.requireApproval(options, granted.version, false) }.isFailure)
+        }
+    }
+
+    @Test fun `empty responses do not separate folded text from signed Claude thinking`() = runTest {
+        checkClaudeBoundary(emptyList())
+    }
+
+    @Test fun `unsigned reasoning does not separate folded text from signed Claude thinking`() = runTest {
+        checkClaudeBoundary(listOf(ResponseBlock.Content(UIMessagePart.Reasoning("invisible reasoning"))))
+    }
+
+    @Test fun `a filtered mirror does not separate folded text from signed Claude thinking`() = runTest {
+        val mirror = UIMessagePart.Tool("mirror", "read", "{}", output = text("external only"))
+        checkClaudeBoundary(listOf(ResponseBlock.External(mirror)))
+    }
+
+    @Test fun `a covered tool result cannot separate folded text from signed Claude thinking`() = runTest {
+        checkClaudeBoundary(listOf(call("cc2")))
+    }
+
+    private suspend fun checkClaudeBoundary(gap: List<ResponseBlock>) {
+        val claude = ContextBaselineWorkloads.defaultClaudeProvider()
+        val one = call("cc1", "workspace_shell").copy(arguments = """{"command":"bash check.sh","script":"${"large-script-".repeat(120)}"}""")
+        val three = call("cc3")
+        val first = step(route = claude)
+        val middle = step(route = claude)
+        val last = step(route = claude)
+        val r1 = ModelResponse(first.id, listOf(one))
+        val r2 = ModelResponse(middle.id, gap)
+        val signed = UIMessagePart.Reasoning("signed thought", metadata = ClaudeReasoningMetadata(signature = "sig-cc3").toMetadata())
+        val r3 = ModelResponse(last.id, listOf(ResponseBlock.Content(signed), three))
+        val prefix = chat.append(first, r1, result(one, "large-output-".repeat(400)), middle, r2)
+        val separator = gap.singleOrNull() as? ResponseBlock.Call
+        val source = if (separator == null) prefix else prefix.append(result(separator, "visible separator"))
+        val base = ContextHistory(source.append(last, r3, result(three, "last result")).copy(contextState =
+            ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))))
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+        suspend fun ContextHistory.trim() = planMaintenance(MaintenanceOrigin.USER, options.intent, claude,
+            model = model, options = options, params = params, meter = AppRequestMeter).candidate
+        fun ContextHistory.cover() = compacted(1, "middle handoff", offset = 2)
+        val before = if (separator == null) base else base.cover()
+        val trimmed = before.trim()
+        val body = wire(trimmed, claude)
+        val messages = JsonInstant.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+        val at = messages.indexOfFirst { "sig-cc3" in it.toString() }
+        assertTrue(at >= 2)
+        val use = messages[at - 2].getValue("content").jsonArray.single().jsonObject
+        assertEquals("tool_use", use.getValue("type").jsonPrimitive.content)
+        assertEquals("cc1", use.getValue("id").jsonPrimitive.content)
+        assertEquals(JsonInstant.parseToJsonElement(one.arguments), use.getValue("input"))
+        val result = messages[at - 1]
+        assertEquals("user", result.getValue("role").jsonPrimitive.content)
+        val block = result.getValue("content").jsonArray.single().jsonObject
+        assertEquals("tool_result", block.getValue("type").jsonPrimitive.content)
+        assertEquals("cc1", block.getValue("tool_use_id").jsonPrimitive.content)
+        assertTrue("ref=t:" in block.toString())
+        val content = messages[at].getValue("content").jsonArray
+        assertEquals("thinking", content.first().jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("sig-cc3", content.first().jsonObject.getValue("signature").jsonPrimitive.content)
+        assertEquals("cc3", content.last().jsonObject.getValue("id").jsonPrimitive.content)
+        assertFalse("invisible reasoning" in body || "external only" in body || "large-output-" in body)
+        assertTrue(body.toByteArray().size < wire(before, claude).toByteArray().size)
+        if (separator != null) {
+            val folded = base.trim()
+            val normal = wire(folded, claude)
+            assertTrue("bash check.sh" in normal && "large-script-" !in normal && "visible separator" in normal)
+            val covered = folded.cover()
+            val fallback = wire(covered, claude)
+            assertTrue("large-script-" in fallback && "large-output-" !in fallback && "sig-cc3" in fallback)
+            assertEquals("PROTOCOL", covered.statusFor(r1.id)!!.tools.single().fallback)
+            val visible = covered.command(r2.id, ContextAction.NEXT, 0)
+            val once = wire(visible, claude)
+            assertTrue("visible separator" in once && "sig-cc3" in once && "large-script-" !in once)
         }
     }
 
