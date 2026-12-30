@@ -14,6 +14,7 @@ import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.ai.ui.ToolText
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.citationScope
 import me.rerere.ai.ui.executionSegmentAt
@@ -250,7 +251,10 @@ internal fun ReplayTarget.projectMessage(
                 evidence.any { slots[it] in scope } && link.url.startsWith("https://") &&
                     result.none { it is UIMessagePart.Text && link.url in it.text }
             }.distinctBy { it.url }
-            if (links.isNotEmpty()) result.add(UIMessagePart.Text(links.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }))
+            if (links.isNotEmpty()) {
+                val sources = links.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }
+                result.add(UIMessagePart.Text(sources, toolText = ToolText.Evidence(0, estimateTextTokens(sources))))
+            }
         }
     }
     if (result.isEmpty()) return null

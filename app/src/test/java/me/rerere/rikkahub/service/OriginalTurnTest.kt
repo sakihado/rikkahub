@@ -1330,6 +1330,9 @@ class OriginalTurnTest {
         val next = preparedTurn(settings).single()
         val outbound = requests.last().joinToString { it.parts.toString() }
         assertTrue(next.canSendChat)
+        val group = requests.last().flatMap { it.parts }.filterIsInstance<UIMessagePart.Text>()
+            .single { "stage=g:" in it.text }
+        assertEquals(me.rerere.rikkahub.data.ai.context.estimateText(group.text), next.costs!!.indexes)
         assertEquals(1, Regex("stage=g:[a-f0-9]{20}").findAll(outbound).count())
         assertFalse((1..3).any { "payload-$it-" in outbound })
         assertTrue("payload-4-" in outbound && "finding-5" in outbound && "continue with these findings" in outbound)
@@ -2001,6 +2004,41 @@ class OriginalTurnTest {
         assertEquals(13, requests.size)
     }
 
+    @Test fun `a separate progress update costs a real main step but a parallel update does not`() = scenario {
+        val read = writeCall.copy(toolName = "read")
+        val note = writeCall.copy(toolName = SESSION_STATE, toolCallId = "note",
+            input = """{"action":"update","progress":"inspect the second log"}""")
+        tools = listOf(Tool("read", "read", isReadOnly = true) { reads++; text("same evidence") })
+        suspend fun replay(parallel: Boolean): Int {
+            val settings = bindSettings()
+            live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+                policy = ConversationContextPolicy(enabled = false, triggerTokens = 272_000))) }
+            val start = requests.size
+            send = { when (it - start) {
+                1 -> if (parallel) listOf(read, note) else listOf(read)
+                2 -> if (!parallel) listOf(note) else text("done")
+                else -> text("done")
+            } }
+            val budgets = preparedTurn(settings, notes = true)
+            val count = if (parallel) 2 else 3
+            assertEquals(count, requests.size - start)
+            assertEquals(count, live.mainInputs.feedback!!.steps)
+            assertEquals(budgets.map { it.localTokens }, live.mainInputs.samples.map { it.local })
+            assertTrue(requests.last().any { it.isSynthetic && "inspect the second log" in it.toText() })
+            assertTrue(requests.last().toString().contains("same evidence"))
+            assertTrue(budgets.last().comparison!!.selected.reuse.common!! > 0)
+            assertTrue(budgets.last().costs!!.promptsAndMemory > budgets.first().costs!!.promptsAndMemory)
+            assertTrue(chat.contextState.records.isEmpty())
+            return budgets.sumOf { it.localTokens }
+        }
+        val together = replay(true)
+        open()
+        submit("investigate")
+        val separate = replay(false)
+        assertTrue(separate > together)
+        assertEquals(2, reads)
+    }
+
     @Test fun `progress nudge is measured only after six exploration batches across turns and not written to chat`() = scenario {
         val settings = bindSettings()
         live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
@@ -2020,6 +2058,9 @@ class OriginalTurnTest {
         submit("continue investigation")
         val budgets = preparedTurn(settings, notes = true)
         assertEquals(4, budgets.size)
+        assertEquals(5, live.mainInputs.samples.size) // one after reopen, then four, including the control-only step
+        assertEquals(budgets.map { it.localTokens }, live.mainInputs.samples.takeLast(4).map { it.local })
+        assertNull(live.mainInputs.feedback) // adaptive is not an implicit 1M preference
         assertTrue(budgets[1].canSendChat)
         assertEquals(8, reads)
         assertEquals(listOf(9), requests.mapIndexedNotNull { i, messages ->
@@ -2052,7 +2093,9 @@ class OriginalTurnTest {
             else -> text("ok")
         } }
         preparedTurn(settings, notes = true)
+        assertEquals(4, live.mainInputs.samples.size)
         reopen()
+        assertTrue(live.mainInputs.samples.isEmpty())
         val h = ContextHistory(chat)
         assertEquals(h.branch.first().bodyRef(), h.state.work.first().patch.source)
         val adopted = h.modelBranch.single { it.originalSite?.supplement == true }

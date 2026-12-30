@@ -20,6 +20,7 @@ internal data class PreparedContext(
     val budget: RequestBudget,
     val state: ConversationContext,
     val record: MaintenanceRecord? = null,
+    val baseline: RequestBudget = budget,
 )
 
 internal typealias ContextTrace = (String, Int) -> Unit
@@ -178,7 +179,7 @@ internal class ContextManager(
                     if (!error.budgetExceeded) throw error
                 }
             }
-            return PreparedContext(request.step, request.budget, value.state, record)
+            return PreparedContext(request.step, request.budget, value.state, record, initial)
         }
         if (!policy.enabled) {
             validate(history)

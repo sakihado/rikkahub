@@ -33,6 +33,9 @@ import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.InformationPolicy
+import me.rerere.rikkahub.data.ai.context.InputPreference
+import me.rerere.rikkahub.data.ai.context.SampleScope
+import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.ai.context.HandoffRange
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -87,7 +90,10 @@ internal class SessionContext(
 ) {
     private var pending = emptySet<RetainOnce>()
     private var previousSteps = 0
-    private var preparedBudget: RequestBudget? = null
+    private class PendingInput(val scope: SampleScope, val baseline: RequestBudget, val budget: RequestBudget, val time: Long)
+    private var input: PendingInput? = null
+    private val preparedBudget get() = input?.budget
+    private val route by lazy { turn.target.routeKey() }
     private var preparedScope: ConversationContext? = null
     private var compactionReceipt: String? = null
     private var stageObserver: (String) -> Unit = {}
@@ -182,10 +188,17 @@ internal class SessionContext(
         }
         previousSteps = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
             ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
-        preparedBudget = prepared.budget
+        val scope = SampleScope(route, live.nodeIds, result.excludedMessages,
+            result.policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it) })
+        // A recompiled retry is still the same logical step. Keep its original no-change baseline.
+        val baseline = input?.baseline?.takeIf { rejected != null } ?: prepared.baseline
+        val now = System.currentTimeMillis()
+        val comparison = session.mainInputs.compare(scope, baseline, prepared.budget, turn.rates, now)
+        val selected = prepared.budget.copy(comparison = comparison)
+        input = PendingInput(scope, baseline, selected, now)
         preparedScope = result
         compactionReceipt = if (agent != null) prepared.record?.result ?: "disabled" else null
-        onPrepared(prepared.request, prepared.budget, live)
+        onPrepared(prepared.request, selected, live)
         return prepared.request.copy(
             windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)),
             estimatedInput = prepared.budget.inputTokens,
@@ -204,11 +217,15 @@ internal class SessionContext(
             session.commitContext(history, history.state.copy(work = history.state.work + change),
                 reason = ConversationWriteReason.CHECKPOINT)
         }
-        if ((message.stepCount ?: 0) <= previousSteps || preparedBudget == null) return
+        val step = input ?: return
+        if ((message.stepCount ?: 0) <= previousSteps) return
         previousSteps = message.stepCount ?: 0
         // A provider-internal continuation reports its actual last request, not the compiled prefix.
-        session.inputObservation = preparedBudget?.observation(message.lastUsage.takeIf { message.windowKey != null })
-        preparedBudget = null
+        val bound = message.windowKey != null
+        session.inputObservation = step.budget.observation(message.lastUsage.takeIf { bound })
+        session.mainInputs.complete(step.scope, message.originalSite?.stepId, step.budget,
+            checkNotNull(step.budget.comparison), message.lastUsage, bound, step.time)
+        input = null
         preparedScope = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return

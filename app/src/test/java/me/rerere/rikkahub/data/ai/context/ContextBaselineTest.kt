@@ -35,6 +35,10 @@ import me.rerere.ai.util.HttpException
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
+import me.rerere.rikkahub.data.ai.UsageRecorder
+import me.rerere.rikkahub.data.ai.UsageTag
+import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.LocalTurnBinding
 import me.rerere.rikkahub.data.ai.compressionContext
@@ -440,7 +444,8 @@ class ContextBaselineTest {
             idlePreviewRequiresModel = preview.requiresModel,
             idleDecisionCounts = preview.counts.toSortedMap(),
             compiledInputTokens = compiled.budget.inputTokens,
-            compiledToolInputTokens = costs.toolInput,
+            // Frozen C01 included the protocol envelope in the native call total.
+            compiledToolInputTokens = costs.toolInput + costs.toolEnvelope,
             compiledToolOutputTokens = costs.toolOutput,
             compiledReferenceTokens = costs.references,
             compiledBodyTokens = costs.body,
@@ -699,11 +704,11 @@ class ContextBaselineTest {
                 fullReplayWireBytes = fullWire.toByteArray().size,
                 outputOnlyTrimTokens = outStep.budget.inputTokens,
                 outputOnlyTrimRefTokens = outCosts.references,
-                outputOnlyTrimToolInputTokens = outCosts.toolInput,
+                outputOnlyTrimToolInputTokens = outCosts.toolInput + outCosts.toolEnvelope,
                 outputOnlyTrimWireBytes = outWire.toByteArray().size,
                 perItemFoldTokens = foldStep.budget.inputTokens,
                 perItemFoldRefTokens = foldCosts.references,
-                perItemFoldToolInputTokens = foldCosts.toolInput,
+                perItemFoldToolInputTokens = foldCosts.toolInput + foldCosts.toolEnvelope,
                 perItemFoldWireBytes = foldWire.toByteArray().size,
             )
         }.also { rows ->
@@ -926,18 +931,23 @@ class ContextBaselineTest {
         }
 
         val engine = TurnEngine()
+        val ledger = FakeUsageRecordDAO()
+        val recorder = UsageRecorder(ledger, this)
+        lateinit var prices: AttemptPrices
         val outcome = engine.runBaseline(session, "parity-turn", originals = originals) { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
             val compiler = ContextBaselineWorkloads.offlineCompiler(providerSetting, model)
             val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools)
             val params = TextGenerationParams(model, tools = tools, sessionId = chat.id.toString())
+            prices = turn.chatPrices
+            val recorded = recorder.wrap(fakeProvider, UsageTag(UsageSource.CHAT, conversationId = chat.id), prices)
             val maintenance = SessionContext(session, turn, { _, _, _, _ ->
                 summaryCalls++
                 "unexpected summary"
             }, "compressing")
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-                    AgentRequest(fakeProvider, providerSetting, history, tools, stream = false,
+                    AgentRequest(recorded, providerSetting, history, tools, stream = false,
                         checkBinding = { maintenance.validateBudget() }) to object : AgentHooks {
                         override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest {
                             val compile = compiler.preparation(providerSetting, params, null, turn.meter)
@@ -961,6 +971,17 @@ class ContextBaselineTest {
         assertEquals(1, toolDispatches)
         assertEquals(0, summaryCalls)
 
+        testScheduler.runCurrent()
+        assertEquals(3, prices.totals.attempts)
+        assertEquals(1, prices.totals.missing)
+        assertEquals(listOf(3500, 1200), ledger.records.map { it.promptTokens })
+        val samples = session.mainInputs.samples
+        assertEquals(listOf(3500, 1200), samples.map { it.measured })
+        assertEquals(2, session.mainInputs.feedback!!.hits)
+        assertNull(session.mainInputs.feedback!!.measuredPercent)
+        assertTrue(samples.last().change.savedTokens > 0)
+        assertTrue(samples.last().change.savedBytes > 0)
+        assertNull(samples.last().change.selected.inputCost)
         val committed = checkNotNull(store.persisted)
         assertTrue(committed.contextState.trimmed.isNotEmpty())
         if (originals) {
@@ -972,6 +993,8 @@ class ContextBaselineTest {
             val attempts = facts.filterIsInstance<ModelAttempt>()
             assertEquals(attempts[1].id, facts.filterIsInstance<AttemptFailure>().single().attemptId)
             assertEquals(attempts[1].stepId, attempts[2].stepId)
+            assertEquals(attempts.map { it.stepId }.distinct(), samples.map { it.stepId })
+            assertEquals(listOf(attempts[0].usageRecordId, attempts[2].usageRecordId), ledger.records.map { it.id })
             assertEquals(listOf(attempts[0].id, attempts[2].id), facts.filterIsInstance<ModelResponse>().map { it.attemptId })
             assertEquals(listOf(3500, 1200), facts.filterIsInstance<ModelResponse>().map { it.usage?.reportedInput })
             assertEquals(LocalResult.Outcome.SUCCESS, facts.filterIsInstance<LocalResult>().single().outcome)
@@ -1012,8 +1035,10 @@ class ContextBaselineTest {
             settings.liveTurn(committed, checkNotNull(committed.config), compression = true)
         }
         compTurn.dispatchCompression(hUntrimmed.branch.takeWhile { it.id != q2.id }, "Summarize prior module log inspection.") {
-            manager.getProviderByType(compTurn.providerSetting)
+            recorder.wrap(manager.getProviderByType(compTurn.providerSetting), UsageTag(UsageSource.COMPRESSION), compTurn.summaryPrices)
         }
+        assertEquals(1, compTurn.summaryPrices.totals.attempts)
+        assertEquals(samples, session.mainInputs.samples)
         val compWire = compressionBodies.single().also { outboundDigests += fingerprint(it) }
         val hasChatTools = "\"inspect_mod\"" in compWire || "\"tools\"" in compWire
         assertFalse(hasChatTools)

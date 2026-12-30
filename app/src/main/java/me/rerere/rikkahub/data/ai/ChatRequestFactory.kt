@@ -33,10 +33,12 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.context.AttemptPrices
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestMeter
+import me.rerere.rikkahub.data.ai.context.TargetQuote
 import me.rerere.rikkahub.data.ai.context.projectTools
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
@@ -101,7 +103,12 @@ class ChatTurnContext internal constructor(
     internal val strictInputLimit: () -> Int? = { inputSource.contextState.policy.strictInputTokens },
     internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.enabled },
     internal val meter: RequestMeter = AppRequestMeter,
+    quote: TargetQuote? = null,
 ) {
+    // No app-side verified rate source yet. Never substitute a model registry or a user limit.
+    internal val rates = quote?.forTarget(scope.binding.target)
+    internal val chatPrices = AttemptPrices(rates)
+    internal val summaryPrices = AttemptPrices(rates)
     private val checkBinding = bindingIsCurrent
 
     /** Dispatch and retries always use the original snapshot. Only a confirmed handoff advances the expected state. */
@@ -138,6 +145,7 @@ internal fun TurnInputs.compressionContext(
         tools = emptyList(), compressionAllowed = { true },
         strictInputLimit = { live().second.contextState.policy.strictInputTokens },
         meter = meter,
+        quote = quote,
     )
 }
 
@@ -174,6 +182,7 @@ class ChatRequestFactory(
         val options = chatToolFactory.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
         return ChatTurnContext(
             retry = inputs.retry,
+            quote = inputs.quote,
             scope = scope,
             bindingIsCurrent = {
                 val (latest, current) = live()
@@ -326,6 +335,7 @@ class ChatRequestFactory(
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.inputSource.assistantId, turn.conversationId),
+                turn.summaryPrices,
             )
         }
         if (isIncompleteHandoff(result.finishReason)) {
@@ -387,6 +397,7 @@ internal fun ChatTurnContext.agentRequest(
     provider = recorder.wrap(
         manager.getProviderByType(providerSetting),
         UsageTag(UsageSource.CHAT, inputSource.assistantId, conversationId),
+        chatPrices,
     ),
     providerSetting = providerSetting,
     messages = messages,

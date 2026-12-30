@@ -4,9 +4,11 @@ import me.rerere.ai.util.historyFrames
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.ToolText
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.util.callTokens
+import me.rerere.ai.util.callEnvelopeTokens
+import me.rerere.ai.util.argumentTokens
 import me.rerere.ai.util.estimateTextTokens
 import me.rerere.ai.util.replayPayload
 
@@ -28,33 +30,52 @@ data class InputCosts(
     val toolDefinitions: Long = 0,
     var toolInput: Long = 0,
     var toolOutput: Long = 0,
+    var toolEnvelope: Long = 0,
     var references: Long = 0,
+    var indexes: Long = 0,
     var summaries: Long = 0,
     var attachments: Long = 0,
     val framing: Long = 0,
     var mediaMargin: Long = 0,
 ) {
     val total get() = body + promptsAndMemory + toolDefinitions + toolInput + toolOutput + references +
-        summaries + attachments + framing + mediaMargin
+        toolEnvelope + indexes + summaries + attachments + framing + mediaMargin
 
     fun count(parts: List<UIMessagePart>, prompt: Boolean = false, output: Boolean = false) {
-        for (part in parts) when (part) {
+        for (part in parts) count(part, prompt, output)
+    }
+
+    internal fun count(part: UIMessagePart, prompt: Boolean, output: Boolean = false) {
+        when (part) {
             is UIMessagePart.Text -> {
                 val tokens = estimateText(part.text)
-                when (part.projectedSource) {
-                    ProjectedText.ATTACHMENT.name -> attachments += tokens
-                    ProjectedText.REFERENCE.name -> references += tokens
-                    ProjectedText.SUMMARY.name -> summaries += tokens
-                    else -> when {
-                        output -> toolOutput += tokens
-                        prompt -> promptsAndMemory += tokens
-                        else -> body += tokens
+                when (val text = part.toolText) {
+                    ToolText.Index -> indexes += tokens
+                    ToolText.Reference -> references += tokens
+                    is ToolText.Evidence -> {
+                        // Round the whole emitted text only once. Assign the remainder to its wrapper.
+                        val arguments = minOf(tokens, text.arguments)
+                        val result = minOf(tokens - arguments, text.result)
+                        toolInput += arguments
+                        if (text.referenced) references += result else toolOutput += result
+                        toolEnvelope += tokens - arguments - result
+                    }
+                    null -> when (part.projectedSource) {
+                        ProjectedText.ATTACHMENT.name -> attachments += tokens
+                        ProjectedText.REFERENCE.name -> references += tokens
+                        ProjectedText.SUMMARY.name -> summaries += tokens
+                        else -> when {
+                            output -> toolOutput += tokens
+                            prompt -> promptsAndMemory += tokens
+                            else -> body += tokens
+                        }
                     }
                 }
             }
             is UIMessagePart.Reasoning -> body += estimateText(part.reasoning)
             is UIMessagePart.Tool -> {
-                toolInput += part.callTokens()
+                toolEnvelope += part.callEnvelopeTokens()
+                toolInput += part.argumentTokens()
                 count(part.output, output = true)
             }
             is UIMessagePart.ServerTool -> {
@@ -72,9 +93,20 @@ data class InputCosts(
     }
 }
 
-fun List<UIMessage>.inputCosts(schema: String): InputCosts {
+fun List<UIMessage>.inputCosts(schema: String): InputCosts = inputCosts(schema, null)
+
+internal fun List<UIMessage>.inputCosts(schema: String, order: MutableList<PrefixBlock>?): InputCosts {
     val costs = InputCosts(toolDefinitions = estimateText(schema), framing = 128L + historyFrames() * 6L)
-    for (message in this) costs.count(message.parts, message.isSynthetic || message.role == MessageRole.SYSTEM)
+    for (message in this) {
+        val prompt = message.isSynthetic || message.role == MessageRole.SYSTEM
+        for ((index, part) in message.parts.withIndex()) {
+            costs.count(part, prompt)
+            // The framing allowance is not evidence of cacheable tokens. IDs are not sent;
+            // unlike calibration, this comparison includes notes exactly where they appear.
+            order?.add(PrefixBlock(part.version(), message.role.takeIf { index == 0 },
+                (costs.total - costs.framing).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
+        }
+    }
     return costs
 }
 

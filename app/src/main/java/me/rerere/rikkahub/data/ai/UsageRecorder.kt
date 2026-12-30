@@ -15,6 +15,7 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.context.AttemptPrices
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import kotlin.uuid.Uuid
@@ -50,8 +51,9 @@ class UsageRecorder(
     private val dao: UsageRecordDAO,
     private val scope: CoroutineScope,
 ) {
-    fun <T : ProviderSetting> wrap(provider: Provider<T>, tag: UsageTag): Provider<T> =
-        UsageRecordingProvider(provider, tag)
+    fun <T : ProviderSetting> wrap(
+        provider: Provider<T>, tag: UsageTag, prices: AttemptPrices? = null,
+    ): Provider<T> = UsageRecordingProvider(provider, tag, prices)
 
     private suspend fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
         if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
@@ -80,13 +82,22 @@ class UsageRecorder(
     private inner class UsageRecordingProvider<T : ProviderSetting>(
         private val delegate: Provider<T>,
         private val tag: UsageTag,
+        private val prices: AttemptPrices?,
     ) : Provider<T> by delegate {
         override suspend fun generateText(
             providerSetting: T,
             messages: List<UIMessage>,
             params: TextGenerationParams,
-        ): TextGenerationResult = delegate.generateText(providerSetting, messages, params).also { result ->
+        ): TextGenerationResult {
+            val result = try {
+                delegate.generateText(providerSetting, messages, params)
+            } catch (e: Exception) {
+                prices?.observe(null, false)
+                throw e
+            }
+            prices?.observe(result.usage, result.continuation != null)
             result.usage?.let { record(tag, providerSetting, params, it) }
+            return result
         }
 
         override suspend fun streamText(
@@ -94,16 +105,24 @@ class UsageRecorder(
             messages: List<UIMessage>,
             params: TextGenerationParams,
         ): Flow<StreamChunk> {
-            val upstream = delegate.streamText(providerSetting, messages, params)
+            val upstream = try {
+                delegate.streamText(providerSetting, messages, params)
+            } catch (e: Exception) {
+                prices?.observe(null, false)
+                throw e
+            }
             return flow {
                 // 同一次请求里的 usage 是逐步更新的快照，按 merge 合并；中途取消或出错时已经产生的用量也要记下
                 var usage: TokenUsage? = null
+                var continued = false
                 try {
                     upstream.collect { chunk ->
                         if (chunk is StreamChunk.Usage) usage = usage.merge(chunk.usage)
+                        if (chunk is StreamChunk.Finish && chunk.continuation != null) continued = true
                         emit(chunk)
                     }
                 } finally {
+                    prices?.observe(usage, continued)
                     usage?.let { record(tag, providerSetting, params, it) }
                 }
             }

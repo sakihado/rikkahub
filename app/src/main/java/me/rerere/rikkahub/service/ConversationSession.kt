@@ -154,7 +154,8 @@ class ConversationSession(
     private val _committed = MutableStateFlow(initial)
     val committed: StateFlow<Conversation> = _committed.asStateFlow()
     internal val subagents = SubagentActivities()
-    // Single generation writer. Invalidated by a missing report or a non-comparable compiled prefix.
+    // Single generation writer. Missing reports count as steps but cannot calibrate later requests.
+    internal val mainInputs = me.rerere.rikkahub.data.ai.context.MainInputWindow()
     internal var inputObservation: me.rerere.rikkahub.data.ai.context.InputObservation? = null
     private val _preview = MutableStateFlow<TurnPreview?>(null)
     val preview: StateFlow<TurnPreview?> = _preview.asStateFlow()

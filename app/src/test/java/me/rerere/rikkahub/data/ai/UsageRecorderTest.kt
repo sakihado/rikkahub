@@ -7,7 +7,11 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import me.rerere.ai.core.TokenDetails
 import me.rerere.ai.core.TokenUsage
+import me.rerere.rikkahub.data.ai.context.AttemptPrices
+import me.rerere.rikkahub.data.ai.context.PriceRange
+import me.rerere.rikkahub.data.ai.context.RequestRates
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -66,6 +70,37 @@ class UsageRecorderTest {
         testScheduler.advanceUntilIdle()
         assertEquals(listOf("CHAT", "COMPRESSION"), dao.records.map { it.source })
         assertEquals(me.rerere.rikkahub.utils.JsonInstant.encodeToString(details), dao.records.last().details)
+    }
+
+    @Test
+    fun `retry prices the failed stream once before asynchronous writes and keeps summary separate`() = runTest {
+        val rates = RequestRates(0.05, 1.25, 5.0)
+        val chat = AttemptPrices(rates)
+        val summary = AttemptPrices(rates)
+        val recorder = recorder()
+        val usage = TokenUsage(100, 3, 80, details = TokenDetails(100, 0, 80, 20, 2, 1))
+        var attempts = 0
+        val provider = FakeProvider(result = usage, chunks = flow {
+            attempts++
+            if (attempts == 2) error("no report")
+            emit(StreamChunk.Usage(usage))
+            emit(StreamChunk.Usage(usage))
+            if (attempts == 1) error("broken after reporting")
+        })
+        val main = recorder.wrap(provider, tag, chat)
+        repeat(3) { n ->
+            assertEquals(n == 2, runCatching { main.streamText(setting, emptyList(), params).toList() }.isSuccess)
+        }
+        recorder.wrap(provider, tag.copy(source = UsageSource.COMPRESSION), summary)
+            .generateText(setting, emptyList(), params)
+        assertTrue(dao.records.isEmpty())
+        assertEquals(3, chat.totals.attempts)
+        assertEquals(1, chat.totals.missing)
+        assertEquals(1, chat.totals.incomplete)
+        assertEquals(PriceRange(88.0), chat.totals.known)
+        assertEquals(PriceRange(44.0), summary.totals.known)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("CHAT", "CHAT", "COMPRESSION"), dao.records.map { it.source })
     }
 
     @Test

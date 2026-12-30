@@ -749,6 +749,9 @@ class TurnEngineTest {
         assertTrue(requests.last().newInputMedia && saved.currentMessages.last().newInputMedia)
         assertEquals(1_102_000, saved.currentMessages.last().usage?.promptTokens)
         assertEquals(52_000, session.inputObservation?.reported)
+        assertEquals(listOf(null, 52_000), session.mainInputs.samples.map { it.measured })
+        assertEquals(1, session.mainInputs.feedback!!.measured)
+        assertEquals(2, session.mainInputs.feedback!!.steps)
     }
 
     @Test

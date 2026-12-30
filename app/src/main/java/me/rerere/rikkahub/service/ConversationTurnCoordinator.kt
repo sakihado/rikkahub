@@ -595,7 +595,8 @@ internal class ConversationTurnCoordinator(
                             conversation.activeCustomSystemPrompt, conversation.config?.projectPrompt,
                         )
                         val expanded = turn.compiler?.prompt?.takeIf { it.isNotBlank() && it != source }
-                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded, channel = turn.providerSetting.name))
+                        diagnostics.publishShape(conversationId, step.debugShape(turnToken, budget, history, expanded,
+                            channel = turn.providerSetting.name, priorChat = turn.chatPrices.totals, priorSummary = turn.summaryPrices.totals))
                         diagnostics.recordProjectedStep(conversationId, turnToken, step.toSanitizedProjectedJson(turnToken))
                     }
                 },

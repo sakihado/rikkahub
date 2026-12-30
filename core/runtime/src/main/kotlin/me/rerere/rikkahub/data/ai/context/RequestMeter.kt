@@ -60,6 +60,7 @@ data class RequestBudget(
     val ignoredInput: Int? = null,
     val newMedia: Boolean = prefix?.media?.isNotEmpty() == true,
     val scope: MeasurementScope = MeasurementScope.COMPILED_REQUEST,
+    val comparison: InputComparison? = null,
     // Transient dispatch guard, never part of a persisted usage observation.
     internal val localMedia: Map<String, String?> = emptyMap(),
 ) {
@@ -284,7 +285,8 @@ private class EngineRequestMeter(
         val media = payload.mediaSnapshot(files)
         val body = payload.bodyBytes(files, model.requestSizeLimitMb > 0)
         val capacity = model.inputCapacity(outputReserve, strictInputTokens)
-        val costs = payload.messages.inputCosts(payload.schema)
+        val order = if (trackPrefix && provider != null && media.versions != null) mutableListOf<PrefixBlock>() else null
+        val costs = payload.messages.inputCosts(payload.schema, order)
         return PreparedModelRequest(
             request,
             RequestBudget(
@@ -294,8 +296,8 @@ private class EngineRequestMeter(
                 bodyLimit = model.requestBodyLimitBytes,
                 capacity = capacity,
                 costs = costs,
-                prefix = if (trackPrefix && provider != null) {
-                    media.versions?.let { request.inputPrefix(provider, payload, it) }
+                prefix = if (order != null && provider != null && media.versions != null) {
+                    request.inputPrefix(provider, payload, media.versions, order, costs.toolDefinitions.toInt())
                 } else null,
                 localMedia = media.local,
                 scope = scope,

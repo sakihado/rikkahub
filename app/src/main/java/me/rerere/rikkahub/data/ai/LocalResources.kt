@@ -147,6 +147,7 @@ internal class TurnInputs(
     val nickname: String = "",
     val ocrPrompt: String = "",
     val useRoleName: Boolean = false,
+    val quote: me.rerere.rikkahub.data.ai.context.TargetQuote? = null,
 )
 
 internal fun Settings.chatInputs(chat: Conversation): TurnInputs {

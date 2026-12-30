@@ -149,9 +149,12 @@ private fun String.cost() = PayloadCost(toByteArray().size.toLong(), estimateTex
 
 // Approximate the call/result envelope separately from its normalized arguments.
 internal fun UIMessagePart.Tool.callCost() =
-    PayloadCost(48, 12) + toolName.cost() + toolCallId.cost() + inputAsJson().toString().cost()
+    PayloadCost(48L + toolName.toByteArray().size + toolCallId.toByteArray().size, callEnvelopeTokens()) +
+        inputAsJson().toString().cost()
 
-fun UIMessagePart.Tool.callTokens() = callCost().tokens
+fun UIMessagePart.Tool.callEnvelopeTokens() = 12L + estimateTextTokens(toolName) + estimateTextTokens(toolCallId)
+
+fun UIMessagePart.Tool.argumentTokens() = estimateTextTokens(inputAsJson().toString())
 
 private fun UIMessagePart.ServerTool.serverCost(): PayloadCost {
     val (input, output) = replayPayload(tokensOnly = true)

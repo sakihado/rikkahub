@@ -7,6 +7,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import me.rerere.ai.ui.ToolOutputArchiveMetadata
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.ToolText
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.projectParts
@@ -23,7 +24,7 @@ class RoutineIndex internal constructor(val slices: List<CoveredSlice>, val ref:
     val text = "[Historical: $count reads/queries. If available: conversation_history search(stage=$ref)]"
     fun marker(row: UIMessage): UIMessage {
         require(row.id == first)
-        return row.projectParts(listOf(UIMessagePart.Text(text).from(ProjectedText.REFERENCE))) { null }
+        return row.projectParts(listOf(UIMessagePart.Text(text, toolText = ToolText.Index).from(ProjectedText.REFERENCE))) { null }
     }
 }
 

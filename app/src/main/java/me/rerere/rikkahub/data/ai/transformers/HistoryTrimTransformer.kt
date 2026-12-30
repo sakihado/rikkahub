@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.transformers
 
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.ToolText
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.renderHistoryTrim
 import me.rerere.rikkahub.data.ai.context.ProjectedText
@@ -15,6 +16,6 @@ internal fun applyHistoryTrim(
     message.renderHistoryTrim(
         fallback = { historyRef(message.id, it) },
         observe = observe?.let { notify -> { index, part -> notify(message, index, part) } },
-        reference = { UIMessagePart.Text(it).from(ProjectedText.REFERENCE) },
+        reference = { UIMessagePart.Text(it, toolText = ToolText.Reference).from(ProjectedText.REFERENCE) },
     )
 }

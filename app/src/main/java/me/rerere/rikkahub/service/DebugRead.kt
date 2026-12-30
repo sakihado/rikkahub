@@ -25,6 +25,8 @@ import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.tools.sessionActions
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.InformationPolicy
+import me.rerere.rikkahub.data.ai.context.AttemptTotals
+import me.rerere.rikkahub.data.ai.context.InputForecast
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
@@ -56,6 +58,27 @@ private fun UIMessagePart.kind() = when (this) {
     else -> "other"
 }
 
+private fun AttemptTotals.debugCharges() = buildJsonObject {
+    put("attempts", attempts)
+    put("missing", missing)
+    put("incomplete", incomplete)
+    put("knownLow", known?.low)
+    put("knownHigh", known?.high)
+}
+
+private fun InputForecast.debugForecast() = buildJsonObject {
+    put("lowTokens", size.first)
+    put("highTokens", size.last)
+    put("commonTokens", reuse.common)
+    put("possibleReuse", reuse.possible)
+    put("estimatedReuse", reuse.estimate)
+    put("cacheExpired", reuse.expired)
+    put("cacheBlockTokens", reuse.blockTokens)
+    put("tier", tier?.name)
+    put("inputCostLow", inputCost?.low)
+    put("inputCostHigh", inputCost?.high)
+}
+
 /** Bounded, in-memory only. Never retain StepRequest, provider settings, system text, URLs or tool payloads. */
 internal fun StepRequest.debugShape(
     turn: String,
@@ -63,6 +86,8 @@ internal fun StepRequest.debugShape(
     history: ContextHistory? = null,
     expandedPrompt: String? = null,
     channel: String? = null,
+    priorChat: AttemptTotals? = null,
+    priorSummary: AttemptTotals? = null,
 ): JsonObject = buildJsonObject {
     put("turn", turn)
     put("modelId", params.model.id.toString())
@@ -90,12 +115,40 @@ internal fun StepRequest.debugShape(
             put("toolDefinitions", costs.toolDefinitions)
             put("toolInput", costs.toolInput)
             put("toolOutput", costs.toolOutput)
+            put("toolEnvelope", costs.toolEnvelope)
+            put("indexes", costs.indexes)
             put("references", costs.references)
             put("summaries", costs.summaries)
             put("attachments", costs.attachments)
             put("framing", costs.framing)
             put("mediaMargin", costs.mediaMargin)
         })
+    }
+    budget.comparison?.let { comparison ->
+        putJsonObject("inputComparison") {
+            priorChat?.let { put("priorChat", it.debugCharges()) }
+            priorSummary?.let { put("priorSummary", it.debugCharges()) }
+            put("baseline", comparison.baseline.debugForecast())
+            put("selected", comparison.selected.debugForecast())
+            put("additionalRewrite", comparison.additionalRewrite)
+            put("savedTokens", comparison.savedTokens)
+            put("savedBytes", comparison.savedBytes)
+            put("growth", comparison.growth)
+            comparison.feedback?.let { recent ->
+                putJsonObject("recent") {
+                    put("target", recent.preference.tokens)
+                    put("targetPercent", recent.preference.percent)
+                    put("steps", recent.steps)
+                    put("measured", recent.measured)
+                    put("hits", recent.hits)
+                    put("estimatedHits", recent.estimatedHits)
+                    put("measuredPercent", recent.measuredPercent)
+                    put("shortfall", recent.shortfall)
+                    put("excess", recent.excess)
+                    put("consecutive", recent.consecutive)
+                }
+            }
+        }
     }
     put("estimatedBodyBytes", budget.bodyBytes)
     put("bodyLimit", budget.bodyLimit)

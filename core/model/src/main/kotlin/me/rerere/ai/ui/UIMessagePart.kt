@@ -92,7 +92,8 @@ sealed class UIMessagePart {
     @SerialName("text")
     data class Text(
         val text: String,
-        override val metadata: JsonObject? = null
+        override val metadata: JsonObject? = null,
+        @kotlinx.serialization.Transient val toolText: ToolText? = null,
     ) : UIMessagePart()
 
     @Serializable
@@ -254,4 +255,11 @@ sealed class UIMessagePart {
         val text: String,
         override val metadata: JsonObject? = null,
     ) : UIMessagePart()
+}
+
+/** Request-only provenance, never decoded from user text or persisted in a part version. */
+sealed interface ToolText {
+    data object Index : ToolText
+    data object Reference : ToolText
+    data class Evidence(val arguments: Long, val result: Long, val referenced: Boolean = false) : ToolText
 }
