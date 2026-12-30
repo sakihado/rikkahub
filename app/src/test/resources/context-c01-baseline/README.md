@@ -204,3 +204,119 @@ Other controls (all offline):
 - `AdaptiveContextTest` starts below the preference with a folded dependency. Only the
   active case can use an ordinary log as exchange space. An unacceptable combined request
   must leave the starting view intact, even if the intermediate trim measured well.
+
+## C07.1A local strategy matrix
+
+Production `46da8696` (only docs since `9dba90a2`). Run `./tools/fast-check.sh app --tests '*LocalStrategyMatrixTest'`.
+Read `matrix`, `trajectory` (`*` = new references) and `split` in the test's XML under
+`app/build/test-results/testGithubDebugUnitTest/`. The first unequal outbound body is located
+by digest, not by when an internal reason code changes. `split` shows the unmodified input,
+group count if inspected, decision, competing input / additional rewrite / tier (`*` selected),
+then actual input and newly referenced calls. The C01 snapshots above are unchanged.
+
+- Same C01 v2 originals, order, Responses target, tools, pins and 24 business additions.
+  Separate starting policies **8** (explicit eight) and **A** (adaptive, here three batches),
+  272K / 75%, 400K provider limit, local only. **F** trims all eligible positive groups once
+  strictly above 272K; **C** is `WorkloadPolicy`. Neither uses manual permissions. Same
+  `ContextManager.prepare`, automatic offers (checked by source and parallel group at the
+  first unknown-price pressure), compiler, meter, hints and `MainInputWindow`.
+- Check the adopted `ConversationContext` including records via a temporary JSON file, re-read
+  it for the next step, check the actual projection against the originals and capture the
+  provider body at C01's offline interceptor. A scripted response completes one sample only
+  after dispatch. Not a live Agent, Room durability or a test of model comprehension.
+  No marks, new notes, retries, summary, file reinvestigation or real usage reports.
+- All sent requests have synthetic input equal to local measurement and 128 output. Unlike the
+  frozen coarse proxy, read 85% of the available ordered common prefix (capped at input, round
+  down; cold start zero), write the rest. Measure **additional** lost prefix against this step's
+  unchanged projection, not the whole previous request. Never charge this loss a second time.
+  No future events, cache hits or lookups are inputs to the choice.
+
+**Unknown price, no lookups.** Rows are completed tasks, not a mix with hard stops.
+Input min / lower median / max; edits = trim commits / newly referenced calls; loss = additional
+prefix tokens. Full compiles / all measurements include candidate trials; only measurement
+repeats for hints. Time (ms) / positive heap delta (KiB) is one ARM64 PRoot sample including
+fixture I/O and wire capture, not peak allocation or a speed ranking (GC can zero the delta).
+
+| Task | Arm | ≤272K | Min/med/max | Input | Read / miss | Edits | Loss | Compile/meas | ms/KiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| backlog | OFF | 1 | 271651/316300/365008 | 7639908 | 6180566/1459342 | 0/0 | 0 | 24/24 | 799/0 |
+| backlog | F8 | 24 | 79832/124481/271651 | 3134886 | 2296746/838140 | 1/26 | 259883 | 25/29 | 742/18312 |
+| backlog | C8 | 24 | 244034/256625/271651 | 6189030 | 4820231/1368799 | 4/23 | 253253 | 32/36 | 1316/0 |
+| backlog | FA | 24 | 31832/76481/271651 | 2030886 | 1399146/631740 | 1/36 | 259883 | 25/29 | 670/83827 |
+| backlog | CA | 24 | 242197/258433/271678 | 6211360 | 4931831/1279529 | 4/26 | 150599 | 32/36 | 1153/8820 |
+| sliding | OFF | 1 | 271330/316023/364779 | 7633308 | 6175150/1458158 | 0/0 | 0 | 24/24 | 647/0 |
+| sliding | F8 | 24 | 267407/268465/271890 | 6455493 | 4713264/1742229 | 19/24 | 637866 | 43/43 | 904/16729 |
+| sliding | C8 | 18 | 267407/268891/272741 | 6479445 | 4878673/1600772 | 13/24 | 467220 | 48/48 | 952/15013 |
+| sliding | FA | 24 | 247442/256915/271820 | 6208143 | 4934432/1273711 | 4/26 | 138131 | 28/32 | 569/0 |
+| sliding | CA | 24 | 247866/259604/271750 | 6224115 | 4947719/1276396 | 4/25 | 134482 | 32/36 | 773/61434 |
+
+24 requests / 3072 output each, 100% simulated coverage. Five rolling windows of 20:
+all 20/20 where all steps hit; sliding C8 14–15/20 (six isolated misses, max +741);
+OFF 0–1/20 (23 consecutive misses, max +93008 / +92779). At 300K OFF stops before
+sending #8 / #9: **incomplete**, 7 / 8 sent, 1986796 / 2284404 input, 896 / 1024 output.
+
+**Reprice vs rerun.** Ordinary-input equivalents including output ×1, rounded to nearest unit.
+Flat charges all input ×1. Cache charges read ×0.05, write ×1.25. Whole / excess add a
+×2 input tier above 270K on that same cache tariff. Excess bounds reflect unknown placement
+of hits. For each tariff, left is post-hoc on UNKNOWN; right is after injecting that tariff
+before selection (`=` means identical wire throughout). No real quote or bill.
+
+| Task | Arm | Flat | Cache | Whole | Excess |
+|---|---|---:|---:|---:|---:|
+| backlog | F8 | 3137958 = | 1165584 = | 1505148 = | 1167648 = |
+| backlog | C8 | 6192102 = | 1955082 = | 2294646 → 1914096 | 1957146 = |
+| backlog | FA | 2033958 = | 862704 = | 1202268 = | 864768 = |
+| backlog | CA | 6214432 = | 1849075 = | 2388662 → 1802865 | 1851316..1855579 = |
+| sliding | F8 | 6458565 = | 2416521 = | 3022854 = | 2418520..2426584 = |
+| sliding | C8 | 6482517 → 6462558 | 2247971 → 2417513 | 3256032 → 2523920 | 2250685..2275928 → 2418520..2426584 |
+| sliding | FA | 6211215 = | 1841932 = | 2247919 = | 1843686..1845870 = |
+| sliding | CA | 6227187 = | 1845953 = | 2251924 → 1832446 | 1847703..1849803 = |
+
+**Lookups, UNKNOWN backlog.** Only after receiving #2, check one exact output marker:
+`backlog-1`, `recent-24-a` (just outside eight) or `recent-29-a` (just outside three).
+Same wire through #2. If absent, require the outbound ref, execute `conversation_history`
+read (512 characters) on the v2 branch, require the marker on the next wire, then continue
+all 22 remaining events. Each nonzero cell: **one** immediate extra request (+128 output),
+net additional input / net additional cache-priced cost across the entire task. Zero means
+identical wire to no lookup, not a claim about model recall.
+
+| Arm | Early | Edge 8 | Edge A |
+|---|---:|---:|---:|
+| F8 | 85858/20306 | 86456/20470 | 0 |
+| C8 | 0 | 264824/58300 | 0 |
+| FA | 37858/9266 | 38456/9430 | 38456/9430 |
+| CA | 0 | 0 | 253534/59482 |
+
+**Where the requests diverge.** All four UNKNOWN arms send the same first request.
+
+- Backlog #2: 275710 before maintenance. F8 / FA take all 24 / 29 groups (26 / 36 calls).
+  C8 considers unchanged, 266110 and 248480, taking the last (batches 22–24);
+  CA considers unchanged, 266110 and 246910, taking the last (27–29). First rewrite loss
+  90080 / 43027 vs 259883 for either F. C8 acts again at 8/15/21 and CA at 9/15/23.
+  The early lookup saved by C does not pay for carrying the extra originals on these tasks.
+  F8 exceeds the old simple total by 172 because the shared path includes four 43-token hints.
+- Sliding #2: 275393. F8 and C8 both take the two available groups to 267407. FA takes
+  seven to 247442; CA compares 275393 / 271400 / 251435 and takes six, preserving the first.
+  FA acts again at 9/15/21, CA at 8/14/20. Same four edits and compliance: do not credit
+  the forecast with the improvement from F8 to FA. At #11 C8 alone waits at 272031 instead
+  of paying 32504 prefix tokens to reach 268039. It batches at #12, not never. Repeating this
+  saves six edits but costs six hits. Switch only to the old C01 reports (85% of input on
+  extension without hint change, otherwise no hit, no detailed breakdown): C8 takes that cut,
+  back to 19 edits and 24 hits. No other UNKNOWN managed wire changes in either loop.
+- Injecting WHOLE shifts both C arms to #1 (PRICE_TIER) even below preference: backlog
+  271651 → 262051, sliding 271330 → 267337. All 24 hit, no tier crossings. In C8 / CA order:
+
+| Task, injected | First diff vs UNKNOWN | Input | Read / miss | Edits | Loss | Compile/meas |
+|---|---:|---:|---:|---:|---:|---:|
+| Backlog C8 whole | 1 | 6051590 | 4711220/1340370 | 5/24 | 252091 | 34/38 |
+| Backlog CA whole | 1 | 6053020 | 4805402/1247618 | 5/26 | 140999 | 34/38 |
+| Sliding C8 whole | 1 | 6435614 | 4603058/1832556 | 24/24 | 747556 | 48/50 |
+| Sliding CA whole | 1 | 6148258 | 4879957/1268301 | 6/27 | 146327 | 36/40 |
+| Sliding C8 flat or cache | 10 | 6459486 | 4716597/1742889 | 19/24 | 637937 | 48/48 |
+| Sliding C8 excess | 11 | 6455493 | 4713264/1742229 | 19/24 | 637866 | 48/48 |
+
+Flat and cache choose 271961 over 267968 at #10; excess takes the #11 cut. These C8
+runs regain all six hits, but cache and excess cost more than repricing UNKNOWN. A whole-tier
+quote improves C against its own unquoted path, not necessarily against F (see backlog).
+The experiment isolates resource selection as a bundle, not each scoring term or the real
+frequency with which evidence will be needed again.
