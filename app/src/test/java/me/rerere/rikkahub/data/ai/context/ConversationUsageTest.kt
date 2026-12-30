@@ -28,6 +28,31 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationUsageTest {
+    @Test fun `raw bills survive restart but only a credible bound input measures the window`() {
+        val question = UIMessage.user("start").toMessageNode()
+        val chat = Conversation.ofId(Uuid.random(), messages = listOf(question))
+        val key = ContextHistory(chat).windowKey(chat) + ":1:digest:260000"
+        fun summary(usage: TokenUsage, estimate: Int? = 260_000, bound: Boolean = true): ConversationUsage {
+            val reply = UIMessage.assistant("done").copy(windowKey = key.takeIf { bound }, stepCount = 1,
+                estimatedInput = estimate, lastUsage = usage, usage = usage)
+            val stored = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(reply))
+            return chat.copy(messageNodes = listOf(question, stored.toMessageNode())).usageSummary(300_000)
+        }
+        for (bill in listOf(TokenUsage(4000, 2), TokenUsage(600_000, 2), TokenUsage(260_000, 2, 260_001),
+            TokenUsage(260_000, 2, partial = true))) {
+            val stats = summary(bill)
+            assertFalse(stats.reported)
+            assertEquals(260_001, stats.estimatedNext)
+            assertEquals(bill, stats.lastRequest)
+            assertEquals(bill, stats.branch)
+        }
+        val normal = TokenUsage(260_000, 2)
+        assertTrue(summary(normal, 8000).reported)
+        val continued = summary(normal, null, bound = false)
+        assertFalse(continued.reported)
+        assertEquals(normal, continued.lastRequest)
+    }
+
     @Test
     fun `last request, loop and branch are disjoint and changing siblings replaces rather than adds`() {
         fun answer(tokens: Int, last: Int) = UIMessage.assistant("$tokens").copy(

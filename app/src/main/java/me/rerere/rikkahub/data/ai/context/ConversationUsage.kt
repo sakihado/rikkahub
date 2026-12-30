@@ -7,6 +7,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.rikkahub.data.model.reportedUsage
 import me.rerere.ai.ui.ExecutionSource
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.label
@@ -66,13 +67,12 @@ internal fun Conversation.usageSummary(
     }
     // Display-only approximation. Only prepareStep sees the compiled prompt and can validate a prefix.
     val last = tail?.lastUsage ?: tail?.lastRequestUsage()
-    val input = last?.reportedInput?.takeUnless { reported ->
-        tail?.estimatedInput?.let { reported.looksAggregated(it, tail.newInputMedia) } == true
-    } ?: tail?.estimatedInput
+    val trusted = last?.takeIf { tail?.singleInput(it) == true }
+    val input = trusted?.reportedInput ?: tail?.estimatedInput
     val estimate = if (input != null) {
         (input + estimateParts(output)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     } else estimateHistory()
-    val measured = report?.takeIf { input == it.reportedInput }
+    val measured = report?.takeIf { trusted != null }
     val window = measured?.let { it.promptTokens + it.completionTokens } ?: estimate
     // The last committed report is a fact even when it cannot calibrate the *next* request.
     val latest = replies.lastOrNull { (it.stepCount ?: 0) > 0 || it.usage != null || it.lastUsage != null }
@@ -86,6 +86,15 @@ internal fun Conversation.usageSummary(
     )
 }
 
+// A modern response without a window key can be a provider-internal continuation. Keep
+// its bill, not a measurement of our compiled request. Older display-only records lack a key.
+private fun UIMessage.singleInput(usage: TokenUsage): Boolean {
+    val local = windowKey?.split(':', limit = 4)?.getOrNull(3)?.toIntOrNull()?.takeIf { it >= 0 }
+    val estimate = estimatedInput ?: local ?: usage.reportedInput ?: return false
+    return usage.inputReport(local ?: estimate, estimate, newInputMedia,
+        bound = windowKey != null || stepCount == null) == InputReport.SINGLE
+}
+
 /** Observations, not attributed savings. Never infer zero cache use from an absent report. */
 @Serializable
 data class MaintenanceFollowUp(val cacheRead: Int?, val historyReads: Int?)
@@ -97,7 +106,7 @@ internal fun ContextHistory.maintenanceFollowUp(): MaintenanceFollowUp? {
     }
     val finished = (reply?.originalSite?.responseAt ?: reply?.finishedAt?.toInstant(TimeZone.currentSystemDefault()))
         ?.toEpochMilliseconds()
-    val usage = reply?.lastUsage?.takeIf { finished != null && finished > since && !it.partial }
+    val usage = reply?.lastUsage?.takeIf { finished != null && finished > since && reply.singleInput(it) }
     var reads = 0
     for (message in modelBranch) {
         if (message.isSynthetic || message.role != MessageRole.ASSISTANT) continue

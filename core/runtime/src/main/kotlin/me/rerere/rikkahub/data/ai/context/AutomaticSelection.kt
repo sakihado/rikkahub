@@ -64,7 +64,7 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
     private val paths = mutableListOf<Path>()
     private val subsequentReuse = when {
         (initial?.baseline?.reuse?.estimate ?: 0) > 0 -> Int.MAX_VALUE
-        initial?.baseline?.reuse?.expired == true || initial?.baseline?.reuse?.possible == null -> 0
+        initial?.baseline?.reuse?.possible == null -> 0
         // A confirmed creation or the hit immediately before a miss is evidence only
         // for subsequent appends. Missing reports and cold starts without either are not.
         samples.lastOrNull()?.cacheRead == 0 -> samples.last().cacheWrite?.takeIf { it > 0 }

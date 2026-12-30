@@ -11,6 +11,7 @@ import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.service.debugShape
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
@@ -84,6 +85,23 @@ class ChatInputGuardTest {
                 StepRequest(it.render(), params).measure(provider, trackPrefix = true, meter = AppRequestMeter)
             }
         }
+        for (bad in listOf(TokenUsage(4000, 4), TokenUsage(50_000, 4, cachedTokens = 50_001))) {
+            val prepared = reopen(reply.copy(lastUsage = bad))
+            val ignored = prepared.budget
+            val debug = prepared.request.debugShape("reopen", ignored)
+            assertEquals(bad.promptTokens.toString(), debug["ignoredInput"].toString())
+            assertEquals(ignored.localTokens.toString(), debug["localInputTokens"].toString())
+            assertEquals("usage_outlier", ignored.inputBasis)
+            assertEquals(bad.promptTokens, ignored.ignoredInput)
+            assertNull(ignored.reportedBase)
+            assertEquals(ignored.localTokens, ignored.inputTokens)
+        }
+        val margin = reopen(reply.copy(estimatedInput = sent.inputTokens + 1000)).budget
+        assertEquals(margin.localTokens + 1000, margin.inputTokens)
+        assertNull(margin.reportedBase)
+        val recovered = reopen(reply.copy(estimatedInput = 4000, lastUsage = TokenUsage(51_000, 4)))
+        assertEquals(51_000, recovered.budget.reportedBase)
+        assertNull(reopen(reply.copy(lastUsage = null)).budget.reportedBase)
         val resumed = reopen(reply)
         assertEquals(bill.promptTokens, resumed.budget.ignoredInput)
         assertNull(reopen(reply.copy(windowKey = "invalid")).budget.ignoredInput)
@@ -120,6 +138,8 @@ class ChatInputGuardTest {
         val prior = TokenUsage(1850, 2)
         val later = listOf(image, UIMessage.assistant("seen").copy(usage = prior), UIMessage.user("next"))
         checkReport(later, measure(later).forChat(null, first.observation(prior)), false)
+        val edited = listOf(UIMessage.user("edited"), image)
+        checkReport(edited, measure(edited).forChat(null, first.observation(prior)), false)
         val text = listOf(image.copy(parts = listOf(UIMessagePart.Text("already extracted"),
             UIMessagePart.Document("file:///note.txt", "note.txt", "text/plain"))))
         checkReport(text, measure(text), false)

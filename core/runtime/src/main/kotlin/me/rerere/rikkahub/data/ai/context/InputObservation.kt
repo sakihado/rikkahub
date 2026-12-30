@@ -36,10 +36,14 @@ data class InputPrefix(
     val schemaTokens: Int = 0,
     val cache: CacheConditions = CacheConditions(),
     val hintTokens: Long = 0,
+    // Same configuration but a different compiled leading tool table is a real break.
+    val configuration: String? = null,
 ) {
     /** Structural ceiling, not a prediction of a hit. A changed file has no reliable token offset. */
     fun commonTokens(other: InputPrefix): Int? {
-        if (protocol != other.protocol) return 0
+        if (protocol != other.protocol) {
+            return if (configuration != null && configuration == other.configuration) 0 else null
+        }
         if (media.indices.any { it < other.media.size && media[it] != other.media[it] }) return null
         var common = schemaTokens
         for (index in 0 until minOf(order.size, other.order.size)) {
@@ -107,7 +111,7 @@ internal fun StepRequest.inputPrefix(
 ): InputPrefix {
     val visible = payload.messages
     val model = params.model
-    val protocol = fingerprint(buildString {
+    val configuration = buildString {
         appendLine(LocalExecutionTarget(model, provider, false).routeKey())
         appendLine(when (provider) {
             is ProviderSetting.OpenAI -> listOf(
@@ -123,8 +127,9 @@ internal fun StepRequest.inputPrefix(
         appendLine(listOf(model.abilities, model.inputModalities, model.outputModalities, params.reasoningLevel))
         appendLine(JsonInstant.encodeToString(params.customHeaders))
         appendLine(payload.generationOptions)
-        append(payload.schema)
-    })
+    }
+    // Keep the full digest (including schema) byte-compatible with existing window keys.
+    val protocol = fingerprint(configuration + payload.schema)
     // A compiler note can follow a growing reply. Count its payload, compare it separately,
     // and never infer mobility from user text or skip other synthetic messages (e.g. handoffs).
     val notes = mutableListOf<String>()
@@ -154,7 +159,8 @@ internal fun StepRequest.inputPrefix(
         ClaudePromptCacheTtl.FIVE_MINUTES -> 300_000L
         ClaudePromptCacheTtl.ONE_HOUR -> 3_600_000L
     } else null
-    return InputPrefix(protocol, boundaries, notes, media, order, schemaTokens, CacheConditions(ttl), hintTokens)
+    return InputPrefix(protocol, boundaries, notes, media, order, schemaTokens, CacheConditions(ttl), hintTokens,
+        fingerprint(configuration))
 }
 
 /** Keep the existing display key. A channel match or a transcript key alone says nothing
@@ -169,7 +175,7 @@ fun RequestBudget.bindUsage(window: String): String {
  * proportional margin for an observed underestimate. Never discount a different projection or
  * carry the entire error of a huge transcript into a small summary. The next report starts fresh. */
 fun RequestBudget.forRewriteOf(initial: RequestBudget): RequestBudget {
-    if (initial.reportedBase == null || reportedBase != null || prefix == null ||
+    if (reportedBase != null || ignoredInput != null || prefix == null ||
         prefix.protocol != initial.prefix?.protocol) return this
     val local = initial.localTokens.toLong()
     val gap = initial.inputTokens - local
@@ -186,11 +192,26 @@ data class InputTrend(
     val warm: Boolean = false,
 )
 
-/** A single HTTP response may bill multiple internal passes. Compare to the estimate for that
- * same request (including tools and any known growth), not to the previous bill. Require both a
- * large absolute discrepancy and a doubling; small framing differences aren't useful evidence. */
-fun Int.looksAggregated(expected: Int, newMedia: Boolean = false): Boolean =
-    !newMedia && toLong() - expected >= maxOf(8192, expected)
+/** Classify the selected *single* input, never the turn total. Allow ordinary tokenizer drift.
+ * An old underestimate cannot veto a correction near the independent local count. Conversely,
+ * a large known media correction need not be justified anew on every subsequent append. */
+fun TokenUsage?.inputReport(local: Int, estimate: Int, newMedia: Boolean, bound: Boolean): InputReport {
+    if (!bound) return InputReport.UNBOUND
+    val input = this?.reportedInput ?: return InputReport.MISSING
+    val read = details?.cacheRead ?: cachedTokens
+    val write = details?.cacheWrite ?: 0
+    val uncached = details?.uncached ?: 0
+    if (cachedTokens !in 0..input || read !in 0..input || write !in 0..(input - read) ||
+        uncached !in 0..(input - read - write)) {
+        return InputReport.INCONSISTENT
+    }
+    if (input.isExtremeLow(local)) return InputReport.LOW
+    val expected = maxOf(local, estimate)
+    if (!newMedia && input.toLong() - expected >= maxOf(8192, expected)) return InputReport.AGGREGATE
+    return InputReport.SINGLE
+}
+
+private fun Int.isExtremeLow(local: Int) = local.toLong() - this >= 8192 && this * 4L <= local
 
 data class InputObservation(
     val prefix: InputPrefix,
@@ -200,13 +221,6 @@ data class InputObservation(
     val fallback: Int? = null,
 )
 
-internal fun RequestBudget.classify(input: Int?, bound: Boolean): InputReport = when {
-    !bound -> InputReport.UNBOUND
-    input == null -> InputReport.MISSING
-    input.looksAggregated(inputTokens, newMedia) -> InputReport.AGGREGATE
-    else -> InputReport.SINGLE
-}
-
 /** Call only for the chosen request after its provider step is committed. Missing input clears the anchor. */
 fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val input = usage?.reportedInput ?: return null
@@ -214,8 +228,9 @@ fun RequestBudget.observation(usage: TokenUsage?): InputObservation? {
     val local = costs?.total ?: return null
     // First observation of native media can legitimately dwarf the flat local allowance.
     // On an outlier keep the prior size correction, never the anomalous growth or cache trend.
-    if (classify(input, bound = true) == InputReport.AGGREGATE) {
-        return InputObservation(key, local, input, InputTrend(), fallback = inputTokens)
+    if (usage.inputReport(localTokens, inputTokens, newMedia, bound = true) != InputReport.SINGLE) {
+        val safe = if (inputTokens.isExtremeLow(localTokens)) localTokens else inputTokens
+        return InputObservation(key, local, input, InputTrend(), fallback = safe)
     }
     val read = (usage.details?.cacheRead ?: usage.cachedTokens).takeIf { it in 1..input && it > input - it } ?: 0
     return InputObservation(key, local, input, trend.copy(
@@ -231,7 +246,10 @@ fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBud
     // including completed tool results, not necessarily the provider's billed completion tokens.
     val base = previous
     if (base == null || prefix == null || costs == null || !prefix.extends(base.prefix)) {
-        return copy(inputLimit = limit, capacity = limits)
+        // Editing text around the very same media is not evidence of a new native upload.
+        val unchangedMedia = base != null && prefix != null && prefix.protocol == base.prefix.protocol &&
+            prefix.media == base.prefix.media
+        return copy(inputLimit = limit, capacity = limits, newMedia = newMedia && !unchangedMedia)
     }
     val delta = costs.total - base.local
     val anchor = base.fallback ?: base.reported

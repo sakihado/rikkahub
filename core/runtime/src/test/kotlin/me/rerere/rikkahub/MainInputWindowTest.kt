@@ -16,6 +16,9 @@ import me.rerere.rikkahub.data.ai.context.RequestRates
 import me.rerere.rikkahub.data.ai.context.SampleScope
 import me.rerere.rikkahub.data.ai.context.TierExposure
 import me.rerere.rikkahub.data.ai.context.TierMode
+import me.rerere.rikkahub.data.ai.context.forChat
+import me.rerere.rikkahub.data.ai.context.forRewriteOf
+import me.rerere.rikkahub.data.ai.context.observation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -117,7 +120,63 @@ class MainInputWindowTest {
         assertTrue(checkNotNull(natural.baseline.inputCost).run { high > low })
         val expired = window.compare(scope, budget, after, rates, 11_000L)
         assertEquals(true, expired.baseline.reuse.expired)
-        assertEquals(0, expired.baseline.reuse.possible)
+        assertEquals(natural.baseline.reuse.possible, expired.baseline.reuse.possible)
         assertNull(window.compare(scope, budget, after, null, 2L).selected.inputCost)
+    }
+
+    @Test fun `a partial bill cannot open a strict limit or veto a later correction`() {
+        fun raw(n: Int) = budget.copy(inputTokens = n, costs = InputCosts(body = n.toLong()))
+        val start = raw(260_000)
+        fun append(input: Int) = raw(264_000).forChat(250_000, start.observation(TokenUsage(input, 1)))
+        assertEquals(284_000, append(280_000).inputTokens)
+        val lower = append(230_000)
+        assertEquals(234_000, lower.inputTokens)
+        assertEquals(132_000, raw(132_000).forRewriteOf(lower).inputTokens)
+        assertEquals(142_000, raw(132_000).forRewriteOf(append(280_000)).inputTokens)
+        val low = append(4_000)
+        val corrected = raw(268_000).forChat(null, low.observation(TokenUsage(264_000, 1)))
+        assertEquals(listOf(264_000, false, 268_000), listOf(low.inputTokens, low.canSendChat, corrected.inputTokens))
+        assertNull(low.reportedBase)
+        val stale = raw(264_000).copy(inputTokens = 8_000)
+        assertEquals(264_000, raw(268_000).forChat(null, stale.observation(TokenUsage(264_000, 1))).reportedBase)
+    }
+
+    @Test fun `age never erases actual prefix damage and a different protocol is unknown`() {
+        val head = PrefixBlock("head", MessageRole.SYSTEM, 20_000)
+        val base = budget.copy(prefix = prefix.copy(cache = CacheConditions(300_000),
+            order = listOf(head, PrefixBlock("old", MessageRole.USER, 260_000))))
+        val cut = budget.copy(prefix = prefix.copy(order = listOf(head)))
+        window.complete(scope, Uuid.random(), base, window.compare(scope, base, base, rates, 1),
+            TokenUsage(270_000, 1, cachedTokens = 250_000), true, 1L)
+        for (age in listOf(299_999L, 300_000L, 3_600_000L)) {
+            with(window.compare(scope, base, cut, rates, 1 + age)) {
+                assertEquals(240_000, additionalRewrite)
+                assertEquals(250_000, baseline.reuse.estimate)
+                assertEquals(20_000, selected.reuse.estimate)
+            }
+        }
+        assertNull(window.compare(scope, base, cut.copy(prefix = prefix.copy(protocol = "other")), rates, 2).additionalRewrite)
+    }
+
+    @Test fun `missing contradictory low and unbound reports never contribute measured hits or cache`() {
+        val local = budget.copy(costs = InputCosts(body = 270_000))
+        val full = TokenUsage(270_000, 1, details = TokenDetails(input = 270_000, cacheRead = 260_000))
+        for ((bill, status) in listOf(
+            full.copy(partial = true) to InputReport.MISSING,
+            full.copy(details = TokenDetails(cacheRead = 260_000)) to InputReport.MISSING,
+            full.copy(details = TokenDetails(input = 270_000, cacheRead = 270_001)) to InputReport.INCONSISTENT,
+            TokenUsage(4000, 1, 3900) to InputReport.LOW,
+            full to InputReport.UNBOUND,
+        )) {
+            val bound = status != InputReport.UNBOUND
+            val sample = window.complete(scope, null, local, window.compare(scope, local, local, null, 1), bill, bound, 1)!!
+            assertEquals(status, sample.report)
+            assertNull(sample.cacheRead)
+            val next = local.forChat(null, local.observation(bill.takeIf { bound }))
+            assertNull(next.reportedBase)
+            assertEquals(270_000, next.inputTokens)
+            assertEquals(0, next.trend.cacheRead)
+        }
+        assertEquals(0, window.feedback!!.measured)
     }
 }

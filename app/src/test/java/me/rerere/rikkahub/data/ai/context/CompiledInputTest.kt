@@ -48,6 +48,8 @@ class CompiledInputTest {
         val tool = Tool("lookup", "search") { error("comparison executed a tool") }
         val changedTools = compile(next, params.copy(tools = listOf(tool))).budget
         assertEquals(0, before.commonTokens(changedTools.prefix!!))
+        val other = compile(next, params.copy(model = model.copy(modelId = "other"))).budget
+        assertNull(before.commonTokens(other.prefix!!))
         val summary = head.copy(parts = listOf(UIMessagePart.Text("stage").from(ProjectedText.SUMMARY)))
         val compact = compile(listOf(summary, note))
         assertEquals(0, before.commonTokens(compact.budget.prefix!!))
@@ -62,7 +64,7 @@ class CompiledInputTest {
         assertTrue(listOf("never-expose", "private notes", "sensitive-route", before.protocol).none { it in shape })
     }
 
-    @Test fun `requested cache lifetime applies even without a price quote`() = runTest {
+    @Test fun `requested cache lifetime is diagnostic even without a price quote`() = runTest {
         val scope = SampleScope("fixed", emptyList(), emptySet(), null)
         val request = StepRequest(listOf(UIMessage.user("x".repeat(8000))), params)
         for (ttl in ClaudePromptCacheTtl.entries) {
@@ -73,7 +75,7 @@ class CompiledInputTest {
                 TokenUsage(2200, 1, 1800), true, 0)
             val later = window.compare(scope, budget, budget, null, 310_000).baseline
             assertEquals(ttl == ClaudePromptCacheTtl.FIVE_MINUTES, later.reuse.expired)
-            assertEquals(if (ttl == ClaudePromptCacheTtl.FIVE_MINUTES) 0 else 1800, later.reuse.estimate)
+            assertEquals(1800, later.reuse.estimate)
             assertNull(later.inputCost)
         }
     }

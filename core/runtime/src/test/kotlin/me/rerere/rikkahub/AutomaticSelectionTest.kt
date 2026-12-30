@@ -22,10 +22,11 @@ class AutomaticSelectionTest {
     private val inputs = listOf(common, PrefixBlock("body", MessageRole.USER, 260_000),
         PrefixBlock("logs", MessageRole.ASSISTANT, 267_000), PrefixBlock("tail", MessageRole.ASSISTANT, 270_000))
     private fun budget(parts: List<PrefixBlock>, size: Int) = RequestBudget(size, 400_000, 1, Long.MAX_VALUE,
-        prefix = InputPrefix("target", listOf(size.toString()), emptyList(), order = parts), reportedBase = size)
+        prefix = InputPrefix("target", listOf(size.toString()), emptyList(), order = parts, cache = CacheConditions(300_000)), reportedBase = size)
 
     private suspend fun select(
         keep: Int, rates: RequestRates?, natural: Boolean = false, expansion: Int = 25, preference: Int = 272_000,
+        age: Long = 1,
     ): Selection {
         val window = MainInputWindow()
         val scope = SampleScope("target", listOf(id), emptySet(), InputPreference(preference))
@@ -48,7 +49,7 @@ class AutomaticSelectionTest {
         }
         val snapshot = ResourceSnapshot(base, SelectionMode.AUTOMATIC, preference, null, false,
             lazyOf(emptyList()), false, true, false, false, false, null, expansionPercent = expansion,
-            allowHandoff = false, outlook = window.outlook(scope, rates, 2))
+            allowHandoff = false, outlook = window.outlook(scope, rates, age + 1))
         return WorkloadPolicy.choose(WorkloadPolicy.targets(snapshot), offers)
     }
 
@@ -59,7 +60,7 @@ class AutomaticSelectionTest {
     private suspend fun choices(
         size: Int, preference: Int, rates: RequestRates?, error: Int = 0, growth: Int = 0,
         early: MaterialUse? = null, warm: Boolean = true, misses: Int = 0, maxBytes: Long = 5_000_000,
-        written: Int? = null,
+        written: Int? = null, age: Long = 1,
     ): Pair<Selection, List<PathEstimate>> {
         val window = MainInputWindow()
         val scope = SampleScope("target", listOf(id), emptySet(), preference.takeIf { it > 0 }?.let { InputPreference(it) })
@@ -98,7 +99,7 @@ class AutomaticSelectionTest {
         }
         val snapshot = ResourceSnapshot(base, SelectionMode.AUTOMATIC, preference, null, false,
             lazyOf(listOf(100L, 100L)), false, true, false, false, false, null, allowHandoff = false,
-            outlook = window.outlook(scope, rates, 2), canRestore = false)
+            outlook = window.outlook(scope, rates, age + 1), canRestore = false)
         return WorkloadPolicy.choose(WorkloadPolicy.targets(snapshot), offers) to paths
     }
 
@@ -149,6 +150,21 @@ class AutomaticSelectionTest {
         assertEquals(cold.cost, choices(276_900, 272_000, rates, misses = 2).second.baseline().cost)
         assertTrue(checkNotNull(after.cost) < checkNotNull(cold.cost))
         assertTrue(checkNotNull(after.cost) >= 276_900 * 1.25)
+    }
+
+    @Test fun `expiry changes neither first nor subsequent projections or the actual choice`() = runTest {
+        val rates = RequestRates(cacheRead = 0.05)
+        for (misses in 0..1) {
+            val (action, paths) = choices(276_900, 272_000, rates, misses = misses, age = 299_999)
+            for (age in listOf(300_000L, 3_600_000L)) {
+                val (next, later) = choices(276_900, 272_000, rates, misses = misses, age = age)
+                assertEquals(action.outcome, next.outcome)
+                assertEquals(paths.map { it.cost }, later.map { it.cost })
+                assertEquals(paths.map { it.rewrite }, later.map { it.rewrite })
+                assertEquals("rewrite_cost", select(1, rates, age = age).deferred)
+                assertEquals(SelectionOutcome.LOCAL, select(1, rates, natural = true, age = age).outcome)
+            }
+        }
     }
 
     @Test fun `a small premium buys compliance but a full rebuild does not and natural loss is not charged twice`() = runTest {

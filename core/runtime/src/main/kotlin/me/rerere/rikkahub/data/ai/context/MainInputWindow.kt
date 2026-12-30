@@ -21,7 +21,7 @@ class SampleScope(
         previous.branch.indices.all { branch[it] == previous.branch[it] }
 }
 
-enum class InputReport { SINGLE, MISSING, AGGREGATE, UNBOUND }
+enum class InputReport { SINGLE, MISSING, AGGREGATE, UNBOUND, LOW, INCONSISTENT }
 
 data class MainInputSample(
     val stepId: Uuid?,
@@ -129,7 +129,7 @@ class MainInputWindow {
         if (scope?.let(current::continues) != true) recent.clear()
         scope = current
         val input = usage?.reportedInput
-        val report = selected.classify(input, bound)
+        val report = usage.inputReport(selected.localTokens, selected.inputTokens, selected.newMedia, bound)
         val read = if (report == InputReport.SINGLE && input != null) {
             (usage.details?.cacheRead ?: usage.cachedTokens.takeIf { it > 0 })?.takeIf { it in 0..input }
         } else null
@@ -161,7 +161,8 @@ class InputOutlook internal constructor(
         fun rounded(tokens: Int) = if (block == null) tokens else tokens / block * block
         fun forecast(budget: RequestBudget): InputForecast {
             val common = previous?.let { budget.prefix?.commonTokens(it) }
-            val possible = if (expired == true) 0 else common?.let(::rounded)
+            // Age is diagnostic only. Neither elapsed time nor the last miss changes structure.
+            val possible = common?.let(::rounded)
             val estimate = if (possible == 0) 0 else last?.cacheRead?.let { read -> possible?.coerceAtMost(rounded(read)) }
             val reuse = PrefixReuse(common, possible, estimate, expired, block)
             // A lost anchor is uncertainty, not a discount on a different request. Include both

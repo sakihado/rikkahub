@@ -29,7 +29,14 @@ internal fun PreparedModelRequest.restoreUsage(
     if (prefix.digest(count) != keys[2]) return budget
     val previous = keys[3].toLongOrNull()?.takeIf { it in 0..budget.localTokens.toLong() } ?: return budget
     // Compare like with like: a large suffix added after this step must not hide an aggregate bill.
-    if (input.looksAggregated(reply.estimatedInput ?: previous.toInt())) return budget.copy(ignoredInput = input)
+    val expected = reply.estimatedInput ?: previous.toInt()
+    if (reply.lastUsage.inputReport(previous.toInt(), expected, reply.newInputMedia, bound = true) != InputReport.SINGLE) {
+        // The verified old estimate may contain a positive safety margin. Do not restore
+        // a discount or make this a measured base for a discretionary handoff.
+        val margin = (expected - previous).coerceAtLeast(0L)
+        val safe = (budget.localTokens + margin).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return budget.copy(inputTokens = safe, ignoredInput = input)
+    }
     val next = (input + budget.localTokens.toLong() - previous).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     if (!budget.fits && next < budget.inputTokens) return budget
     return budget.copy(inputTokens = next, reportedBase = input, restored = true)

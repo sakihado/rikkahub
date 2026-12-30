@@ -692,6 +692,48 @@ class TurnEngineTest {
         assertNull(blocked.startedAt)
     }
 
+    @Test fun `low input cannot dispatch a tool continuation over the strict limit`() = runTest {
+        val route = model.copy(contextLength = 1_000_000, contextLengthExplicit = true)
+        val channel = providerSetting.copy(models = listOf(route), useResponseApi = true)
+        val assistant = Assistant(chatModelId = route.id)
+        val settings = Settings(assistants = listOf(assistant), assistantId = assistant.id, providers = listOf(channel))
+        for (limit in listOf(250_000, 300_000)) {
+            val policy = ConversationContextPolicy(enabled = false, strictInputTokens = limit)
+            val initial = Conversation(assistantId = assistant.id, contextState = ConversationContext(policy = policy),
+                messageNodes = listOf(MessageNode.of(UIMessage.user("文".repeat(246_000))))).bindConfig(settings)
+            val store = FakeConversationStore(initial)
+            val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+            session.initialize(load = { initial })
+            val provider = ScriptedProvider()
+            provider.enqueueStream {
+                emitToolCall("local", "inspect", "{}")
+                emit(StreamChunk.Usage(TokenUsage(4000, 99, cachedTokens = 3900)))
+                emit(StreamChunk.Finish("tool_calls"))
+            }
+            provider.enqueueStream {
+                emitText("done", "ok")
+                emit(StreamChunk.Usage(TokenUsage(254_000, 5)))
+                emit(StreamChunk.Finish("stop"))
+            }
+            val tools = listOf(buildTool("inspect", isReadOnly = true) { listOf(UIMessagePart.Text("新".repeat(8000))) })
+            val outcome = engine.runBaseline(session, "low") { localTurn(session, it, settings, provider, tools) }
+            val samples = session.mainInputs.samples
+            assertEquals(4000, samples.first().reported)
+            assertNull(samples.first().measured)
+            assertNull(samples.first().cacheRead)
+            if (limit == 250_000) {
+                assertTrue(outcome is TurnOutcome.Failed)
+                assertEquals(1, provider.calls)
+            } else {
+                assertEquals(TurnOutcome.Completed, outcome)
+                assertEquals(2, provider.calls)
+                assertTrue(samples.last().estimated in 254_000..260_000)
+                assertEquals(254_000, samples.last().measured)
+                assertEquals(258_000, store.persisted!!.currentMessages.last().usage?.promptTokens)
+            }
+        }
+    }
+
     @Test
     fun `aggregate server search usage cannot interrupt the next tool step or change accounting`() = runTest {
         val route = model.copy(contextLength = 1_000_000, contextLengthExplicit = true,

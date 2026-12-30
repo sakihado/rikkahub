@@ -200,6 +200,26 @@ class AdaptiveContextTest {
         assertFalse(prepare(off, large.copy(modelId = "changed"), previous = warm).budget.trend.warm)
     }
 
+    @Test fun `an ignored low bill requires an actual reduction before dispatch and cannot verify a soft handoff`() = runTest {
+        val pages = pages(true, 3)
+        val messages = listOf(UIMessage.user("序".repeat(245_700)), UIMessage.assistant("ok")) + pages.original
+        val model = large.copy(contextLength = 1_000_000, contextLengthExplicit = true)
+        val off = state.policy.copy(enabled = false)
+        val raw = prepare(ContextHistory(messages, state.copy(policy = off)), model).budget
+        val previous = raw.observation(TokenUsage(4000, 1, 3900))
+        val limit = 250_000
+        assertTrue(raw.inputTokens > limit)
+        val policy = state.policy.copy(strictInputTokens = limit, allowHandoff = false)
+        val allowed = prepare(ContextHistory(messages, state.copy(policy = policy)), model, previous = previous)
+        assertEquals(4000, allowed.baseline.ignoredInput)
+        assertTrue(allowed.budget.localTokens <= limit && allowed.state.trimmed.isNotEmpty())
+        allowed.budget.requireDispatch(AppRequestMeter.files, limit)
+        val soft = state.policy.copy(triggerTokens = 100_000, allowHandoff = true)
+        val deferred = prepare(ContextHistory(messages, state.copy(policy = soft)), model, previous = previous)
+        assertNull(deferred.baseline.reportedBase)
+        assertTrue(deferred.state.checkpoints.isEmpty())
+    }
+
     @Test
     fun `a lost correction is not a saving and cannot clear a strict budget on its own`() = runTest {
         val history = pages(true, 2)
