@@ -140,7 +140,7 @@ internal class ProtectionWindow(
     }
 
     fun redundant(batch: BatchKey?) = groups[batch].orEmpty().all {
-        it.covered || it.representation == Representation.REFERENCE || material(it) < MaterialUse.ORDINARY
+        it.covered || it.representation == Representation.REFERENCE || information.redundant(material(it))
     }
 
     fun soft(batch: BatchKey?) = batch in batches || batch in active

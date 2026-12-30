@@ -155,28 +155,48 @@ data class MessageContextStatus(
     val excluded: Boolean = false,
     val exclusionHandoffs: Int = 0,
     val origin: UserOrigin? = null,
+    /** Full-scope candidates include batches which have no profitable single-output change. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val trimCount: Int = tools.count { it.canTrim },
 ) {
     // Legacy readers still consume this bit; never accept a separate source of truth.
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault
     val delegated: Boolean = origin == UserOrigin.DELEGATED
-    val whole get() = !excluded && bodyPinned && tools.all { it.pinned }
-    val protected get() = !excluded && (bodyPinned || tools.any { it.pinned })
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val whole = !excluded && bodyPinned && tools.all { it.pinned }
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val protected = !excluded && (bodyPinned || tools.any { it.pinned })
 
     val visibilityAction get() = if (excluded) ContextAction.INCLUDE else ContextAction.EXCLUDE
     val canProtect get() = editable && !excluded && (hasBody || tools.isNotEmpty())
-    val canRestore get() = allows(ContextAction.RESTORE) && (coveredCount > 0 || summary != null)
-    val trimCount get() = tools.count { it.canTrim }
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val canRestore = allows(ContextAction.RESTORE) && (coveredCount > 0 || summary != null)
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val actions = ContextAction.entries.filter { allows(it) }
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
+    val toolActions = tools.associate { tool -> tool.index to ContextAction.entries.filter { allows(it, tool) } }
 
     fun allows(action: ContextAction, index: Int = -1): Boolean {
         val tool = if (index == -1) null else tools.singleOrNull { it.index == index } ?: return false
+        return allows(action, tool)
+    }
+
+    private fun allows(action: ContextAction, tool: ToolContextStatus?): Boolean {
         if (action == ContextAction.READ) return tool != null // owner-side read, not model recall
         if (!editable) return false
         if (action == visibilityAction) return tool == null
         if (excluded) return false
         return when (action) {
             ContextAction.PIN_ALL, ContextAction.UNPIN_ALL -> tool == null && canProtect
-            ContextAction.PIN_BODY, ContextAction.UNPIN_BODY, ContextAction.RESTORE -> tool == null && hasBody
+            ContextAction.PIN_BODY, ContextAction.UNPIN_BODY -> tool == null && hasBody
+            ContextAction.RESTORE -> tool == null && hasBody
             ContextAction.PIN_TOOL, ContextAction.UNPIN_TOOL -> tool != null
             ContextAction.TRIM -> tool?.canTrim ?: (trimCount > 0)
             ContextAction.NEXT -> if (tool != null) !tool.pinned else hasBody && !bodyPinned

@@ -151,7 +151,7 @@ internal suspend fun ContextHistory.handoffPlan(
                 if (range == null) offset = boundary
                 continue
             }
-            if (message.id in boundaries && !explicit && range == null && !budget.viablePhase(tokens, bytes)) {
+            if (message.id in boundaries && !explicit && range == null && !budget.considerPhase(tokens, bytes)) {
                 // Keep this small phase verbatim and consider the next independently. Never merge
                 // across the boundary or reinterpret a caller-specified range.
                 cuts.clear()

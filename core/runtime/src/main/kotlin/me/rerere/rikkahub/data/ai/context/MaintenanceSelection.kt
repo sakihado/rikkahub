@@ -76,6 +76,7 @@ class HandoffOption(
 
 /** Only local queries and remeasurement, never generation, dispatch or persistence. */
 interface MaintenanceCandidates {
+    val materials: List<MaterialFact> get() = emptyList()
     val original: LocalOption
     suspend fun trims(): List<TrimGroup>
     suspend fun trim(base: LocalOption, groups: List<TrimGroup>): LocalOption?
@@ -104,8 +105,21 @@ class Selection(
     }
 }
 
+/** An ordered set of legal reversals, not a reference to the host or a request. */
+class Restoration(val tokens: Long, val position: Int, val index: Int, val stage: Boolean,
+    val requires: Set<Restoration> = emptySet())
+
 interface ResourcePolicy {
+    /** No automatic retention trade-off is required of an alternative policy. */
+    fun restore(options: List<Restoration>, room: Int): List<Restoration> = emptyList()
+    fun considerPhase(net: Long, relieves: Boolean, chat: RequestBudget): Boolean = true
     fun targets(input: ResourceSnapshot): SelectionTargets = SelectionTargets(input)
     suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection
     fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean = false
 }
+
+/** Only the immutable chat send ceiling is mandatory here. The independent summary
+ * request has already been checked against its own full capacity before generation. */
+fun ResourcePolicy.reviewChat(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean =
+    result.scope == MeasurementScope.COMPILED_REQUEST && result.canSendChat &&
+        acceptGenerated(mode, base.forSelection(), result.forSelection())

@@ -85,4 +85,36 @@ class MaintenanceSelectionTest {
         assertSame(offers.original, decision.local)
         assertEquals(0, offers.summaries)
     }
+
+    @Test fun `replace policies independently without weakening hard chat limits`() = runTest {
+        val retained = InformationPolicy { MaterialUse.ACTIVE }
+        val evidence = fact.signals
+        assertEquals(MaterialUse.DUPLICATE, InformationPolicy.AGENT.assess(evidence))
+        assertEquals(MaterialUse.ACTIVE, retained.assess(evidence))
+        val alternative = object : ResourcePolicy {
+            override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates) = Selection(offers.original)
+            override fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget) =
+                result.localTokens < base.localTokens
+        }
+        val offers = Offers(5900)
+        val input = ResourceSnapshot(initial, SelectionMode.AUTOMATIC, 7000, null, false,
+            lazyOf(emptyList()), false, true, false, false, false, null)
+        assertSame(offers.original, alternative.choose(alternative.targets(input), offers).local)
+        assertEquals(SelectionOutcome.LOCAL, policy.choose(policy.targets(input), offers).outcome)
+        val bounded = initial.copy(inputLimit = 7168, capacity = InputCapacity(8192, WindowSource.USER, 40000, 1024, null))
+        val smaller = bounded.copy(inputTokens = 8354)
+        assertFalse(policy.acceptGenerated(SelectionMode.AUTOMATIC, bounded, smaller))
+        assertTrue(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller))
+        assertFalse(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller.copy(bodyLimit = 10)))
+        assertFalse(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller.copy(inputTokens = 41000)))
+        assertTrue(alternative.considerPhase(-1, false, initial))
+        assertFalse(policy.considerPhase(-1, false, initial))
+        val old = Restoration(100, 0, 0, false)
+        val recent = Restoration(100, 1, 0, false)
+        val stage = Restoration(50, 2, 0, true)
+        assertEquals(listOf(stage, recent), policy.restore(listOf(old, recent, stage), 150))
+        assertTrue(alternative.restore(listOf(old, recent, stage), 150).isEmpty())
+        assertEquals(evidence, fact.signals)
+    }
+
 }

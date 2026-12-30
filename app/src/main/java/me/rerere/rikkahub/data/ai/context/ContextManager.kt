@@ -202,7 +202,7 @@ internal class ContextManager(
             try {
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
-                if (next.budget.fits && plan.policy.acceptGenerated(window.resources.mode, plan.selection.local.budget, LocalOption(next.budget).budget)) {
+                if (plan.policy.reviewChat(window.resources.mode, request.budget, next.budget)) {
                     request = next
                     candidate = compressed
                     result = "handoff"

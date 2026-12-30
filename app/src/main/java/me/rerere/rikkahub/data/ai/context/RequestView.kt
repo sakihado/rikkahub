@@ -20,7 +20,7 @@ private fun ContextHistory.view(
 
 /** Classify the allowed originals, not the last model's references. Only propose restoring active
  * evidence; never expand every old stage just because the new window is bigger. */
-internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int): ContextHistory {
+internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int, policy: ResourcePolicy): ContextHistory {
     val applied = stages.filter { it.reversible && it.applied }
     val refs = state.trimmed.filterTo(mutableSetOf()) { ref ->
         if (ref.manual || ref.owner != null || ref.messageId in state.excludedMessages) return@filterTo false
@@ -40,35 +40,40 @@ internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int): 
     // A folded parallel call must be restored with its siblings or its replay shape could change.
     fun TrimmedOutput.batch() = originals.units(messageId)[partIndex].batch
     val batches = refs.groupBy { it.batch() }.values.filter { group -> group.any { active(it.messageId, it.partIndex) } }
-    if (wanted.size + batches.size <= 1) return view(wanted, expanded = true, batches.flatten().toSet())
-
-    // A medium window may fit just a subset. Pack whole stages and batches, newest first, without
-    // recompiling once per item. The caller still measures the resulting request including attachments.
-    var remaining = room.toLong()
-    fun fits(tokens: Long): Boolean {
-        if (tokens > remaining) return false
-        remaining -= tokens
-        return true
-    }
-    val expanded = wanted.asReversed().filter { stage ->
-        fits(stage.replaced.orEmpty().sumOf { slice ->
+    val stagesByOffer = wanted.associateBy { stage ->
+        val cost = stage.replaced.orEmpty().sumOf { slice ->
             slice.parts.sumOf { index -> originals.units(slice.messageId)[index].tokens.toLong() }
-        })
-    }
-    val next = view(expanded, expanded = true)
-    val restored = mutableSetOf<TrimmedOutput>()
-    val newest = compareByDescending<List<TrimmedOutput>> { position(byId.getValue(it.first().messageId)) }
-        .thenByDescending { it.first().partIndex }
-    for (group in batches.sortedWith(newest)) {
-        if (group.any { next.units(it.messageId)[it.partIndex].covered }) continue
-        // Covered parts are already included in the cost of the expanded stage.
-        val tokens = group.sumOf { ref ->
-            if (units(ref.messageId)[ref.partIndex].covered) 0L
-            else originals.units(ref.messageId)[ref.partIndex].tokens.toLong()
         }
-        if (fits(tokens)) restored += group
+        Restoration(cost, stages.indexOf(stage), 0, stage = true)
     }
-    return next.view(emptyList(), expanded = true, restore = restored)
+    val covering = stagesByOffer.flatMap { (offer, stage) ->
+        stage.replaced.orEmpty().flatMap { slice -> slice.parts.map { (slice.messageId to it) to offer } }
+    }.toMap()
+    val groups = buildMap<Restoration, List<TrimmedOutput>> {
+        for (batch in batches) {
+            val required = mutableSetOf<Restoration>()
+            var cost = 0L
+            var eligible = true
+            for (ref in batch) {
+                val unit = units(ref.messageId)[ref.partIndex]
+                if (unit.covered) {
+                    val stage = covering[unit.key]
+                    if (stage == null) eligible = false else required += stage
+                } else cost += originals.units(ref.messageId)[ref.partIndex].tokens
+            }
+            if (eligible) {
+                val first = batch.first()
+                put(Restoration(cost, position(byId.getValue(first.messageId)), first.partIndex, false, required), batch)
+            }
+        }
+    }
+    val options = stagesByOffer.keys + groups.keys
+    val selected = policy.restore(options.toList(), room).toSet()
+    require(options.containsAll(selected) && selected.all { selected.containsAll(it.requires) })
+    val expanded = view(selected.mapNotNull(stagesByOffer::get), expanded = true)
+    val refsToRestore = selected.flatMap { groups[it].orEmpty() }.toSet()
+    require(refsToRestore.none { expanded.units(it.messageId)[it.partIndex].covered })
+    return expanded.view(emptyList(), expanded = true, restore = refsToRestore)
 }
 
 /** Reuse an existing handoff before paying for another one. Current protections always win. */

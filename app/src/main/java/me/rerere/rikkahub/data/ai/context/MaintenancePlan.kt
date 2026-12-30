@@ -51,6 +51,8 @@ internal fun HandoffPlan.agentSource(): String? {
     return if (evidence.isEmpty()) null else fingerprint("agent:$evidence")
 }
 
+internal enum class TrimAvailability { NOT_EXAMINED, NO_CANDIDATE, NOT_SELECTED, SELECTED }
+
 internal enum class MaintenanceDecision {
     TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, ACTIVE, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
 }
@@ -76,6 +78,7 @@ internal class MaintenancePlan(
     val attachments: List<AttachmentSize>,
     val reason: String?,
     val deferred: String?,
+    val trimAvailability: TrimAvailability,
 ) {
     val requiresModel get() = handoff != null
     val reused by lazy {
@@ -159,8 +162,8 @@ internal suspend fun ContextHistory.planMaintenance(
     require(limits.input === input)
     val window = ProtectionWindow(this, initial, keep, rejected, options, information, input, limits)
     val offers = HistoryCandidates(window, provider, model, params, meter, remeasure, instructions,
-        window.manual?.range ?: range, onFailure)
+        window.manual?.range ?: range, onFailure, policy)
     val choice = policy.choose(limits, offers)
     currentCoroutineContext().ensureActive()
-    return offers.resolve(choice, origin, intent, policy)
+    return offers.resolve(choice, origin, intent)
 }

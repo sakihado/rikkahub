@@ -192,6 +192,7 @@ class HistoryMaterialsTest {
         val plan = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY,
             ProviderSetting.OpenAI(), keep = 1, attachmentsOnly = true, meter = AppRequestMeter)
         assertFalse(plan.requiresModel)
+        assertTrue(plan.selection.local.changes.single().from.recoverable)
         val target = plan.attachments.single()
         assertEquals(old.id, target.messageId)
         assertEquals(1, target.partIndex)

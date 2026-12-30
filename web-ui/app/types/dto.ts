@@ -106,6 +106,12 @@ export interface ToolContextStatus {
 }
 
 export interface MessageContextStatus {
+  actions: string[];
+  toolActions: Record<number, string[]>;
+  trimCount: number;
+  canRestore: boolean;
+  protected: boolean;
+  whole: boolean;
   messageId: string;
   version: string;
   body: string;

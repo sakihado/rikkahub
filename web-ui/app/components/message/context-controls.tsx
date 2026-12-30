@@ -44,7 +44,7 @@ function labels(s: MessageContextStatus, tr: (key: string) => string) {
   if (s.excluded) return [tr("excluded")];
   const items: string[] = [];
   const pinned = s.tools.filter((tool) => tool.pinned).length;
-  const whole = s.bodyPinned && pinned > 0 && pinned === s.tools.length;
+  const whole = s.whole && pinned > 0;
   if (s.bodyPinned) items.push(tr(whole ? "whole" : "bodyPin"));
   if (!whole && pinned) items.push(`${tr("toolPin")} ${pinned}/${s.tools.length}`);
   if (s.body === "SUMMARY") items.push(tr("summary"));
@@ -87,17 +87,17 @@ export function ContextMenu({ status }: { status: Status }) {
       <DropdownMenuSeparator />
       {!controls.busy && status.editable && (
         <>
-          {!status.excluded && (status.hasBody || status.tools.length > 0) && (
+          {status.actions.includes("PIN_ALL") && (
             <DropdownMenuItem onSelect={() => controls.open({ id, mode: "protect" })}>
               {tr("protect")}
             </DropdownMenuItem>
           )}
-          {status.canSummarize && (
+          {status.actions.includes("PREVIEW") && (
             <DropdownMenuItem onSelect={() => controls.open({ id, mode: "summary" })}>
               {tr("compress")}
             </DropdownMenuItem>
           )}
-          {status.tools.some((t) => t.canTrim) && (
+          {status.actions.includes("TRIM") && (
             <DropdownMenuItem onSelect={() => controls.open({ id, mode: "trim" })}>
               {tr("trimMessage")}
             </DropdownMenuItem>
@@ -191,7 +191,7 @@ function ContextPanel({
   const [draft, setDraft] = React.useState(handoff?.handoff ?? status?.summary ?? "");
   const [focus, setFocus] = React.useState("");
   const [trimTools, setTrimTools] = React.useState(
-    !status?.summary && !!status?.tools.some((t) => t.canTrim),
+    !status?.summary && !!status?.actions.includes("TRIM"),
   );
   const [output, setOutput] = React.useState("");
   const [offset, setOffset] = React.useState<number | null>(0);
@@ -259,7 +259,7 @@ function ContextPanel({
   }
   const ascii = draft.match(/[\x00-\x7F]/g)?.length ?? 0;
   const estimate = draft.length - ascii + Math.ceil(ascii / 4);
-  const protectedItems = statuses.filter((s) => s.bodyPinned || s.tools.some((t) => t.pinned));
+  const protectedItems = statuses.filter((s) => s.protected);
   return (
     <>
       <SheetHeader>
@@ -286,12 +286,10 @@ function ContextPanel({
               <p>{tr("excludeHandoffs", { count: status.exclusionHandoffs })}</p>
             )}
             {!status.excluded &&
-              (status.bodyPinned ||
-                status.temporary ||
-                status.tools.some((item) => item.pinned)) && <p>{tr("excludeProtection")}</p>}
+              (status.protected || status.temporary) && <p>{tr("excludeProtection")}</p>}
             {action(
               status.excluded ? "include" : "exclude",
-              status.excluded ? "INCLUDE" : "EXCLUDE",
+              status.actions.includes("INCLUDE") ? "INCLUDE" : "EXCLUDE",
             )}
           </>
         ) : handoff ? (
@@ -326,11 +324,10 @@ function ContextPanel({
             <p>{tool.facts}</p>
             {offset != null && action(offset ? "more" : "read", "READ")}
             {output && <pre className="max-h-72 overflow-auto whitespace-pre-wrap">{output}</pre>}
-            {tool.canTrim && action("trim", "TRIM")}
-            {!status.excluded &&
-              !tool.pinned &&
+            {status.toolActions[tool.index]?.includes("TRIM") && action("trim", "TRIM")}
+            {status.toolActions[tool.index]?.includes("NEXT") &&
               (tool.temporary ? action("cancelNext", "CANCEL_NEXT") : action("next", "NEXT"))}
-            {!status.excluded &&
+            {status.toolActions[tool.index]?.includes("PIN_TOOL") &&
               (tool.pinned ? action("unpin", "UNPIN_TOOL") : action("pinTool", "PIN_TOOL"))}
           </>
         ) : status ? (
@@ -357,14 +354,14 @@ function ContextPanel({
                 {tr("first")}
               </Button>
             )}
-            {page.mode === "summary" && status.canSummarize ? (
+            {page.mode === "summary" && status.actions.includes("PREVIEW") ? (
               <>
                 <Textarea
                   placeholder={tr("focus")}
                   value={focus}
                   onChange={(e) => setFocus(e.target.value)}
                 />
-                {status.tools.some((t) => t.canTrim) && (
+                {status.actions.includes("TRIM") && (
                   <label>
                     <input
                       type="checkbox"
@@ -392,20 +389,19 @@ function ContextPanel({
             ) : (
               <>
                 {status.excluded && <p>{tr("excludeDescription")}</p>}
-                {!status.excluded &&
-                  status.hasBody &&
+                {status.actions.includes("PIN_BODY") &&
                   (status.bodyPinned
                     ? action("unpinBody", "UNPIN_BODY")
                     : action("protectBody", "PIN_BODY"))}
-                {!status.excluded && status.tools.length > 0 && action("pinAll", "PIN_ALL")}
-                {status.tools.some((t) => t.pinned) && action("unpinAll", "UNPIN_ALL")}
-                {status.tools.some((t) => t.canTrim) && action("trimMessage", "TRIM")}
+                {status.actions.includes("PIN_ALL") && status.tools.length > 0 && action("pinAll", "PIN_ALL")}
+                {status.protected && status.actions.includes("UNPIN_ALL") && action("unpinAll", "UNPIN_ALL")}
+                {status.actions.includes("TRIM") && action("trimMessage", "TRIM")}
                 {status.summary && (
                   <p className="whitespace-pre-wrap">
                     {status.summaryTokens} tokens · {status.summary}
                   </p>
                 )}
-                {status.canSummarize && (
+                {status.actions.includes("PREVIEW") && (
                   <Button
                     disabled={disabled}
                     onClick={() => open({ id: status.messageId, mode: "summary" })}
@@ -413,11 +409,8 @@ function ContextPanel({
                     {tr(status.summary ? "edit" : "compress")}
                   </Button>
                 )}
-                {!status.excluded &&
-                  (status.summary || status.coveredCount > 0) &&
-                  status.hasBody &&
-                  action("restore", "RESTORE")}
-                {status.temporary && action("cancelNext", "CANCEL_NEXT")}
+                {status.canRestore && action("restore", "RESTORE")}
+                {status.temporary && status.actions.includes("CANCEL_NEXT") && action("cancelNext", "CANCEL_NEXT")}
                 {status.tools.map((t) => (
                   <Button
                     key={t.index}

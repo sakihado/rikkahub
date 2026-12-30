@@ -26,6 +26,8 @@ import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.AttachmentSize
+import me.rerere.ai.util.RequestFiles
+import me.rerere.rikkahub.service.manualPlan
 import me.rerere.ai.util.isOmitted
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.DataAccess
@@ -504,7 +506,16 @@ class OriginalContextTest {
         val base = repo.insertConversation(chat.append(first, response, receipt, input, second,
             ModelResponse(second.id, listOf(newer)), result(newer, "new-version")))
         val access = DataAccess(historyScope = chat.assistantId)
-        val trimmed = ContextHistory(base, access).command(response.id, ContextAction.TRIM, 0)
+        val granted = ContextHistory(base, access)
+        val preview = granted.facts.fact(granted.units(response.id).first())
+        assertEquals(Presentation.PREVIEW, preview.presentation)
+        assertTrue(preview.recoverable && preview.carriesResult)
+        val denied = ContextHistory(base, DataAccess())
+        val withheld = denied.facts.fact(denied.units(response.id).first())
+        assertEquals(Presentation.WITHHELD, withheld.presentation)
+        assertFalse(withheld.carriesArguments || withheld.carriesResult || withheld.recoverable)
+        assertFalse("archive-preview" in wire(denied))
+        val trimmed = granted.command(response.id, ContextAction.TRIM, 0)
         val ref = Regex("t:[0-9a-f]{20}").find(wire(trimmed))!!.value
         val again = step()
         val lookup = call(name = "conversation_history")
@@ -620,4 +631,154 @@ class OriginalContextTest {
             assertFalse("only-summary" in wire(summary.command(row.id, ContextAction.EXCLUDE)))
         }
     }
+
+    @Test fun `whole original and card retain parallel trims even when only the inputs are large`() = parallelCommands(false)
+    @Test fun `long receipts also have independent single tool candidates`() = parallelCommands(true)
+
+    private fun parallelCommands(long: Boolean) = isolated {
+        run {
+            val first = step()
+            val second = step()
+            val left = call("l", "workspace_shell").copy(arguments = """{"command":"left-${"a".repeat(8000)}"}""")
+            val right = call("r", "workspace_shell").copy(arguments = """{"command":"right-${"b".repeat(8000)}"}""")
+            val response = ModelResponse(first.id, listOf(left, right))
+            val latest = call("tail")
+            val body = if (long) "receipt-".repeat(1000) else "ok"
+            val newChat = chat.copy(id = Uuid.random())
+            val start = ExecutionStart(newChat.id, first.source, 1, "fixture", id = first.executionId)
+            val sent = ModelAttempt(first.id)
+            val next = ModelAttempt(second.id)
+            val base = repo.insertConversation(newChat.append(start, first, sent,
+                response.copy(attemptId = sent.id), CallDispatch(start.id, left.id), CallDispatch(start.id, right.id),
+                result(right, body), result(left, body), second, next,
+                ModelResponse(second.id, listOf(latest), attemptId = next.id), CallDispatch(start.id, latest.id),
+                result(latest, "latest-output"), ExecutionEnd(start.id, AssistantStopReason.COMPLETED)))
+            val h = ContextHistory(reopen(base.id).copy(contextState = ConversationContext(
+                policy = ConversationContextPolicy(keepRecentAgentSteps = 1))))
+            for (id in listOf(response.id, answer.id)) {
+                val row = checkNotNull(h.statusFor(id))
+                val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.MESSAGE,
+                    messageId = id, goal = MaintenanceGoal.MAX)
+                for (origin in listOf(MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG)) {
+                    val plan = h.planMaintenance(origin, options.intent, a, model = model, options = options,
+                        params = params, meter = AppRequestMeter)
+                    assertEquals(listOf(0, 1), plan.targets.map { it.partIndex })
+                    assertTrue(plan.targets.all { it.foldCall && it.messageId == response.id })
+                }
+                assertEquals(long, row.allows(ContextAction.TRIM, 0))
+                val single = runCatching { h.command(id, ContextAction.TRIM, 0) }
+                if (long) assertEquals(0, single.getOrThrow().state.trimmed.single().partIndex)
+                else assertTrue(single.exceptionOrNull() is ContextArgumentException)
+                val trimmed = h.command(id, ContextAction.TRIM)
+                assertTrue(row.allows(ContextAction.TRIM))
+                assertEquals(2, trimmed.state.trimmed.count { it.foldCall })
+                assertEquals(2, row.trimCount)
+                assertTrue(ContextAction.TRIM in row.actions)
+                assertEquals(long, ContextAction.TRIM in row.toolActions.getValue(0))
+                val other = a.copy(apiKey = "other")
+                val equivalent = h.applyCommand(ContextCommand(id, row.version, ContextAction.TRIM), other, params, AppRequestMeter)
+                assertEquals(trimmed.state.trimmed, equivalent.state.trimmed)
+                assertFalse("a".repeat(1000) in wire(equivalent, other))
+                val sent = wire(trimmed)
+                assertFalse("a".repeat(1000) in sent || "b".repeat(1000) in sent)
+                assertTrue("latest-output" in sent)
+                val pinned = h.command(id, ContextAction.PIN_TOOL, 0)
+                assertFalse(pinned.statusFor(id)!!.allows(ContextAction.TRIM))
+                assertTrue(runCatching { pinned.applyCommand(ContextCommand(id, row.version, ContextAction.TRIM), null) }.isFailure)
+            }
+        }
+    }
+
+    @Test fun `target projection distinguishes native server arguments from downgraded evidence`() = isolated {
+        val first = step()
+        val search = ContextBaselineWorkloads.responsesServerSearch("srv", "private-search-" + "x".repeat(1500), "seen-".repeat(4000))
+        val response = ModelResponse(first.id, listOf(ResponseBlock.Content(search)))
+        val h = ContextHistory(chat.append(*settled(first, response)).addCandidate(Uuid.random(),
+            HistoryCandidate.input(HistoryInput(InputOrigin.User, text("next")))))
+        val facts = listOf(a, a.copy(apiKey = "different")).map { route ->
+            val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+            val plan = h.planMaintenance(MaintenanceOrigin.USER, options.intent, route, model = model,
+                options = options, params = params, meter = AppRequestMeter)
+            val sent = wire(h, route)
+            assertEquals(route == a, "web_search_call" in sent)
+            assertEquals(route == a, "private-search-" in sent)
+            assertTrue("seen-" in sent)
+            assertFalse("seen-" in wire(plan.candidate, route))
+            plan.selection.local.changes.single().from
+        }
+        assertEquals(facts[0].source, facts[1].source)
+        assertEquals(facts[0].signals, facts[1].signals)
+        assertTrue(facts[0].carriesArguments)
+        assertFalse(facts[1].carriesArguments)
+        assertTrue(facts[1].evidenceOnly && facts[1].carriesResult)
+        assertFalse(facts[0].presentation == facts[1].presentation)
+    }
+
+
+    @Test fun `the investigation session receipt does not carry stored note arguments`() = runTest {
+        val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = true)
+        val h = ContextHistory(sample.conversation)
+        val original = h.units.single { (it.part as? UIMessagePart.Tool)?.toolName == "session_state" }
+        val input = (original.part as UIMessagePart.Tool).input
+        assertTrue(input.length > 200)
+        val sent = ContextProjection(h).render().requestHistory().expandNotices()
+        val compiled = StepRequest(sent, TextGenerationParams(sample.modelA)).measure(sample.providerA, meter = AppRequestMeter).step
+        assertEquals("{}", compiled.messages.flatMap { it.getTools() }.single { it.toolName == "session_state" }.input)
+        val wire = ContextBaselineWorkloads.captureWireBody(sample.providerA, compiled)
+        assertTrue("session_state" in wire)
+        val probe = object : ResourcePolicy {
+            override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+                val fact = offers.materials.single { it.source.messageId == original.messageId && it.source.index == original.index }
+                assertFalse(fact.carriesArguments)
+                assertFalse(fact.carriesResult)
+                assertEquals(Presentation.RECEIPT, fact.presentation)
+                return Selection(offers.original)
+            }
+        }
+        val checked = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, sample.providerA,
+            model = sample.modelA, params = compiled.params, meter = AppRequestMeter, policy = probe)
+        assertSame(h, checked.candidate)
+        assertFalse(h.facts.fact(original).carriesArguments)
+    }
+
+
+    @Test fun `v2 file recovery follows file evidence and grants invalidate an otherwise identical approval`() = isolated {
+        val path = "file:///synthetic/image.png"
+        val image = UIMessagePart.Image(path)
+        val opening = question.copy(parts = question.parts + image)
+        val first = step()
+        val reply = ModelResponse(first.id, listOf(ResponseBlock.Content(UIMessagePart.Text("read"))))
+        val entry = Conversation.ofId(chat.id).addCandidate(Uuid.random(), HistoryCandidate.input(opening))
+            .addCandidate(node, answer).append(*settled(first, reply))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("next"))))
+        val source = reopen(repo.insertConversation(entry).id)
+        val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
+            goal = MaintenanceGoal.MAX, includeAttachments = true)
+        for (exists in listOf(false, true)) {
+            val files = object : RequestFiles by RequestFiles.NONE {
+                override fun isRegularFile(url: String) = exists && url == path
+                override fun length(url: String) = 8192L
+                override fun imageBase64Bytes(url: String, exact: Boolean, passthroughLossless: Boolean) = 10924L
+            }
+            val meter = RequestMeter.create(AppRequestMeter::replayTarget, files)
+            val history = ContextHistory(source, DataAccess())
+            val plan = history.planMaintenance(MaintenanceOrigin.USER, options.intent, a, model = model,
+                options = options, params = params, meter = meter)
+            assertEquals(exists, plan.attachments.isNotEmpty())
+            if (exists) {
+                val change = plan.selection.local.changes.single()
+                assertTrue(change.from.recoverable)
+                assertEquals(Presentation.OMITTED, change.to)
+                assertEquals(opening.id, change.from.source.messageId)
+                assertFalse(path in wire(plan.candidate))
+                assertEquals(image, history.branch.first().parts.last())
+            }
+            val granted = source.manualPlan(null, options, MaintenanceOrigin.USER,
+                access = DataAccess(historyScope = source.assistantId), meter = meter).second
+            val revoked = source.manualPlan(null, options, MaintenanceOrigin.DEBUG, access = DataAccess(), meter = meter).second
+            assertNotEquals(granted.version, revoked.version)
+            assertTrue(runCatching { revoked.requireApproval(options, granted.version, false) }.isFailure)
+        }
+    }
+
 }

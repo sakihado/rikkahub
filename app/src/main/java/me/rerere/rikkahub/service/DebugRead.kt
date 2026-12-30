@@ -23,6 +23,7 @@ import me.rerere.ai.util.executionState
 import me.rerere.rikkahub.data.ai.context.hasPrefix
 import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.InformationPolicy
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceFollowUp
@@ -208,6 +209,7 @@ internal suspend fun debugReadView(
     dump: ((String?) -> String?)? = null,
     queryOptions: suspend () -> ConversationOptions = { chat.options(inputs, false, ToolEnvironment()) },
     meter: RequestMeter = AppRequestMeter,
+    information: InformationPolicy = InformationPolicy.AGENT,
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -225,14 +227,14 @@ internal suspend fun debugReadView(
             val activeId = chat.replyNode?.currentMessage?.id
             val includeText = if ("includeText" in args) args.boolArg("includeText") else true
             val history = ContextHistory(chat)
-            val facts = history.facts
+            val facts = ContextHistory(chat, inputs.resources.access).facts
             val rows = chat.messageNodes.asReversed().asSequence().flatMap { node ->
                 node.messages.asSequence().withIndex().map { (index, message) -> Triple(node, index, history.displayCard(message)) }
             }.drop(offset).take(limit + 1).toList()
             buildJsonObject {
                 put("branchVersion", history.branchVersion)
                 put("explicitActiveRefs", history.work.active.size)
-                put("automaticActiveParts", facts.inferredActive)
+                put("automaticActiveParts", facts.inferredActive(information))
                 if (rows.size > limit) put("nextOffset", offset + limit)
                 putJsonArray("messages") {
                     rows.take(limit).forEach { (node, index, message) ->
@@ -352,7 +354,7 @@ internal suspend fun debugReadView(
         DebugView.MAINTENANCE -> {
             val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
             val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit,
-                access = inputs.resources.access, meter = meter)
+                access = inputs.resources.access, meter = meter, information = information)
             JsonInstant.encodeToJsonElement(preview).jsonObject
         }
         DebugView.CONTEXT -> {

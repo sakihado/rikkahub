@@ -102,8 +102,17 @@ internal val UIMessagePart.foldRequested get() = isHistoryTrimmed() && metadata?
 fun UIMessage.renderHistoryTrim(
     fallback: (UIMessagePart) -> String,
     reference: (String) -> UIMessagePart.Text = { UIMessagePart.Text(it) },
+): UIMessage = renderHistoryTrim(fallback, reference, null)
+
+fun UIMessage.renderHistoryTrim(
+    fallback: (UIMessagePart) -> String,
+    reference: (String) -> UIMessagePart.Text,
+    observe: ((Int, UIMessagePart) -> Unit)?,
 ): UIMessage {
-    if (parts.none { it.isHistoryTrimmed() }) return this
+    if (parts.none { it.isHistoryTrimmed() }) {
+        if (observe != null) parts.forEachIndexed(observe)
+        return this
+    }
     val folds = foldableBatches(tail = false) { parts[it].foldRequested }.associateBy { it.first }
     val origins = mutableListOf<Int?>()
     val rendered = buildList {
@@ -113,6 +122,7 @@ fun UIMessage.renderHistoryTrim(
             if (group != null) {
                 origins.add(null)
                 add(reference(group.joinToString("\n") { parts[it].historyMarker(fallback) }))
+                if (observe != null) for (i in group) observe(i, last())
                 index = group.last + 1
                 continue
             }
@@ -131,6 +141,7 @@ fun UIMessage.renderHistoryTrim(
                 }
                 else -> add(part)
             }
+            observe?.invoke(index - 1, last())
         }
     }
     return projectParts(rendered, origins::get)

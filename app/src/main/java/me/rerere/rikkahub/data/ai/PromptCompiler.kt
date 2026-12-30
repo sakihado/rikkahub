@@ -26,8 +26,11 @@ import me.rerere.rikkahub.data.ai.transformers.omitAttachments
 import me.rerere.rikkahub.data.ai.transformers.staticPrompt
 
 /** Discard non-local calls and folded payloads before inspecting a file, including nested tool output. */
-internal fun List<UIMessage>.requestHistory(): List<UIMessage> =
-    omitAttachments(applyHistoryTrim(withoutToolMirrors()))
+internal fun List<UIMessage>.requestHistory(): List<UIMessage> = requestHistory(null)
+
+internal fun List<UIMessage>.requestHistory(
+    observe: ((UIMessage, Int, UIMessagePart) -> Unit)?,
+): List<UIMessage> = omitAttachments(applyHistoryTrim(withoutToolMirrors(), observe))
 
 /** Full compilation, never a mutable prefix. Only attachment work survives another pass of the planner. */
 internal class PromptCompiler(

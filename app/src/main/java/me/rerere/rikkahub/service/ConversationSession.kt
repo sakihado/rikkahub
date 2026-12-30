@@ -622,11 +622,31 @@ class ConversationSession(
         return writeMutex.withLock { flushLocked(reason, validate, retainDraft, expectedDraft) }
     }
 
+    /** Context edits have no optimistic readers. Only a successful primary write publishes
+     * the proposed projection, under the same mutex as original checkpoints and normal saves. */
+    internal suspend fun writeContext(
+        reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
+        retainDraft: Boolean = false,
+        onAcknowledged: () -> Unit = {},
+        change: (Conversation) -> Conversation,
+    ) = writeMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        check(isInitialized)
+        // Only this writer can advance the revision while the barrier is held.
+        val baseline = written.value
+        try {
+            flushLocked(reason, {}, retainDraft = retainDraft && !existsInDatabase, contextEdit = change)
+        } finally {
+            if (written.value !== baseline) onAcknowledged()
+        }
+    }
+
     private suspend fun flushLocked(
         reason: ConversationWriteReason,
         validate: (Conversation) -> Unit,
         retainDraft: Boolean = false,
         expectedDraft: Int = incarnation,
+        contextEdit: ((Conversation) -> Conversation)? = null,
     ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
@@ -636,7 +656,7 @@ class ConversationSession(
         val latest = committed.value
         if (retainDraft && (expectedDraft != incarnation || existsInDatabase)) return latest
         // A preset on a new chat is not a committed baseline for the agent.
-        if (latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
+        if (contextEdit == null && latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
             val drained = synchronized(this) {
                 inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
             }
@@ -655,7 +675,13 @@ class ConversationSession(
             check(!checkpoint) { "Cannot checkpoint an empty draft" }
             return latest
         }
-        val current = update(store.prepareWrite())
+        val prepare = store.prepareWrite()
+        val (base, current) = synchronized(this) {
+            val base = update(prepare)
+            val candidate = contextEdit?.invoke(base) ?: base
+            if (contextEdit != null) require(candidate.copy(contextState = base.contextState, chatSuggestions = base.chatSuggestions) == base)
+            base to candidate
+        }
         validate(current)
         val previous = lastWritten.takeIf { existsInDatabase }
         val drained = synchronized(this) {
@@ -702,7 +728,31 @@ class ConversationSession(
             synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
         }.getOrThrow()
         synchronized(this) {
-            val acknowledged = if (persisted.folderId != current.folderId) {
+            val acknowledged = if (contextEdit != null) {
+                // While SQL ran, the owner may have switched a branch, settled a reply,
+                // edited attachments or changed unrelated metadata. Never replace that snapshot.
+                val live = committed.value
+                if (live === base) {
+                    _committed.value = persisted
+                } else {
+                    val before = base.contextState
+                    val saved = persisted.contextState
+                    val now = live.contextState
+                    // Ordinary context writers serialize here. These fields can also be changed
+                    // by synchronous history edits, reply settlement or a policy refresh.
+                    val merged = saved.copy(
+                        policy = if (now.policy == before.policy) saved.policy else now.policy,
+                        regeneratingReplyId = now.regeneratingReplyId,
+                        ignoreSignatures = now.ignoreSignatures,
+                        omitted = (saved.omitted - (before.omitted - now.omitted)) + (now.omitted - before.omitted),
+                        retain = (saved.retain - (before.retain - now.retain)) + (now.retain - before.retain),
+                    )
+                    _committed.value = live.copy(contextState = merged,
+                        folderId = if (live.folderId == base.folderId) persisted.folderId else live.folderId,
+                        chatSuggestions = if (live.chatSuggestions == base.chatSuggestions) persisted.chatSuggestions else live.chatSuggestions)
+                }
+                if (committed.value == persisted) committed.value else persisted
+            } else if (persisted.folderId != current.folderId) {
                 val latestAfterWrite = _committed.value
                 if (latestAfterWrite === current) {
                     _committed.value = persisted

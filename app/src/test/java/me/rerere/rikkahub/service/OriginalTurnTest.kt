@@ -131,7 +131,7 @@ class OriginalTurnTest {
     ) = commitSupplement(ConversationAction.Supplement(target, parts, previous))
     private var fault: suspend (Conversation) -> Unit = {}
     private var pause = false
-    private var after: (Conversation) -> Boolean = { true }
+    private var after: suspend (Conversation) -> Boolean = { true }
     private var beforeRequest: suspend (StepInput) -> Unit = {}
     private var validate: suspend () -> Unit = {}
     private var retry: RetryPolicy = RetryPolicy.NONE
@@ -2522,4 +2522,122 @@ class OriginalTurnTest {
         reopen()
         assertEquals(listOf(SupplementState.UNKNOWN), chat.supplements().map { it.state })
     }
+
+    @Test fun `cancelling exclusion during durable write never rolls back an acknowledgement`() = scenario {
+        completed(turn())
+        val original = ContextHistory(chat)
+        val id = original.branch.first().id
+        val excluded = original.applyCommand(ContextCommand(id, original.statusFor(id)!!.version, ContextAction.EXCLUDE), null)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val baseline = live.revisions.value.commitSeq
+        var publishedEarly = false
+        fault = {
+            publishedEarly = ContextHistory(chat).excluded(id)
+            started.complete(Unit)
+            release.await()
+        }
+        val job = async { live.commitContext(original, excluded.state, requireIdle = true) }
+        started.await()
+        job.cancel()
+        release.complete(Unit)
+        job.join()
+        fault = {}
+        assertTrue(job.isCancelled)
+        assertTrue(live.revisions.value.commitSeq > baseline)
+        assertTrue(ContextHistory(live.revisions.value.conversation).excluded(id))
+        val visible = ContextHistory(chat).modelBranch.any { it.id == id }
+        live.update { it.copy(title = "unrelated edit") }
+        live.flush()
+        reopen()
+        assertTrue("a later flush resurrected the excluded input", ContextHistory(chat).excluded(id))
+        assertFalse(visible)
+        assertFalse(publishedEarly)
+        assertFalse(ContextProjection(ContextHistory(chat)).render().any { it.id == id })
+    }
+
+    @Test fun `failed reinclusion cannot ride a concurrent policy edit through flush and reopen`() = scenario {
+        completed(turn())
+        val original = ContextHistory(chat)
+        val id = original.branch.first().id
+        val excluded = original.applyCommand(ContextCommand(id, original.statusFor(id)!!.version, ContextAction.EXCLUDE), null)
+        live.commitContext(original, excluded.state, requireIdle = true)
+        val source = ContextHistory(chat)
+        val included = source.applyCommand(ContextCommand(id, source.statusFor(id)!!.version, ContextAction.INCLUDE), null)
+        val baseline = live.revisions.value
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fault = { started.complete(Unit); release.await(); throw IOException("unconfirmed") }
+        val job = async { runCatching { live.commitContext(source, included.state, requireIdle = true) } }
+        started.await()
+        val visible = !ContextHistory(chat).excluded(id)
+        val policy = source.state.policy.copy(triggerTokens = 24680)
+        live.update { it.copy(contextState = it.contextState.copy(policy = policy), title = "kept") }
+        release.complete(Unit)
+        assertTrue(job.await().isFailure)
+        assertSame(baseline, live.revisions.value)
+        fault = {}
+        val state = chat.contextState
+        live.flush()
+        reopen()
+        assertTrue("failed inclusion was persisted", ContextHistory(chat).excluded(id))
+        assertEquals(source.state.copy(policy = policy), state)
+        assertEquals(state, chat.contextState)
+        assertEquals("kept", chat.title)
+        assertFalse(visible)
+        assertFalse(ContextProjection(ContextHistory(chat)).render().any { it.id == id })
+    }
+
+
+    @Test fun `cancellation after primary acknowledgement and auxiliary failure cannot rewind exclusion`() = scenario {
+        completed(turn())
+        val original = ContextHistory(chat)
+        val id = original.branch.first().id
+        val excluded = original.applyCommand(ContextCommand(id, original.statusFor(id)!!.version, ContextAction.EXCLUDE), null)
+        val baseline = live.revisions.value.commitSeq
+        val acknowledged = CompletableDeferred<Unit>()
+        after = { acknowledged.complete(Unit); awaitCancellation() }
+        var receipt = false
+        val job = async { live.commitContext(original, excluded.state, requireIdle = true, onAcknowledged = { receipt = true }) }
+        acknowledged.await()
+        assertTrue(live.revisions.value.commitSeq > baseline)
+        assertEquals(excluded.state, live.revisions.value.conversation.contextState)
+        job.cancelAndJoin()
+        assertTrue(receipt)
+        after = { throw IOException("auxiliary failure") }
+        assertTrue(runCatching { live.flush() }.isFailure)
+        assertEquals(excluded.state, chat.contextState)
+        after = { true }
+        live.flush()
+        reopen()
+        assertEquals(excluded.state, chat.contextState)
+        assertFalse(ContextProjection(ContextHistory(chat)).render().any { it.id == id })
+    }
+
+
+    @Test fun `a late target change stops continuation but leaves confirmed exclusion intact`() = scenario {
+        completed(turn())
+        val source = ContextHistory(chat)
+        val id = source.branch.first().id
+        val changed = source.applyCommand(ContextCommand(id, source.statusFor(id)!!.version, ContextAction.EXCLUDE), null)
+        val before = live.revisions.value.commitSeq
+        var valid = true
+        fault = {
+            assertFalse(ContextHistory(chat).excluded(id))
+            live.update { it.copy(title = "during SQL") }
+            valid = false
+        }
+        val stopped = runCatching { live.commitContext(source, changed.state, requireIdle = true) { check(valid) { "switched" } } }
+        fault = {}
+        assertEquals("switched", stopped.exceptionOrNull()?.message)
+        assertTrue(live.revisions.value.commitSeq > before)
+        assertEquals(changed.state, live.revisions.value.conversation.contextState)
+        assertEquals("during SQL", chat.title)
+        assertEquals(changed.state, chat.contextState)
+        live.flush()
+        reopen()
+        assertEquals("during SQL", chat.title)
+        assertFalse(ContextProjection(ContextHistory(chat)).render().any { it.id == id })
+    }
+
 }

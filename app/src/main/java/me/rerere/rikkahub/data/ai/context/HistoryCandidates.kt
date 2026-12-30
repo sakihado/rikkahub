@@ -32,6 +32,7 @@ internal class HistoryCandidates(
     private val instructions: String,
     private val range: HandoffRange?,
     private val onFailure: (Exception) -> Unit,
+    private val policy: ResourcePolicy,
 ) : MaintenanceCandidates {
     private class View(
         val history: ContextHistory,
@@ -42,16 +43,26 @@ internal class HistoryCandidates(
 
     private val history = window.history
     private val input = window.resources
+    private val replay by lazy { provider?.let { meter.replayTarget(it, params) } }
+    private val tools = mutableMapOf<ContextHistory, EffectiveTools>()
+    private val uses = mutableMapOf<ContextHistory, Map<Pair<kotlin.uuid.Uuid, Int>, Set<UseSignal>>>()
+    private fun ContextHistory.effective(unit: ContextUnit): MaterialFact = facts.fact(
+        unit, uses.getOrPut(this) { facts.signals(window.batches) }[unit.key].orEmpty(),
+        tools.getOrPut(this) { EffectiveTools(this, replay) }, meter.files,
+    )
+    override val materials by lazy { history.units.map { history.effective(it) } }
     override val original = LocalOption(input.baseline)
     private val views = mutableMapOf(original to View(history))
     private val paid = mutableMapOf<HandoffOption, HandoffPlan>()
     private val groups = mutableMapOf<TrimGroup, List<TrimmableStepSize>>()
     private var stats: HistoryTrimStats? = null
     private var failure: String? = null
+    private var inspected = false
 
     override suspend fun trims(): List<TrimGroup> {
         require(!input.explicit && !input.attachmentsOnly)
-        if (stats == null) {
+        if (!inspected) {
+            inspected = true
             if (input.smart && history.units.none { it.canTrim && window.allows(it) &&
                     (input.emergency(input.baseline) || !window.soft(it.batch)) }) return emptyList()
             val sizes = history.trimStats(provider, params = params, meter = meter)
@@ -62,7 +73,7 @@ internal class HistoryCandidates(
                 val soft = window.soft(key)
                 if (soft && (key == window.latest || !input.emergency(input.baseline))) continue
                 val changes = units.zip(steps) { unit, step ->
-                    MaterialChange(window.fact(unit), if (step.foldCall) Presentation.SHORT_RECORD else Presentation.RESULT_REFERENCE)
+                    MaterialChange(history.effective(unit), if (step.foldCall) Presentation.SHORT_RECORD else Presentation.RESULT_REFERENCE)
                 }
                 val group = TrimGroup(changes, steps.sumOf { it.savedTokens }, steps.sumOf { it.savedBytes },
                     units.maxOf(window::material), window.redundant(key), soft)
@@ -121,14 +132,14 @@ internal class HistoryCandidates(
             select
         }
         if (available.isEmpty()) return base
-        val changes = available.map { MaterialChange(window.fact(history.units(it.messageId)[it.partIndex]), Presentation.OMITTED) }
+        val changes = available.map { MaterialChange(history.effective(history.units(it.messageId)[it.partIndex]), Presentation.OMITTED) }
         return checkNotNull(project(base, view.history.omitting(available), changes, attachments = available))
     }
 
     private fun changes(before: ContextHistory, next: ContextHistory) = before.units.mapNotNull { unit ->
         val updated = next.units(unit.messageId)[unit.index]
         if (unit.representation == updated.representation) null
-        else MaterialChange(before.facts.fact(unit), next.facts.fact(updated).presentation)
+        else MaterialChange(before.effective(unit), next.effective(updated).presentation)
     }
 
     override suspend fun reuse(base: LocalOption, borrow: Boolean): LocalOption? {
@@ -142,7 +153,7 @@ internal class HistoryCandidates(
     override suspend fun restore(base: LocalOption, room: Int): LocalOption? {
         require(input.smart && !input.rejected && remeasure != null)
         val before = views.getValue(base).history
-        val next = before.restoreActive(window, room)
+        val next = before.restoreActive(window, room, policy)
         if (next === before) return null
         return try {
             project(base, next, changes(before, next))
@@ -159,7 +170,7 @@ internal class HistoryCandidates(
         require(!borrow || input.emergency(base.budget))
         val candidate = views.getValue(base).history
         val capacity = HandoffBudget(model, provider, base.budget.takeIf { target != null }, target ?: window.target,
-            history.state.policy.strictInputTokens, params, meter)
+            history.state.policy.strictInputTokens, params, meter, policy)
         val phase = if (closed) history.work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) } else null
         val plan = try {
             candidate.handoffPlan(window, explicit = input.explicit, relax = borrow, budget = capacity,
@@ -178,7 +189,7 @@ internal class HistoryCandidates(
             else -> fingerprint(plan.projection.messages.joinToString { "${it.id}:${it.version()}" } + model.id + ":" + window.high + instructions)
         }
         val changes = plan.slices.flatMap { slice ->
-            slice.parts.map { index -> MaterialChange(candidate.facts.fact(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
+            slice.parts.map { index -> MaterialChange(candidate.effective(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
         }
         val offer = HandoffOption(base, changes, plan.estimatedNetTokens, plan.inputTokens.toLong() + capacity.reserve,
             capacity.canRelieveLimits(plan, base.budget), source)
@@ -186,7 +197,7 @@ internal class HistoryCandidates(
         return offer
     }
 
-    fun resolve(choice: Selection, origin: MaintenanceOrigin, intent: MaintenanceIntent, policy: ResourcePolicy): MaintenancePlan {
+    fun resolve(choice: Selection, origin: MaintenanceOrigin, intent: MaintenanceIntent): MaintenancePlan {
         val selected = choice.local
         val view = requireNotNull(views[selected]) { "Selection is not from this preparation" }
         val handoff = choice.handoff?.let {
@@ -199,6 +210,11 @@ internal class HistoryCandidates(
         return MaintenancePlan(policy, choice, origin, intent, window, stats ?: HistoryTrimStats.Empty, view.targets,
             view.history, view.measured, handoff, saved + (handoff?.estimatedNetTokens ?: 0L), groups.size,
             selected.budget.localTokens, choice.relaxed, choice.attempted, failure ?: choice.skipped, view.attachments,
-            choice.reason, choice.deferred)
+            choice.reason, choice.deferred, when {
+                view.targets.isNotEmpty() -> TrimAvailability.SELECTED
+                !inspected -> TrimAvailability.NOT_EXAMINED
+                groups.isEmpty() -> TrimAvailability.NO_CANDIDATE
+                else -> TrimAvailability.NOT_SELECTED
+            })
     }
 }

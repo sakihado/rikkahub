@@ -32,14 +32,22 @@ private class ProjectedHistory(val key: ReplayKey, private val values: List<UIMe
     override fun get(index: Int) = values[index]
 }
 
-fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: ReplayQuestion? = null): List<UIMessage> {
+fun ReplayTarget.project(messages: List<UIMessage>, precedingUser: ReplayQuestion? = null): List<UIMessage> =
+    project(messages, precedingUser, null)
+
+/** Observe a fresh history projection at the original input slots, before dropped thoughts shift indices. */
+fun ReplayTarget.project(
+    messages: List<UIMessage>,
+    precedingUser: ReplayQuestion?,
+    observe: ((UIMessage, Int, UIMessagePart?) -> Unit)?,
+): List<UIMessage> {
     if (provider == null || messages is ProjectedHistory && messages.key == key) return messages
     var user = precedingUser
     var changed: MutableList<UIMessage>? = null
     for ((i, input) in messages.withIndex()) {
         val message = input.withoutUncommittedPreview()
         user = message.advanceQuestion(user)
-        val view = projectMessage(message, user)
+        val view = projectMessage(message, user, observe)
         if (changed == null && view !== input) changed = messages.subList(0, i).toMutableList()
         if (view != null) changed?.add(view)
     }
@@ -153,7 +161,9 @@ internal fun UIMessage.toolReference(index: Int): String? {
     return if (call.isBlank()) null else "history://message/$id/tool/$call"
 }
 
-internal fun ReplayTarget.projectMessage(message: UIMessage, user: ReplayQuestion?): UIMessage? = with(message) {
+internal fun ReplayTarget.projectMessage(
+    message: UIMessage, user: ReplayQuestion?, observe: ((UIMessage, Int, UIMessagePart?) -> Unit)? = null,
+): UIMessage? = with(message) {
     if (parts.none { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool || it is UIMessagePart.Reasoning ||
             !it.metadata.isNullOrEmpty() || it.isAttachmentPart() }) return message
     val rejected = evidenceCalls(message)
@@ -214,6 +224,7 @@ internal fun ReplayTarget.projectMessage(message: UIMessage, user: ReplayQuestio
             }
             else -> attachment(part, keepSignature, role)
         }
+        if (part is UIMessagePart.Tool || part is UIMessagePart.ServerTool) observe?.invoke(message, i, view)
         if (view !== part && projected == null) {
             projected = parts.subList(0, i).toMutableList()
             positions = MutableList(i) { it }

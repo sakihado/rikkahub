@@ -4,6 +4,24 @@ package me.rerere.rikkahub.data.ai.context
 object WorkloadPolicy : ResourcePolicy {
     private val ResourceSnapshot.horizon get() = if (running.size > 1) 2 else 1
 
+    override fun considerPhase(net: Long, relieves: Boolean, chat: RequestBudget) =
+        if (chat.fits) net > 0 else relieves
+
+    override fun restore(options: List<Restoration>, room: Int): List<Restoration> {
+        // One competing projection is cheap to measure, even if the estimate is pessimistic.
+        if (options.size <= 1) return options
+        var remaining = room.toLong()
+        val ordered = options.sortedWith(compareByDescending<Restoration> { it.stage }
+            .thenByDescending { it.position }.thenByDescending { it.index })
+        return buildList {
+            for (item in ordered) {
+                if (item.tokens > remaining || !containsAll(item.requires)) continue
+                add(item)
+                remaining -= item.tokens
+            }
+        }
+    }
+
     override fun targets(input: ResourceSnapshot): SelectionTargets {
         val budget = input.baseline
         val growth = maxOf(256L, budget.trend.growth.toLong(), input.running.maxOrNull() ?: 0L)

@@ -7,6 +7,10 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.executionSegmentAt
 import me.rerere.ai.util.foldableBatches
 import me.rerere.ai.util.isOmitted
+import me.rerere.ai.util.isDerivedReceipt
+import me.rerere.ai.util.isAttachmentPart
+import me.rerere.ai.util.RequestFiles
+import me.rerere.rikkahub.data.model.hasAttachmentOriginal
 import me.rerere.ai.util.hasLocalTimeline
 import me.rerere.ai.util.localPrefixLimit
 import me.rerere.ai.util.canReferenceServer
@@ -42,7 +46,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
     val recent by lazy { recent(history.state.policy.keepRecentAgentSteps) }
     private val signals by lazy { history.useSignals(recent) }
     fun signals(batches: Set<BatchKey>) = if (batches == recent) signals else history.useSignals(batches)
-    val inferredActive get() = signals.values.count { InformationPolicy.AGENT.assess(it - UseSignal.EXPLICIT) == MaterialUse.ACTIVE }
+    fun inferredActive(information: InformationPolicy) = signals.values.count { information.assess(it - UseSignal.EXPLICIT) == MaterialUse.ACTIVE }
 
     val running = lazy {
         timeline.takeLast(2).takeLastWhile {
@@ -65,6 +69,8 @@ internal class HistoryFacts(private val history: ContextHistory) {
         return row.executionSegmentAt(unit.index)?.userAnchor to row.originalSite?.replayGroup
     }
 
+    private val local by lazy { EffectiveTools(history, null) }
+    private val originals by lazy { history.original.associateBy { it.id } }
     private val trims by lazy { history.state.trimmed.associateBy { it.messageId to it.partIndex } }
     private val foldable by lazy {
         messages.associate { row ->
@@ -75,10 +81,13 @@ internal class HistoryFacts(private val history: ContextHistory) {
         }
     }
     private val prefix by lazy { messages.associate { it.id to it.localPrefixLimit() } }
-    fun fact(unit: ContextUnit, uses: Set<UseSignal> = signals[unit.key].orEmpty()): MaterialFact {
+    fun fact(
+        unit: ContextUnit, uses: Set<UseSignal> = signals[unit.key].orEmpty(),
+        tools: EffectiveTools = local, files: RequestFiles = RequestFiles.NONE,
+    ): MaterialFact {
         val row = history.byId.getValue(unit.messageId)
         require(!history.excluded(row.id))
-        val version = row.blockVersion(unit.index)
+        val version = originals.getValue(row.id).blockVersion(unit.index)
         val previous = trims[unit.key]?.takeIf {
             it.toolCallId == unit.part.callId && (it.version == version || it.version == null && row.originalSite == null)
         }
@@ -90,17 +99,25 @@ internal class HistoryFacts(private val history: ContextHistory) {
             if (unit.batch != null && limits?.trim == false || unit.part is UIMessagePart.Tool && unit.index >= prefix.getValue(row.id) ||
                 unit.part is UIMessagePart.ServerTool && !row.canReferenceServer()) add(Protection.PROTOCOL)
         }
+        val tool = if (unit.batch == null || unit.covered || unit.withheld) null else tools[unit]
         val presentation = when {
             unit.withheld -> Presentation.WITHHELD
-            unit.part.isOmitted() -> Presentation.OMITTED
             unit.covered -> Presentation.COVERED
-            unit.representation == Representation.REFERENCE -> if (previous?.foldCall == true) Presentation.SHORT_RECORD else Presentation.RESULT_REFERENCE
+            unit.part.isOmitted() -> Presentation.OMITTED
+            unit.batch != null -> tool?.presentation ?: Presentation.ABSENT
             unit.representation == Representation.SUMMARY -> Presentation.SUMMARY
-            unit.representation == Representation.PREVIEW -> Presentation.PREVIEW
             else -> Presentation.ORIGINAL
         }
+        val recoverable = !unit.withheld && when (val part = unit.part) {
+            is UIMessagePart.Tool -> part.isLocallyOwned && !part.isDerivedReceipt && !part.lacksFinalResult &&
+                part.output.all { it is UIMessagePart.Text }
+            is UIMessagePart.ServerTool -> part.isFinished
+            is UIMessagePart.Text -> true
+            else -> part.isAttachmentPart() && part.hasAttachmentOriginal(files)
+        }
         return MaterialFact(ContextSource(row.id, unit.index, version), unit.batch, protections, uses,
-            presentation, !unit.withheld && unit.part.recoverable, previous, limits?.fold != false && unit.index in foldable.getValue(row.id),
-            anchor(unit), (unit.part as? UIMessagePart.Tool)?.isLocallyOwned == true)
+            presentation, recoverable, previous, protections.isEmpty() && limits?.fold != false &&
+                unit.canTrim && unit.index in foldable.getValue(row.id), anchor(unit),
+            tool?.arguments == true, tool?.result == true, tool?.evidence == true)
     }
 }

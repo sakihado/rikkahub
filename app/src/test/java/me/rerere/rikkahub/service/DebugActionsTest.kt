@@ -200,7 +200,8 @@ class DebugActionsTest {
         val fields = """"options":${JsonInstant.encodeToString(options)}"""
         val view = read(""""view":"maintenance","limit":1,$fields""", source)
         val preview = JsonInstant.decodeFromString<MaintenancePreview>(view.toString())
-        val manual = source.manualPlan(settings.localTarget(source), options, MaintenanceOrigin.USER).second
+        val manual = source.manualPlan(settings.localTarget(source), options, MaintenanceOrigin.USER,
+            access = settings.localOptions(source).resources.access).second
         assertEquals(manual.copy(rows = manual.rows.take(1), nextOffset = 1), preview)
         assertTrue(preview.requiresModel)
         assertFalse(manual.rows.any { it.messageId == hidden.id })
@@ -559,4 +560,19 @@ class DebugActionsTest {
         assertTrue(v2DelegatedChat.toDto().messages.single().contextStatus?.delegated == true)
         assertFalse(ContextHistory(v2DelegatedChat).branch.single().personalInput)
     }
+    @Test fun `diagnostic activity follows injected information advice without changing explicit marks`() = runTest {
+        val sample = me.rerere.rikkahub.data.ai.context.ContextBaselineWorkloads
+            .readOnlyInvestigationInterruptedFixture(withWorkingNotes = true)
+        val current = sample.conversation.bindConfig(sample.settings)
+        suspend fun inspect(active: Boolean) = debugReadView(args("\"view\":\"messages\""), current, InboxState(),
+            sample.settings.localOptions(current), null, information = me.rerere.rikkahub.data.ai.context.InformationPolicy {
+                if (active) me.rerere.rikkahub.data.ai.context.MaterialUse.ACTIVE else me.rerere.rikkahub.data.ai.context.MaterialUse.ORDINARY
+            }) { error("must not read archives") }
+        val off = inspect(false)
+        val on = inspect(true)
+        assertEquals("0", off.getValue("automaticActiveParts").toString())
+        assertTrue(on.getValue("automaticActiveParts").toString().toInt() > 0)
+        assertEquals(off.getValue("explicitActiveRefs"), on.getValue("explicitActiveRefs"))
+    }
+
 }

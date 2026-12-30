@@ -31,6 +31,7 @@ import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.InformationPolicy
 import me.rerere.rikkahub.data.ai.context.HandoffRange
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
@@ -252,12 +253,16 @@ internal suspend fun Conversation.manualPlan(
     limit: Int = Int.MAX_VALUE,
     access: DataAccess = DataAccess(),
     meter: RequestMeter = AppRequestMeter,
+    information: InformationPolicy = InformationPolicy.AGENT,
 ): Pair<MaintenancePlan, MaintenancePreview> {
     val model = target?.model ?: Model()
     val plan = ContextHistory(this, access).planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
-        model = model, options = options, params = target.replayParams(this) ?: TextGenerationParams(model), meter = meter)
+        model = model, options = options, params = target.replayParams(this) ?: TextGenerationParams(model),
+        meter = meter, information = information)
     val preview = plan.preview(target?.model, target?.requestKey, offset, limit)
-    return plan to preview.copy(version = fingerprint("$maintenanceTarget:${preview.version}"))
+    // Bind even when the changed grant happened not to affect the current selection.
+    val grant = fingerprint("${access.memorySource}:${access.historyScope}:${access.legacyMemoryScopes.sorted()}")
+    return plan to preview.copy(version = fingerprint("$maintenanceTarget:$grant:${preview.version}"))
 }
 
 internal suspend fun runTrackedCompaction(
@@ -279,6 +284,7 @@ internal suspend fun runTrackedCompaction(
     summarize: suspend (ContextProjection, String, ContextTrace) -> String,
 ) {
     var currentStage = "planning"
+    var persisted = false
     fun reportStage(stage: String) {
         currentStage = stage
         diagnostics.progress(debugRequestId, stage)
@@ -303,18 +309,18 @@ internal suspend fun runTrackedCompaction(
             manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
         } else manager.applyManual(approved, start)
         reportStage("persisting")
-        session.commitContext(history, compacted.state, clearSuggestions = true) { validateTarget() }
+        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = { persisted = true }) { validateTarget() }
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
     } catch (e: CancellationException) {
         diagnostics.record(session.id, "compress", "cancelled", requestId = debugRequestId)
-        diagnostics.progress(debugRequestId, currentStage, DebugExecution.CANCELLED, persisted = false)
+        diagnostics.progress(debugRequestId, currentStage, DebugExecution.CANCELLED, persisted = persisted)
         onRefresh(session, null)
         throw e
     } catch (e: Exception) {
         diagnostics.record(session.id, "compress", "failed", requestId = debugRequestId, error = e)
-        diagnostics.progress(debugRequestId, currentStage, DebugExecution.FAILED, persisted = false, error = e)
+        diagnostics.progress(debugRequestId, currentStage, DebugExecution.FAILED, persisted = persisted, error = e)
         onRefresh(session, null)
         throw e
     }
@@ -326,10 +332,11 @@ internal suspend fun ConversationSession.commitContext(
     clearSuggestions: Boolean = false,
     requireIdle: Boolean = false,
     reason: ConversationWriteReason = ConversationWriteReason.USER_EDIT,
+    retainDraft: Boolean = false,
+    onAcknowledged: () -> Unit = {},
     validateTarget: (Conversation) -> Unit = {},
 ) {
-    currentCoroutineContext().ensureActive()
-    val updated = update { latest ->
+    writeContext(reason, retainDraft, onAcknowledged) { latest ->
         if (requireIdle) check(getJob() == null && source.nodeIds.size == latest.messageNodes.size) { "会话正在生成或已变化" }
         source.requireCurrent(latest, fullBranch = requireIdle || clearSuggestions)
         validateTarget(latest)
@@ -338,14 +345,10 @@ internal suspend fun ConversationSession.commitContext(
             chatSuggestions = if (clearSuggestions) emptyList() else latest.chatSuggestions,
         )
     }
-    try {
-        flush(reason)
-    } catch (error: Exception) {
-        tryUpdate { latest ->
-            if (latest.contextState != updated.contextState) null else latest.copy(contextState = source.state)
-        }
-        throw error
-    }
+    // A late switch stops continuation, not the already acknowledged edit.
+    val confirmed = committed.value
+    source.copy(state = result).requireCurrent(confirmed, fullBranch = requireIdle || clearSuggestions)
+    validateTarget(confirmed)
 }
 
 /**
@@ -473,7 +476,7 @@ internal class ConversationContextController(
     }
 
     suspend fun restoreAttachment(session: ConversationSession, messageId: Uuid, partIndex: Int, version: String? = null) {
-        session.update { latest ->
+        session.writeContext { latest ->
             val history = ContextHistory(latest)
             require(version != null && history.statusFor(messageId)?.version == version)
             val (id, slot) = history.locate(messageId, partIndex)
@@ -482,7 +485,6 @@ internal class ConversationContextController(
                 it.source.messageId == id && it.source.index == slot
             }))
         }
-        session.flush()
     }
 
     suspend fun manageContext(session: ConversationSession, command: ContextCommand): ContextResponse =
@@ -525,17 +527,14 @@ internal class ConversationContextController(
     suspend fun editAgreement(session: ConversationSession, action: ConversationAction.Agreement) {
         val history = ContextHistory(session.committed.value)
         val next = history.editAgreement(action.text, action.locked, action.version)
-        session.commitContext(history, next, requireIdle = true)
-        session.retainDraft()
+        session.commitContext(history, next, requireIdle = true, retainDraft = true)
     }
 
     suspend fun updateContextPolicy(session: ConversationSession, action: ConversationAction.Policy) {
-        session.update {
+        session.writeContext(retainDraft = true) {
             val policy = action.applyTo(it.contextState.policy)
             it.copy(contextState = it.contextState.copy(policy = policy))
         }
-        session.retainDraft()
-        session.flush()
     }
 
     suspend fun reviseCheckpoint(session: ConversationSession, id: Uuid, text: String?, version: String) {

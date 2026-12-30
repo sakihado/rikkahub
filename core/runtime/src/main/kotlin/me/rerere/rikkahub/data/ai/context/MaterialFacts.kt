@@ -14,7 +14,7 @@ enum class UseSignal {
 }
 
 enum class Protection { WITHHELD, PIN, ONCE, DECISION, UNSETTLED, IRRECOVERABLE, PARALLEL, UNCERTAIN, PROTOCOL }
-enum class Presentation { ORIGINAL, PREVIEW, SUMMARY, COVERED, RESULT_REFERENCE, SHORT_RECORD, COMPACT_INDEX, OMITTED, WITHHELD }
+enum class Presentation { ORIGINAL, PREVIEW, SUMMARY, COVERED, RESULT_REFERENCE, SHORT_RECORD, COMPACT_INDEX, OMITTED, WITHHELD, RECEIPT, EVIDENCE, ABSENT }
 
 data class MaterialFact(
     val source: ContextSource,
@@ -26,17 +26,16 @@ data class MaterialFact(
     val previous: TrimmedOutput?,
     val canFold: Boolean,
     val anchor: Pair<Uuid?, String?>,
-    val localCall: Boolean,
-) {
-    // A result reference still carries the arguments, even on an evidence-only replay.
-    val carriesArguments get() = localCall && presentation in setOf(
-        Presentation.ORIGINAL, Presentation.PREVIEW, Presentation.RESULT_REFERENCE,
-    )
-}
+    val carriesArguments: Boolean,
+    val carriesResult: Boolean = false,
+    val evidenceOnly: Boolean = false,
+)
 
 /** Advice cannot change visibility, batch membership or a hard protection. */
 fun interface InformationPolicy {
     fun assess(signals: Set<UseSignal>): MaterialUse
+
+    fun redundant(use: MaterialUse) = use < MaterialUse.ORDINARY
 
     /** A manual minimum cannot be shortened by the replaceable automatic advice. */
     fun retainRecent(retained: Int, tokens: Int, next: Int, allowance: Int): Boolean =

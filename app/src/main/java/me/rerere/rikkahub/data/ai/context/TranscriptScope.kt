@@ -21,6 +21,7 @@ internal class TranscriptScope(val id: Uuid, val rows: List<TranscriptRow>) {
             messageId = id, version = fingerprint("$id:${history.branchVersion}:${states.map { it.version }}"),
             body = if (excluded) "EXCLUDED" else bodies.map { it.body }.distinct().singleOrNull()
                 ?: if (bodies.isEmpty()) "NONE" else "MIXED",
+            trimCount = states.sumOf { it.trimCount },
             hasBody = bodies.isNotEmpty(), bodyPinned = bodies.any { it.bodyPinned },
             temporary = states.any { it.temporary }, editable = states.all { it.editable },
             // A summary replaces one authored body, never several speakers under a single alias.

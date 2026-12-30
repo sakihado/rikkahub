@@ -330,9 +330,9 @@ private fun ContextSheet(
                             if (status.allows(ContextAction.PIN_BODY)) Button(enabled = canWrite, onClick = {
                                 apply(if (status.bodyPinned) ContextAction.UNPIN_BODY else ContextAction.PIN_BODY)
                             }) { Text(if (status.bodyPinned) "取消正文保护" else "保护消息正文") }
-                            if (status.tools.isNotEmpty()) OutlinedButton(enabled = canWrite,
+                            if (status.allows(ContextAction.PIN_ALL) && status.tools.isNotEmpty()) OutlinedButton(enabled = canWrite,
                                 onClick = { apply(ContextAction.PIN_ALL) }) { Text("包含工具调用和结果") }
-                            if (status.protected) TextButton(enabled = canWrite,
+                            if (status.protected && status.allows(ContextAction.UNPIN_ALL)) TextButton(enabled = canWrite,
                                 onClick = { apply(ContextAction.UNPIN_ALL) }) { Text("取消全部保护") }
                         }
                         is ContextPage.Trim -> {

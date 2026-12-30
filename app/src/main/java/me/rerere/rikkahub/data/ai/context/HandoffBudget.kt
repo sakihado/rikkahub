@@ -15,6 +15,7 @@ internal class HandoffBudget(
     private val strictInputTokens: Int? = null,
     private val params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
     val meter: RequestMeter = RequestMeter.PROVIDERLESS,
+    private val policy: ResourcePolicy = WorkloadPolicy,
 ) {
     init {
         require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
@@ -41,12 +42,8 @@ internal class HandoffBudget(
         tokens - headerTokens >= budget.inputTokens.toLong() - budget.inputLimit &&
             (needBytes == 0L || bytes - headerBytes >= budget.bodyBytes - budget.bodyLimit)
 
-    /** Do not keep proposing the same small phase that the automatic planner must reject. */
-    fun viablePhase(tokens: Long, bytes: Long): Boolean = when {
-        chat == null -> true
-        !chat.fits -> canRelieveLimits(tokens, bytes, chat)
-        else -> tokens > headerTokens + reserve
-    }
+    fun considerPhase(tokens: Long, bytes: Long) = chat == null ||
+        policy.considerPhase(tokens - headerTokens - reserve, canRelieveLimits(tokens, bytes, chat), chat)
 
     /** Turns already stop at the target. For a single reply, bisect verified batches to avoid overshooting.
      * If the target cannot fit in a summary request, use the largest safe prefix instead. */

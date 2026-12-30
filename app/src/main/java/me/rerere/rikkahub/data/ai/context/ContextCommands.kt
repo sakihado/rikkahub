@@ -87,6 +87,16 @@ internal suspend fun ContextHistory.applyCommand(
     params: TextGenerationParams? = null,
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
 ): ContextHistory {
+    suspend fun trim(ids: Set<Uuid>, owner: Uuid? = null): ContextHistory {
+        val slot = command.index.takeIf { it >= 0 }
+        val targets = trimCandidates(trimStats(provider, slot, params, meter)).filter {
+            it.messageId in ids && (slot == null || it.partIndex == slot)
+        }
+        if (owner == null && targets.isEmpty()) {
+            throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
+        }
+        return trimmed(targets, manual = true, owner = owner)
+    }
     val card = cards[command.messageId]
     if (card != null) {
         validateCommand(command)
@@ -113,11 +123,7 @@ internal suspend fun ContextHistory.applyCommand(
             return copy(state = state.copy(excludedMessages = state.excludedMessages - card.id,
                 checkpoints = state.checkpoints.filterNot { it.id in invalid }, lastUnproductiveSource = null))
         }
-        if (command.action == ContextAction.TRIM) {
-            val targets = trimCandidates(trimStats(provider, null, params, meter)).filter { it.messageId in ids }
-            if (targets.isEmpty()) throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
-            return trimmed(targets, manual = true)
-        }
+        if (command.action == ContextAction.TRIM) return trim(ids)
         var current = this
         for (id in ids) {
             val row = checkNotNull(current.statusFor(id))
@@ -145,15 +151,6 @@ internal suspend fun ContextHistory.applyCommand(
                 if (sources.any { it.messageId == ref.messageId && it.index == ref.partIndex }) ref.copy(owner = null) else ref
             })
     }
-    suspend fun trim(owner: Uuid?) {
-        val targets = trimCandidates(trimStats(provider, command.index.takeIf { it >= 0 }, params, meter)).filter {
-            it.messageId == message.id && (command.index < 0 || it.partIndex == command.index)
-        }
-        if (owner == null && targets.isEmpty()) {
-            throw ContextArgumentException("NO_TRIMMABLE_TOOLS", "没有可安全裁剪且有收益的工具材料")
-        }
-        next = next.copy(trimmed = trimmed(targets, manual = true, owner = owner).state.trimmed)
-    }
     when (command.action) {
         ContextAction.PIN_BODY -> pin(listOf(body))
         ContextAction.PIN_ALL -> pin(all)
@@ -161,7 +158,7 @@ internal suspend fun ContextHistory.applyCommand(
         ContextAction.UNPIN_ALL -> next = next.copy(pins = next.pins - all.toSet())
         ContextAction.PIN_TOOL -> pin(listOf(requireNotNull(tool)))
         ContextAction.UNPIN_TOOL -> next = next.copy(pins = next.pins - requireNotNull(tool))
-        ContextAction.TRIM -> trim(null)
+        ContextAction.TRIM -> return trim(setOf(message.id))
         ContextAction.NEXT -> retain(source)
         ContextAction.CANCEL_NEXT -> next = next.copy(retain = next.retain.filterNotTo(mutableSetOf()) {
             it in liveRetain && (it.source == source || (command.index < 0 && it.source.messageId == message.id))
@@ -170,7 +167,7 @@ internal suspend fun ContextHistory.applyCommand(
             require(command.text.isNotBlank())
             val previous = summary(message)
             val summary = BodySummary(body, command.text.trim(), previous?.id ?: Uuid.random(), checkpoint?.id)
-            if (command.trimTools) trim(summary.id)
+            if (command.trimTools) next = trim(setOf(message.id), summary.id).state
             next = next.copy(summaries = next.summaries.filterNot { it.source == body } + summary)
             if (units(message.id).any { it.firstCoverage != null && it.part is me.rerere.ai.ui.UIMessagePart.Text }) retain(body)
         }

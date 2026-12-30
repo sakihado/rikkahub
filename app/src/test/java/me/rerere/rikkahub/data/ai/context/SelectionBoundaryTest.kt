@@ -104,4 +104,61 @@ class SelectionBoundaryTest {
         assertTrue(pinned.manualTrim(null, 0).state.trimmed.isEmpty())
         assertTrue(runCatching { pinned.applyCommand(pin, null) }.isFailure)
     }
+
+    @Test fun `only hard chat limits can preempt generated review and a failed summary is never adopted`() = runTest {
+        val original = ContextHistory(listOf(UIMessage.user("old"), UIMessage.assistant("old material".repeat(600)),
+            UIMessage.user("last"), UIMessage.assistant("recent"), UIMessage.user("question")), history.state)
+        val model = Model(contextLength = 8192, providerInputLimit = 40000)
+        val settings = TextGenerationParams(model)
+        for (size in listOf(5000, 8354, 41000, 11763, -1)) {
+            var called = 0
+            var reviewed = 0
+            val replace = object : ResourcePolicy {
+                override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+                    val local = offers.original
+                    return Selection(local, checkNotNull(offers.handoff(local, 5000, false, false)), reason = "test")
+                }
+                override fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean {
+                    reviewed++
+                    return result.inputTokens < base.inputTokens
+                }
+            }
+            val keepLast = object : InformationPolicy {
+                override fun assess(signals: Set<UseSignal>) = MaterialUse.ORDINARY
+                override fun retainRecent(retained: Int, tokens: Int, next: Int, allowance: Int) = retained == 0
+            }
+            val result = ContextManager(null, information = keepLast, policy = replace) { _, _ ->
+                called++
+                if (size < 0) error("offline")
+                "generated"
+            }.prepare(original, {}) { projection ->
+                val count = if (projection.checkpoint == null) 11763 else size
+                PreparedModelRequest(StepRequest(projection.render(), settings), RequestBudget(count, 7168, 0, Long.MAX_VALUE,
+                    capacity = model.inputCapacity(), reportedBase = count))
+            }
+            assertEquals(1, called)
+            assertEquals("review for $size", if (size in 1..40000) 1 else 0, reviewed)
+            val adopted = size in 1 until 11763
+            assertEquals(adopted, result.state.checkpoints.isNotEmpty())
+            assertEquals(if (adopted) size else 11763, result.budget.localTokens)
+            assertEquals(adopted, result.request.messages.any { "generated" in it.toText() })
+        }
+    }
+
+
+    @Test fun `declining a legal batch differs from a protected row with no candidate`() = runTest {
+        val decline = object : ResourcePolicy {
+            override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+                offers.trims()
+                return Selection(offers.original)
+            }
+        }
+        suspend fun inspect(h: ContextHistory) = h.planMaintenance(MaintenanceOrigin.USER,
+            MaintenanceIntent.TRIM_ONLY, null, policy = decline).trimAvailability
+        assertEquals(TrimAvailability.NOT_SELECTED, inspect(history))
+        val pinned = history.applyCommand(ContextCommand(answer.id, history.statusFor(answer.id)!!.version,
+            ContextAction.PIN_TOOL, 0), null)
+        assertEquals(TrimAvailability.NO_CANDIDATE, inspect(pinned))
+    }
+
 }

@@ -257,7 +257,10 @@ internal class ContextHistory(
         return if (message.originalSite?.imported == true) selected.importedBody() else selected
     }
 
-    private fun projectUnits(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
+    private fun projectUnits(
+        message: UIMessage, include: (ContextUnit) -> Boolean,
+        onTool: ((Int, UIMessagePart) -> Unit)? = null,
+    ): UIMessage? {
         if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
@@ -275,7 +278,10 @@ internal class ContextHistory(
             message.copy(originalSite = site.copy(inputView = fingerprint(view)))
         } else requestDisplay(message)
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
-        if (replace == null && selected.size == message.parts.size && !verbatim) return marked
+        if (replace == null && selected.size == message.parts.size && !verbatim) {
+            if (onTool != null) marked.parts.forEachIndexed { index, part -> if (part.callId != null) onTool(index, part) }
+            return marked
+        }
         val fragment = selected.size != message.parts.size && units(message.id).any { it.covered }
         val absentBatches = if (fragment) units(message.id).filter { it.covered }.mapNotNullTo(mutableSetOf()) { it.batch }
             else emptySet()
@@ -301,6 +307,7 @@ internal class ContextHistory(
                     unit.part.historyEvidence(message.historyRef(unit.index))
                 else -> marked.parts[unit.index]
             }
+            if (unit.part.callId != null && projected != null) onTool?.invoke(unit.index, projected)
             // Summaries and tool evidence are new text, not provider output at the new index.
             if (projected != null) origins.add(unit.index.takeIf {
                 unit !== replace && (projected !is UIMessagePart.Text || unit.part is UIMessagePart.Text)
@@ -311,7 +318,18 @@ internal class ContextHistory(
         return marked.projectParts(parts, origins::get)
     }
 
-    val active by lazy { modelBranch.mapNotNull { message -> project(message) { true } } }
+    private val requestRows by lazy {
+        val slots = mutableMapOf<Uuid, MutableList<Pair<Int, UIMessagePart>>>()
+        val rows = modelBranch.mapNotNull { message ->
+            if (message.originalSite?.imported == true) project(message) { true }
+            else projectUnits(message, { true }) { index, rendered ->
+                slots.getOrPut(message.id) { mutableListOf() }.add(index to rendered)
+            }
+        }
+        rows to slots
+    }
+    val active get() = requestRows.first
+    internal fun renderedTools(id: Uuid): List<Pair<Int, UIMessagePart>> = requestRows.second[id].orEmpty()
 
     /** Lightweight status index: no request transformations, OCR, or per-row history walks. */
     val branchVersion by lazy {
@@ -370,11 +388,13 @@ internal class ContextHistory(
             ) &&
             message.parts.none { it.incomplete } && !message.hasUncommittedParts
         val parallel = items.mapNotNull { it.batch }.groupingBy { it }.eachCount()
-        val trimmable = if (excluded) emptySet() else message.inspectToolPayloads(
+        fun eligible(single: Boolean) = if (excluded) emptySet() else message.inspectToolPayloads(
             replay = null, messageIndex = 0, tail = message.id == modelBranch.lastOrNull()?.id,
             include = { facts.trimAllowed(items[it]) },
-            allowFold = { parallel[items[it].batch] == 1 && limits[message.id]?.fold != false },
+            allowFold = { (!single || parallel[items[it].batch] == 1) && limits[message.id]?.fold != false },
         ).steps.mapTo(mutableSetOf()) { it.partIndex }
+        val trimmable = eligible(single = true)
+        val whole = if (parallel.values.any { it > 1 }) eligible(single = false) else trimmable
         val body = when {
             excluded -> "EXCLUDED"
             texts.isEmpty() -> "NONE"
@@ -403,7 +423,7 @@ internal class ContextHistory(
             covered.mapNotNull { it.firstCoverage }.minByOrNull { order[it] ?: Int.MAX_VALUE },
             covered.size, visible.size, texts.sumOf { it.tokens }, summary?.let { estimateText(it.text).toInt() }, summary?.text,
             excluded, if (excluded) 0 else affectedHandoffs(message.id).size,
-            origin = message.userOrigin,
+            origin = message.userOrigin, trimCount = whole.size,
         )
     }
 

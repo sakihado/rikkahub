@@ -14,7 +14,10 @@ private const val OMITTED_KEY = "omitted"
 private const val OMITTED_BYTES_KEY = "omitted_bytes"
 
 /** Never drop an external link, an unavailable local original or a signed media part. */
-internal fun UIMessagePart.canOmitAttachment(files: RequestFiles): Boolean {
+internal fun UIMessagePart.canOmitAttachment(files: RequestFiles): Boolean =
+    metadata.isNullOrEmpty() && hasAttachmentOriginal(files)
+
+internal fun UIMessagePart.hasAttachmentOriginal(files: RequestFiles): Boolean {
     val uri = when (this) {
         is UIMessagePart.Image -> url
         is UIMessagePart.Video -> url
@@ -22,7 +25,6 @@ internal fun UIMessagePart.canOmitAttachment(files: RequestFiles): Boolean {
         is UIMessagePart.Document -> url
         else -> return false
     }
-    if (!metadata.isNullOrEmpty()) return false
     return uri.startsWith("data:") || uri.startsWith("file:") && files.isRegularFile(uri) == true
 }
 
