@@ -41,9 +41,13 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
     private val urgent = deficit || consecutive >= 2 || waitingLimit != null && baseline.inputTokens >= waitingLimit
     private val emergency = input.emergency(baseline)
     private val pressure = limits.pressure(baseline)
-    private val tier = rates?.tier?.takeIf { it.multiplier > 1 && it.mode == TierMode.WHOLE }
-    private val tierRisk = tier != null && (initial?.baseline?.tier == TierExposure.ABOVE ||
-        initial?.baseline?.tier == TierExposure.BELOW && baseline.inputTokens.toLong() + growth > tier.above)
+    private val tier = rates?.tier?.takeIf { tier ->
+        tier.multiplier > 1 && tier.mode == TierMode.WHOLE && tier.items.any { it != ChargeItem.OUTPUT }
+    }
+    // Risk opens a comparison, not a new ceiling. Price the point estimates as before:
+    // neither a possible crossing nor a burst proves the whole request will be surcharged.
+    private val upper = initial?.baseline?.size?.last ?: baseline.inputTokens
+    private val tierRisk = tier != null && upper.toLong() + growth > tier.above
     private val anticipate = preferred != null && (deficit || input.targetPercent >= 90) && growth > 0 &&
         baseline.inputTokens.toLong() + growth > preferred
     private val needsRoom = pressure != null || tierRisk || anticipate
@@ -56,8 +60,17 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
         val rebuilt = recent.sumOf { it.change.additionalRewrite?.toLong() ?: 0L }
         if (carried == 0L) 0.10 else (0.10 - rebuilt.toDouble() / carried).coerceAtLeast(0.0)
     }
-    private class Path(val option: LocalOption, val kind: Comparison, val estimate: PathEstimate)
+    private class Path(val option: LocalOption, val kind: Comparison, val estimate: PathEstimate, val upper: Int)
     private val paths = mutableListOf<Path>()
+    private val subsequentReuse = when {
+        (initial?.baseline?.reuse?.estimate ?: 0) > 0 -> Int.MAX_VALUE
+        initial?.baseline?.reuse?.expired == true || initial?.baseline?.reuse?.possible == null -> 0
+        // A confirmed creation or the hit immediately before a miss is evidence only
+        // for subsequent appends. Missing reports and cold starts without either are not.
+        samples.lastOrNull()?.cacheRead == 0 -> samples.last().cacheWrite?.takeIf { it > 0 }
+            ?: samples.getOrNull(samples.lastIndex - 1)?.cacheRead ?: 0
+        else -> 0
+    }
 
     private fun measure(option: LocalOption, kind: Comparison) {
         val budget = option.budget
@@ -71,10 +84,13 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
         for (step in 0 until horizon) {
             val size = (budget.inputTokens + step.toLong() * growth).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             if (preferred != null && size <= preferred) hits++
-            // Unknown reuse is not a free hit. Price a no-hit path; only project continued
-            // reuse when a comparable step actually reported it. Rebuild is included once.
-            val read = if (step == 0) reuse ?: 0 else if (reuse != null && initial?.baseline?.reuse?.estimate != null &&
-                initial.baseline.reuse.estimate > 0) previous else 0
+            // The first request pays for its own rewrite. A miss on one attempt does not
+            // imply all subsequent append-only requests must rebuild that same prefix.
+            val read = when {
+                reuse == null -> 0
+                step == 0 -> reuse
+                else -> minOf(previous, subsequentReuse)
+            }
             total = total?.let { sum -> rates?.projected(size, read)?.let { sum + it } }
             previous = size
         }
@@ -90,62 +106,101 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
         }
         val path = PathEstimate(budget.inputTokens, growth, horizon, hits.takeIf { preferred != null },
             rewrite, forecast?.tier, total?.let { it * (1 + reads / horizon) }, reads, reuse, waitingLimit, premium)
-        paths += Path(option, kind, path)
+        paths += Path(option, kind, path, forecast?.size?.last ?: budget.inputTokens)
+    }
+
+    /** Host groups are indivisible and in history order. Compare a short suffix AND
+     * information-first choices; an early redundant group cannot veto a cheap late cut. */
+    private fun cuts(
+        tail: List<TrimGroup>, missing: Long, batch: Long, bytes: Long,
+    ): List<List<TrimGroup>> {
+        val byValue = tail.sortedBy { it.priority }
+        fun take(order: List<TrimGroup>, need: Long, merge: Boolean = false): List<TrimGroup> {
+            var tokens = need
+            var body = bytes.coerceAtLeast(0)
+            return order.takeWhile { group ->
+                val include = tokens > 0 || body > 0 || merge && group.redundant
+                tokens -= group.savedTokens
+                body -= group.savedBytes
+                include
+            }
+        }
+        return listOf(take(tail, missing), take(byValue, missing), take(tail, batch), take(byValue, batch, merge = true))
+            .filter { it.isNotEmpty() }.distinctBy { it.toSet() }
+    }
+
+    private fun room(now: RequestBudget): Int {
+        val headroom = minOf(limits.remaining(now), input.high - now.inputTokens)
+        if (tier == null || baseline.inputTokens > tier.above) return headroom
+        val belowTier = tier.above.toLong() - now.inputTokens - growth
+        return minOf(headroom.toLong(), belowTier).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
     }
 
     private suspend fun propose() {
-        measure(offers.original, Comparison.UNCHANGED)
-        if (!needsRoom && !input.hasRedundancy && !input.canRestore) return
-        val groups = (if (needsRoom || input.hasRedundancy) offers.trims() else emptyList()).filter { !it.soft && (it.savedTokens > 0 || baseline.bodyBytes > baseline.bodyLimit) }
-        // Stable sort retains later locations first within an information class. Never
-        // combine changes from mutually exclusive projections or count a saving twice.
-        val eligible = groups.asReversed().filter { needsRoom || it.redundant }.sortedBy { it.priority }
+        val original = offers.original
+        measure(original, Comparison.UNCHANGED)
+
+        // Probe real demand first. A partial read, manually folded item or inactive
+        // reference never opens an exchange. An oversized trial is not a send candidate.
+        val direct = if (input.canRestore && input.canMeasure && !input.rejected && baseline.fits) {
+            offers.restore(original, room(baseline).coerceAtLeast(0))
+        } else null
+        fun fits(restored: LocalOption) = restored.budget.fits && room(restored.budget) >= 0
+        val exchange = direct?.takeUnless(::fits)?.budget
+        if (direct != null && exchange == null) measure(direct, Comparison.RESTORE)
+        if (!needsRoom && !input.hasRedundancy && exchange == null) return
+
+        val bytePressure = baseline.bodyBytes > baseline.bodyLimit || exchange != null && exchange.bodyBytes > exchange.bodyLimit
+        val tail = offers.trims().asReversed().filter { !it.soft && (it.savedTokens > 0 || bytePressure && it.savedBytes > 0) }
+        val trials = mutableMapOf<Set<TrimGroup>, LocalOption?>()
+        suspend fun trial(groups: List<TrimGroup>): LocalOption? {
+            val key = groups.toSet()
+            if (key !in trials) trials[key] = offers.trim(original, groups)?.takeIf { it.budget.improves(baseline) }
+            return trials[key]
+        }
+        val eligible = if (needsRoom) tail else tail.filter { it.redundant }
         val release = eligible.sumOf { it.savedTokens }
         if (eligible.isNotEmpty() && (needsRoom || release >= 1024)) {
-            val line = minOf(input.high, if (tierRisk) checkNotNull(tier).above else Int.MAX_VALUE)
-            val missing = maxOf(1L, baseline.inputTokens.toLong() - line)
+            val gap = if (tierRisk) upper.toLong() - checkNotNull(tier).above else 0L
+            val missing = maxOf(1L, baseline.inputTokens.toLong() - input.high, gap)
             val batch = maxOf(missing, baseline.inputTokens.toLong() - limits.target,
                 missing + growth.toLong() * (desiredHits - 1))
-            fun take(need: Long, merge: Boolean): List<TrimGroup> {
-                var tokens = need
-                var bytes = baseline.bodyBytes - baseline.bodyLimit
-                return eligible.takeWhile { group ->
-                    val include = tokens > 0 || bytes > 0 || merge && group.redundant
-                    tokens -= group.savedTokens
-                    bytes -= group.savedBytes
-                    include
-                }
+            val candidates = if (needsRoom) {
+                cuts(eligible, missing, batch, baseline.bodyBytes - baseline.bodyLimit)
+            } else listOf(eligible)
+            for (set in candidates) {
+                val option = trial(set) ?: continue
+                if (needsRoom || baseline.localTokens - option.budget.localTokens >= 1024) measure(option, Comparison.TRIM)
             }
-            val combined = take(batch, merge = true)
-            val small = if (needsRoom) take(missing, merge = false) else combined
-            for (set in listOf(small, combined).distinct()) {
-                val trial = offers.trim(offers.original, set) ?: continue
-                if (!trial.budget.improves(baseline)) continue
-                if (needsRoom || baseline.localTokens - trial.budget.localTokens >= 1024) measure(trial, Comparison.TRIM)
-            }
-            // An underestimate or byte ceiling can leave the measured option short.
-            if (emergency && combined.size < eligible.size && paths.all { input.emergency(it.option.budget) }) {
-                offers.trim(offers.original, eligible)?.takeIf { it.budget.improves(baseline) }?.let { measure(it, Comparison.TRIM) }
+            if (emergency && paths.all { input.emergency(it.option.budget) } && tail.toSet() !in trials) {
+                trial(tail)?.let { measure(it, Comparison.TRIM) }
             }
         }
-        if (needsRoom && input.canReuse) {
-            for (base in listOf(offers.original, paths.last().option).distinct()) {
+        // Keep independent candidates separate from bases tested solely for an exchange.
+        val reduced = paths.filter { it.kind == Comparison.TRIM }.minByOrNull { it.estimate.input }?.option
+        val bases = mutableSetOf<LocalOption>()
+        if (exchange != null) {
+            // Estimate only the shortfall. Never publish a speculative eviction on its
+            // own. Rebind the reversal and check the *combined* compiled request below.
+            val need = maxOf(0L, -room(exchange).toLong())
+            for (set in cuts(tail, need, need, exchange.bodyBytes - exchange.bodyLimit)) {
+                trial(set)?.let(bases::add)
+            }
+        }
+        if ((needsRoom || exchange != null) && input.canReuse) {
+            val combined = reduced ?: bases.minByOrNull { it.budget.inputTokens }
+            for (base in listOfNotNull(original, combined)) {
                 val reuse = offers.reuse(base, false) ?: continue
-                if (reuse.budget.improves(base.budget)) measure(reuse, Comparison.REUSE)
+                if (!reuse.budget.improves(base.budget)) continue
+                if (needsRoom && (base === original || base === reduced)) measure(reuse, Comparison.REUSE)
+                if (exchange != null) bases.add(reuse)
             }
         }
-        if (input.canRestore && !input.rejected && input.canMeasure && baseline.fits) {
-            // May restore directly or exchange inactive history for an active dependency.
-            for (base in listOf(offers.original, paths.last().option).distinct()) {
-                val room = minOf(limits.remaining(base.budget), input.high - base.budget.inputTokens)
-                if (room <= 0) continue
-                val restored = offers.restore(base, room) ?: continue
-                val after = restored.budget
-                if (after.fits && limits.remaining(after) >= 0 && after.inputTokens <= input.high &&
-                    (tier == null || baseline.inputTokens > tier.above || after.inputTokens.toLong() + growth <= tier.above)) {
-                    measure(restored, Comparison.RESTORE)
-                }
-            }
+        for (base in bases) {
+            val space = room(base.budget)
+            if (space <= 0) continue
+            val restored = offers.restore(base, space) ?: continue
+            if (fits(restored)) measure(restored, Comparison.RESTORE)
         }
     }
 
@@ -171,7 +226,8 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
             return when {
                 !path.option.budget.fits -> Int.MAX_VALUE
                 path.kind == Comparison.RESTORE -> -2
-                tierRisk && e.tier != TierExposure.BELOW -> horizon + 2
+                tierRisk && e.tier != TierExposure.BELOW -> horizon + 3
+                tierRisk && path.upper.toLong() + growth > checkNotNull(tier).above -> horizon + 2
                 !needsRoom && path.kind == Comparison.TRIM -> -1
                 e.input > high || pressure == "preference" && e.input == high -> horizon + 1
                 pressure == "headroom" && limits.remaining(path.option.budget) < 0 -> horizon + 1
@@ -227,7 +283,7 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
             while (start < soft.size && input.emergency(local.budget)) {
                 val before = local.budget
                 var need = if (input.rejected) 1L else before.inputTokens.toLong() - before.chatSendLimit
-                var bytes = before.bodyBytes - before.bodyLimit
+                var bytes = (before.bodyBytes - before.bodyLimit).coerceAtLeast(0)
                 var end = start
                 do {
                     need -= soft[end].savedTokens

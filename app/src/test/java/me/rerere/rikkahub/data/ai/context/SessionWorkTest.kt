@@ -6,6 +6,9 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.core.TokenUsage
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.model.WorkDecision
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
@@ -356,6 +359,98 @@ class SessionWorkTest {
         }
     }
 
+    @Test fun `a runtime notice at the exploration boundary neither starts a turn nor cancels the prompt`() {
+        val reads = (1..6).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
+        val tail = old.copy(parts = reads, committedPartCount = reads.size)
+        val notice = UIMessage.user("").copy(parts = listOf(UIMessagePart.Notice("task", "finished")),
+            originalSite = OriginalSite(tail.id, question.id, origin = UserOrigin.RUNTIME))
+        val h = ContextHistory(listOf(question, tail, notice), initial.state)
+        assertTrue(h.facts.remindProgress)
+        assertFalse(h.copy(original = h.original + UIMessage.user("new task")).facts.remindProgress)
+        assertFalse(h.copy(original = listOf(question, tail, notice.copy(originalSite = null))).facts.remindProgress)
+        assertFalse(h.copy(original = h.original + UIMessage.assistant("done")).facts.remindProgress)
+    }
+
+    @Test fun `progress hint comes and goes without losing calibrated input or counting it as exploration growth`() = runTest {
+        val provider = ProviderSetting.OpenAI()
+        val model = Model(contextLength = 128_000)
+        val params = TextGenerationParams(model, tools = listOf(SessionStateTool().definition("scope") { error("never") }))
+        val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no summary") }
+        val window = MainInputWindow()
+        val scope = SampleScope("route", listOf(question.id), emptySet(), null)
+        val state = initial.state.copy(policy = initial.state.policy.copy(enabled = false))
+        var previous: InputObservation? = null
+        var lastPlain: RequestBudget? = null
+        for (n in 4..7) {
+            val reads = (1..n).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
+            val h = ContextHistory(listOf(question, old.copy(parts = reads, committedPartCount = n)), state)
+            val next = manager.prepare(h, { throw it }, previous) {
+                StepRequest(it.render().requestHistory(), params).measure(provider, trackPrefix = true, meter = AppRequestMeter)
+            }
+            val budget = next.budget
+            assertEquals(n == 6, next.request.messages.any { PROGRESS_HINT in it.toText() })
+            assertEquals(n == 6, budget.localTokens > next.baseline.localTokens)
+            val cmp = window.compare(scope, next.baseline, budget, null, n.toLong())
+            if (n >= 6) {
+                assertEquals(previous!!.reported, budget.reportedBase)
+                assertEquals(budget.localTokens + 500, budget.inputTokens)
+                assertTrue(budget.trend.warm)
+                assertEquals(next.baseline.localTokens - lastPlain!!.localTokens, cmp.growth)
+                assertEquals(cmp.growth, budget.trend.growth)
+                assertTrue(checkNotNull(cmp.selected.reuse.common) > 4000)
+                if (n == 7) assertTrue(checkNotNull(cmp.selected.reuse.common) < previous.prefix.order.last().through)
+            }
+            val report = TokenUsage(budget.localTokens + 500, 10, cachedTokens = budget.localTokens)
+            window.complete(scope, null, budget, cmp, report, true, n.toLong())
+            previous = budget.observation(report)
+            lastPlain = next.baseline
+        }
+    }
+
+    @Test fun `a later decision keeps the earlier snapshot in place and expires independently`() = runTest {
+        val provider = ProviderSetting.OpenAI()
+        val params = TextGenerationParams(Model(contextLength = 128_000))
+        fun decide(q: UIMessage, text: String) = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE,
+            null, text, "this task", q.bodyRef())
+        val first = decide(question, "use blue")
+        val second = decide(initial.original.last(), "start")
+        val h = initial.copy(original = initial.original.take(2)).change(WorkPatch(decision = first))
+        val later = UIMessage.assistant("x".repeat(60_000))
+        // Nothing may be inserted after a bare assistant prefill. The second receipt
+        // belongs to the next response, not to the 15K history interval being compared.
+        val answer = UIMessage.assistant("").copy(parts = listOf(tool.copy(
+            toolName = SESSION_STATE, toolCallId = "note2", stepIndex = 2)), committedPartCount = 1)
+        val history = h.copy(original = initial.original + later)
+        assertEquals(later, ContextProjection(history.change(WorkPatch(decision = second))).render().last())
+        val before = history.copy(original = history.original + UIMessage.user("keep going") + answer)
+        val after = before.change(WorkPatch(decision = second))
+        suspend fun prefix(source: ContextHistory) = checkNotNull(StepRequest(ContextProjection(source).render(), params)
+            .measure(provider, trackPrefix = true, meter = AppRequestMeter).budget.prefix)
+        val prior = prefix(before)
+        assertEquals(prior.order.last().through, prefix(after).commonTokens(prior))
+        val expired = after.change(WorkPatch(decision = WorkDecision(Uuid.random().toString(),
+            WorkDecision.Status.EXPIRED, second.id, "done")))
+        assertEquals(ContextProjection(before).render(), ContextProjection(expired).render())
+    }
+
+    @Test fun `revocation requires a personal correction after the decision not its original evidence`() = runTest {
+        val decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE, null, "use blue", "theme", question.bodyRef())
+        val prior = initial.copy(original = initial.original.take(2)).change(WorkPatch(decision = decision))
+        suspend fun stage(source: String): Boolean {
+            val revoke = UIMessagePart.Tool("note", SESSION_STATE,
+                """{"action":"revoke","target":"${decision.id}","source":"$source","reason":"obsolete"}""",
+                startedAt = Clock.System.now(), outcomeUnknown = true, executionScope = "bound")
+            val row = UIMessage.assistant("").copy(parts = listOf(revoke), committedPartCount = 1)
+            val h = prior.copy(original = prior.original + UIMessage.user("no more blue") + row)
+            val host = SessionStateTool()
+            val staged = runCatching { host.definition("bound") { h to row.id }.execute(revoke.inputAsJson()) }.isSuccess
+            assertEquals(staged, host.awaitingResult)
+            return staged
+        }
+        assertTrue(stage("last_user"))
+        assertFalse(stage(question.bodyRef()))
+    }
+
     @Test fun `hint is optional even when management is off and never forces a rewrite or a retry`() = runTest {
         val reads = (1..6).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
         val input = listOf(question, old.copy(parts = reads, committedPartCount = reads.size))
@@ -364,22 +459,24 @@ class SessionWorkTest {
                 enabled = enabled, strictInputTokens = limit)))
             val manager = ContextManager(null) { _, _ -> error("unexpected paid work") }
             val tools = if (!capable) emptyList() else listOf(SessionStateTool().definition("scope") { error("not called") })
+            var compiled = 0
             return manager.prepare(h, { throw it }, rejected = rejected) { projection ->
-                val messages = projection.render()
-                val cost = if (messages.any { PROGRESS_HINT in it.toText() }) 110 else 100
-                PreparedModelRequest(StepRequest(messages, TextGenerationParams(Model(), tools = tools)),
-                    RequestBudget(cost, 2000, 0, 10000))
-            }
+                compiled++
+                StepRequest(projection.render().requestHistory(), TextGenerationParams(Model(), tools = tools)).measure(null)
+            }.also { assertEquals(1, compiled) }
         }
         for (enabled in listOf(false, true)) {
-            assertEquals(110, prepare(120, enabled, true).budget.localTokens)
-            val tight = prepare(105, enabled, true)
-            assertEquals(100, tight.budget.localTokens)
+            val loose = prepare(128_000, enabled, true)
+            assertTrue(PROGRESS_HINT in loose.request.messages.last().toText())
+            assertTrue(loose.budget.localTokens > loose.baseline.localTokens)
+            assertTrue(loose.budget.bodyBytes > loose.baseline.bodyBytes)
+            val tight = prepare(loose.baseline.inputTokens + 1, enabled, true)
+            assertEquals(loose.baseline.localTokens, tight.budget.localTokens)
             assertFalse(PROGRESS_HINT in tight.request.messages.toString())
             assertTrue(tight.state.trimmed.isEmpty() && tight.state.checkpoints.isEmpty())
-            assertEquals(100, prepare(120, enabled, false).budget.localTokens)
+            assertFalse(PROGRESS_HINT in prepare(128_000, enabled, false).request.messages.toString())
         }
-        assertEquals(100, prepare(120, false, true, rejected = true).budget.localTokens)
+        assertFalse(PROGRESS_HINT in prepare(128_000, false, true, rejected = true).request.messages.toString())
     }
 
     @Test fun `new chat working set is adaptive but old missing preference remains eight`() {
@@ -444,6 +541,30 @@ class SessionWorkTest {
         val hidden = marked.copy(state = marked.state.copy(excludedMessages = setOf(old.id)))
         assertTrue(hidden.work.processed.isEmpty())
         assertFalse(old in prepare(hidden).request.messages)
+    }
+
+    @Test fun `control receipts do not veto a processed log but the complete protocol group still locks together`() = runTest {
+        val next = tool.copy(toolCallId = "next", stepIndex = 2, output = listOf(UIMessagePart.Text("done")))
+        for (name in listOf(SESSION_STATE, "conversation_history", "request_compaction")) {
+            val receipt = tool.copy(toolCallId = "note", toolName = name, output = listOf(UIMessagePart.Text("{}")))
+            fun history(sibling: UIMessagePart.Tool, keep: Int = 0): ContextHistory {
+                val parts = listOf(tool, sibling, next)
+                val row = old.copy(parts = parts, committedPartCount = parts.size)
+                val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = keep, allowHandoff = false))
+                return ContextHistory(listOf(question, row), state).change(WorkPatch(processed = listOf(ref)))
+            }
+            suspend fun run(h: ContextHistory) = ContextManager(null) { _, _ -> error("no summary") }
+                .prepare(h, { throw it }) {
+                    StepRequest(it.render().requestHistory(), TextGenerationParams(Model(contextLength = 128000))).measure(null)
+                }
+            val h = history(receipt)
+            val chosen = run(h)
+            assertEquals("read", chosen.state.trimmed.single().toolCallId)
+            assertTrue(chosen.request.messages.flatMap { it.getTools() }.any { it.toolCallId == "note" })
+            assertTrue(run(history(receipt, 8)).state.trimmed.isEmpty())
+            assertTrue(run(history(receipt.copy(outcomeUnknown = true))).state.trimmed.isEmpty())
+            assertTrue(run(history(receipt.copy(toolName = "ordinary"))).state.trimmed.isEmpty())
+        }
     }
 
     @Test fun `processed results can release retained arguments without changing an earlier manual owner`() = runTest {

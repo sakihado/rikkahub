@@ -136,7 +136,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
             correct stale notes. Prefer alongside independent calls, separately if important. Not every step.
             decide ONLY for explicit user decisions spanning phases of this task: confirmed, scope, source;
             spell out the decision, link basis for shorthand answers. Never promote temporary requests or reports.
-            Replace via decide + target; revoke with user source or expire when no longer applicable.
+            Replace via decide + target; revoke with later user source or expire when no longer applicable.
             end_phase clears phase notes and refs, not decisions or user agreements. No summary or permission.
             activate needed refs; release only removes that dependency. Optional processed: batch completed
             tool results no longer needed alongside other work. Advice only, not progress, deletion or a request
@@ -260,8 +260,18 @@ private suspend fun ContextHistory.patch(
             val revoke = action == "revoke"
             require(args.keys.all { it in setOf("action", "target", "reason") || revoke && it == "source" })
             val status = if (revoke) WorkDecision.Status.REVOKED else WorkDecision.Status.EXPIRED
-            WorkPatch(decision = WorkDecision(Uuid.random().toString(), status, target(), required("reason"),
-                source = if (revoke) resolve(field("source"), decision = true).ref else null))
+            val id = target()
+            val correction = if (!revoke) null else resolve(field("source"), decision = true).also { evidence ->
+                // Compare committed coordinates, not timestamps, call ids or the note's text.
+                // An answered ask_user can be in a later part of the very same growing row.
+                val recorded = work.decisionChanges.getValue(id)
+                val site = evidence.source()
+                val row = position(byId.getValue(site.messageId))
+                if (row < recorded.branch.lastIndex || row == recorded.branch.lastIndex &&
+                    (site.partIndex ?: -1) < recorded.throughParts) throw ToolFailure(DECISION)
+            }
+            WorkPatch(decision = WorkDecision(Uuid.random().toString(), status, id, required("reason"),
+                source = correction?.ref))
         }
         "view" -> null
         "update" -> {

@@ -3,6 +3,7 @@ package me.rerere.rikkahub
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.TokenDetails
 import me.rerere.rikkahub.data.ai.context.*
 import me.rerere.rikkahub.data.model.ContextSource
 import org.junit.Assert.assertEquals
@@ -49,6 +50,105 @@ class AutomaticSelectionTest {
             lazyOf(emptyList()), false, true, false, false, false, null, expansionPercent = expansion,
             allowHandoff = false, outlook = window.outlook(scope, rates, 2))
         return WorkloadPolicy.choose(WorkloadPolicy.targets(snapshot), offers)
+    }
+
+    private val whole = RequestRates(0.05, 1.25, tier = LongInputTier(272_000, 2.0, TierMode.WHOLE))
+
+    // The host offers two complete groups with equal payload. The earlier group can be
+    // marked without changing the untouched wire, forecast window or available suffix.
+    private suspend fun choices(
+        size: Int, preference: Int, rates: RequestRates?, error: Int = 0, growth: Int = 0,
+        early: MaterialUse? = null, warm: Boolean = true, misses: Int = 0, maxBytes: Long = 5_000_000,
+        written: Int? = null,
+    ): Pair<Selection, List<PathEstimate>> {
+        val window = MainInputWindow()
+        val scope = SampleScope("target", listOf(id), emptySet(), preference.takeIf { it > 0 }?.let { InputPreference(it) })
+        val parts = listOf(common, PrefixBlock("history", MessageRole.USER, 255_000),
+            PrefixBlock("activity", MessageRole.ASSISTANT, 268_000))
+        fun report(read: Int) {
+            val prior = budget(parts, 268_000)
+            val usage = TokenUsage(268_000 + error, 10, details = TokenDetails(input = 268_000 + error, cacheRead = read, cacheWrite = written))
+            window.complete(scope, null, prior, window.compare(scope, prior, prior, rates, 1), usage, true, 1)
+        }
+        if (warm) report(268_000)
+        repeat(misses) { report(0) }
+        val base = budget(parts, size).copy(trend = InputTrend(growth = growth), bodyLimit = maxBytes)
+        val paths = mutableListOf<PathEstimate>()
+        val late = TrimGroup(listOf(change), 12_000, 48_000, MaterialUse.ORDINARY, false, false)
+        val first = early?.let {
+            val signal = UseSignal.valueOf(it.name)
+            val marked = change.copy(from = fact.copy(signals = setOf(signal)))
+            TrimGroup(listOf(marked), 12_000, 48_000, it, true, false)
+        }
+        val offers = object : MaintenanceCandidates {
+            override val original = LocalOption(base)
+            override val observer = object : PolicyObserver {
+                override fun compared(kind: Comparison, accepted: Boolean, gain: Long?, cost: Long?, rewrite: Int?, horizon: Int?) {}
+                override fun evaluated(candidate: Comparison, selected: Boolean, path: PathEstimate) { paths += path }
+            }
+            override suspend fun trims() = listOfNotNull(first, late)
+            override suspend fun trim(base: LocalOption, groups: List<TrimGroup>): LocalOption {
+                val through = if (first in groups) 1 else 2
+                return LocalOption(budget(parts.take(through), size - groups.size * 12_000), groups.flatMap { it.changes })
+            }
+            override suspend fun reuse(base: LocalOption, borrow: Boolean) = error("no stage")
+            override suspend fun omit(base: LocalOption, need: Long?) = error("no grant")
+            override suspend fun restore(base: LocalOption, room: Int): LocalOption? = null
+            override suspend fun handoff(base: LocalOption, target: Int?, borrow: Boolean, closed: Boolean) = error("local only")
+        }
+        val snapshot = ResourceSnapshot(base, SelectionMode.AUTOMATIC, preference, null, false,
+            lazyOf(listOf(100L, 100L)), false, true, false, false, false, null, allowHandoff = false,
+            outlook = window.outlook(scope, rates, 2), canRestore = false)
+        return WorkloadPolicy.choose(WorkloadPolicy.targets(snapshot), offers) to paths
+    }
+
+    @Test fun `an uncertain whole tier cliff competes even under adaptive or a much higher preference`() = runTest {
+        for (preference in listOf(0, 300_000)) {
+            val (selection, paths) = choices(271_668, preference, whole, error = 1500, growth = 3500)
+            assertEquals(TierExposure.POSSIBLE, paths.first().tier)
+            assertEquals(SelectionOutcome.LOCAL, selection.outcome)
+            assertEquals("price_tier", selection.reason)
+            assertEquals(TierExposure.BELOW, paths.last().tier)
+            assertEquals(SelectionOutcome.LOCAL, choices(271_668, preference, whole, error = 1500).first.outcome)
+            assertEquals(SelectionOutcome.UNCHANGED, choices(272_000, preference, whole).first.outcome)
+            // Prospective crossing must be compared even when the point estimate is below the cliff.
+            assertEquals(SelectionOutcome.LOCAL, choices(270_168, preference, whole, growth = 3500).first.outcome)
+            val excess = RequestRates(0.05, 1.25, tier = LongInputTier(272_000, 2.0, TierMode.EXCESS))
+            for (quote in listOf(null, excess)) {
+                assertEquals(SelectionOutcome.UNCHANGED, choices(271_668, preference, quote, 1500, 3500).first.outcome)
+            }
+        }
+    }
+
+    @Test fun `a redundant head never crowds out a cheap suffix avoiding the same pressure`() = runTest {
+        for (kind in listOf(MaterialUse.PROCESSED, MaterialUse.DUPLICATE)) {
+            for (quote in listOf(whole, null)) {
+                val (chosen, paths) = choices(276_900, 272_000, quote, early = kind)
+                assertTrue(paths.map { it.rewrite }.toString(), paths.any { it.rewrite == 13_000 })
+                assertTrue(paths.any { it.rewrite == 248_000 })
+                assertEquals(listOf(change), chosen.local.changes)
+                assertEquals(264_900, chosen.local.budget.inputTokens)
+                assertTrue(paths.size <= 4)
+                // A disabled body limit must not underflow when accumulating suffix savings.
+                val uncapped = choices(276_900, 272_000, quote, early = kind, maxBytes = Long.MAX_VALUE)
+                assertEquals(chosen.local.changes, uncapped.first.local.changes)
+            }
+        }
+    }
+
+    @Test fun `a single explicit miss is not eight misses but cannot manufacture an immediate hit`() = runTest {
+        val rates = RequestRates(0.05, 1.25)
+        fun List<PathEstimate>.baseline() = first { it.input == 276_900 }
+        val cold = choices(276_900, 272_000, rates, warm = false, misses = 1).second.baseline()
+        val after = choices(276_900, 272_000, rates, misses = 1).second.baseline()
+        val write = choices(276_900, 272_000, rates, warm = false, misses = 1, written = 268_000).second.baseline()
+        assertEquals(0, write.reusable)
+        assertEquals(after.cost, write.cost)
+        assertEquals(cold.cost, choices(276_900, 272_000, rates, warm = false, misses = 1, written = 300_000).second.baseline().cost)
+        assertEquals(0, after.reusable)
+        assertEquals(cold.cost, choices(276_900, 272_000, rates, misses = 2).second.baseline().cost)
+        assertTrue(checkNotNull(after.cost) < checkNotNull(cold.cost))
+        assertTrue(checkNotNull(after.cost) >= 276_900 * 1.25)
     }
 
     @Test fun `a small premium buys compliance but a full rebuild does not and natural loss is not charged twice`() = runTest {

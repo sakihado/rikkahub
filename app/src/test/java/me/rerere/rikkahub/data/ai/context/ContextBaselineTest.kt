@@ -273,6 +273,7 @@ class ContextBaselineTest {
             var trimEvents = 0
             var totalTrimmedItems = 0
             var prefixRewrites = 0
+            var calibrationLosses = 0
             var commitCount = 0
             var interruptedAt: Int? = null
             val trajectory = mutableListOf<Int>()
@@ -364,10 +365,15 @@ class ContextBaselineTest {
                 val budget = stepResult.getOrThrow()
                 capture(provider, chosen)
                 val currentPrefix = budget.prefix
-                if (lastPrefix != null && currentPrefix != null && !currentPrefix.extends(lastPrefix)) {
-                    prefixRewrites++
+                // Keep the C01 simulated *report* frozen even though calibration now survives
+                // a hint toggle. Neither this coarse proxy nor calibration is a real cache hit.
+                val comparable = lastPrefix != null && currentPrefix != null && currentPrefix.extends(lastPrefix)
+                val coarseHit = comparable && currentPrefix?.hintTokens == lastPrefix?.hintTokens
+                if (lastPrefix != null && currentPrefix != null) {
+                    if (!comparable) calibrationLosses++
+                    if (!coarseHit) prefixRewrites++
                 }
-                val cached = if (lastPrefix != null && currentPrefix != null && currentPrefix.extends(lastPrefix)) {
+                val cached = if (coarseHit) {
                     (budget.inputTokens * 85) / 100
                 } else 0
                 val report = TokenUsage(promptTokens = budget.inputTokens, completionTokens = 128, cachedTokens = cached)
@@ -382,6 +388,7 @@ class ContextBaselineTest {
             val memAfter = runtime.totalMemory() - runtime.freeMemory()
             val heapDeltaKb = ((memAfter - memBefore) / 1024L).coerceAtLeast(0L)
 
+            if (strategy == "current_auto") assertEquals(trimEvents, calibrationLosses)
             return ContextBaselineWorkloads.LongLoopMetrics(
                 strategy = strategy,
                 stepsCompleted = trajectory.size,
@@ -1242,12 +1249,12 @@ class ContextBaselineTest {
         val expectedJson = resource.readText().trim()
         val frozen = prettyJson.decodeFromString<BaselineSnapshot>(expectedJson)
         // Keep the old trajectories and the fixed watermark as separate controls. The longer
-        // planning horizon only changes the automatic path; a progress hint is also a rewrite.
+        // planning horizon only changes the automatic path. A transient hint is not a lost usage anchor.
         val earlier = frozen.longLoopBacklog.getValue("current_auto")
         assertEquals(5, earlier.withinPreferenceSteps)
         val batched = earlier.copy(
             endTokens = 261141, minTokens = 244034, maxTokens = 271651, withinPreferenceSteps = 24,
-            trimEvents = 4, totalTrimmedItems = 23, prefixRewrites = 11, fullCompileCount = 36, commitCount = 4,
+            trimEvents = 4, totalTrimmedItems = 23, prefixRewrites = 11, fullCompileCount = 32, commitCount = 4,
             trajectory = listOf(271651, 248480, 252539, 256598, 260657, 264759, 268775, 244034,
                 248093, 252152, 256211, 260313, 264329, 268388, 248507, 252566,
                 256625, 260727, 264743, 268802, 248921, 252980, 257039, 261141),

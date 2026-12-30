@@ -31,6 +31,7 @@ data class MainInputSample(
     val reported: Int?,
     val cacheRead: Int?,
     val change: InputComparison,
+    val cacheWrite: Int? = null,
 ) {
     val measured get() = reported.takeIf { report == InputReport.SINGLE }
     val error get() = measured?.minus(estimated)
@@ -132,10 +133,13 @@ class MainInputWindow {
         val read = if (report == InputReport.SINGLE && input != null) {
             (usage.details?.cacheRead ?: usage.cachedTokens.takeIf { it > 0 })?.takeIf { it in 0..input }
         } else null
+        val write = if (read != null && input != null) {
+            usage.details?.cacheWrite?.takeIf { it in 0..(input - read) }
+        } else null
         prefix = selected.prefix.takeIf { bound }
         observedAt = now
         if (recent.size == 20) recent.removeFirst()
-        return MainInputSample(stepId, selected.inputTokens, selected.localTokens, report, input, read, comparison)
+        return MainInputSample(stepId, selected.inputTokens, selected.localTokens, report, input, read, comparison, write)
             .also(recent::addLast)
     }
 }
@@ -176,7 +180,7 @@ class InputOutlook internal constructor(
         val new = after.reuse.possible
         // Today's unchanged size minus yesterday's *selected* size excludes today's cleanup.
         val growth = if (last != null && previous != null && baseline.prefix?.extends(previous) == true) {
-            (baseline.localTokens - last.local).takeIf { it >= 0 }
+            baseline.prefix.businessGrowth(previous, baseline.localTokens.toLong() - last.local)
         } else null
         return InputComparison(before, after, baseline.localTokens - selected.localTokens,
             baseline.bodyBytes - selected.bodyBytes, if (old != null && new != null) (old - new).coerceAtLeast(0) else null,

@@ -42,13 +42,18 @@ import me.rerere.hugeicons.stroke.Clean
 import me.rerere.rikkahub.R
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.Surface
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val keepStepsTicks = listOf(1, 2, 4, 8, 12, 16, 20, 24, 32, 40)
-private val contextKTicks = listOf(4, 8, 16, 32, 64, 96, 128, 160, 200, 256, 272, 320, 400, 512, 544, 768, 1000)
+private val contextTicks = listOf(4, 8, 16, 32, 64, 96, 128, 160, 200, 256, 272, 320, 400, 512, 544, 768, 1000).map { it * 1000 }
 
-private val preferenceKTicks = listOf(0) + contextKTicks
+/** Older and cross-client values are real choices, not the nearest Android preset. */
+internal fun List<Int>.includingCurrent(value: Int) = if (value in this) this else (this + value).sorted()
+
+@Composable
+private fun tokenLabel(tokens: Int) = if (tokens % 1000 == 0) {
+    stringResource(R.string.auto_trim_context_value, tokens / 1000)
+} else stringResource(R.string.auto_trim_exact_tokens, tokens)
 
 @Composable
 fun ContextPolicyButton(
@@ -96,8 +101,8 @@ fun ContextPolicyPicker(
     onUpdateConfig: (ConversationAction.Policy) -> Unit,
 ) {
     fun update(field: String, next: ConversationContextPolicy) = onUpdateConfig(ConversationAction.Policy(next, setOf(field)))
-    val keepIndex = keepStepsTicks.indexOfNearest(config.keepRecentAgentSteps)
-    val contextIndex = preferenceKTicks.indexOfNearest(config.triggerTokens / 1000)
+    val keepTicks = keepStepsTicks.includingCurrent(config.keepRecentAgentSteps)
+    val preferenceTicks = (listOf(0) + contextTicks).includingCurrent(config.triggerTokens)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -143,13 +148,13 @@ fun ContextPolicyPicker(
                         TrimSlider(
                             title = stringResource(R.string.auto_trim_context),
                             desc = stringResource(R.string.auto_trim_context_desc),
-                            ticks = preferenceKTicks,
-                            index = contextIndex,
+                            ticks = preferenceTicks,
+                            index = preferenceTicks.indexOf(config.triggerTokens),
                             label = {
                                 if (it == 0) stringResource(R.string.auto_trim_adaptive)
-                                else stringResource(R.string.auto_trim_context_value, it)
+                                else tokenLabel(it)
                             },
-                            onSelect = { update("triggerTokens", config.copy(triggerTokens = it * 1000)) },
+                            onSelect = { update("triggerTokens", config.copy(triggerTokens = it)) },
                         )
                     }
                     if (config.triggerTokens > 0) {
@@ -173,8 +178,8 @@ fun ContextPolicyPicker(
                         TrimSlider(
                             title = stringResource(R.string.auto_trim_keep_steps),
                             desc = stringResource(R.string.auto_trim_keep_steps_desc),
-                            ticks = keepStepsTicks,
-                            index = keepIndex,
+                            ticks = keepTicks,
+                            index = keepTicks.indexOf(config.keepRecentAgentSteps),
                             label = { stringResource(R.string.auto_trim_keep_steps_value, it) },
                             onSelect = { update("keepRecentAgentSteps", config.copy(keepRecentAgentSteps = it)) },
                         )
@@ -189,14 +194,15 @@ fun ContextPolicyPicker(
                     headlineContent = { Text(stringResource(R.string.context_strict_limit)) },
                 )
                 config.strictInputTokens?.let { limit ->
+                    val strictTicks = contextTicks.includingCurrent(limit)
                     formItem {
                         TrimSlider(
                             title = stringResource(R.string.context_strict_input),
                             desc = stringResource(R.string.context_strict_desc),
-                            ticks = contextKTicks,
-                            index = contextKTicks.indexOfNearest(limit / 1000),
-                            label = { stringResource(R.string.auto_trim_context_value, it) },
-                            onSelect = { update("strictInputTokens", config.copy(strictInputTokens = it * 1000)) },
+                            ticks = strictTicks,
+                            index = strictTicks.indexOf(limit),
+                            label = { tokenLabel(it) },
+                            onSelect = { update("strictInputTokens", config.copy(strictInputTokens = it)) },
                         )
                     }
                 }
@@ -298,20 +304,4 @@ private fun ContextPolicyHero(enabled: Boolean, modifier: Modifier = Modifier) {
         },
         modifier = modifier,
     )
-}
-
-/** 找到最接近的档位下标；旧数据里的值不在档位表上时落到最近的档位 */
-private fun List<Int>.indexOfNearest(value: Int): Int {
-    val exact = indexOf(value)
-    if (exact >= 0) return exact
-    var best = 0
-    var bestDistance = Int.MAX_VALUE
-    forEachIndexed { i, tick ->
-        val distance = abs(tick - value)
-        if (distance < bestDistance) {
-            best = i
-            bestDistance = distance
-        }
-    }
-    return best
 }

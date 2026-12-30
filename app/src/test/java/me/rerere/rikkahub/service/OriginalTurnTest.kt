@@ -1919,6 +1919,43 @@ class OriginalTurnTest {
         assertFalse(requests.last().any { it.toText() == "late" })
     }
 
+    @Test fun `eight business steps retire the preceding log even when every later response includes a parallel mark`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy =
+            ConversationContextPolicy(keepRecentAgentSteps = 0, triggerTokens = 30_000, allowHandoff = false))) }
+        report = { null }
+        tools = listOf(Tool("workspace_shell", "build", isReadOnly = true) {
+            text("log-${++reads}:" + "x".repeat(56_000))
+        })
+        send = { n ->
+            if (n > 8) text("done") else buildList {
+                val log = UIMessagePart.Tool("log$n", "workspace_shell", "{}")
+                if (n % 2 == 1) add(log)
+                if (n > 1) add(UIMessagePart.Tool("mark$n", SESSION_STATE,
+                    """{"action":"processed","ref":"call:log${n - 1}"}"""))
+                if (n % 2 == 0) add(log)
+            }
+        }
+        val budgets = preparedTurn(settings, notes = true).drop(1)
+        assertEquals(9, requests.size)
+        assertEquals(8, reads)
+        reopen()
+        val saved = ContextHistory(chat)
+        assertEquals(7, saved.work.processed.size)
+        assertNull(saved.work.progressAt)
+        assertEquals((1..7).map { "log$it" }.toSet(), saved.state.trimmed.map { it.toolCallId }.toSet())
+        assertTrue(budgets.map { it.inputTokens }.toString(), budgets.all { it.inputTokens <= 30_000 })
+        val reader = ConversationHistoryReader(database.archives, chat.id) { saved.modelBranch }
+        for (i in 1..8) {
+            val sent = requests[i].flatMap { it.getTools() }
+            assertEquals(i - 1, sent.count { it.toolName == SESSION_STATE })
+            assertEquals(1, sent.count { call -> call.output.any { it is UIMessagePart.Text && it.text.startsWith("log-$i:") } })
+            if (i > 1) assertFalse(sent.any { call -> call.output.any { it is UIMessagePart.Text && it.text.startsWith("log-${i - 1}:") } })
+            val ref = reader.search("log-$i:", tool = "workspace_shell").hits.single().ref
+            assertTrue("log-$i:" in reader.read(ref, limit = 128).content)
+        }
+    }
+
     @Test fun `processed is a committed batch judgement not a new model step or permission`() = scenario {
         val root = Files.createTempDirectory("processed-research").toFile()
         try {
@@ -1957,6 +1994,7 @@ class OriginalTurnTest {
             val records = root.listFiles()!!.flatMap { it.readLines() }
             assertFalse(records.any { secret in it || "call:wrong" in it })
             val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
+            assertEquals(listOf(7, 7, 7), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
             assertEquals(2, events.filterIsInstance<ResearchEvent.Staged>().single().refs.size)
             assertEquals(2, events.filterIsInstance<ResearchEvent.Work>().single { it.use == WorkUse.COMMITTED }.processed.size)
             assertEquals(2, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
@@ -2123,8 +2161,9 @@ class OriginalTurnTest {
         assertFalse("draft only" in snapshot() || "no edits this time" in snapshot())
         // The first synthetic message is normally the system prompt, not the decision.
         fun prefix() = requests.last().let { rows ->
-            val end = rows.indexOfFirst { it.isSynthetic && first.id in it.toText() && second.id in it.toText() }
-            assertTrue(end > 0)
+            val start = rows.indexOfFirst { it.isSynthetic && first.id in it.toText() }
+            val end = rows.indexOfFirst { it.isSynthetic && second.id in it.toText() }
+            assertTrue(start > 0 && end > start)
             rows.take(end + 1).map { Triple(it.id, it.role, it.parts) }
         }
         val baseline = prefix()

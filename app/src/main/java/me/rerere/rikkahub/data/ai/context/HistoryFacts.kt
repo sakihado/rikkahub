@@ -28,6 +28,9 @@ internal class HistoryFacts(private val history: ContextHistory) {
     val personal = messages.lastOrNull { it.personalInput }?.id
     val inputs = messages.drop(current).filter { it.role == MessageRole.USER && !it.isNoticeOnly && !it.isSynthetic }.mapTo(mutableSetOf()) { it.id }
     val groups by lazy { history.units.filter { it.batch != null }.groupBy { checkNotNull(it.batch) } }
+    // A receipt participates in protocol, locking and completion, but is not evidence
+    // the agent can mark, fold or recover. Never use this subset for a cut or grant.
+    val evidence by lazy { groups.mapValues { (_, units) -> units.filterNot { it.part.isDerivedReceipt } } }
     private val locked by lazy { groups.filterValues { units -> units.any { it.hard } }.keys }
     private val uncertain by lazy {
         messages.filterIndexed { index, message ->
@@ -56,7 +59,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
     fun recent(keep: Int): Set<BatchKey> {
         if (keep != 0) return timeline.takeLast(keep.coerceAtLeast(1)).toSet()
         return adaptiveBatches(timeline, history.state.policy) { key ->
-            business.getValue(key).all { unit ->
+            evidence.getValue(key).all { unit ->
                 val part = unit.part as UIMessagePart.Tool
                 part.recoverable && part.output.all { it is UIMessagePart.Text }
             }
@@ -65,7 +68,9 @@ internal class HistoryFacts(private val history: ContextHistory) {
 
     /** A mixed batch records only what preceded it, regardless of where the note sits among siblings. */
     val remindProgress by lazy {
-        val tail = messages.lastOrNull() ?: return@lazy false
+        // Runtime notices may follow the last call within the same immutable answer.
+        // Do not look through a new input, another answer, or a control-only response.
+        val tail = messages.lastOrNull { !it.isNoticeOnly || it.originalSite?.questionId == null } ?: return@lazy false
         if (tail.role != MessageRole.ASSISTANT || tail.parts.none { it is UIMessagePart.Tool }) return@lazy false
         val last = completed.keys.lastOrNull() ?: return@lazy false
         if (last != latest || last.messageId != tail.id) return@lazy false

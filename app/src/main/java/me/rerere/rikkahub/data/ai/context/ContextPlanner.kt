@@ -143,15 +143,16 @@ internal class ProtectionWindow(
         groups.filterValues { units -> units.any { material(it) == MaterialUse.ACTIVE } }.keys
     }
 
-    fun redundant(batch: BatchKey?) = groups[batch].orEmpty().all {
-        it.covered || it.folded || information.redundant(material(it))
-    }
+    fun redundant(batch: BatchKey?) = facts.evidence[batch]?.let { items ->
+        items.isNotEmpty() && items.all { it.covered || it.folded || information.redundant(material(it)) }
+    } == true
 
     // Only a fully processed, independently recoverable business batch can leave the
     // adaptive reference period early. Never shorten a handoff cut or a manual hold.
     private fun finished(batch: BatchKey?): Boolean {
         if (!resources.automatic || keepSteps != 0 || batch == facts.timeline.lastOrNull()) return false
-        return groups[batch].orEmpty().all { unit ->
+        val items = facts.evidence[batch] ?: return false
+        return items.isNotEmpty() && items.all { unit ->
             unit.part.recoverable && !unit.hard && UseSignal.PROCESSED in signals[unit.key].orEmpty()
         }
     }

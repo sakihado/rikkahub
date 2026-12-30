@@ -1804,6 +1804,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="auto_trim_context">偏好输入规模</string>
   <string name="auto_trim_adaptive">自适应</string>
   <string name="auto_trim_context_desc">自适应按当前任务和可用空间调整。为保留活跃资料，输入可以超过偏好值。1K = 1,000 token。</string>
+  <string name="auto_trim_exact_tokens">%1$d tokens</string>
   <string name="auto_trim_context_value">%1$dK token</string>
   <string name="context_message_exclude">从上下文中排除</string>
   <string name="context_message_include">重新纳入上下文</string>

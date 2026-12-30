@@ -243,6 +243,51 @@ class AdaptiveContextTest {
         assertEquals(listOf(book.original.first()), prepare(ContextHistory(book.original, excluded)).request.messages)
     }
 
+    @Test fun `under preference activation can exchange ordinary logs but never take a protected or manual item`() = runTest {
+        fun log(id: String, n: Int, size: Int) = UIMessagePart.Tool(id, "workspace_shell", "{}",
+            listOf(UIMessagePart.Text(id.repeat(size))), stepIndex = n)
+        val old = log("a", 1, 32_000)
+        val wanted = log("b", 2, 16_000)
+        val tail = log("c", 3, 100)
+        val row = UIMessage.assistant("").copy(parts = listOf(old, wanted, tail), committedPartCount = 3)
+        val raw = ContextHistory(listOf(UIMessage.user("inspect"), row), state.copy(policy = state.policy.copy(
+            triggerTokens = 10_000, allowHandoff = false)))
+        val folded = raw.trimmed(raw.trimCandidates(null).filter { it.toolCallId == "b" })
+        val untouched = prepare(folded)
+        assertTrue(untouched.budget.inputTokens in 7000..9999)
+        assertEquals(folded.state.trimmed, untouched.state.trimmed)
+        val change = WorkChange(raw.ids, 3, checkNotNull(raw.workSources.version(3)), WorkPatch(activate = historyRef(row.id, wanted)))
+        val active = folded.copy(state = folded.state.copy(work = listOf(change)))
+        val result = prepare(active)
+        assertEquals(listOf("a"), result.state.trimmed.map { it.toolCallId })
+        assertTrue(result.budget.inputTokens < 10_000)
+        assertTrue(wanted in result.request.messages.flatMap { it.getTools() })
+        assertEquals(result.state.trimmed, prepare(active.copy(state = result.state)).state.trimmed)
+        val pinned = active.applyCommand(ContextCommand(row.id, active.statusFor(row.id)!!.version, ContextAction.PIN_TOOL, 0), null)
+        assertEquals(folded.state.trimmed, prepare(pinned).state.trimmed)
+        val manual = active.copy(state = active.state.copy(trimmed = setOf(active.state.trimmed.single().copy(manual = true))))
+        assertEquals(manual.state.trimmed, prepare(manual).state.trimmed)
+        val held = active.copy(state = active.state.copy(policy = active.state.policy.copy(keepRecentAgentSteps = 8)))
+        assertEquals(held.state.trimmed, prepare(held).state.trimmed)
+        val strict = active.copy(state = active.state.copy(policy = active.state.policy.copy(strictInputTokens = 9_000)))
+        assertEquals(result.state.trimmed, prepare(strict).state.trimmed)
+
+        // The predicted swap fits, the complete measured projection does not. An
+        // unrelated request-body increase must not publish the intermediate eviction.
+        var checked = false
+        val declined = local.prepare(active, { throw it }) { projection ->
+            val messages = projection.render().requestHistory()
+            val next = StepRequest(messages, TextGenerationParams(large)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
+            if (wanted in messages.flatMap { it.getTools() } && old !in messages.flatMap { it.getTools() }) {
+                checked = true
+                next.copy(budget = next.budget.copy(bodyLimit = 1))
+            } else next
+        }
+        assertTrue(checked)
+        assertNull(declined.record)
+        assertEquals(folded.state.trimmed, declined.state.trimmed)
+    }
+
     @Test
     fun `automatic stage can expand and be reused while a revised or manual card stays applied`() = runTest {
         val book = UIMessage.user("evidence".repeat(5000))

@@ -13,7 +13,7 @@ import me.rerere.ai.util.estimateTextTokens
 import me.rerere.ai.util.replayPayload
 
 /** Provenance on generated request text only. Never infer a category from a user-supplied string. */
-enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY, MOVING_NOTE }
+enum class ProjectedText { ATTACHMENT, REFERENCE, SUMMARY, MOVING_NOTE, PROGRESS_HINT }
 
 private const val CONTEXT_SOURCE = "context_source"
 

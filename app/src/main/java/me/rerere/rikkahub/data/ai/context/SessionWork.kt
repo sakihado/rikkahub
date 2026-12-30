@@ -62,24 +62,24 @@ internal data class SessionWork(
     val active: Set<String>,
     val phaseEnds: List<WorkChange>,
     val anchor: Uuid?,
-    val decisions: Map<String, WorkDecision>,
-    val decisionAnchor: Uuid?,
+    val decisionChanges: Map<String, WorkChange>,
     val progressAt: WorkChange?,
     val processed: Map<String, WorkChange>,
 ) {
+    val decisions by lazy { decisionChanges.mapValues { checkNotNull(it.value.patch.decision) } }
     val phaseEnd get() = phaseEnds.lastOrNull()
     // A message ID alone cannot choose between two end_phase receipts in the same reply.
     private val endCounts by lazy { phaseEnds.groupingBy { it.branch.last() }.eachCount() }
     val boundaries get() = endCounts.keys
     val addressablePhases by lazy { endCounts.filterValues { it == 1 }.keys }
 
-    private fun decisionText() = decisions.values.joinToString("\n") { entry ->
+    private fun decisionText(entries: Collection<WorkDecision>) = entries.joinToString("\n") { entry ->
         val refs = listOfNotNull(entry.source, entry.basis).joinToString()
         "Task decision ${entry.id} [${entry.scope}] ($refs): ${entry.text}"
     }
 
-    fun agentText(includeTask: Boolean = true, includeDecisions: Boolean = true) = buildString {
-        if (includeDecisions && decisions.isNotEmpty()) appendLine(decisionText())
+    fun agentText(includeTask: Boolean = true, entries: Collection<WorkDecision> = decisions.values) = buildString {
+        if (entries.isNotEmpty()) appendLine(decisionText(entries))
         if (!includeTask) return@buildString
         fun field(label: String, value: String?) {
             if (!value.isNullOrBlank()) appendLine("$label: $value")
@@ -92,11 +92,15 @@ internal data class SessionWork(
         field("Active references", active.joinToString())
     }.trimEnd()
 
-    fun prompt(user: Boolean = true, agent: Boolean = true, decisions: Boolean = agent) = buildString {
+    fun prompt(
+        user: Boolean = true,
+        agent: Boolean = true,
+        entries: Collection<WorkDecision> = if (agent) decisions.values else emptyList(),
+    ) = buildString {
         if (user && !agreement?.text.isNullOrBlank()) {
             appendLine("User agreement${if (agreement.locked) " (locked)" else ""}: ${agreement.text}")
         }
-        val status = agentText(includeTask = agent, includeDecisions = decisions)
+        val status = agentText(includeTask = agent, entries = entries)
         if (status.isNotEmpty()) appendLine("Committed session working memory — Agent notes (fallible):\n$status")
     }.trimEnd().takeIf { it.isNotEmpty() }?.let {
         "[Session snapshot, not a new request or permission. New user instructions override old notes.]\n$it"
@@ -107,8 +111,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     val agreement = state.agreements.lastOrNull { nodeIds.hasPrefix(it.branch) }
     var anchor: Uuid? = null
     var task = WorkPatch()
-    val decisions = linkedMapOf<String, WorkDecision>()
-    var decisionAnchor: Uuid? = null
+    val decisions = linkedMapOf<String, WorkChange>()
     var progressAt: WorkChange? = null
     val active = linkedSetOf<String>()
     val processed = mutableMapOf<String, WorkChange>()
@@ -128,8 +131,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
                 continue
             }
             noteOrigins?.accepted(change)
-            if (decision.status == WorkDecision.Status.ACTIVE) decisions[decision.id] = decision
-            decisionAnchor = change.branch.last()
+            if (decision.status == WorkDecision.Status.ACTIVE) decisions[decision.id] = change
             continue
         }
         noteOrigins?.accepted(change)
@@ -164,7 +166,7 @@ internal fun ContextHistory.resolveWork(): SessionWork {
             progressAt = change
         }
     }
-    return SessionWork(agreement, task, active, phaseEnds, anchor, decisions, decisionAnchor, progressAt, processed)
+    return SessionWork(agreement, task, active, phaseEnds, anchor, decisions, progressAt, processed)
 }
 
 internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version: String): ConversationContext {

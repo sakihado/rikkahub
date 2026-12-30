@@ -17,6 +17,7 @@ import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.ai.includingCurrent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -27,6 +28,13 @@ import org.junit.Test
 import kotlin.time.Instant
 
 class ChatUiInteractionStateTest {
+    @Test fun `context slider preserves a non preset batch count and an exact strict limit`() {
+        val ticks = listOf(1, 2, 4, 8)
+        assertEquals(listOf(1, 2, 4, 5, 8), ticks.includingCurrent(5))
+        assertEquals(ticks, ticks.includingCurrent(8))
+        assertEquals(listOf(4100, 8000), listOf(8000).includingCurrent(4100))
+    }
+
     @Test
     fun `missing steps preserve the last measured speed and context until reports resume`() {
         val page = ChatUiInteractionState()

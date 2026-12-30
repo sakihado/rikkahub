@@ -151,7 +151,7 @@ internal class SessionContext(
         history.noteOrigins = NoteOrigins()
         research.record {
             val policy = history.state.policy
-            ResearchEvent.Prepare(6, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+            ResearchEvent.Prepare(7, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
                 policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
                 step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
         }
@@ -265,7 +265,7 @@ internal class SessionContext(
             else -> prepared.record?.result
         }
         turn.scope.research?.let { research ->
-            history.noteOrigins?.report(research)
+            history.noteOrigins?.report(research, history.work)
             research.result(ResearchStage.READY, selected, prepared)
         }
         onPrepared(prepared.request, selected, live)

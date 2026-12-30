@@ -19,6 +19,9 @@ object WorkloadPolicy : ResourcePolicy {
                 add(item)
                 remaining -= item.tokens
             }
+            // If none fits, measure one legal reversal to size a possible exchange. This
+            // is only a trial; the automatic selector checks the final combined limits.
+            if (isEmpty()) ordered.firstOrNull { it.requires.isEmpty() }?.let(::add)
         }
     }
 

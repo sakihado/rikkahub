@@ -135,11 +135,12 @@ internal class ContextManager(
         val start = System.nanoTime()
         val policy = history.state.policy
         suspend fun measure(
-            value: ContextHistory, receipt: String? = retryReceipt, remind: Boolean = false,
+            value: ContextHistory, receipt: String? = retryReceipt, compiled: StepRequest? = null,
         ): PreparedModelRequest {
             val t = System.nanoTime()
             research?.projecting()
-            val prepared = project(ContextProjection(value, receipt, remind))
+            val prepared = compiled?.measure(provider, trackPrefix = true, meter = meter)
+                ?: project(ContextProjection(value, receipt))
             val local = prepared.copy(budget = prepared.budget.forChat(policy.strictInputTokens, previous))
             val result = if (value === history && previous == null && chat != null && provider != null) {
                 local.copy(budget = local.restoreUsage(history, chat, provider))
@@ -181,15 +182,14 @@ internal class ContextManager(
         // the very same compiler pass and dispatch limits; never free space to accommodate it.
         suspend fun finish(value: ContextHistory, record: MaintenanceRecord? = null): PreparedContext {
             checkDispatch(request.budget)
-            // A one-off note also breaks exact-prefix calibration on the following request.
-            // Do not spend space just reclaimed from the user's work (or even compile a hint
-            // when the untouched request is at the preferred size or a hard limit).
+            // Recheck the actual hinted request, including framing and transport limits.
+            // Never spend space just reclaimed from the user's work.
             val high = minOf(initial.inputLimit, policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE)
             if (!rejected && initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
-                request.step.params.tools.any { it.name == SESSION_STATE } && history.facts.remindProgress) {
-                val hintReceipt = blocked ?: if (agent == null) null else record?.result ?: "disabled"
+                request.step.params.tools.any { it.name == SESSION_STATE } && history.facts.remindProgress &&
+                request.beforeReplay.messages.isNotEmpty()) {
                 try {
-                    val hinted = measure(value, hintReceipt, remind = true)
+                    val hinted = measure(value, compiled = request.beforeReplay.withProgressHint())
                     val budget = hinted.budget.forRewriteOf(initial)
                     if (budget.fits && budget.canSendChat && budget.inputTokens <= high) {
                         request = hinted.copy(budget = budget)

@@ -1818,6 +1818,7 @@
   <string name="auto_trim_context">Preferred input size</string>
   <string name="auto_trim_adaptive">Adaptive</string>
   <string name="auto_trim_context_desc">Adaptive follows the current workload. A preferred size may be exceeded to keep active evidence. 1K = 1,000 tokens.</string>
+  <string name="auto_trim_exact_tokens">%1$d tokens</string>
   <string name="auto_trim_context_value">%1$dK tokens</string>
   <string name="context_message_exclude">Exclude from context</string>
   <string name="context_message_include">Include in context</string>

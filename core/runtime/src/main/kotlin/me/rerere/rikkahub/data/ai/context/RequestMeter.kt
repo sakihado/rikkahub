@@ -42,7 +42,13 @@ enum class MeasurementScope {
     IDLE_HISTORY,
 }
 
-data class PreparedModelRequest(val step: StepRequest, val budget: RequestBudget)
+data class PreparedModelRequest(
+    val step: StepRequest,
+    val budget: RequestBudget,
+    // Preparation-local input for a final, request-only note. Not for dispatch: a target
+    // can drop signed parts, downgrade tools or add a continuation during measurement.
+    val beforeReplay: StepRequest = step,
+)
 
 data class SliceMeasurement(val tokens: Long, val bytes: Long)
 
@@ -302,6 +308,7 @@ private class EngineRequestMeter(
                 localMedia = media.local,
                 scope = scope,
             ),
+            beforeReplay = step,
         )
     }
 

@@ -168,3 +168,39 @@ and 6961 / 6961 for each managed trajectory. Main output is identical and omitte
 assumptions the compliance gain is **not** a cost gain. Even moving a short reminder forfeits
 all cache in this simulation. Real gateways may reuse a long common prefix; compare actual reports
 and where it broke, rather than pricing every rewrite as a complete miss in the online selector.
+
+## C07 review controls
+
+Use `d5f1c6bb` as the before revision. `ContextBaselineTest` still checks every input size
+and both aggregate wire digests against the C06 expectations. Keep the synthetic reports
+fixed: a hint transition counts as a miss in the coarse proxy (even when the business
+prefix extends). The separate calibration counter checks continuity across that transition.
+
+| 24-step C01 task | Within 272K | Total input | Coarse prefix changes | Lost calibration | Full prompt compilations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Backlog | 24 | 6189030 | 11 | 11 → 4 | 36 → 32 |
+| Sliding, explicit 8 | 24 | 6455493 | 19 | 19 → 19 | 48 → 48 |
+
+The four hinted requests still require a second **measurement** of the compiled input,
+including provider projection, payload, transport and hard limits. They do not recompile the
+prompt or rerun tool prompts. No additional model step or handoff. This is not a measured
+cache or price improvement. The sensitivity calculation above still applies. In one local
+ARM64 PRoot v2 run before / after the fix, elapsed time for the managed 24-step runs was
+980 / 925 ms (backlog) and 769 / 720 ms (sliding); heap deltas were 0 / 0 and 39298 / 0 KiB.
+Heap deltas are clamped at zero across GC, not allocation counts or peak memory. These are
+samples, not a benchmark claim.
+
+Other controls (all offline):
+
+- `OriginalTurnTest` issues eight 56,000-character business logs. Steps 2–8 also mark the
+  preceding result, alternating the order of calls. All seven changes survive a reopen.
+  Previously only five logs had left by the last request. Check each outgoing projection,
+  receipt slots and original reads, not just the final count. `SessionWorkTest` varies three
+  receipt types, parallel uncertainty, explicit holds, decision placement and revocation.
+- `AutomaticSelectionTest` changes tier exposure with a 1,500-token error or 3,500-token
+  growth, and compares a 13K loss against a 248K loss on the **same** baseline. It also
+  separates a single cache miss after a hit from cold start and repeated misses. All quotes
+  are injected fixtures; production has no trusted quote by default.
+- `AdaptiveContextTest` starts below the preference with a folded dependency. Only the
+  active case can use an ordinary log as exchange space. An unacceptable combined request
+  must leave the starting view intact, even if the intermediate trim measured well.

@@ -282,18 +282,13 @@ internal enum class NoteField { GOAL, PROGRESS, CONFIRMED, PROPOSED, OPEN, ACTIV
 /** Follow the resolver's own validity and replacement checks. Do not replay a tool or re-hash evidence. */
 internal class NoteOrigins {
     private val fields = mutableMapOf<NoteField, WorkChange>()
-    private val decisions = mutableMapOf<String, WorkChange>()
     private val active = mutableMapOf<String, WorkChange>()
     private val invalid = mutableListOf<WorkChange>()
 
     fun invalid(change: WorkChange) { invalid += change }
 
     fun accepted(change: WorkChange) = with(change.patch) {
-        decision?.let { item ->
-            decisions.remove(item.target)
-            if (item.status == WorkDecision.Status.ACTIVE) decisions[item.id] = change
-            return@with
-        }
+        if (decision != null) return@with
         if (endPhase) {
             fields.clear()
             active.clear()
@@ -312,8 +307,8 @@ internal class NoteOrigins {
         release?.split(',')?.forEach { active.remove(it) }
     }
 
-    fun report(to: ContextResearch) {
-        val origins = fields.values + active.values + decisions.values
+    fun report(to: ContextResearch, work: SessionWork) {
+        val origins = fields.values + active.values + work.decisionChanges.values
         origins.distinctBy { it.version }.forEach { change ->
             to.work(change, WorkUse.INCLUDED, buildSet {
                 fields.forEach { (field, owner) -> if (owner === change) add(field) }

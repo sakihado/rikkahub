@@ -35,6 +35,7 @@ data class InputPrefix(
     val order: List<PrefixBlock> = emptyList(),
     val schemaTokens: Int = 0,
     val cache: CacheConditions = CacheConditions(),
+    val hintTokens: Long = 0,
 ) {
     /** Structural ceiling, not a prediction of a hit. A changed file has no reliable token offset. */
     fun commonTokens(other: InputPrefix): Int? {
@@ -56,6 +57,9 @@ data class InputPrefix(
             boundaries[it] == previous.boundaries[it]
         }
 }
+
+internal fun InputPrefix.businessGrowth(previous: InputPrefix, totalDelta: Long): Int? =
+    (totalDelta - hintTokens + previous.hintTokens).takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
 
 /** Capture the local sources actually present on the wire, including nested tool output.
  * Unknown/remote media cannot establish a usage anchor. Do not fetch it to compare projections. */
@@ -124,12 +128,20 @@ internal fun StepRequest.inputPrefix(
     // A compiler note can follow a growing reply. Count its payload, compare it separately,
     // and never infer mobility from user text or skip other synthetic messages (e.g. handoffs).
     val notes = mutableListOf<String>()
+    var hintTokens = 0L
     val counted = order.iterator()
     val boundaries = buildList {
         // The counted view retains protocol metadata but skips parser-only file companions
         // and reasoning slots the encoder never emits.
         for (message in visible) {
             val note = if (message.isSynthetic) message.parts.singleOrNull() else null
+            if (note != null && note.projectedSource == ProjectedText.PROGRESS_HINT.name) {
+                // A compiler-only nudge has no persistent contents to match, but stays in
+                // order for commonTokens and in the full token/byte cost for dispatch.
+                counted.next()
+                hintTokens += listOf(message).messageTokens()
+                continue
+            }
             if (note != null && note.projectedSource == ProjectedText.MOVING_NOTE.name) {
                 notes += "${message.role}:${counted.next().version}"
                 continue
@@ -142,7 +154,7 @@ internal fun StepRequest.inputPrefix(
         ClaudePromptCacheTtl.FIVE_MINUTES -> 300_000L
         ClaudePromptCacheTtl.ONE_HOUR -> 3_600_000L
     } else null
-    return InputPrefix(protocol, boundaries, notes, media, order, schemaTokens, CacheConditions(ttl))
+    return InputPrefix(protocol, boundaries, notes, media, order, schemaTokens, CacheConditions(ttl), hintTokens)
 }
 
 /** Keep the existing display key. A channel match or a transcript key alone says nothing
@@ -225,7 +237,7 @@ fun RequestBudget.forChat(strict: Int?, previous: InputObservation?): RequestBud
     val anchor = base.fallback ?: base.reported
     val next = (anchor + delta).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     // Retain a decaying peak so a tiny acknowledgement after a large result doesn't erase the signal.
-    val growth = maxOf(next - anchor, base.trend.growth / 2)
+    val growth = maxOf(prefix.businessGrowth(base.prefix, delta) ?: 0, base.trend.growth / 2)
     return copy(inputLimit = limit, capacity = limits, inputTokens = next,
         reportedBase = base.reported.takeIf { base.fallback == null },
         ignoredInput = base.reported.takeIf { base.fallback != null },
