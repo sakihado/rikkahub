@@ -62,6 +62,7 @@ abstract class LocalStrategyReplay {
         val paths: List<ResearchEvent.Path>, val choice: ResearchEvent.Choice,
         val p0: Int?, val p1: Int?, val restored: Set<String>, val marks: List<MarkStatus>,
         val trials: List<Int>, val growth: Int?, val measured: Boolean, val output: Int,
+        val actual: String, val lookup: Boolean, val tested: String,
     ) {
         // Structural floors, not the billed misses (input - read). Keep cold start separate.
         val remaining get() = p1?.let { input - it }
@@ -107,16 +108,20 @@ abstract class LocalStrategyReplay {
         probes: List<Probe> = emptyList(), controls: Map<Int, Control> = emptyMap(),
         prose: Int = 0, invalidateAt: Int? = null, missing: Boolean = false,
         window: MainInputWindow = MainInputWindow(),
+        hitPercent: Int = 85, changeAt: Int? = null, switchAt: Int? = null, coldAt: Int? = null,
     ): List<Step> {
         val model = C01.defaultModel(providerInputLimit = cap)
         val provider = C01.defaultResponsesProvider().copy(models = listOf(model))
-        val compiler = C01.offlineCompiler(provider, model)
+
+        val defaultCompiler = C01.offlineCompiler(provider, model)
         val tools = C01.baselineTools()
         val params = TextGenerationParams(model, tools = tools, sessionId = task.name)
         val policy = task.initialState.policy.copy(enabled = enabled, allowHandoff = false, keepRecentAgentSteps = keep)
         var state = originalWorkload(task.initialMessages, task.initialState.copy(policy = policy)).state
         val file = folder.newFile()
-        val scope = SampleScope(task.name, emptyList(), emptySet(), InputPreference(policy.triggerTokens, policy.targetPercent))
+        val preference = policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) }
+        val scope = SampleScope(task.name, emptyList(), emptySet(), preference)
+        var live = window
         var previous: InputObservation? = null
         var reply = task.initialMessages.last()
         val steps = mutableListOf<Step>()
@@ -128,9 +133,8 @@ abstract class LocalStrategyReplay {
         val startHeap = heap()
         val start = System.nanoTime()
 
-        suspend fun send(business: Int, addition: UIMessagePart.Tool): Pair<ContextHistory, String>? {
+        suspend fun send(business: Int, addition: UIMessagePart.Tool, lookup: Boolean = false): Pair<ContextHistory, String>? {
             val next = checkNotNull(reply.stepCount) + 1
-            val lookup = addition.toolName == "conversation_history"
             val control = controls[business]?.takeUnless { lookup }
             val parts = buildList {
                 addAll(reply.parts)
@@ -147,16 +151,37 @@ abstract class LocalStrategyReplay {
                 // Same schema size; the reordered tool table breaks the natural prefix, not the branch.
                 params.copy(tools = tools.reversed())
             } else params
+            // The test arm sees only the committed branch, never the probe schedule or future edits.
+            val arm = resource as? SupplementPolicy
+            arm?.bind(history)
+            if (!lookup && business == coldAt) {
+                live = MainInputWindow()
+                previous = null
+                arm?.previousPrefix = null
+            }
             val trace = Trace(resource)
-            val manager = ContextManager(provider, meter = AppRequestMeter, policy = trace) { _, _ -> error("no handoff") }
             val events = mutableListOf<ResearchEvent>()
             val research = ContextResearch({ true }, { events.add(it) }, { error("lost observation") })
             val now = steps.size.toLong() + 1
-            val outlook = window.outlook(scope, quote.rates, now)
+            val switched = switchAt != null && business >= switchAt
+            val route = if (switched) provider.copy(baseUrl = "https://other.invalid") else provider
+            val compiler = if (switched) C01.offlineCompiler(route, model) else defaultCompiler
+            val manager = ContextManager(route, meter = AppRequestMeter, policy = trace) { _, _ -> error("no handoff") }
+            val current = if (switched) SampleScope("other", emptyList(), emptySet(), preference) else scope
+            val outlook = live.outlook(current, quote.rates, now)
+            check((outlook.feedback == null) == (preference == null))
             val prepared = try {
                 manager.prepare(history, { throw it }, previous, outlook = outlook, research = research) {
                     compiles++
-                    compiler.compile(it, settings, null).measure(provider, trackPrefix = true, meter = AppRequestMeter)
+                    val request = compiler.compile(it, settings, null)
+                    // Equal-size synthetic instruction in the same slot in *every* projection.
+                    val changed = if (changeAt == null) request else request.copy(messages = request.messages.map { row ->
+                        if (row.id != C01.fixedUuid(602)) row else row.copy(parts = row.parts.map { part ->
+                            if (part !is UIMessagePart.Text || business < changeAt) part
+                            else part.copy(text = part.text.replace("phase A", "phase B"))
+                        })
+                    })
+                    changed.measure(route, trackPrefix = true, meter = AppRequestMeter)
                 }
             } catch (e: ContextStateException) {
                 if (cap != 300_000 || !e.budgetExceeded) throw e
@@ -180,13 +205,15 @@ abstract class LocalStrategyReplay {
             val held = history.facts.groups.filterKeys { guard.soft(it) }.values.flatten()
                 .mapNotNull { it.part as? UIMessagePart.Tool }.map { it.toolCallId }.toSet()
             val sent = prepared.request.messages.flatMap { it.getTools() }.associateBy { it.toolCallId }
-            for (part in reply.getTools()) {
+            val runningTools = reply.getTools()
+            val runningIds = runningTools.mapTo(mutableSetOf()) { it.toolCallId }
+            for (part in task.initialMessages.dropLast(1).flatMap { it.getTools() } + runningTools) {
                 if (part.toolName == SESSION_STATE) {
                     check(sent[part.toolCallId]?.input == "{}" && sent[part.toolCallId]?.output == part.output)
                     continue
                 }
                 if (part.toolCallId in held) check(part.toolCallId !in removed)
-                if (controls.isEmpty()) {
+                if (controls.isEmpty() && part.toolCallId in runningIds) {
                     val age = if (keep > 0) keep else when (policy.targetPercent) {
                         60, 70 -> 4
                         90, 95 -> 2
@@ -196,7 +223,8 @@ abstract class LocalStrategyReplay {
                 }
                 check((sent[part.toolCallId]?.output == part.output) == (part.toolCallId !in folded)) { part.toolCallId }
             }
-            val wire = C01.captureWireBody(provider, prepared.request)
+            val wire = C01.captureWireBody(route, prepared.request)
+            if (changeAt != null) check((if (business < changeAt) "phase A" else "phase B") in wire)
             check(addition.toolCallId in wire && model.modelId in wire && "conversation_history" in wire)
             check(if (state.pins.isEmpty()) "constraints: metric=ok" in wire else
                 "core-spec: metric=ok" in wire && "design-doc: metric=ok" in wire)
@@ -204,11 +232,12 @@ abstract class LocalStrategyReplay {
             val size = budget.inputTokens
             check(size == budget.localTokens)
             val prefix = checkNotNull(budget.prefix)
+            arm?.previousPrefix = prefix.commonTokens(prefix)
             val last = previous?.prefix
-            if (last != null) check(change.additionalRewrite != null && change.selected.reuse.possible != null)
+            if (last != null && business != switchAt) check(change.additionalRewrite != null && change.selected.reuse.possible != null)
             val read = if (coarse) {
                 if (last != null && prefix.extends(last) && prefix.hintTokens == last.hintTokens) size * 85 / 100 else 0
-            } else minOf(size, change.selected.reuse.possible ?: 0) * 85 / 100
+            } else minOf(size, change.selected.reuse.possible ?: 0) * hitPercent / 100
             // Mixed calls are not free: debit the extra output envelope and arguments once,
             // in addition to measuring the actual replayed receipt in every subsequent input.
             val output = 128 + if (control == null) 0 else (parts.last() as UIMessagePart.Tool).let {
@@ -218,11 +247,13 @@ abstract class LocalStrategyReplay {
                 details = if (coarse) null else TokenDetails(size, 0, read, size - read, output))
             previous = budget.observation(usage)
             check((previous == null) == missing)
-            val sample = window.complete(scope, C01.fixedUuid(7000 + steps.size), budget, change, usage, true, now)
+            val sample = live.complete(current, C01.fixedUuid(7000 + steps.size), budget, change, usage, true, now)
             if (missing) check(sample?.report == InputReport.MISSING && sample.cacheRead == null)
             else check(sample?.measured == size && sample.cacheRead == read.takeUnless { coarse && it == 0 })
+            if (preference == null) check(live.feedback == null)
             val paths = events.filterIsInstance<ResearchEvent.Path>()
-            if (policy.enabled && resource === WorkloadPolicy) {
+            val actual = arm?.actual ?: if (resource === WorkloadPolicy) "C" else "control"
+            if (policy.enabled && (actual == "C" || actual.startsWith("C:"))) {
                 val selected = paths.single { it.selected }
                 if (prefix.hintTokens == 0L) check(selected.input == size) else check(selected.input < size)
                 check(paths.all { (it.cost == null) == (quote.rates == null) })
@@ -232,7 +263,8 @@ abstract class LocalStrategyReplay {
                 removed, trace.groups, paths, events.filterIsInstance<ResearchEvent.Choice>().single(),
                 change.baseline.reuse.possible, change.selected.reuse.possible,
                 (prior - state.trimmed).map { it.toolCallId }.toSet(), events.filterIsInstance<ResearchEvent.Processed>().map { it.status },
-                events.filterIsInstance<ResearchEvent.Candidate>().mapNotNull { it.tokens }, change.growth, sample.measured != null, output)
+                events.filterIsInstance<ResearchEvent.Candidate>().mapNotNull { it.tokens }, change.growth,
+                sample.measured != null, output, actual, lookup, arm?.comparison ?: "-")
 
             if (business == 2 && task.name == "long_loop_backlog" && !lookup) {
                 for (probe in listOf("backlog-1" to "backlog-log-1", "recent-24-a" to "recent-file-24-a",
@@ -265,7 +297,7 @@ abstract class LocalStrategyReplay {
                 val id = if (probes.size == 1) "lookup" else "lookup-${steps.size}"
                 val read = UIMessagePart.Tool(id, "conversation_history", args.toString(), result, executionScope = "baseline-scope",
                     startedAt = C01.fixedInstant, finishedAt = C01.fixedInstant)
-                response = checkNotNull(send(business, read))
+                response = checkNotNull(send(business, read, lookup = true))
                 check(probe.evidence in response.second)
             }
         }
@@ -283,12 +315,14 @@ abstract class LocalStrategyReplay {
             val cost = steps.map { it.price(rates) }.reduce(PriceRange::plus)
             listOf(cost.low.roundToLong(), cost.high.roundToLong()).distinct().joinToString("..")
         }
-        val over = sizes.map { (it - limit).coerceAtLeast(0) }
-        val streak = over.runningFold(0) { n, x -> if (x == 0) 0 else n + 1 }.max()
-        val rolling = sizes.windowed(20).map { row -> row.count { it <= limit } }
+        val compliance = if (limit <= 0) "ok=NA rolling=NA excess=NA" else {
+            val over = sizes.map { (it - limit).coerceAtLeast(0) }
+            val streak = over.runningFold(0) { n, x -> if (x == 0) 0 else n + 1 }.max()
+            val rolling = sizes.windowed(20).map { row -> row.count { it <= limit } }
+            "ok=${over.count { it == 0 }} rolling=${rolling.minOrNull()}..${rolling.maxOrNull()} excess=${over.max()}/$streak"
+        }
         println("matrix $label n=${sizes.size} sum=${sizes.sum()} read=${steps.sumOf { it.read }} " +
-            "size=${sizes.min()}/${sizes.sorted()[(sizes.size - 1) / 2]}/${sizes.max()} ok=${over.count { it == 0 }} " +
-            "rolling=${rolling.minOrNull()}..${rolling.maxOrNull()} excess=${over.max()}/$streak " +
+            "size=${sizes.min()}/${sizes.sorted()[(sizes.size - 1) / 2]}/${sizes.max()} $compliance " +
             "edits=${steps.count { it.removed.isNotEmpty() }}/${steps.sumOf { it.removed.size }} " +
             "loss=${steps.mapNotNull { it.extraLoss }.sum()} tier=${sizes.count { it > 270_000 }} " +
             "compile=$compiles/$measures prices=$prices $perf scans=${steps.count { it.groups != null }} " +

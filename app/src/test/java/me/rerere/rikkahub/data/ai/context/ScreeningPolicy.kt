@@ -17,8 +17,14 @@ internal class ScreeningPolicy(
     private val recent: () -> List<MainInputSample>,
 ) : ResourcePolicy by WorkloadPolicy {
     private var remainingStock: Long? = null
+    var fallback: String? = null
+        private set
 
-    override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+    override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates) = screen(limits, offers) { it }
+
+    suspend fun screen(
+        limits: SelectionTargets, offers: MaintenanceCandidates, eligible: (List<TrimGroup>) -> List<TrimGroup>,
+    ): Selection {
         val input = limits.input
         val base = offers.original
         val now = base.budget
@@ -28,12 +34,11 @@ internal class ScreeningPolicy(
         remainingStock = null
         // Only compare discretionary local cuts. Preserve the production handling of genuine
         // restoration demand (including exchanges), stages and capacity/recovery pressure.
-        if (input.mode != SelectionMode.AUTOMATIC || input.allowHandoff || target <= 0 || input.rejected ||
-            input.canReuse || !now.fits || limits.remaining(now) < 0 ||
-            input.canRestore && offers.restore(base, 0) != null) {
-            return WorkloadPolicy.choose(limits, offers)
-        }
-        if (rule == Rule.F) return LocalStrategyReplay.Watermark.choose(limits, offers)
+        fallback = fallbackReason(limits, offers) ?: if (target <= 0) "adaptive" else null
+        if (fallback != null) return WorkloadPolicy.choose(limits, offers)
+        if (rule == Rule.F) return LocalStrategyReplay.Watermark.choose(limits, object : MaintenanceCandidates by offers {
+            override suspend fun trims() = eligible(offers.trims())
+        })
         check(rule != Rule.C)
         val over = now.inputTokens > target
         val tier = rates?.tier?.takeIf { (rule == Rule.AVOID || rule == Rule.ECON) &&
@@ -125,5 +130,18 @@ internal class ScreeningPolicy(
         }
         if (rule == Rule.PREDICT) remainingStock = 0L
         return Selection(option, reason = "preference")
+    }
+}
+
+internal suspend fun fallbackReason(limits: SelectionTargets, offers: MaintenanceCandidates): String? {
+    val input = limits.input
+    val base = offers.original
+    return when {
+        input.mode != SelectionMode.AUTOMATIC || input.rejected -> "recovery"
+        input.allowHandoff -> "handoff"
+        input.canReuse -> "stage"
+        !base.budget.fits || limits.remaining(base.budget) < 0 -> "capacity"
+        input.canRestore && offers.restore(base, 0) != null -> "restore"
+        else -> null
     }
 }
