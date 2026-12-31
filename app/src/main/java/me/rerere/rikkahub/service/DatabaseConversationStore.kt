@@ -23,8 +23,6 @@ import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.utils.JsonInstant
-import me.rerere.rikkahub.web.ConflictException
-import me.rerere.rikkahub.web.NotFoundException
 import java.io.File
 import kotlin.uuid.Uuid
 
@@ -299,10 +297,10 @@ internal class DatabaseConversationStore(
             val source = withLoadedSession(conversationId) { session ->
                 val current = session.committed.value
                 if (current.getMessageNodeByMessageId(messageId) == null) {
-                    throw NotFoundException("Message not found")
+                    throw ConversationRejected.Missing("Message not found")
                 }
                 if (expectedPrefix != null && current.prefixKey(messageId) != expectedPrefix) {
-                    throw ConflictException("Branch selection changed before fork")
+                    throw ConversationRejected.Stale("Branch selection changed before fork")
                 }
                 val forkPin = InFlightForkPin(current.id, current.attachmentUrls())
                 synchronized(inFlightForkLock) { inFlightForks.add(forkPin) }
@@ -320,7 +318,7 @@ internal class DatabaseConversationStore(
                         if (copied != url) copiedUploadUrls.add(copied)
                     }
                 },
-            ) ?: throw NotFoundException("Message not found")
+            ) ?: throw ConversationRejected.Missing("Message not found")
             forkId = fork.id
             val forkConversation = prepareWrite()(fork)
             val persistedFork = conversationRepo.insertFork(source.id, forkConversation)

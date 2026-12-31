@@ -248,6 +248,7 @@ class ConversationSession(
         revision = written.value,
         preview = preview.value?.takeIf { it.incarnation == incarnation && it.baseVersion == baseVersion },
         isGenerating = execution.value != null,
+        execution = execution.value,
         previewTick = previewTick,
         failed = failed,
     )
@@ -346,11 +347,7 @@ class ConversationSession(
         val next = if (switched) candidate.withRegeneration(null) else candidate
         val acp = before.config?.acp
         val changed = acp != null && before.changedAcpScope(next)
-        val config = next.config
-        val nextAcp = config?.acp
-        val updated = if (changed && nextAcp != null) {
-            next.copy(config = config.copy(acp = nextAcp.invalidated()))
-        } else next
+        val updated = if (changed) next.invalidateAcpBinding() else next
         val target = activeReply?.target
         val invalidated = activeReply?.settled == false && (changed || !before.sameReplyBase(updated, replyMessageId.value) ||
             target != null && !updated.owns(target))
@@ -362,6 +359,13 @@ class ConversationSession(
         }
         val nextState = if (invalidated && target != null) updated.detachOriginal(target) else updated
         return publishCommitted(nextState, clearPreview = invalidated || switched)
+    }
+
+    private fun Conversation.invalidateAcpBinding(): Conversation {
+        val config = config ?: return this
+        val acp = config.acp ?: return this
+        // A new reference also invalidates a handshake that is already in the reset state.
+        return copy(config = config.copy(acp = acp.invalidated()))
     }
 
     private fun publishCommitted(updated: Conversation, clearPreview: Boolean): Conversation {
@@ -648,9 +652,12 @@ class ConversationSession(
         check(expected == incarnation && isInitialized && !deleted)
         require(input.parts.isNotEmpty())
         if (!existsInDatabase) flushLocked(ConversationWriteReason.USER_EDIT, {}, retainDraft = true)
+        // Explicit send may start a fresh, otherwise empty stopped chat. Never unpause
+        // restored work, nor override a second Stop during the SQL write.
+        val resume = synchronized(this) { if (submittingMessage == null) inbox.emptyPause() else null }
         withContext(NonCancellable) {
             store.changeQueue(id, null, input)
-            inbox.accepted(input)
+            inbox.accepted(input, resume)
         }
     }
 
@@ -677,9 +684,16 @@ class ConversationSession(
         transform: (Conversation) -> Conversation,
     ): Conversation = writeMutex.withLock {
         check(!deleted && isInitialized)
+        if (queued.savedPersonal) check(submittingMessage === queued)
         val reason = if (checkpoint) ConversationWriteReason.CHECKPOINT else ConversationWriteReason.USER_EDIT
         try {
-            flushLocked(reason, {}, input = queued, contextEdit = transform)
+            // Appending an input always changes the selected branch. Apply the same invalidation
+            // as tryUpdate, including add-only input in an ACP chat, *before* the SQL commit.
+            flushLocked(reason, {}, input = queued, contextEdit = { base ->
+                val next = transform(base).withRegeneration(null)
+                if (next.config?.acp?.needsReset == true && next.config?.acp?.binding == null) next
+                else next.invalidateAcpBinding()
+            })
         } catch (failure: Throwable) {
             synchronized(this) { returnUncommitted(queued) }
             throw failure
@@ -688,7 +702,7 @@ class ConversationSession(
 
     @Synchronized
     internal fun returnUncommitted(queued: QueuedMessage) {
-        if (submittingMessage?.id != queued.id) return
+        if (submittingMessage !== queued) return
         submittingMessage = null
         if (queued.savedPersonal && !deleted) inbox.holdUnsent(queued)
     }
@@ -815,8 +829,10 @@ class ConversationSession(
                     config = if (now.config == base.config) persisted.config else now.config,
                     folderId = if (now.folderId == base.folderId) persisted.folderId else now.folderId,
                 )
-                publishCommitted(merged, clearPreview = false)
-                if (submittingMessage?.id == input.id) submittingMessage = null
+                // Do not invalidate the new SQL guard a second time if it is already the live one.
+                val accepted = if (merged.config === persisted.config) merged else merged.invalidateAcpBinding()
+                publishCommitted(accepted.withRegeneration(null), clearPreview = true)
+                if (submittingMessage === input) submittingMessage = null
                 if (committed.value == persisted) committed.value else persisted
             } else if (contextEdit != null) {
                 // While SQL ran, the owner may have switched a branch, settled a reply,

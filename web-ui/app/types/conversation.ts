@@ -46,7 +46,20 @@ export interface Conversation {
   updateAt: number;
 }
 
-/** Remote allowlist of WebOptions; never accept a provider definition from this endpoint. */
+export type ReasoningLevel = "off" | "auto" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface ReasoningOptions {
+  selected: ReasoningLevel;
+  enabled: boolean;
+  declared: string[] | null;
+  choices: ReasoningLevel[];
+  requested: Record<string, string>;
+  equivalents: ReasoningLevel[];
+  overridden: boolean;
+  protected: boolean;
+}
+
+/** Remote allowlist of PublicOptions; never accept a provider definition from this endpoint. */
 export interface ConversationOptions {
   selected: ConversationConfig;
   manual: string[];
@@ -59,4 +72,6 @@ export interface ConversationOptions {
   searchUnavailable?: string | null;
   exposedServers: string[];
   availableModels: string[];
+  nextReasoning?: ReasoningOptions | null;
+  runningReasoning?: ReasoningOptions | null;
 }

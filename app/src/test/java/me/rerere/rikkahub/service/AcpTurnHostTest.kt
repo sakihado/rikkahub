@@ -64,11 +64,14 @@ class AcpTurnHostTest {
             it.initialize(load = { store.persisted }, create = { initial })
         }
 
+    // Mirror dispatchInbox: even the tests that call the host directly must claim the exact
+    // queue item before it can be handed to history.
+    private fun ConversationSession.claimInput(): QueuedMessage =
+        (if (committed.value.messageNodes.any { it.selectedId == queued.id }) queued.copy(id = Uuid.random()) else queued)
+            .also { submittingMessage = it }
+
     private suspend fun ConversationSession.send(pipe: AgentPipe, fingerprint: String = "fixture"): TurnOutcome =
-        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this,
-            (if (committed.value.messageNodes.any { it.selectedId == queued.id }) queued.copy(id = Uuid.random()) else queued)
-                .also { submittingMessage = it },
-        ) { prepared ->
+        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, claimInput()) { prepared ->
             TurnEngine().runTurn(this, "test-${Uuid.random()}") { prepared }
         }
 
@@ -228,7 +231,7 @@ class AcpTurnHostTest {
         val session = loaded(failed)
         var opened = 0
         val host = AcpTurnHost { AcpTarget("/fixture", "fixture") { opened++; AgentPipe("A5-allow") } }
-        val error = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        val error = runCatching { host.send(session, session.claimInput()) { error("not dispatched") } }.exceptionOrNull()
         assertTrue(error is IOException)
         assertEquals(0, opened)
         withTimeout(8000) {
@@ -264,6 +267,20 @@ class AcpTurnHostTest {
         }
     }
 
+    @Test fun `add without answering also retires the remote binding before acknowledgement`() = runBlocking {
+        val store = FakeConversationStore(existing)
+        val session = loaded(store)
+        val pending = queued.copy(answer = false)
+        session.submittingMessage = pending
+        session.commitQueuedMessage(pending)
+        assertNull(session.submittingMessage)
+        val persisted = checkNotNull(store.persisted)
+        assertEquals(pending.id, persisted.messageNodes.last().selectedId)
+        assertNull(persisted.config!!.acp!!.binding)
+        assertTrue(persisted.config!!.acp!!.needsReset)
+        assertEquals(persisted, session.committed.value)
+    }
+
     @Test fun `first send is durable before CLI launch and auth failure creates no empty placeholder`() = runBlocking {
         val store = FakeConversationStore()
         val session = loaded(store)
@@ -274,7 +291,7 @@ class AcpTurnHostTest {
                 pipe
             }
         }
-        val error = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        val error = runCatching { host.send(session, session.claimInput()) { error("not dispatched") } }.exceptionOrNull()
         assertEquals(AcpFailure.AUTH, (error as AcpException).kind)
         pipe.verify()
         assertEquals("Count", store.persisted!!.currentMessages.single().toText())
@@ -357,7 +374,7 @@ class AcpTurnHostTest {
                 pipe
             }
         }
-        val failure = runCatching { host.send(session, queued) { error("not dispatched") } }.exceptionOrNull()
+        val failure = runCatching { host.send(session, session.claimInput()) { error("not dispatched") } }.exceptionOrNull()
         assertEquals(AcpFailure.AUTH, (failure as AcpException).kind)
         assertEquals("Count", store.persisted!!.currentMessages.single().toText())
         pipe.verify()

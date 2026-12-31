@@ -32,7 +32,6 @@ import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.rikkahub.web.dto.EditMessageRequest
 import me.rerere.rikkahub.data.ai.context.ContextCommand
-import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.model.publicPart
@@ -183,7 +182,8 @@ fun Route.conversationRoutes(
 
         get("/{id}/options") {
             val id = call.parameters["id"].toUuid("conversation id")
-            call.respond(checkNotNull(chatService.perform(id, ConversationAction.Options).options).webOptions())
+            val result = chatService.perform(id, ConversationAction.Options)
+            call.respond(checkNotNull(result.options).webOptions(result.execution))
         }
 
         // The browser owns unsent input. Keep its conversation baseline, not the text, on the device.
@@ -254,8 +254,7 @@ fun Route.conversationRoutes(
             val fields = call.receive<JsonObject>()
             val action = try {
                 // Strict partial decoding: null or an unknown field must not silently select a default.
-                val policy = Json.decodeFromJsonElement<ConversationContextPolicy>(fields)
-                ConversationAction.Policy(policy, fields.keys)
+                ConversationAction.Policy.decode(fields)
             } catch (_: IllegalArgumentException) {
                 throw BadRequestException("Invalid maintenance policy")
             }

@@ -14,20 +14,16 @@ import { Slider as SliderPrimitive } from "radix-ui";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
-import { useCurrentModel } from "~/hooks/use-current-model";
+import { useConversationOptions } from "~/hooks/use-current-model";
 import { usePickerPopover } from "~/hooks/use-picker-popover";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
-import type { ConversationDto, ProviderModel } from "~/types";
+import type { ConversationDto, ReasoningLevel, ReasoningOptions } from "~/types";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 
 import { PickerErrorAlert } from "./picker-error-alert";
-
-type ReasoningLevel = "off" | "auto" | "low" | "medium" | "high" | "xhigh" | "max";
-
-const REASONING_LEVELS: ReasoningLevel[] = ["off", "auto", "low", "medium", "high", "xhigh", "max"];
 
 // Thumb size in px, keep in sync with `size-7` on the thumb below
 const THUMB_SIZE = 28;
@@ -44,9 +40,17 @@ export interface ReasoningPickerButtonProps {
   conversation?: ConversationDto | null;
 }
 
-function isReasoningModel(model: ProviderModel | null): boolean {
-  if (!model) return false;
-  return (model.abilities ?? []).includes("REASONING");
+function ReasoningDetails({ value, label }: { value: ReasoningOptions; label: string }) {
+  const { t } = useTranslation("input");
+  const fields = Object.entries(value.requested).map(([k, v]) => `${k}=${v}`);
+  return (
+    <div className="space-y-1 text-xs break-words text-muted-foreground">
+      <div>{label} · {t(`reasoning.presets.${value.selected}.label`)}</div>
+      <div>{fields.join(", ") || t("reasoning.omitted")}</div>
+      {value.overridden && <div>{t("reasoning.overridden")}</div>}
+      {value.protected && <div>{t("reasoning.protected")}</div>}
+    </div>
+  );
 }
 
 function ReasoningIcon({ level, className }: { level: ReasoningLevel; className?: string }) {
@@ -70,17 +74,19 @@ function ReasoningIcon({ level, className }: { level: ReasoningLevel; className?
 }
 
 function ReasoningSlider({
+  levels,
   value,
   disabled,
   onValueChange,
   onValueCommit,
 }: {
+  levels: ReasoningLevel[];
   value: number;
   disabled?: boolean;
   onValueChange: (index: number) => void;
   onValueCommit: (index: number) => void;
 }) {
-  const max = REASONING_LEVELS.length - 1;
+  const max = levels.length - 1;
   return (
     <SliderPrimitive.Root
       value={[value]}
@@ -100,7 +106,7 @@ function ReasoningSlider({
           style={{ width: `calc(${THUMB_SIZE}px + (100% - ${THUMB_SIZE}px) * ${value / max})` }}
         />
         {/* Tick dots inside the track, aligned with thumb travel positions */}
-        {REASONING_LEVELS.map((level, i) => (
+        {levels.map((level, i) => (
           <span
             key={level}
             className={cn(
@@ -123,11 +129,14 @@ export function ReasoningPickerButton({
 }: ReasoningPickerButtonProps) {
   const { t } = useTranslation("input");
   const { settings } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel(conversation);
+  const options = useConversationOptions(conversation, false);
+  const next = options?.nextReasoning;
+  const running = options?.runningReasoning;
   const config = conversation?.config ?? null;
 
   const canUse = Boolean(settings && config && !disabled);
-  const canReasoning = isReasoningModel(currentModel);
+  const levels = next?.choices ?? [];
+  const canReasoning = Boolean(next && next.selected === config?.reasoningLevel && levels.includes(next.selected));
   const { open, error, setError, popoverProps } = usePickerPopover(canUse);
 
   const reasoningPresets = React.useMemo<ReasoningPreset[]>(
@@ -171,18 +180,14 @@ export function ReasoningPickerButton({
     [t],
   );
 
-  const currentLevel =
-    (config?.reasoningLevel as
-      | ReasoningLevel
-      | null
-      | undefined) ?? "auto";
-  const currentIndex = Math.max(0, REASONING_LEVELS.indexOf(currentLevel));
+  const currentLevel = next?.selected ?? "auto";
+  const currentIndex = Math.max(0, levels.indexOf(currentLevel));
 
   const [localIndex, setLocalIndex] = React.useState(currentIndex);
 
   React.useEffect(() => {
     setLocalIndex(currentIndex);
-  }, [currentIndex]);
+  }, [currentIndex, next]);
 
   React.useEffect(() => {
     if (!canUse || !canReasoning) {
@@ -208,10 +213,10 @@ export function ReasoningPickerButton({
   });
 
   const loading = updateReasoningLevelMutation.isPending;
-  const localLevel = REASONING_LEVELS[localIndex] ?? currentLevel;
+  const localLevel = levels[localIndex] ?? currentLevel;
   const localPreset = reasoningPresets.find((p) => p.key === localLevel) ?? reasoningPresets[1];
 
-  if (!canReasoning) return null;
+  if (!canReasoning || !next) return null;
 
   return (
     <Popover {...popoverProps}>
@@ -241,30 +246,31 @@ export function ReasoningPickerButton({
       <PopoverContent side="top" sideOffset={8} align="end" className="w-[min(92vw,20rem)] space-y-3 px-4 py-4">
         <PickerErrorAlert error={error} />
 
-        {/* Faster / Smarter labels */}
-        <div className="flex items-center justify-between text-sm font-medium text-foreground">
-          <span>{t("reasoning.faster")}</span>
-          <span>{t("reasoning.smarter")}</span>
-        </div>
-
-        {/* Thick slider with tick dots */}
-        <ReasoningSlider
-          value={localIndex}
-          disabled={disabled || loading}
-          onValueChange={setLocalIndex}
-          onValueCommit={(index) => {
-            if (!canUse) return;
-            updateReasoningLevelMutation.mutate({
-              reasoningLevel: REASONING_LEVELS[index],
-            });
-          }}
-        />
+        {running && <ReasoningDetails value={running} label={t("reasoning.running")} />}
+        <ReasoningDetails value={next} label={t("reasoning.next")} />
+        <p className="text-xs text-muted-foreground">
+          {next.declared == null ? t("reasoning.unknown") : next.declared.join(", ") || t("reasoning.empty")}
+        </p>
+        {levels.length > 1 ? (
+          <ReasoningSlider
+            levels={levels}
+            value={localIndex < levels.length ? localIndex : currentIndex}
+            disabled={disabled || loading}
+            onValueChange={setLocalIndex}
+            onValueCommit={(index) => {
+              const reasoningLevel = levels[index];
+              if (!canUse || !reasoningLevel || reasoningLevel === currentLevel) return;
+              updateReasoningLevelMutation.mutate({ reasoningLevel });
+            }}
+          />
+        ) : <p className="text-xs">{t("reasoning.fixed")}</p>}
 
         {/* Current preset hint */}
         <div className="text-xs text-muted-foreground">
           <span className="font-medium text-foreground">{localPreset.label}</span>
-          {" · "}
-          {localPreset.description}
+          {localLevel === next.selected && next.equivalents.length > 1 && (
+            <span> · {t("reasoning.folded", { levels: next.equivalents.map((k) => t(`reasoning.presets.${k}.label`)).join(", ") })}</span>
+          )}
         </div>
       </PopoverContent>
     </Popover>

@@ -10,7 +10,6 @@ import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.model.transcriptRows
 import me.rerere.rikkahub.data.ai.LocalOptions
-import me.rerere.rikkahub.web.dto.webConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -46,7 +45,6 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.label
 import me.rerere.rikkahub.data.model.replyMarks
 import me.rerere.rikkahub.data.model.replyNode
-import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
@@ -267,6 +265,7 @@ internal suspend fun debugReadView(
     inputs: LocalOptions,
     request: JsonObject?,
     running: Boolean = false,
+    execution: RunningExecution? = null,
     dump: ((String?) -> String?)? = null,
     queryOptions: suspend () -> ConversationOptions = { chat.options(inputs, false, ToolEnvironment()) },
     meter: RequestMeter = AppRequestMeter,
@@ -403,8 +402,8 @@ internal suspend fun debugReadView(
             put("customSystemPrompt", chat.customSystemPrompt)
             val options = queryOptions()
             put("modelId", options.selected.modelId?.toString())
-            put("config", JsonInstant.encodeToJsonElement(webConfig(options.selected)))
-            put("options", JsonInstant.encodeToJsonElement(options.webOptions()))
+            put("config", JsonInstant.encodeToJsonElement(publicSelection(options.selected)))
+            put("options", JsonInstant.encodeToJsonElement(options.publicOptions(execution)))
             put("localTools", JsonInstant.encodeToJsonElement(options.selected.localTools))
             put("exposedLocalTools", JsonInstant.encodeToJsonElement(options.exposed.local))
             val models = inputs.models.values

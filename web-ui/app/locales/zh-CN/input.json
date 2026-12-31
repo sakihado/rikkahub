@@ -12,6 +12,15 @@
     "update_failed": "更新快捷消息失败"
   },
   "reasoning": {
+    "running": "本轮",
+    "next": "下轮",
+    "omitted": "未指定强度",
+    "overridden": "自定义请求参数已覆盖该选择",
+    "protected": "协议保留字段，不接受自定义覆盖",
+    "unknown": "渠道未声明档位，以实际请求为准",
+    "empty": "渠道目录没有可选档位",
+    "fixed": "当前没有其他可调档位",
+    "folded": "相同请求参数：{{levels}}",
     "title": "推理",
     "description": "配置当前助手的推理强度和预算",
     "faster": "更快",

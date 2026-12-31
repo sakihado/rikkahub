@@ -5,8 +5,8 @@ import me.rerere.rikkahub.data.model.attemptOnly
 import me.rerere.rikkahub.data.ai.context.displayCard
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.service.publicOptions
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.ai.ui.UIMessage
@@ -22,7 +22,6 @@ import me.rerere.rikkahub.data.ai.context.slices
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.model.MessageNode
@@ -176,7 +175,7 @@ data class ConversationDto(
     val chatSuggestions: List<String>,
     val isPinned: Boolean,
     val customSystemPrompt: String? = null,
-    val config: WebConversationConfig? = null,
+    val config: me.rerere.rikkahub.service.PublicSelection? = null,
     val workspaceCwd: String? = null,
     val folderId: String? = null,
     val createAt: Long,
@@ -488,48 +487,7 @@ fun UIMessage.toDto(preview: Boolean = false): MessageDto {
     )
 }
 
-@Serializable
-data class WebConversationConfig(
-    val chatModelId: String?,
-    val reasoningLevel: me.rerere.ai.core.ReasoningLevel,
-    val enableWebSearch: Boolean,
-    val builtInSearch: Boolean,
-    val mcpServers: Set<String>,
-    val quickMessageIds: Set<String>,
-    val searchServiceId: String?,
-)
+internal fun webConfig(config: ConversationConfig) = me.rerere.rikkahub.service.publicSelection(config)
 
-internal fun webConfig(config: ConversationConfig) = WebConversationConfig(
-    config.modelId?.toString(), config.reasoning, config.web, config.builtIn,
-    config.servers.mapTo(linkedSetOf()) { it.toString() },
-    config.quickMessages.mapTo(linkedSetOf()) { it.toString() }, config.searchService?.toString(),
-)
-
-/** Remote clients cannot grant host access, change roles or inspect private workspace/skill state. */
-@Serializable
-internal data class WebOptions(
-    val selected: WebConversationConfig,
-    val manual: Set<String>,
-    val canGenerate: Boolean,
-    val modelUnavailable: Boolean,
-    val requiresMigration: Boolean,
-    val supportsBuiltInSearch: Boolean,
-    val builtInSearch: Boolean,
-    val externalSearch: Boolean,
-    val searchUnavailable: String?,
-    val exposedServers: Set<String>,
-    val availableModels: Set<String>,
-)
-
-internal fun ConversationOptions.webOptions() = WebOptions(
-    webConfig(selected), restore.mapNotNullTo(linkedSetOf()) { choice ->
-        when (choice) {
-            is Choice.Restore -> choice.field.takeUnless { it == Choice.Field.TARGET }?.name
-            is Choice.Server -> "MCP:${choice.id}"
-            is Choice.Quick -> "QUICK:${choice.id}"
-            else -> null
-        }
-    }, canGenerate, modelUnavailable, selected.role?.requiresConnectionParameters == true, supportsBuiltInSearch,
-    exposed.search == SearchMode.BUILT_IN, exposed.search == SearchMode.EXTERNAL, exposed.searchUnavailable,
-    exposed.servers.keys.mapTo(linkedSetOf()) { it.toString() }, availableModels.mapTo(linkedSetOf()) { it.toString() },
-)
+internal fun ConversationOptions.webOptions(execution: me.rerere.rikkahub.service.RunningExecution? = null) =
+    publicOptions(execution)

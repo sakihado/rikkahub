@@ -3,6 +3,14 @@ package me.rerere.rikkahub.web
 import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.ai.provider.OAuthCredential
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.service.SessionActivity
+import me.rerere.rikkahub.service.RunningExecution
+import me.rerere.rikkahub.service.debugReadView
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import io.ktor.server.application.install
@@ -196,6 +204,52 @@ class ConversationStreamTest {
     }
 
     @Test
+    fun `the same selection refreshes on protocol change and diagnostics never substitute next for running`() = runTest {
+        val model = Model("same", abilities = listOf(ModelAbility.REASONING), customBodies = listOf(
+            CustomBody("private", JsonInstant.parseToJsonElement("""{"token":"secret-body"}""")),
+        ))
+        val owner = ProviderSetting.OpenAI(name = "same", models = listOf(model), baseUrl = "https://secret-url.invalid/v1",
+            apiKey = "secret-header", useResponseApi = false)
+        val role = Assistant()
+        val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
+        val settings = MutableStateFlow(original)
+        val chat = original.newConversation(source.id, role.id, null).choose(original,
+            ConversationAction.Configure(modelId = model.id, reasoning = ReasoningLevel.MAX))
+        val current = chat.options(original.localOptions(chat), true, ToolEnvironment())
+        val active = RunningExecution(Uuid.random(), SessionActivity.Generating, reasoning = current.reasoning)
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch {
+            manager.observeStream(chat.id, errors, settings) { it.initialize(load = { chat }) }
+                .conversationEvents(hints = { settings.value.streamHints(it) }).toList(frames)
+        }
+        runCurrent()
+        settings.value = original.copy(providers = listOf(owner.copy(useResponseApi = true)))
+        runCurrent()
+        assertEquals(2, frames.size)
+        assertEquals("options_changed", frames.last().event)
+        val inputs = settings.value.localOptions(chat)
+        val android = chat.options(inputs, true, ToolEnvironment())
+        val options = android.webOptions(active)
+        assertEquals(mapOf("reasoning_effort" to "max"), options.runningReasoning?.requested)
+        assertEquals(mapOf("reasoning.effort" to "max"), options.nextReasoning?.requested)
+        assertEquals(android.reasoning?.requested?.fields, options.nextReasoning?.requested)
+        val debug = debugReadView(JsonInstant.parseToJsonElement("""{"view":"config"}""").jsonObject,
+            chat, me.rerere.rikkahub.service.InboxState(), inputs, null, running = true, execution = active,
+        ) { error("no history read for options") }
+        val body = JsonInstant.encodeToJsonElement(options)
+        assertEquals(body, debug["options"])
+        for (field in listOf("nextReasoning", "runningReasoning")) {
+            assertEquals(setOf("selected", "enabled", "declared", "choices", "requested", "equivalents", "overridden", "protected"),
+                body.jsonObject.getValue(field).jsonObject.keys)
+        }
+        for (hidden in listOf("secret-", owner.id.toString(), active.id.toString(), "customBodies", "customHeaders")) {
+            assertTrue(hidden !in body.toString() && hidden !in debug.toString() && frames.none { hidden in it.json })
+        }
+        reader.cancelAndJoin()
+    }
+
+    @Test
     fun `maintenance wire shape contains only the plan and reported counters`() = runTest {
         val options = MaintenanceOptions(focus = "not echoed")
         val (_, plan) = source.manualPlan(Settings().localTarget(source), options, MaintenanceOrigin.USER)
@@ -293,6 +347,9 @@ class ConversationStreamTest {
         val reader = launch { manager.stream().conversationEvents().toList(frames) }
         runCurrent()
         val session = checkNotNull(manager.get(source.id))
+        session.inbox.enqueue(listOf(UIMessagePart.Text("pending reconnect")))
+        session.inbox.pause()
+        val paused = session.inbox.state.value
         val turn = session.beginReply("turn", source, nodeId, null)
         session.showPreview(turn, reply)
         advanceTimeBy(41)
@@ -310,6 +367,8 @@ class ConversationStreamTest {
         assertEquals(1L, current.commitSeq)
         assertEquals(1L, current.preview!!.commitSeq)
         assertEquals(reply.toDto(), current.preview.message)
+        assertEquals(paused, session.inbox.state.value)
+        assertNull(session.inbox.takeNext())
         assertTrue(session.isInUse)
         store.beforeWrite = {}
         session.flush()

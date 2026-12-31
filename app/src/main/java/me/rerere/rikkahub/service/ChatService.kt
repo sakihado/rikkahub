@@ -67,8 +67,6 @@ import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
-import me.rerere.rikkahub.web.BadRequestException
-import me.rerere.rikkahub.web.NotFoundException
 
 internal class ChatService(
     private val context: Application,
@@ -489,7 +487,7 @@ internal class ChatService(
         session.initialize(
             load = { conversationStore.loadConversation(conversationId) },
             create = {
-                if (!createIfMissing) throw NotFoundException("Conversation not found")
+                if (!createIfMissing) throw ConversationRejected.Missing("Conversation not found")
                 // Only an actual creation consumes defaults. Reopening history and SSE are read-only.
                 val project = projectId?.let { projectRepository.getById(it) }
                 val draft = conversationStore.newConversation(conversationId, newConversationAssistantId, project)
@@ -514,7 +512,9 @@ internal class ChatService(
             session.flush().also { dispatchInbox(conversationId) }
         }
 
-    override fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String?) {
+    override fun submit(id: Uuid, action: ConversationAction.Control) = submit(id, action, null)
+
+    private fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String?) {
         when (action) {
             is ConversationAction.Send -> sendDelegated(id, action.parts, action.answer, checkNotNull(requestId))
             is ConversationAction.Regenerate -> {
@@ -528,11 +528,13 @@ internal class ChatService(
     // Serialize restore with the archive-only delete check, before any draft or task is discarded.
     private val archiveMutex = Mutex()
 
-    override suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
+    override suspend fun perform(id: Uuid, action: ConversationAction) = perform(id, action, null)
+
+    private suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
         when (action) {
             is ConversationAction.Regenerate -> {
                 if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)) {
-                    throw me.rerere.rikkahub.web.ConflictException("Conversation is busy or changed before regenerate")
+                    throw ConversationRejected.Stale("Conversation is busy or changed before regenerate")
                 }
             }
             is ConversationAction.Send -> {
@@ -542,9 +544,6 @@ internal class ChatService(
                     require(!action.parts.isEmptyInputMessage())
                     val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
                     ensureInitialized(session)
-                    synchronized(session) {
-                        if (session.inbox.state.value.messages.isEmpty() && session.submittingMessage == null) session.inbox.resume()
-                    }
                     withContext(kotlinx.coroutines.NonCancellable) {
                         session.enqueuePersonal(input, expected)
                         dispatchInbox(id)
@@ -564,7 +563,7 @@ internal class ChatService(
             is ConversationAction.Edit -> editMessage(id, action, requestId)
             is ConversationAction.Delete -> withLoadedSession(id) { session ->
                 if (!session.deleteMessage(action)) {
-                    throw me.rerere.rikkahub.web.ConflictException("消息、补充或执行状态已变化，请重新确认删除")
+                    throw ConversationRejected.Stale("消息、补充或执行状态已变化，请重新确认删除")
                 }
                 dispatchInbox(id)
             }
@@ -591,7 +590,11 @@ internal class ChatService(
             ConversationAction.RetainDraft -> withLoadedSession(id, createIfMissing = false) { it.retainDraft() }
             ConversationAction.Options -> return withLoadedSession(id, createIfMissing = false) { session ->
                 val chat = session.committed.value
-                ActionResult(options = requestFactory.options(settingsStore.settingsFlow.value.localOptions(chat), chat, session.canSwitchPreset))
+                val execution = session.execution.value
+                ActionResult(
+                    options = requestFactory.options(settingsStore.settingsFlow.value.localOptions(chat), chat, session.canSwitchPreset),
+                    execution = execution,
+                )
             }
             is ConversationAction.PreviewPreset -> return withLoadedSession(id) { session ->
                 synchronized(session) {
@@ -731,7 +734,7 @@ internal class ChatService(
     private fun dispatchInbox(conversationId: Uuid): Job? {
         val session = sessionManager.get(conversationId) ?: return null
         synchronized(session) {
-            if (!session.canStartNextTurn) return null
+            if (!session.canStartNextTurn || session.submittingMessage != null) return null
             return when (val next = session.inbox.takeNext() ?: return null) {
                 is InboxTurn.Message -> {
                     session.submittingMessage = next.message
@@ -742,10 +745,6 @@ internal class ChatService(
             }
         }
     }
-
-
-
-
 
     override fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) =
         crossSessionCoordinator.handleCardShown(observerId, toolCallId)
@@ -862,15 +861,15 @@ internal class ChatService(
         mutate(conversationId) { conversation ->
             if (conversation.getMessageNodeByMessageId(edit.messageId)?.candidates != null &&
                 (edit.version == null || ContextHistory(conversation).statusFor(edit.messageId)?.version != edit.version)) {
-                throw BadRequestException("Branch changed during edit")
+                throw ConversationRejected.Invalid("Branch changed during edit")
             }
             if (edit.expected != null && conversation.getMessageNodeByMessageId(edit.messageId)?.currentMessage != edit.expected) {
-                throw BadRequestException("Message changed during edit")
+                throw ConversationRejected.Invalid("Message changed during edit")
             }
             try {
                 conversation.editMessage(edit.messageId, edit.parts, requestId)
             } catch (e: ToolPartEditException) {
-                throw BadRequestException(checkNotNull(e.message))
+                throw ConversationRejected.Invalid(checkNotNull(e.message))
             }
         }
     }
@@ -883,12 +882,12 @@ internal class ChatService(
     ) {
         mutate(conversationId) { conversation ->
             val targetNode = conversation.messageNodes.firstOrNull { it.id == nodeId }
-                ?: throw NotFoundException("Message node not found")
+                ?: throw ConversationRejected.Missing("Message node not found")
             if (targetNode.candidates != null && ContextHistory(conversation).statusFor(targetNode.selectedId)?.version != version) {
-                throw BadRequestException("Branch changed during selection")
+                throw ConversationRejected.Invalid("Branch changed during selection")
             }
             if (selectIndex !in targetNode.messages.indices) {
-                throw BadRequestException("Invalid selectIndex")
+                throw ConversationRejected.Invalid("Invalid selectIndex")
             }
             if (targetNode.selectIndex == selectIndex) return@mutate conversation
             conversation.selectBranch(nodeId, selectIndex)

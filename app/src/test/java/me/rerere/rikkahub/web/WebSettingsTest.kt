@@ -131,7 +131,7 @@ class WebSettingsTest {
         assertEquals(model.id.toString(), choices.selected.chatModelId)
         assertEquals(false, choices.modelUnavailable) // Migration, not a missing model.
         assertEquals(setOf("selected", "manual", "canGenerate", "modelUnavailable", "requiresMigration", "supportsBuiltInSearch", "builtInSearch", "externalSearch",
-            "searchUnavailable", "exposedServers", "availableModels"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
+            "searchUnavailable", "exposedServers", "availableModels", "nextReasoning", "runningReasoning"), kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.keys)
     }
 
     @Test

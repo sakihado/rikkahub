@@ -3,6 +3,7 @@ package me.rerere.rikkahub.web
 import android.content.Context
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import me.rerere.rikkahub.service.ConversationRejected
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
@@ -204,6 +205,14 @@ internal fun Application.installWebResponses() {
     install(StatusPages) {
         status(HttpStatusCode.NotFound) { call, status ->
             call.respond(status, ErrorResponse("Not Found", status.value))
+        }
+        exception<ConversationRejected> { call, cause ->
+            val status = when (cause) {
+                is ConversationRejected.Invalid -> HttpStatusCode.BadRequest
+                is ConversationRejected.Stale -> HttpStatusCode.Conflict
+                is ConversationRejected.Missing -> HttpStatusCode.NotFound
+            }
+            call.respond(status, ErrorResponse(cause.message ?: status.description, status.value))
         }
         exception<ApiException> { call, cause ->
             call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))

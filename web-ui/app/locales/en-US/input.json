@@ -12,6 +12,15 @@
     "update_failed": "Failed to update quick messages"
   },
   "reasoning": {
+    "running": "Running",
+    "next": "Next turn",
+    "omitted": "Effort omitted",
+    "overridden": "Overridden by a custom request field",
+    "protected": "Protocol field protected from overrides",
+    "unknown": "No effort levels declared by this channel",
+    "empty": "The catalog lists no levels",
+    "fixed": "No other distinct level available",
+    "folded": "Same request fields: {{levels}}",
     "title": "Reasoning",
     "description": "Configure reasoning intensity and budget for current assistant",
     "faster": "Faster",

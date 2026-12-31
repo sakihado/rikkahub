@@ -140,12 +140,18 @@ class ConversationInbox {
         mutableState.value = InboxState(restored + state.value.items, paused = true)
     }
 
+    private var stopNumber = 0L
+
     @Synchronized
-    internal fun accepted(input: QueuedInput) {
+    internal fun emptyPause(): Long? = stopNumber.takeIf { state.value.paused && state.value.messages.isEmpty() }
+
+    @Synchronized
+    internal fun accepted(input: QueuedInput, resume: Long?) {
         val current = state.value
-        mutableState.value = current.copy(items = current.items + QueuedMessage(
-            input.id, input.parts, input.answer, savedPersonal = true,
-        ))
+        mutableState.value = current.copy(
+            items = current.items + QueuedMessage(input.id, input.parts, input.answer, savedPersonal = true),
+            paused = current.paused && (resume == null || resume != emptyPause()),
+        )
     }
 
     @Synchronized
@@ -261,6 +267,7 @@ class ConversationInbox {
 
     @Synchronized
     fun pause() {
+        stopNumber++
         mutableState.value = state.value.copy(paused = true)
         state.value.messages.forEach { it.reply?.completeExceptionally(MessageQueuePausedException()) }
     }

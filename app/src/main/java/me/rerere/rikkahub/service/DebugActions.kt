@@ -190,7 +190,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
             val fields = args.keys - used
             require(fields.all { it in setOf("enabled", "triggerTokens", "keepRecentAgentSteps", "targetPercent", "expansionPercent") })
             used += fields
-            ConversationAction.Policy(Json.decodeFromJsonElement(JsonObject(args.filterKeys { it in fields })), fields)
+            ConversationAction.Policy.decode(JsonObject(args.filterKeys { it in fields }))
         }
         DebugOperation.REVISE, DebugOperation.REMOVE_CHECKPOINT -> ConversationAction.Revise(
             id("checkpointId"), if (operation == DebugOperation.REVISE) string("text") else null, string("version"),

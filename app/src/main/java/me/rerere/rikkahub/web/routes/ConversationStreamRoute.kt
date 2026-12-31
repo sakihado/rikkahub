@@ -6,7 +6,10 @@ import io.ktor.server.sse.sse
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import me.rerere.rikkahub.data.ai.availableOn
-import me.rerere.rikkahub.data.ai.localTarget
+import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.service.nextReasoning
+import me.rerere.rikkahub.service.publicReasoning
+import me.rerere.rikkahub.service.PublicReasoning
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.continuation
@@ -27,6 +30,7 @@ import kotlin.uuid.Uuid
 internal data class ModelOptionsHint(
     val availableModels: Set<Uuid>,
     val selectedAvailable: Boolean,
+    val reasoning: PublicReasoning?,
     val manual: Boolean,
     val supportsBuiltIn: Boolean,
     val supportsFunctions: Boolean,
@@ -36,7 +40,8 @@ internal data class ModelOptionsHint(
 internal class StreamHints(val replyAction: String? = null, val options: ModelOptionsHint? = null)
 
 internal fun Settings.streamHints(chat: Conversation): StreamHints {
-    val target = localTarget(chat)
+    val resources = localResources(chat, includeLegacyMemory = false)
+    val target = resources.target
     val capabilities = target?.capabilities
     return StreamHints(
         chat.continuation(target?.source).name,
@@ -45,6 +50,7 @@ internal fun Settings.streamHints(chat: Conversation): StreamHints {
                 for (owner in providers) for (model in owner.models) if (model.availableOn(owner)) add(model.id)
             },
             selectedAvailable = target != null,
+            reasoning = chat.nextReasoning(resources)?.publicReasoning(),
             manual = chat.config?.overrides?.model != null,
             supportsBuiltIn = capabilities?.supportsBuiltInSearch == true,
             supportsFunctions = capabilities?.supportsFunctions == true,
@@ -75,6 +81,7 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
     var previous: ConversationRevision? = null
     var generating = false
     var prior = StreamHints()
+    var priorRunning: PublicReasoning? = null
     var shown: TurnPreview? = null
     collect { state ->
         val base = previous
@@ -111,13 +118,15 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         }
         // The browser already re-queries when the public selection changes. A private rebind
         // can also ride on a commit: send the hint *after* that revision, never instead of it.
-        if (base != null && next.options != prior.options &&
+        val running = state.execution?.reasoning?.publicReasoning()
+        if (base != null && (next.options != prior.options || running != priorRunning) &&
             current.conversation.assistantId == base.conversation.assistantId &&
             current.conversation.config?.let(::webConfig) == base.conversation.config?.let(::webConfig)
         ) {
             val event = OptionsChangedEvent(current.incarnation, current.commitSeq)
             emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
         }
+        priorRunning = running
         prior = next
         previous = current
         generating = state.isGenerating

@@ -22,6 +22,16 @@ class ArchitectureBoundaryTest {
     }
 
     @Test
+    fun `conversation commands and diagnostic reads must not import HTTP or web DTOs`() {
+        val service = File("src/main/java/me/rerere/rikkahub/service")
+        for (name in listOf("ChatService", "ConversationAction", "DebugRead", "ConversationStream",
+            "PublicOptions", "ConversationTurnCoordinator", "DatabaseConversationStore")) {
+            val code = service.resolve("$name.kt").readText()
+            assertTrue("$name depends on the HTTP adapter", "me.rerere.rikkahub.web." !in code && "io.ktor.server." !in code)
+        }
+    }
+
+    @Test
     fun `released Room schemas are append only`() {
         // Freeze the published prefix, not the directory: a new migration may add a new version.
         val directory = File("schemas/me.rerere.rikkahub.data.db.AppDatabase")

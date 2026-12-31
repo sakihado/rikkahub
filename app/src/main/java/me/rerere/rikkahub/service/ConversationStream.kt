@@ -25,6 +25,7 @@ class ConversationStreamState internal constructor(
     val isGenerating: Boolean,
     val previewTick: Boolean,
     val failed: Boolean,
+    val execution: RunningExecution? = null,
 )
 
 private enum class Wake { REVISION, PREVIEW, ERRORS, SETTINGS }

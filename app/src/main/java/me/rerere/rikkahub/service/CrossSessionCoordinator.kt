@@ -185,6 +185,7 @@ internal class CrossSessionCoordinator(
             val chat = session.committed.value
             if (!session.existsInDatabase || chat.id != id) return@withLoadedSession denied
             val inputs = host.picker(chat)
+            val execution = session.execution.value
             val view = debugReadView(
                 args = args,
                 chat = chat,
@@ -192,7 +193,8 @@ internal class CrossSessionCoordinator(
                 inputs = inputs,
                 queryOptions = { host.options(chat, session.canSwitchPreset, inputs) },
                 request = diagnostics.shapeFor(observer, target),
-                running = session.getJob() != null,
+                running = execution != null,
+                execution = execution,
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
                 meter = host.requestMeter,
                 journal = diagnostics.contextJournal,

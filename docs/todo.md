@@ -128,7 +128,7 @@ SSH 按独立环境处理，隔离连接、凭据、远端目录、任务和授�
 
 ### [工程] 云端 Android E2E 与 Agent 自主验收
 
-[smoke](../tools/FAST_CHECK.md#云端聊天-e2e) 已提前到内核解耦期间，模拟端主动断流、502 和意外错误卡已编入该组，按候选提交的实跑报告判断是否通过，不作为 APK 交付前置。等核心场景稳定后再评估扩充 `full` 固定回归；[H04–H05](message-history-design.md#施工地图) 的隔离生成与迁移演练、[K07.1](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) 的待发队列重启验证仍随各批完成，不等 `full`。
+[smoke](../tools/FAST_CHECK.md#云端聊天-e2e) 已提前到内核解耦期间，模拟端主动断流、502 和意外错误卡已编入该组，按候选提交的实跑报告判断是否通过，不作为 APK 交付前置。等核心场景稳定后再评估扩充 `full` 固定回归；[H04–H05](message-history-design.md#施工地图) 的隔离生成与迁移演练、[K07.1](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) 的待发队列重启验证已接入设备组，以同版本实跑结果为准，不等 `full`。
 
 - [单次在线验收](../tools/FAST_CHECK.md#单次在线验收live) 单独授权，不随 `full` 自动执行；扩展场景时重新评估数据范围和费用。
 

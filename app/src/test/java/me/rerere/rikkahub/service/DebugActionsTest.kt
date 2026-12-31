@@ -332,6 +332,35 @@ class DebugActionsTest {
         assertNull(ConversationAction.Policy(adaptive.policy, setOf("strictInputTokens")).applyTo(current).strictInputTokens)
     }
 
+    @Test fun `web and authorized diagnostic patches share ranges without changing a local-only policy`() = runTest {
+        val original = ConversationContextPolicy(
+            enabled = true, allowHandoff = false, strictInputTokens = 67_000, keepRecentAgentSteps = 60,
+            targetPercent = 95, expansionPercent = 66,
+        )
+        val source = chat.copy(contextState = chat.contextState.copy(policy = original))
+        val store = FakeConversationStore(source)
+        val session = ConversationSession(source.id, source, backgroundScope, store, {})
+        session.initialize(load = { source })
+        fun web(fields: String) = ConversationAction.Policy.decode(JsonInstant.parseToJsonElement(fields).jsonObject)
+        suspend fun submit(patch: ConversationAction.Policy) = session.writeContext {
+            it.copy(contextState = it.contextState.copy(policy = patch.applyTo(it.contextState.policy)))
+        }
+        val change = action(""""action":"policy","triggerTokens":42000""") as ConversationAction.Policy
+        assertEquals(web("""{"triggerTokens":42000}"""), change)
+        submit(change)
+        submit(web("""{"enabled":false}"""))
+        submit(web("""{"enabled":true}"""))
+        val actual = checkNotNull(store.persisted).contextState.policy
+        assertEquals(original.copy(triggerTokens = 42_000), actual)
+        assertFalse(actual.canHandoff)
+        for (bad in listOf("\"triggerTokens\":999", "\"keepRecentAgentSteps\":1001", "\"enabled\":null")) {
+            assertTrue(runCatching { web("{$bad}") }.isFailure)
+            assertTrue(runCatching { action(""""action":"policy",$bad""") }.isFailure)
+        }
+        assertTrue(runCatching { action(""""action":"policy","allowHandoff":true""") }.isFailure)
+        assertTrue(runCatching { action(""""action":"policy","strictInputTokens":null""") }.isFailure)
+    }
+
     @Test fun `explicit policy fields survive reopening and old toggles cannot grant paid access`() {
         val legacy = JsonInstant.decodeFromString<ConversationContextPolicy>("""{"enabled":true,"keepRecentAgentSteps":17}""")
         assertTrue(legacy.canHandoff)

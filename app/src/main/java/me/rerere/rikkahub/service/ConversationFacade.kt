@@ -51,8 +51,8 @@ interface ConversationFacade {
     fun observeStream(conversationId: Uuid): Flow<ConversationStreamState>
     suspend fun getConversation(conversationId: Uuid): Conversation?
 
-    fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String? = null)
-    suspend fun perform(id: Uuid, action: ConversationAction, requestId: String? = null): ActionResult
+    fun submit(id: Uuid, action: ConversationAction.Control)
+    suspend fun perform(id: Uuid, action: ConversationAction): ActionResult
 
     fun enqueueVoiceMessage(conversationId: Uuid, text: String): Deferred<String?>
     fun postNotice(conversationId: Uuid, key: String, notice: UIMessagePart.Notice)

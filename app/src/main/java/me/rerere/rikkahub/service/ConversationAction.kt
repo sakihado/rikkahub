@@ -15,10 +15,18 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
 import kotlin.uuid.Uuid
 
+internal sealed class ConversationRejected(message: String) : RuntimeException(message) {
+    class Missing(message: String) : ConversationRejected(message)
+    class Stale(message: String) : ConversationRejected(message)
+    class Invalid(message: String) : ConversationRejected(message)
+}
+
 /** Domain commands. Clients supply a conversation separately; no command can redirect its target. */
 sealed interface ConversationAction {
-    // The UI relies on taking the queue/job slot before returning to the caller.
+    // Only already-authorized diagnostic sends may occupy the in-memory slot synchronously.
+    // An ordinary Send requires perform(): a receipt must wait for the durable write.
     sealed interface Immediate : ConversationAction
+    sealed interface Control : Immediate
     data class Send(val parts: List<UIMessagePart>, val answer: Boolean = true) : Immediate
     data class Supplement(
         val target: SupplementTarget,
@@ -27,11 +35,11 @@ sealed interface ConversationAction {
         // Explicit recall retains the input in the tray; ordinary withdrawal discards it.
         val recall: Boolean = false,
     ) : ConversationAction
-    data class Regenerate(val messageId: Uuid, val expectedScope: String) : Immediate
-    data class Continue(val messageId: Uuid) : Immediate
+    data class Regenerate(val messageId: Uuid, val expectedScope: String) : Control
+    data class Continue(val messageId: Uuid) : Control
     data class RemoveQueued(val itemId: Uuid) : ConversationAction
     data class EditQueued(val itemId: Uuid, val parts: List<UIMessagePart>) : ConversationAction
-    data object ResumeQueue : Immediate
+    data object ResumeQueue : Control
     data object Stop : ConversationAction
     data class Edit(
         val messageId: Uuid,
@@ -77,6 +85,15 @@ sealed interface ConversationAction {
             }) { "Invalid maintenance policy" }
         }
 
+        companion object {
+            // The caller must filter its allowed keys first. Decoding a patch with defaults
+            // does not make those defaults explicit edits (including old enable-only clients).
+            internal fun decode(fields: JsonObject): Policy = Policy(
+                kotlinx.serialization.json.Json.decodeFromJsonElement(ConversationContextPolicy.serializer(), fields),
+                fields.keys.toSet(),
+            )
+        }
+
         val preserveStrict get() = "strictInputTokens" !in fields
 
         // Only the fields explicitly edited by this client, never a stale copy of the sheet.
@@ -117,4 +134,5 @@ data class ActionResult(
     val dump: JsonObject? = null,
     val preset: PresetPreview? = null,
     val options: ConversationOptions? = null,
+    val execution: RunningExecution? = null,
 )

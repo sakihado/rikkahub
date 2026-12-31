@@ -55,7 +55,6 @@ import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
 import me.rerere.rikkahub.service.acp.AcpTurnHost
-import me.rerere.rikkahub.web.NotFoundException
 
 private const val TAG = "ChatService"
 
@@ -217,7 +216,6 @@ internal class ConversationTurnCoordinator(
                         requestId = receipt ?: editReceipt,
                     )
                     refreshDiagnostics(session, "state_created")
-                    session.submittingMessage = null
 
                     if (!queued.answer) diagnostics.progress(receipt, "added", DebugExecution.COMPLETED, persisted = true)
                     if (queued.answer) {
@@ -289,7 +287,7 @@ internal class ConversationTurnCoordinator(
                 // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
                 session.initialize(
                     load = { conversationStore.loadConversation(conversationId) },
-                    create = { throw NotFoundException("Conversation not found") },
+                    create = { throw ConversationRejected.Missing("Conversation not found") },
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
                 if (session.committed.value.isAwaitingToolApproval) return@launchGenerationJob
@@ -301,7 +299,7 @@ internal class ConversationTurnCoordinator(
                 // A background notice must never start a CLI or be forwarded as a user prompt.
                 if (session.committed.value.config?.acp == null) runTurn(session)
                 emitGenerationDone(conversationId)
-            } catch (e: NotFoundException) {
+            } catch (e: ConversationRejected.Missing) {
                 Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
                 session.inbox.takeNotices()
             } catch (e: Exception) {

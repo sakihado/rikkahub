@@ -81,7 +81,14 @@ class ConversationCheckpointPersistenceTest {
             open { h ->
                 assertEquals(listOf(a.id), committed.value.messageNodes.map { it.selectedId })
                 assertEquals(null, inbox.takeNext())
-                changeQueued(checkNotNull(inbox.beginEdit(b.id)), revised.parts, null)
+                val held = checkNotNull(inbox.beginEdit(b.id))
+                h.execSql("CREATE TRIGGER block_edit BEFORE UPDATE ON conversation_queue BEGIN SELECT RAISE(ABORT,'fail'); END")
+                assertTrue(runCatching { changeQueued(held, revised.parts, null) }.isFailure)
+                assertEquals(b, inbox.state.value.messages.single().durable())
+                assertTrue(inbox.state.value.messages.single().isEditing)
+                assertEquals(listOf(b), h.conversationRepo.readQueue(id))
+                h.execSql("DROP TRIGGER block_edit")
+                changeQueued(held, revised.parts, null)
                 assertTrue(h.conversationRepo.hasFileReference(shared))
                 val fork = Conversation.ofId(Uuid.random()).copy(title = "fork")
                 h.conversationRepo.insertFork(id, fork)
@@ -113,6 +120,48 @@ class ConversationCheckpointPersistenceTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun `a stop during enqueue wins and failed indexing cannot put the acknowledged head back`() = runTest {
+        val dir = createTempDirectory().toFile()
+        val db = dir.resolve("index.db")
+        val chat = Conversation.ofId(Uuid.random())
+        val saved = QueuedInput(Uuid.random(), listOf(UIMessagePart.Text("ack")), false)
+        try {
+            SqliteFolderHarness(dir, db).use { h ->
+                lateinit var session: ConversationSession
+                val delayed = object : ConversationStore by h.store {
+                    override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) {
+                        h.store.changeQueue(id, previous, next)
+                        session.stop()
+                    }
+
+                    override suspend fun afterWrite(
+                        previous: Conversation?, current: Conversation, removed: RemovedConversationReferences,
+                        reason: ConversationWriteReason,
+                    ): Boolean {
+                        if (current.messageNodes.isNotEmpty()) error("index unavailable")
+                        return true
+                    }
+                }
+                session = ConversationSession(chat.id, chat, backgroundScope, delayed, {})
+                session.initialize(load = { null }, create = { chat })
+                session.inbox.pause()
+                session.enqueuePersonal(saved)
+                assertEquals(null, session.inbox.takeNext())
+                session.inbox.resume()
+                val item = (session.inbox.takeNext() as InboxTurn.Message).message
+                session.submittingMessage = item
+                assertEquals("index unavailable", runCatching { session.commitQueuedMessage(item) }.exceptionOrNull()?.message)
+                session.returnUncommitted(item)
+                assertTrue(session.inbox.state.value.messages.isEmpty())
+                assertEquals(saved.id, session.committed.value.messageNodes.single().selectedId)
+            }
+            SqliteFolderHarness(dir, db).use { h ->
+                assertTrue(h.conversationRepo.readQueue(chat.id).isEmpty())
+                assertEquals(saved.id, h.conversationRepo.getConversationById(chat.id)!!.messageNodes.single().selectedId)
+            }
+        } finally { dir.deleteRecursively() }
     }
 
     private val reply = UIMessage.assistant("same").copy(committedPartCount = 1, stepCount = 1)

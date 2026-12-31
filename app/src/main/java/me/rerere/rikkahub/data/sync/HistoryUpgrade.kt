@@ -15,6 +15,8 @@ import me.rerere.rikkahub.data.db.migrations.verifyHistory
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.forEachStoredParts
 import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.data.model.QueuedInput
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
 import me.rerere.ai.ui.UIMessagePart
 import java.io.File
@@ -93,9 +95,10 @@ internal suspend fun Context.validateHistoryCopy(copy: File, incoming: File? = n
         room.withTransaction {
             val db = room.openHelper.writableDatabase
             if (incoming != null) {
-                db.query("SELECT payload FROM conversation_queue").use { rows ->
+                db.query("SELECT payload, item_id FROM conversation_queue").use { rows ->
                     while (rows.moveToNext()) {
-                        val saved = me.rerere.rikkahub.utils.JsonInstant.decodeFromString<me.rerere.rikkahub.data.model.QueuedInput>(rows.getString(0))
+                        val saved = JsonInstant.decodeFromString<QueuedInput>(rows.getString(0))
+                        check(saved.id.toString() == rows.getString(1)) { "Invalid queued identity" }
                         for (url in saved.parts.localFileUrls()) check(relocate(url) == url) {
                             "Queued attachment belongs to a different install path"
                         }
