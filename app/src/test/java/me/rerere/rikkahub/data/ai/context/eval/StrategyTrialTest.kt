@@ -32,9 +32,10 @@ internal val matrix = listOf(
 internal const val SEED = 71
 
 class StrategyTrialTest {
-    private suspend fun TestScope.exercise(
+    internal suspend fun TestScope.exercise(
         plan: Pairing, arm: Strategy, funds: Allowance, base: List<Sent>? = null,
         observe: Boolean = true, directory: File? = null,
+        exchange: ((String) -> String)? = null, ordinal: Int? = null, against: Int? = null,
     ): List<Sent> {
         val root = Files.createTempDirectory("journal").toFile()
         val start = System.nanoTime()
@@ -43,10 +44,10 @@ class StrategyTrialTest {
         try {
             return HistoryDatabase().use { db ->
                 db.create()
-                val trial = Trial(this, db, root, arm, plan.target, plan.keep, observe, funds)
+                val trial = Trial(this, db, root, arm, plan.target, plan.keep, observe, funds, exchange)
                 trial.start()
                 val problem = Problem(plan.task, SEED)
-                trial.endpoint.reply = Script()::respond
+                if (exchange == null) trial.endpoint.reply = Script()::respond
                 val answers = problem.prompts.mapIndexed { i, prompt ->
                     problem.supply(trial.desk, i)
                     trial.turn(prompt)
@@ -55,16 +56,21 @@ class StrategyTrialTest {
                 val failures = problem.grade(trial.desk, answers)
                 val reads = trial.desk.reads
                 val steps = trial.endpoint.steps
-                check(steps.first().hit == 0 && steps.first().budget.comparison?.baseline?.reuse?.common == null)
+                check(steps.first().budget.comparison?.baseline?.reuse?.common == null)
+                if (exchange == null) {
+                    check(steps.first().hit == 0 && steps.all { it.parsed == it.budget.localTokens })
+                    if (plan.task == T4 && observe) check(steps.sumOf { it.notes } == 2)
+                    if (plan.task == T3_OPEN || plan.task == T3_RETEST) check(steps.sumOf { it.recalled } == 1)
+                }
                 check(steps.all { it.parsed > 0 && it.coverage > 0 })
-                if (plan.task == T4 && observe) check(steps.sumOf { it.notes } == 2)
-                if (plan.task == T3_OPEN || plan.task == T3_RETEST) check(steps.sumOf { it.recalled } == 1)
                 val row = report(plan, arm, steps, base ?: steps, failures, reads.size - reads.distinct().size,
-                    (System.nanoTime() - start) / 1_000_000, heap() - before).toString()
+                    (System.nanoTime() - start) / 1_000_000, heap() - before, ordinal, against).toString()
                 check(listOf(FAKE, "/workspace", "tool_calls", "assistant", "messages", "trace-", "commit=").none { it in row })
                 directory?.resolve("report.jsonl")?.appendText("$row\n")
-                if (failures.isNotEmpty()) directory?.resolve("stop")?.writeText("task_failed")
-                check(failures.isEmpty()) { "${plan.task} $arm $failures" }
+                if (exchange == null) {
+                    if (failures.isNotEmpty()) directory?.resolve("stop")?.writeText("task_failed")
+                    check(failures.isEmpty()) { "${plan.task} $arm $failures" }
+                }
                 steps
             }
         } finally { root.deleteRecursively() }

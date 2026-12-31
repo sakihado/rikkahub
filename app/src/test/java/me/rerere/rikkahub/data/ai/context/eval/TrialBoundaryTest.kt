@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai.context.eval
 
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.repository.HistoryDatabase
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -12,10 +14,10 @@ class TrialBoundaryTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test fun stopWithoutRetry() = runTest {
-        for (fault in MockExit.Fault.entries) HistoryDatabase().use { db ->
+        for (fault in TrialExit.Fault.entries) HistoryDatabase().use { db ->
             db.create()
             val receipts = folder.newFolder().resolve("receipts")
-            val funds = Allowance(requests = if (fault == MockExit.Fault.NONE) 1 else 3, receipts = receipts)
+            val funds = Allowance(requests = if (fault == TrialExit.Fault.NONE) 1 else 3, receipts = receipts)
             val trial = Trial(this, db, folder.newFolder(), Strategy.F, 8000, funds = funds)
             trial.start()
             trial.desk.files["/workspace/spec"] = "ok"
@@ -23,7 +25,7 @@ class TrialBoundaryTest {
             trial.endpoint.fault = fault
             check(runCatching { trial.turn("Check spec") }.isFailure)
             check(funds.attempts == 1)
-            if (fault == MockExit.Fault.NONE) {
+            if (fault == TrialExit.Fault.NONE) {
                 check(funds.stopped && funds.pending == 0L && trial.endpoint.received == 2)
             } else {
                 check(funds.pending > 4096 && funds.generated == OUTPUT.toLong())
@@ -44,10 +46,28 @@ class TrialBoundaryTest {
             trial.start()
             trial.endpoint.reply = { answer("ok") }
             trial.turn("first")
-            trial.endpoint.fault = MockExit.Fault.MISSING
+            trial.endpoint.fault = TrialExit.Fault.MISSING
             check(runCatching { trial.turn("second") }.isFailure)
             check(funds.pending > 0 && funds.attempts == 2 && trial.endpoint.received == 2)
             check(receipts.readLines().map { it.substringBefore(' ') } == listOf("reserve", "settle", "reserve"))
+        }
+    }
+
+    @Test fun noPaidFollowUpAfterToolFailure() = runTest {
+        HistoryDatabase().use { db ->
+            db.create()
+            val trial = Trial(this, db, folder.newFolder(), Strategy.F, 8000, exchange = {
+                """{"choices":[{"index":0,"message":${read("missing")},"finish_reason":"tool_calls"}],
+                  "id":"r","object":"chat.completion","created":1,"model":"$FLASH",
+                  "usage":{"prompt_tokens":2301,"completion_tokens":50,"total_tokens":2351,
+                  "prompt_cache_hit_tokens":64,"prompt_cache_miss_tokens":2237}}"""
+            })
+            trial.start()
+            check(runCatching { trial.turn("Inspect missing") }.isFailure)
+            check(trial.endpoint.funds.attempts == 1 && trial.endpoint.funds.pending == 0L)
+            val saved = db.reopen(trial.id)
+            val results = saved.messageNodes.flatMap { it.selectedCandidate!!.originals }.filterIsInstance<LocalResult>()
+            check(results.single().outcome == LocalResult.Outcome.FAILED)
         }
     }
 

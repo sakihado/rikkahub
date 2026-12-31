@@ -1,0 +1,74 @@
+name: Context Flash D0
+run-name: Context Flash / C071D0-96 / ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      approved:
+        description: Approved full main SHA (paid DeepSeek Flash batch)
+        required: true
+        type: string
+      batch:
+        description: Type C071D0-96 to approve up to 96 requests, 1024 output each, 20 minutes
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency: context-flash
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Require owner, approved commit, first attempt and fixed batch
+        env:
+          APPROVED: ${{ inputs.approved }}
+          BATCH: ${{ inputs.batch }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REPOSITORY" == sakihado/rikkahub && "$GITHUB_ACTOR" == sakihado ]]
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$APPROVED" && "$BATCH" == C071D0-96 ]]
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: jetbrains
+          java-version: '21'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Build and rehearse the exact worker without credentials
+        run: |
+          pnpm --dir web-ui install --frozen-lockfile
+          cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"123456789012","project_id":"rikkahub-fileapi-build"},
+           "client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef012345",
+           "android_client_info":{"package_name":"me.rerere.rikkahub.debug"}},"api_key":[{"current_key":"dummy"}]}]}
+          JSON
+          ./tools/fast-check.sh app --tests '*context.eval.TrialBoundaryTest'
+          python3 -I tools/tests/test_context_flash.py
+      - name: One serial Flash batch via isolated exit
+        if: github.run_attempt == 1 && github.actor == github.repository_owner && inputs.approved == github.sha && inputs.batch == 'C071D0-96'
+        timeout-minutes: 25
+        env:
+          APPROVED: ${{ inputs.approved }}
+          BATCH: ${{ inputs.batch }}
+          CONTEXT_DEEPSEEK_API_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
+        run: python3 -I tools/context-flash.py
+      - uses: actions/upload-artifact@v4
+        if: always() && github.run_attempt == 1
+        with:
+          name: context-flash-${{ github.run_id }}-${{ github.sha }}
+          path: |
+            build/context-flash/status.json
+            build/context-flash/attempts.jsonl
+            build/context-flash/receipts
+            build/context-flash/stop
+            build/context-flash/report.jsonl
+          if-no-files-found: error

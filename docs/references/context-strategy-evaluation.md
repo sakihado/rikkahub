@@ -80,7 +80,7 @@ T5 换业务领域，例如多来源数据核对与规则修订。只预留方�
 
 - **先用模拟端走通。** 在测试装配中复用 `TurnEngine`、`SessionContext`、正式工具定义、`conversation_history`、`session_state`、提交和用量解析。可用 `HistoryDatabase` 与隔离的合成文件读写、搜索。优先 JVM；不要求完整 UI、自由 Shell、执行模型所写代码、通用题库或新调度平台。题目自己检查产物。测试替身和未覆盖的设备行为明确列出。
 - **一次授权对应明确批次。** 由 Agent 核对受测提交、题目与策略版本、模型、工具与数据范围、并发、时限、请求次数、输入和输出上限；只在具体批次另获许可后派发。100M 只是讨论过的规模，不是额度或必须花完的目标。先用小额试跑验证链路，扩大范围另获授权。不得放宽[单次在线验收](../../tools/FAST_CHECK.md#单次在线验收live)，普通测试、推送和重跑均不启动付费评测。
-- **隔离与限额**：固定少量并发，单任务按真实顺序运行。各任务独立会话、归档、工作区和缓存身份，核实隔离实际生效；不能保证时标明缓存比较限制。被测模型不接触密钥、隐藏答案、宿主命令或真实用户数据。沿正式目标编码后经受限出口派发，不能为中转改变业务参数。可静态分配任务额度，总和不得超批次；出口按保守上界预占输入、限制输出并计入所有尝试，不能保证限额就不发。断连或缺报不当免费、不自动补发，保留未结算占用。按运行 ID 和版本取回脱敏报告，不重新派发；不上传原始报文、完整对话、工具载荷或凭据。
+- **隔离与限额**：固定少量并发，单任务按真实顺序运行。各任务独立会话、归档、工作区和缓存身份，核实隔离实际生效；不能保证时标明缓存比较限制。被测模型不接触密钥、隐藏答案、宿主命令或真实用户数据。沿正式目标编码后经受限出口派发，不能为中转改变业务参数。可静态分配任务额度，总和不得超批次；出口用固定请求数、报文大小、单次输出和时限控制，记录所有尝试并保守预占，不把本地估量当作供应商精确分词，不能保证限额就不发。断连或缺报不当免费、不自动补发，保留未结算占用。按运行 ID 和版本取回脱敏报告，不重新派发；不上传原始报文、完整对话、工具载荷或凭据。
 - **真实对照**：先用 DeepSeek Flash 小样本检查链路与同策略重复波动，再交替顺序成对比较。核对实发模型参数和提交后的原件，不能用脚本替模型选择工具、并行标记或回读。相同模型、工具说明和任务起点，不额外教模型何时做笔记、标记或回读。优先从头连续运行；指定现场接续可查证据使用，但不能假设继承历史用量或已预热缓存。先核对无整理时能否完成、是否遇到规模压力、策略是否实际分流。小规模便于筛选，关键分歧再用目标规模验证。不要据单一模型推断所有渠道行为。
 
 ## 证据与判分
@@ -91,7 +91,7 @@ T5 换业务领域，例如多来源数据核对与规则修订。只预留方�
 
 ## C07.1C 本地模拟批次
 
-[固定矩阵和断言](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/StrategyTrialTest.kt) · [逐题供料与判分](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/Problem.kt) · [受限模拟出口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/MockExit.kt)。从仓库根目录，干净的指定提交，串行运行：
+[固定矩阵和断言](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/StrategyTrialTest.kt) · [逐题供料与判分](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/Problem.kt) · [受限模拟出口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/TrialExit.kt)。从仓库根目录，干净的指定提交，串行运行：
 
 ```sh
 python3 tools/context-trial.py mock "$(git rev-parse HEAD)"  # 只支持模拟，先打印 RUN_ID 和完整 SHA
@@ -103,3 +103,34 @@ python3 tools/context-trial.py collect RUN_ID FULL_SHA     # 只读，不构建�
 - **执行**：每轮只投放一次用户输入。`TurnEngine` → `LocalModelBackendAdapter` → `SessionContext` → 正式编译、发送校验、Chat Completions 编码后，拦截器终止传输。核对 `deepseek-flash`、关闭思考、非流式、温度 0、输出上限 1,024 和四种实际工具；返回合成响应，正式解析用量、采纳后再结算，结束重开原件核对。C05.1 记录开关不决定工具装配。请求与模型动作摘要仅归一化每次新建的别名和 UUID；内容、顺序、关联和工具调用 ID 保留。模拟脚本只读当步消息，按固定路径探测标记、回读与笔记提交，**不测模型自发行为**。任务及系统提示不教这些操作，脚本不能用于真实模型组。
 - **预算**：模拟批次最多 600 次、输入 8,000,000、输出 614,400，派发窗口 300 秒。每次预占完整编码字节数加 4,096 及单次全部输出，超过余量不发。模拟输入取独立本地量，命中按同会话可比公共前缀的 80%（首步零），输出按模拟回复字节估算。只对该合成规则有上界；不是 DeepSeek 分词保证、实际计价或真实额度。断连、拒绝或用量不完整均停止，预占不释放；同 ID 不重启。`collect` 校验版本、运行标识、完整提交和逐次预占/结算，未完成不可算通过。结果只存在本地 `build/context-trials/RUN_ID/`，避免清理前丢失；没有新增 `live`、外发或 CI 密钥入口。
 - **读报告**：`report.jsonl` 每行一组。`arm` 是装配，逐步看 `actual/fallback`、`groups`（−1 未查询、0 无合格组）、`pool`（用途、估计释放、分支位置和部件坐标）、`intentSignals`（无组时的比较/通读信号数）、`qualified`（分支条件成立，不等于最后采纳）、`selected/outcome` 和 `post`。相对 `against` 的首个选择、请求和响应动作差异分别为 `choice/wire/action`，从 1 计，空值表示未见。`sameOrigin` 标首处分流及之前；动作改变后即使步号相同也不能逐步归因。按任务总数、实做结果和额外步骤比较。`local/estimate/input` 分别是本地量、派发前估量、采纳的模拟报告；`coverage/rolling/consecutive` 为截至该步的窗口可信数、达标数、连续超标数，无水位不造达标率。`p0/p1/rewrite` 区分两条前缀与额外损失。`op` 和 `recalled/marked/notes` 区分模型发起与实际回读、提交；`projections` 含基线、复测和可能的提醒，`heapDelta` 是 JVM 堆占用差，含 GC 噪声，不是峰值。T3/T4 等未分流题只验证链路和判分，不能排名。
+
+## C07.1D0 固定真实批次
+
+[工作流](../../.github/workflows/context-flash.yml) · [受限出口](../../tools/context-flash.py) · [试次顺序](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/FlashBatch.kt)。只用于当前策略研究；原 `tools/e2e.sh live` 仍是另一份授权、最多一次请求。推送、单测、离线 `mock`、收件和 Actions 重跑都不能发起 D0 付费请求。
+
+- **一次申请整批 `C071D0-96`**。沿用 C071C-1、种子 71、75%、自适应近期保护、禁止交接。① T3_OPEN / F（8K，三轮）；② T2_NEAR / OFF；③–⑥ 同一 T2_NEAR（17K）依次 F、EDGE、EDGE、F。每次从空会话、新 SQLite 原件库、新归档、笔记、文件表和本地窗口开始，不复用回复。业务判错照实记 `task_failed`，不重做该题，继续其余已批准试次。只授权试跑而没授权对照时**不可**派这一批。
+- **并发 1**，最多 96 次 POST、20 分钟派发窗口、每次完整请求最多 262,144 字节、最多 1,024 输出（整批至多 98,304 输出）。按 [Flash 公布的窗口](https://api-docs.deepseek.com/quick_start/pricing) 每次 1,000,000 输入保守占位；这是记账占位，不以本地分词保证真实上限，不承诺精确费用。维护者先确认测试密钥额度，Agent 再核对整批范围、main 完整 SHA 和授权。运行前在无密钥步骤编译并用假上游预演；只在独立步骤把仓库测试 Secret `E2E_DEEPSEEK_API_KEY` 注入 Python，启动子进程前移出环境。JVM 只持占位凭据，回环连接仅交换已编码正文和响应；只向 `https://api.deepseek.com/chat/completions` 发送 `deepseek-flash`，沿用 C 的四工具、禁思考、非流式和温度 0。没有直接向模型开放宿主或目录。
+- **故障就停**。出口在传输前落 `attempts.jsonl` 的 `attempt`，收到后另记 `received` 及输入、输出、命中、未命中、总量；JVM 的 `receipts` 在派发前预占、采纳且用量相符后结算，重开核对每个工具 ID、结果和原件。断连、拒绝、异常响应、截断、缺报、超限、工具失败或原件核对失败不重试、不续跑。未收到用量或缺失报告不能按零成本处理。`status.json` 的 `complete` 只指六行与逐步用量已对齐，不是判题通过。失败也只收脱敏文件。
+- `report.jsonl` 的 `trial` 从 1 计，`againstTrial` 指向对照行。`actionDigest` 供跨行对照，`op` 按顺序用 `+` 连接同一回复的多个调用。先核对 ① 多轮与 ② 无整理的业务结果，再比 ③⑥ 和 ④⑤ 的重复波动，最后看两对策略。远端缓存可能跨试次复用，首步命中可非零；不证明缓存隔离。保留工具调用 ID，动作先变、无压力、无实际分流或差异不稳不能归因。实报用量不等于账单。
+
+```sh
+# 无密钥模拟（故意答错，验证每次独立、两个工具的结果关联及真实格式用量）
+python3 -I tools/tests/test_context_flash.py
+
+# 仅整批获准后由仓库所有者执行一次；sha 填审核通过的 40 位提交，不用浮动 HEAD
+repo=sakihado/rikkahub
+sha=填写已授权完整SHA
+gh workflow run context-flash.yml -R "$repo" --ref main -f approved="$sha" -f batch=C071D0-96
+```
+
+断线或不确定派发结果时**只查询，不再派发**。按运行 ID 和完整 SHA 收件，检查状态及未结算项；文件不齐视为未完成。
+
+```sh
+gh run list -R "$repo" -w context-flash.yml -c "$sha" --json databaseId,headSha,status,conclusion,url
+id=填写运行ID
+dir="build/context-received/$id"
+gh run download "$id" -R "$repo" -n "context-flash-$id-$sha" -D "$dir"
+jq -e --arg run "$id" --arg sha "$sha" 'select(.version=="C071D0-96" and .run==$run and .sha==$sha)' "$dir/status.json"
+jq -s '{attempts:map(select(.attempt))|length,responses:map(select(.received))|length,knownInput:map(.prompt)|add,knownOutput:map(.output)|add}' "$dir/attempts.jsonl"
+jq -c '[.trial,.task,.arm,.status,.failures,.input,.output,.hits,.choice,.wire,.action,.attribution]' "$dir/report.jsonl"
+```

@@ -110,10 +110,11 @@ internal class Desk {
 internal class Trial(
     private val scope: TestScope, private val db: HistoryDatabase, private val root: File,
     val strategy: Strategy, target: Int, val keep: Int = 0, observe: Boolean = true, funds: Allowance = Allowance(),
+    private val exchange: ((String) -> String)? = null,
 ) {
     val id get() = session.id
     val desk = Desk()
-    val endpoint = MockExit(funds)
+    val endpoint = TrialExit(funds, exchange)
     private val model = Model(modelId = FLASH, abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING))
     private val route = ProviderSetting.OpenAI(baseUrl = HOST, apiKey = FAKE, models = listOf(model))
     private val initial = Conversation.ofId(Uuid.random())
@@ -170,6 +171,10 @@ internal class Trial(
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("media") }, session.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
                     check(rejected == null)
+                    // Do not pay for a follow-up after a failed or denied local operation.
+                    if (exchange != null) check(chat.messageNodes.none { node ->
+                        node.selectedCandidate?.originals.orEmpty().any { it is LocalResult && it.outcome != LocalResult.Outcome.SUCCESS }
+                    })
                     resource.history = ContextHistory(input.history, chat.contextState, access = local.binding.access)
                     val project = compiler.preparation(context.providerSetting, context.chatParams(tools), null, context.meter)
                     maintenance.prepare(input.history, null) { projection -> project(projection.forStep(input)) }
@@ -183,7 +188,9 @@ internal class Trial(
                     val usage = message.lastUsage?.takeIf {
                         it.completeRequest && sample?.report == InputReport.SINGLE &&
                             sample.stepId != null && sample.stepId == message.originalSite?.stepId &&
-                            sample.reported == it.reportedInput && it.reportedInput == endpoint.steps.lastOrNull()?.budget?.localTokens
+                            sample.reported == it.reportedInput && endpoint.steps.lastOrNull()?.let { sent ->
+                                it.reportedInput == sent.input && it.completionTokens == sent.output && it.details?.cacheRead == sent.hit
+                            } == true
                     }
                     endpoint.funds.settle(usage?.reportedInput, usage?.completionTokens)
                     val step = endpoint.steps.last()
@@ -207,7 +214,10 @@ internal class Trial(
         check(saved.messageNodes.map { it.selectedCandidate!!.originals } == chat.messageNodes.map { it.selectedCandidate!!.originals })
         val originals = saved.messageNodes.flatMap { it.selectedCandidate!!.originals }
         val responses = originals.filterIsInstance<ModelResponse>()
-        check(originals.filterIsInstance<LocalResult>().all { it.outcome == LocalResult.Outcome.SUCCESS })
+        val results = originals.filterIsInstance<LocalResult>()
+        val calls = responses.flatMap { it.blocks.filterIsInstance<ResponseBlock.Call>() }
+        check(results.all { it.outcome == LocalResult.Outcome.SUCCESS })
+        check(results.size == calls.size && results.map { it.callId }.toSet() == calls.map { it.id }.toSet())
         check(responses.size == endpoint.steps.size && ledger.records.size == responses.size)
         check(endpoint.received == responses.size && endpoint.funds.pending == 0L)
         check(ledger.records.sumOf { it.promptTokens } == endpoint.steps.sumOf { it.parsed })
@@ -218,7 +228,8 @@ internal class Trial(
         responses.forEachIndexed { index, response ->
             val step = endpoint.steps[index]
             val usage = checkNotNull(response.usage)
-            check(response.windowKey != null && usage.reportedInput == step.budget.localTokens)
+            check(response.blocks.filterIsInstance<ResponseBlock.Call>().map { it.protocolId } == step.calls)
+            check(response.windowKey != null && usage.reportedInput == step.input)
             check(usage.completionTokens == step.output && usage.details?.cacheRead == step.hit)
             if (journal.enabled.value) {
                 val records = events.getValue(response.stepId).map { it.event }

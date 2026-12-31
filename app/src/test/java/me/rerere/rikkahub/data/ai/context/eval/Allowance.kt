@@ -8,7 +8,7 @@ import java.io.IOException
 internal class Allowance(
     private val requests: Int = 300, private val input: Long = 8_000_000,
     private val output: Long = requests.toLong() * OUTPUT, seconds: Int = 300,
-    private val receipts: File? = null,
+    private val receipts: File? = null, private val fixedInput: Long? = null,
 ) {
     private val until = System.nanoTime() + seconds * 1_000_000_000L
     var attempts = 0
@@ -34,7 +34,7 @@ internal class Allowance(
     }
 
     @Synchronized fun reserve(bytes: Int, estimated: Int, cap: Int) {
-        val bound = bytes.toLong() + 4096
+        val bound = fixedInput ?: (bytes.toLong() + 4096)
         if (stopped || pending != 0L || attempts >= requests || System.nanoTime() >= until ||
             estimated !in 1..bound || reserved + bound > input || cap != OUTPUT || generated + cap > output) {
             stopped = true

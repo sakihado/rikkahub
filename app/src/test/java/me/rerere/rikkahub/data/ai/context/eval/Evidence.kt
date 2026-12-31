@@ -44,13 +44,16 @@ internal fun compare(control: List<Sent>, tested: List<Sent>): Evidence {
 /** Only synthetic coordinates, closed status codes, counters and digests cross the report boundary. */
 internal fun report(
     plan: Pairing, arm: Strategy, steps: List<Sent>, base: List<Sent>, failures: Set<String>,
-    rereads: Int, millis: Long, heap: Long,
+    rereads: Int, millis: Long, heap: Long, ordinal: Int? = null, against: Int? = null,
 ): JsonObject = buildJsonObject {
     val split = compare(base, steps)
     val target = plan.target.takeIf { it > 0 }
     val total = steps.sumOf { it.parsed }
     val hits = steps.sumOf { it.hit }
     put("task", plan.task.name); put("arm", arm.name); put("against", plan.arms.first().name)
+    if (ordinal != null) {
+        put("trial", ordinal); put("againstTrial", against)
+    }
     put("model", FLASH); put("seed", SEED); put("target", target); put("keep", plan.keep)
     put("status", if (failures.isEmpty()) "pass" else "task_failed")
     putJsonArray("failures") { failures.forEach { add(it) } }
@@ -62,6 +65,7 @@ internal fun report(
     put("qualified", steps.count { it.decision.qualified }); put("fallback", steps.count { it.decision.fallback.isNotEmpty() })
     put("choice", split.firstChoice); put("wire", split.firstWire); put("action", split.firstAction)
     put("attribution", when {
+        ordinal != against && arm == plan.arms.first() -> "repeat"
         arm == plan.arms.first() -> "control"
         arm == Strategy.OFF -> "disabled"
         else -> split.attribution
@@ -81,6 +85,7 @@ internal fun report(
             put("sameOrigin", comparable && (split.firstWire == null || i < split.firstWire))
             put("choiceDiff", paired?.let { differentChoice(it, step) }); put("wireDiff", paired?.let { it.wire != step.wire })
             put("post", step.wire); put("bytes", step.bytes); put("op", step.operation)
+            if (ordinal != null) put("actionDigest", step.action)
             put("actionDiff", paired?.let { it.action != step.action })
             put("local", b.localTokens); put("estimate", b.inputTokens); put("input", step.parsed)
             put("output", step.output); put("hit", step.hit); put("coverage", step.coverage)
