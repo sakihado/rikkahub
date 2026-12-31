@@ -32,7 +32,7 @@ internal fun compare(control: List<Sent>, tested: List<Sent>): Evidence {
         wire == null && tested.size != control.size -> "length"
         wire == null -> if (choice == null) "none" else "choice_only"
         choice == null || choice > wire -> "unexplained"
-        tested[choice - 1].decision.fallback.isNotEmpty() || tested[wire - 1].decision.fallback.isNotEmpty() -> "fallback"
+        listOf(control, tested).any { it[choice - 1].decision.fallback.isNotEmpty() || it[wire - 1].decision.fallback.isNotEmpty() } -> "fallback"
         control[choice - 1].decision.before != tested[choice - 1].decision.before -> "different_input"
         !tested[choice - 1].decision.qualified -> "unqualified"
         choice != wire -> "delayed"
@@ -43,21 +43,37 @@ internal fun compare(control: List<Sent>, tested: List<Sent>): Evidence {
 
 /** Only synthetic coordinates, closed status codes, counters and digests cross the report boundary. */
 internal fun report(
-    plan: Pairing, arm: Strategy, steps: List<Sent>, base: List<Sent>, failures: Set<String>,
+    task: String, arm: Strategy, steps: List<Sent>, base: List<Sent>, failures: Set<String>,
     rereads: Int, millis: Long, heap: Long, ordinal: Int? = null, against: Int? = null,
+    control: Strategy, watermark: Int, keep: Int = 0, profile: Profile = Profile.LEGACY,
 ): JsonObject = buildJsonObject {
     val split = compare(base, steps)
-    val target = plan.target.takeIf { it > 0 }
+    val target = watermark.takeIf { it > 0 }
     val total = steps.sumOf { it.parsed }
     val hits = steps.sumOf { it.hit }
-    put("task", plan.task.name); put("arm", arm.name); put("against", plan.arms.first().name)
+    put("task", task); put("arm", arm.name); put("against", control.name)
     if (ordinal != null) {
         put("trial", ordinal); put("againstTrial", against)
     }
-    put("model", FLASH); put("seed", SEED); put("target", target); put("keep", plan.keep)
-    put("status", if (failures.isEmpty()) "pass" else "task_failed")
+    put("model", profile.model); put("target", target); put("keep", keep)
+    if (profile == Profile.LEGACY) {
+        put("seed", SEED)
+        put("status", if (failures.isEmpty()) "pass" else "task_failed")
+    } else {
+        put("status", "submitted") // never infer quality from completing the dialogue
+        put("snapshot", SNAPSHOT); put("targetPercent", 75); put("outputCap", profile.cap)
+        put("protocol", if (profile.responses) "responses" else "chat_completions")
+        put("effort", if (profile.responses) "xhigh" else "off")
+        put("returnedModel", steps.first().returnedModel)
+        put("modelSteps", steps.size); put("calls", steps.sumOf { it.calls.size })
+        put("toolFailures", steps.sumOf { step -> step.results.count { it != "SUCCESS" } })
+        put("notes", steps.sumOf { it.notes }); put("marked", steps.sumOf { it.marked })
+        put("reasoning", steps.takeIf { it.all { s -> s.reasoning != null } }?.sumOf { it.reasoning!! })
+        put("actualCost", JsonNull)
+    }
     putJsonArray("failures") { failures.forEach { add(it) } }
-    put("ms", millis); put("heapDelta", heap)
+    put("ms", millis)
+    if (profile == Profile.LEGACY) put("heapDelta", heap)
     put("input", total); put("output", steps.sumOf { it.output }); put("hits", hits); put("misses", total - hits)
     put("fileRechecks", rereads); put("reads", steps.sumOf { it.recalled })
     put("markOutput", steps.filter { it.marked > 0 }.sumOf { it.output })
@@ -65,8 +81,8 @@ internal fun report(
     put("qualified", steps.count { it.decision.qualified }); put("fallback", steps.count { it.decision.fallback.isNotEmpty() })
     put("choice", split.firstChoice); put("wire", split.firstWire); put("action", split.firstAction)
     put("attribution", when {
-        ordinal != against && arm == plan.arms.first() -> "repeat"
-        arm == plan.arms.first() -> "control"
+        ordinal != against && arm == control -> "repeat"
+        arm == control -> "control"
         arm == Strategy.OFF -> "disabled"
         else -> split.attribution
     })
@@ -85,6 +101,11 @@ internal fun report(
             put("sameOrigin", comparable && (split.firstWire == null || i < split.firstWire))
             put("choiceDiff", paired?.let { differentChoice(it, step) }); put("wireDiff", paired?.let { it.wire != step.wire })
             put("post", step.wire); put("bytes", step.bytes); put("op", step.operation)
+            if (profile != Profile.LEGACY) {
+                put("calls", step.calls.size); put("exchangeMs", step.exchangeMs); put("reasoning", step.reasoning)
+                putJsonArray("results") { step.results.forEach { add(it) } }
+                put("repeatPath", step.repeatPath); put("repeatPage", step.repeatPage)
+            }
             if (ordinal != null) put("actionDigest", step.action)
             put("actionDiff", paired?.let { it.action != step.action })
             put("local", b.localTokens); put("estimate", b.inputTokens); put("input", step.parsed)

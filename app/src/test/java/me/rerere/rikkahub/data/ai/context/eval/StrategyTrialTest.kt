@@ -70,8 +70,9 @@ class StrategyTrialTest {
                     if (plan.task == T3_OPEN || plan.task == T3_RETEST) check(steps.sumOf { it.recalled } == 1)
                 }
                 check(steps.all { it.parsed > 0 && it.coverage > 0 })
-                val row = report(plan, arm, steps, base ?: steps, failures, reads.size - reads.distinct().size,
-                    (System.nanoTime() - start) / 1_000_000, heap() - before, ordinal, against).toString()
+                val row = report(plan.task.name, arm, steps, base ?: steps, failures, reads.size - reads.distinct().size,
+                    (System.nanoTime() - start) / 1_000_000, heap() - before, ordinal, against,
+                    plan.arms.first(), plan.target, plan.keep).toString()
                 check(listOf(FAKE, "/workspace", "tool_calls", "assistant", "messages", "trace-", "commit=").none { it in row })
                 directory?.resolve("report.jsonl")?.appendText("$row\n")
                 trial.record(Phase.REPORTED)

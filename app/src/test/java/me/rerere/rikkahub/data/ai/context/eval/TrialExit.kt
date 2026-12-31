@@ -37,6 +37,12 @@ internal fun write(file: String, text: String) = call("write-$file", WRITE,
 internal class Sent(val decision: Decision, val budget: RequestBudget, val wire: String, val action: String,
     val hit: Int, val output: Int, val operation: String, val round: Int, val bytes: Int,
     val input: Int = budget.localTokens, val calls: List<String> = emptyList()) {
+    var returnedModel = FLASH
+    var repeatPath = 0
+    var repeatPage = 0
+    var reasoning: Int? = null
+    var results = emptyList<String>()
+    var exchangeMs = 0L
     var parsed = 0
     var coverage = 0
     var rolling: Int? = null
@@ -49,7 +55,9 @@ internal class Sent(val decision: Decision, val budget: RequestBudget, val wire:
 }
 
 /** Never proceed with app headers. Only the explicit D0 runner can supply a body exchange. */
-internal class TrialExit(val funds: Allowance, private val exchange: ((String) -> String)? = null) {
+internal class TrialExit(val funds: Allowance, private val exchange: ((String) -> String)? = null,
+    private val profile: Profile = Profile.LEGACY) {
+    private val loops = LoopGuard()
     enum class Fault { NONE, DISCONNECT, MISSING, REJECT }
     val steps = mutableListOf<Sent>()
     var received = 0
@@ -70,33 +78,61 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
         .dns { error("No DNS") }.addInterceptor { chain ->
             received++
             val request = chain.request()
-            check(request.url.toString() == "$HOST/chat/completions" && request.method == "POST")
+            check(request.url.toString() == profile.url && request.method == "POST")
             val wire = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val bytes = wire.toByteArray().size
+            check(FAKE !in wire && bytes <= 8 * 1024 * 1024)
             val body = Json.parseToJsonElement(wire).jsonObject
-            check(FAKE !in wire && body.string("model") == FLASH && body.string("stream") == "false")
-            check(body.getValue("thinking").jsonObject.string("type") == "disabled")
-            check(body.string("max_tokens").toInt() == OUTPUT)
-            check(body.string("temperature").toDouble() == 0.0)
-            check(body.getValue("tools").jsonArray.map { it.jsonObject.getValue("function").jsonObject.string("name") } == names)
-            check(names == listOf(READ, WRITE, HISTORY, STATE))
-            funds.reserve(wire.toByteArray().size, budget.localTokens, body.string("max_tokens").toInt())
+            profile.verify(body, names)
+            funds.reserve(bytes, budget.localTokens, profile.cap)
             if (fault == Fault.DISCONNECT) throw java.io.IOException("disconnected")
             if (fault == Fault.REJECT) return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(400).message("fixture").body("""{"error":{"code":"context_length_exceeded","message":"too large"}}"""
                     .toResponseBody("application/json".toMediaType())).build()
             val raw = try {
+                val start = System.nanoTime()
                 val raw = exchange?.invoke(wire) ?: fixture(body).toString()
+                val elapsed = (System.nanoTime() - start) / 1_000_000
+                check(raw.toByteArray().size <= 4 * 1024 * 1024)
                 val response = Json.parseToJsonElement(raw).jsonObject
-                val choice = response.getValue("choices").jsonArray.single().jsonObject
-                val message = choice.getValue("message").jsonObject
-                check(message.string("role") == "assistant")
-                val calls = message["tool_calls"]?.takeUnless { it == JsonNull }?.jsonArray.orEmpty().map { it.jsonObject }
-                check(choice.string("finish_reason") == if (calls.isEmpty()) "stop" else "tool_calls")
-                val ids = calls.map { it.string("id") }
+                val returned = response.string("model")
+                if (profile != Profile.LEGACY) {
+                    check(response["error"] == null || response["error"] == JsonNull)
+                    check(profile.accepts(returned) && (steps.firstOrNull()?.returnedModel ?: returned) == returned)
+                }
+                val message: JsonElement
+                val ids: List<String>
+                val functions: List<JsonObject>
+                if (profile.responses) {
+                    check(response.string("status") == "completed")
+                    message = response.getValue("output").jsonArray
+                    val items = message.map { it.jsonObject }
+                    check(items.all { it.string("type") in setOf("message", "function_call", "reasoning") &&
+                        it.string("status") in setOf("", "completed") })
+                    functions = items.filter { it.string("type") == "function_call" }
+                    ids = functions.map { it.string("call_id") }
+                    val replies = items.filter { it.string("type") == "message" }
+                    check(replies.all { item -> item.string("role") == "assistant" &&
+                        item.getValue("content").jsonArray.all { it.jsonObject.string("type") == "output_text" } })
+                    check(functions.isNotEmpty() || replies.any { it.getValue("content").jsonArray.isNotEmpty() })
+                } else {
+                    val choice = response.getValue("choices").jsonArray.single().jsonObject
+                    message = choice.getValue("message").jsonObject
+                    check(message.string("role") == "assistant")
+                    if (profile != Profile.LEGACY) check(message.string("refusal").isEmpty())
+                    val calls = message["tool_calls"]?.takeUnless { it == JsonNull }?.jsonArray.orEmpty().map { it.jsonObject }
+                    check(choice.string("finish_reason") == if (calls.isEmpty()) "stop" else "tool_calls")
+                    ids = calls.map { it.string("id") }
+                    functions = calls.map { it.getValue("function").jsonObject }
+                }
                 check(ids.none { it.isBlank() } && ids.distinct().size == ids.size)
-                val operations = calls.map { call ->
-                    val fn = call.getValue("function").jsonObject
+                if (profile != Profile.LEGACY) loops.checkGroup(functions)
+                val operations = functions.map { fn ->
+                    check(fn.string("name") in names)
                     when (fn.string("name")) {
+                        EDIT -> "edit"
+                        LIST -> "list"
+                        SEARCH -> "find"
                         READ -> "file"
                         WRITE -> "write"
                         HISTORY, STATE -> Json.parseToJsonElement(fn.string("arguments")).jsonObject.string("action")
@@ -106,13 +142,22 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                 }
                 val usage = response.getValue("usage").jsonObject
                 fun count(key: String) = usage.getValue(key).jsonPrimitive.int
-                val input = count("prompt_tokens")
-                val output = count("completion_tokens")
-                val hit = count("prompt_cache_hit_tokens")
-                check(input in 1..funds.pending && output in 1..OUTPUT && count("total_tokens") == input + output)
-                check(hit in 0..input && count("prompt_cache_miss_tokens") == input - hit)
+                val input = count(if (profile.responses) "input_tokens" else "prompt_tokens")
+                val outputKey = if (profile.responses) "output_tokens" else "completion_tokens"
+                val output = count(outputKey)
+                val reasoning = usage["${outputKey}_details"]?.takeUnless { it == JsonNull }?.jsonObject
+                    ?.get("reasoning_tokens")?.jsonPrimitive?.int
+                val hit = if (profile.responses) usage.getValue("input_tokens_details").jsonObject
+                    .getValue("cached_tokens").jsonPrimitive.int else count("prompt_cache_hit_tokens")
+                check(input in 1..funds.pending && output in 1..profile.cap && count("total_tokens") == input + output)
+                check(hit in 0..input && (profile.responses || count("prompt_cache_miss_tokens") == input - hit))
+                check(reasoning == null && !profile.responses || reasoning != null && reasoning in 0..output)
                 steps += Sent(decision, budget, handles.digest(wire), handles.digest(message.toString()), hit, output,
-                    operations.joinToString("+").ifEmpty { "answer" }, round, wire.toByteArray().size, input, ids)
+                    operations.joinToString("+").ifEmpty { "answer" }, round, bytes, input, ids).also {
+                    it.returnedModel = returned
+                    it.reasoning = reasoning
+                    it.exchangeMs = elapsed
+                }
                 raw
             } catch (_: Exception) {
                 throw java.io.IOException("trial exchange failed")
@@ -124,14 +169,15 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
 
     private fun fixture(body: JsonObject): JsonObject {
         val message = try {
-            reply(body.getValue("messages").jsonArray.map { it.jsonObject })
+            reply(body.getValue(if (profile.responses) "input" else "messages").jsonArray.map { it.jsonObject })
         } catch (_: Exception) {
-            throw java.io.IOException("invalid fixture response")
+            throw java.io.IOException("invalid fixture response at step $received")
         }
         val input = budget.localTokens
         val hit = minOf(input, budget.comparison?.selected?.reuse?.common ?: 0) * 4 / 5
         val output = message.toString().toByteArray().size / 3 + 1
-        check(output <= OUTPUT)
+        check(output <= profile.cap)
+        if (profile.responses) return responsesFixture(message, received, input, output + 17, hit)
         return buildJsonObject {
             put("id", "response-$received"); put("model", FLASH); put("object", "chat.completion"); put("created", 1)
             putJsonArray("choices") {

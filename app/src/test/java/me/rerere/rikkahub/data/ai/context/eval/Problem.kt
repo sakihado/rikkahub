@@ -10,7 +10,7 @@ internal enum class Exercise {
     T3_RETEST, T3_OPEN, T4,
 }
 
-internal class Problem(val task: Exercise, val seed: Int) {
+internal class Problem(val task: Exercise, val seed: Int, private val clarified: Boolean = false) {
     private val random = Random(seed)
     private val ids = (1000..9999).shuffled(random).iterator()
     private fun number() = ids.next()
@@ -61,6 +61,19 @@ internal class Problem(val task: Exercise, val seed: Int) {
                     Exercise.T1_RECENT -> "Also return the second commit's route-version only for batch6."
                     else -> "Return the operation IDs in repair order, earliest batch first, as a JSON array."
                 })
+    }
+
+    // D0 and C071C-1 remain replayable. These additions only define the answer contract.
+    fun question(round: Int): String = prompts[round] + when {
+        !clarified -> ""
+        task == Exercise.T3_OPEN -> when (round) {
+            0 -> " Here path means the execution route (the word after the version), not the filename or version. Use the value after id=. Return only JSON."
+            1 -> " fixed is the execution route alone. Keep the version token as written. Return only JSON."
+            else -> " build is the binary value. A start without an outcome proves neither success nor failure. Return only JSON."
+        }
+        task == Exercise.T2_NEAR -> " approved=false means unverified: leave that value unchanged and list that app field as pending. " +
+            "Return only the JSON array of bare app keys, not module names, values, or explanations."
+        else -> ""
     }
 
     fun supply(desk: Desk, round: Int) {
@@ -123,7 +136,14 @@ internal class Problem(val task: Exercise, val seed: Int) {
             task.name.startsWith("T2") -> {
                 config(mapOf("driver" to codes.getValue(parent), "mirror" to codes.getValue(parent),
                     "relay" to codes.getValue(n - 1), "custom" to "blue", "fallback" to "legacy@3"))
-                if (array(0) != listOf("fallback")) add("pending")
+                if (array(0) != listOf("fallback")) {
+                    add("pending")
+                    if (clarified) add(when (val value = json(answers.firstOrNull())) {
+                        null -> "pending_json"
+                        !is JsonArray -> "pending_shape"
+                        else -> if (value.isEmpty()) "pending_empty" else "pending_keys"
+                    })
+                }
             }
             task.name.startsWith("T3") -> {
                 val expected = listOf(obj("path" to "timer", "id" to old), obj("fixed" to "timer", "version" to "v2"),

@@ -3,10 +3,12 @@ package me.rerere.rikkahub.data.ai.context.eval
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.core.ToolFailure
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
@@ -108,14 +110,29 @@ internal class Progress(private val file: File, private val ordinal: Int) {
 }
 
 /** Not a path resolver: the entire synthetic filesystem is this trial's private map. */
-internal class Desk {
-    val files = mutableMapOf<String, String>()
+internal class Desk(private val snapshot: Snapshot? = null) {
+    val files = snapshot?.originals.orEmpty().toMutableMap()
     val writes = mutableListOf<Pair<Int, String>>()
     val reads = mutableListOf<Pair<Int, String>>()
     var round = 0
     var readFailure: Phase? = null
         private set
     private val layout = WorkspaceLayout("/workspace", listOf("/workspace"))
+    fun save(path: String, text: String, overwrite: Boolean): WorkspaceFileEntry {
+        val size = text.toByteArray().size
+        if (snapshot == null) {
+            require(path.matches(Regex("/workspace/[a-zA-Z0-9_.-]+")) && text.length <= 8192)
+            require(overwrite || path !in files)
+        } else {
+            if (path !in snapshot.writable || !overwrite || size > 524288 || '\u0000' in text) {
+                throw ToolFailure("Only overwrite existing writable Kotlin files (UTF-8, up to 512 KiB).")
+            }
+        }
+        writes += round to path
+        files[path] = text
+        return WorkspaceFileEntry(path, path.substringAfterLast('/'), false, size.toLong(), 0)
+    }
+
     val tools = listOf(
         createReadFileTool(layout, { false }, { path ->
             reads += round to path
@@ -124,29 +141,25 @@ internal class Desk {
                 "No such file"
             }
         }, { error("Text only") }),
-        createWriteFileTool(layout, { false }) { path, text, overwrite ->
-            require(path.matches(Regex("/workspace/[a-zA-Z0-9_.-]+")) && text.length <= 8192)
-            require(overwrite || path !in files)
-            writes += round to path
-            files[path] = text
-            WorkspaceFileEntry(path, path.substringAfterLast('/'), false, text.toByteArray().size.toLong(), 0)
-        },
-    )
+        createWriteFileTool(layout, { false }, ::save),
+    ) + if (snapshot == null) emptyList() else sourceTools(layout)
 }
 
 internal class Trial(
     private val scope: TestScope, private val db: HistoryDatabase, private val root: File,
     val strategy: Strategy, target: Int, val keep: Int = 0, observe: Boolean = true, funds: Allowance = Allowance(),
     private val exchange: ((String) -> String)? = null, private val progress: Progress? = null,
+    private val profile: Profile = Profile.LEGACY, snapshot: Snapshot? = null,
 ) {
     val id get() = session.id
-    val desk = Desk()
-    val endpoint = TrialExit(funds, exchange)
-    private val model = Model(modelId = FLASH, abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING))
-    private val route = ProviderSetting.OpenAI(baseUrl = HOST, apiKey = FAKE, models = listOf(model))
+    val desk = Desk(snapshot)
+    val endpoint = TrialExit(funds, exchange, profile)
+    private val model = Model(modelId = profile.model, abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING))
+    private val route = ProviderSetting.OpenAI(baseUrl = profile.host, useResponseApi = profile.responses, apiKey = FAKE, models = listOf(model))
     private val initial = Conversation.ofId(Uuid.random())
     private val role = Assistant(id = initial.assistantId, chatModelId = model.id, streamOutput = false,
-        reasoningLevel = ReasoningLevel.OFF, maxTokens = OUTPUT, temperature = 0f)
+        reasoningLevel = if (profile.responses) ReasoningLevel.XHIGH else ReasoningLevel.OFF,
+        maxTokens = profile.cap, temperature = if (profile.responses) null else 0f)
     private val settings = Settings(assistants = listOf(role), assistantId = role.id, providers = listOf(route))
     private val policy = ConversationContextPolicy(enabled = strategy != Strategy.OFF, triggerTokens = target,
         keepRecentAgentSteps = keep, allowHandoff = false)
@@ -159,6 +172,7 @@ internal class Trial(
     private val engine = TurnEngine()
 
     init {
+        require((snapshot == null) == (profile == Profile.LEGACY))
         require(strategy != Strategy.PACED || keep == 8)
         journal.setEnabled(observe)
     }
@@ -203,7 +217,7 @@ internal class Trial(
                 prepareOriginal = { input, rejected ->
                     check(rejected == null)
                     // Do not pay for a follow-up after a failed or denied local operation.
-                    if (exchange != null) {
+                    if (exchange != null && profile == Profile.LEGACY) {
                         val failed = chat.messageNodes.asSequence().flatMap { it.selectedCandidate?.originals.orEmpty() }
                             .filterIsInstance<LocalResult>().firstOrNull { it.outcome != LocalResult.Outcome.SUCCESS }
                         if (failed != null) {
@@ -227,7 +241,8 @@ internal class Trial(
                         it.completeRequest && sample?.report == InputReport.SINGLE &&
                             sample.stepId != null && sample.stepId == message.originalSite?.stepId &&
                             sample.reported == it.reportedInput && endpoint.steps.lastOrNull()?.let { sent ->
-                                it.reportedInput == sent.input && it.completionTokens == sent.output && it.details?.cacheRead == sent.hit
+                                it.reportedInput == sent.input && it.completionTokens == sent.output && it.details?.cacheRead == sent.hit &&
+                                    (profile == Profile.LEGACY || it.details?.thinking == sent.reasoning)
                             } == true
                     }
                     endpoint.funds.settle(usage?.reportedInput, usage?.completionTokens)
@@ -245,7 +260,8 @@ internal class Trial(
         check(result == TurnOutcome.Completed)
         record(Phase.TURN_DONE)
         val response = chat.messageNodes.last().selectedCandidate!!.originals.filterIsInstance<ModelResponse>().last()
-        return response.blocks.filterIsInstance<ResponseBlock.Content>().joinToString("") { (it.part as UIMessagePart.Text).text }
+        return response.blocks.filterIsInstance<ResponseBlock.Content>()
+            .mapNotNull { (it.part as? UIMessagePart.Text)?.text }.joinToString("")
     }
 
     suspend fun finish() {
@@ -258,7 +274,7 @@ internal class Trial(
         val responses = originals.filterIsInstance<ModelResponse>()
         val results = originals.filterIsInstance<LocalResult>()
         val calls = responses.flatMap { it.blocks.filterIsInstance<ResponseBlock.Call>() }
-        check(results.all { it.outcome == LocalResult.Outcome.SUCCESS })
+        if (profile == Profile.LEGACY) check(results.all { it.outcome == LocalResult.Outcome.SUCCESS })
         check(results.size == calls.size && results.map { it.callId }.toSet() == calls.map { it.id }.toSet())
         check(responses.size == endpoint.steps.size && ledger.records.size == responses.size)
         check(endpoint.received == responses.size && endpoint.funds.pending == 0L)
@@ -267,10 +283,23 @@ internal class Trial(
         check(originals.filterIsInstance<ModelAttempt>().size == responses.size)
         val events = root.listFiles().orEmpty().sortedBy { it.name }.flatMap { it.readLines() }
             .map { Json.decodeFromString<ResearchRow>(it) }.groupBy { it.link.stepId }
+        val paths = mutableSetOf<String>()
+        val pages = mutableSetOf<String>()
+        val byCall = results.associateBy { it.callId }
+        check(byCall.size == results.size)
         responses.forEachIndexed { index, response ->
             val step = endpoint.steps[index]
             val usage = checkNotNull(response.usage)
-            check(response.blocks.filterIsInstance<ResponseBlock.Call>().map { it.protocolId } == step.calls)
+            val group = response.blocks.filterIsInstance<ResponseBlock.Call>()
+            check(group.map { it.protocolId } == step.calls)
+            step.results = group.map { byCall.getValue(it.id).outcome.name }
+            if (profile != Profile.LEGACY) for (call in group.filter { it.name == READ }) {
+                val result = byCall.getValue(call.id)
+                if (result.outcome != LocalResult.Outcome.SUCCESS) continue
+                val page = Json.parseToJsonElement((result.output.single() as UIMessagePart.Text).text).jsonObject
+                if (!paths.add(page.string("path"))) step.repeatPath++
+                if (!pages.add(fingerprint(page.toString()))) step.repeatPage++
+            }
             check(response.windowKey != null && usage.reportedInput == step.input)
             check(usage.completionTokens == step.output && usage.details?.cacheRead == step.hit)
             if (journal.enabled.value) {
@@ -280,7 +309,9 @@ internal class Trial(
                 val dispatch = records.filterIsInstance<ResearchEvent.Attempt>().single { it.stage == ResearchStage.DISPATCH }
                 check(dispatch.attemptId == response.attemptId && !dispatch.summary)
                 val returned = records.filterIsInstance<ResearchEvent.Attempt>().single { it.stage == ResearchStage.RETURNED }
-                check(returned.attemptId == response.attemptId && returned.input == step.parsed && returned.output == step.output)
+                // The research row records visible output; the bill includes reasoning exactly once.
+                check(returned.attemptId == response.attemptId && returned.input == step.parsed && returned.cacheRead == step.hit)
+                check(returned.output == step.output - (step.reasoning ?: 0) && usage.details?.thinking == step.reasoning)
                 check(records.filterIsInstance<ResearchEvent.Changes>().sumOf { it.items.size } == step.decision.selected.size)
                 step.recalled = records.filterIsInstance<ResearchEvent.Read>().size
                 val work = records.filterIsInstance<ResearchEvent.Work>().filter { it.use == WorkUse.COMMITTED }
