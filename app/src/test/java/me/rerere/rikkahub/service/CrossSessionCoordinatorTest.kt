@@ -182,7 +182,8 @@ class CrossSessionCoordinatorTest {
         val session = harness.targetSession
         val image = UIMessagePart.Image("data:image/png;base64," + "A".repeat(2048))
         val first = UIMessage.user("old").copy(parts = listOf(UIMessagePart.Text("old"), image))
-        session.update { it.copy(messageNodes = listOf(first, UIMessage.assistant("notes"), UIMessage.user("new"))
+        val notes = "Architecture notes on the previous investigation.\n".repeat(32)
+        session.update { it.copy(messageNodes = listOf(first, UIMessage.assistant(notes), UIMessage.user("new"))
             .map { message ->
                 val entry = me.rerere.rikkahub.data.model.AuthoredText(message.role, message.parts)
                 MessageNode(candidates = listOf(me.rerere.rikkahub.data.model.HistoryCandidate(entry.id, null, listOf(entry))))
@@ -222,13 +223,23 @@ class CrossSessionCoordinatorTest {
         assertEquals(source.contextState, session.committed.value.contextState)
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
+        // Omitting the image must not subsidize a handoff that saves nothing on its own.
+        val noGain = runCatching {
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
+                approved = approved) { _, _, _ -> notes }
+        }.exceptionOrNull()
+        assertEquals("INSUFFICIENT_GAIN", (noGain as ContextStateException).errorCode)
+        assertEquals(source.contextState, session.committed.value.contextState)
+        assertFalse(ContextHistory(session.committed.value).branch.first().parts.last().isOmitted())
         execute()
         assertEquals(1, calls)
         val saved = checkNotNull(harness.targetStore.persisted)
         assertFalse(saved.currentMessages.first().parts.last().isOmitted())
         assertTrue(ContextHistory(saved).branch.first().parts.last().isOmitted())
         assertEquals(1, ContextHistory(saved).stages.size)
-        assertEquals(display.estimatedNetTokens, saved.contextState.records.single().estimatedNetTokens)
+        val record = saved.contextState.records.single()
+        assertTrue(record.after < record.afterTrim)
+        assertEquals(display.estimatedNetTokens, record.estimatedNetTokens)
     }
 
     @Test
@@ -260,7 +271,7 @@ class CrossSessionCoordinatorTest {
             chat.copy(
                 messageNodes = listOf(
                     MessageNode.of(UIMessage.user("Question 1 about architecture")),
-                    MessageNode.of(UIMessage.assistant("Answer 1 with detailed notes")),
+                    MessageNode.of(UIMessage.assistant("Answer 1 with detailed architecture notes.\n".repeat(32))),
                     MessageNode.of(UIMessage.user("Question 2 follow up")),
                     MessageNode.of(UIMessage.assistant("Answer 2 ready for compaction")),
                 )
