@@ -349,7 +349,9 @@ private fun ChatPageContent(
                             else R.string.chat_acp_status_active,
                         )
                     }
+                    val nextReasoning by vm.nextReasoning.collectAsStateWithLifecycle()
                     ChatInput(
+                        reasoning = nextReasoning,
                         contextPolicy = conversation.contextState.policy,
                         onUsage = { showUsage = true },
                         onUpdateContextPolicy = vm::updateContextPolicy,
@@ -497,7 +499,7 @@ private fun ChatPageContent(
                         showControlSheet = false
                         showContextPolicy = true
                     },
-                    currentReasoning = execution?.reasoning,
+                    execution = execution,
                     historyEstimate = vm::historyEstimate,
                     previewMaintenance = vm::previewMaintenance,
                     onMaintain = vm::maintain,

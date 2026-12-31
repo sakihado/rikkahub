@@ -56,6 +56,7 @@ fun ChatInput(
     onMoreClick: () -> Unit,
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,
+    reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
     supplementPanel: @Composable () -> Unit = {},
     messageQueue: InboxState = InboxState(),
     onRemoveQueuedMessage: (Uuid) -> Unit = {},
@@ -180,6 +181,7 @@ fun ChatInput(
                     )
 
                     ChatComposerBar(
+                        reasoning = reasoning,
                         state = state,
                         loading = loading,
                         assistant = assistant,

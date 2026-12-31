@@ -87,6 +87,7 @@ import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.ai.tools.sessionReceipt
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.ai.context.displayCard
 import me.rerere.rikkahub.data.model.headerModel
 import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.service.ConversationDisplay
@@ -154,6 +155,12 @@ private enum class ChatExportFormat(
 
 private enum class ChatExportAction { Save, Share }
 
+/** Only build the projection on explicit export, from the same committed selection as the timeline. */
+internal fun Conversation.exportCards(selected: Set<kotlin.uuid.Uuid>): List<UIMessage> {
+    val history = ContextHistory(this)
+    return messageNodes.filter { it.id in selected }.map { history.displayCard(it.currentMessage) }
+}
+
 /**
  * 先选格式和选项，再决定「保存」（系统另存为，用户挑位置）还是「分享」（系统分享面板）。
  * 两种都是先在临时目录生成文件；保存时等用户选完位置再把文件拷过去。
@@ -163,7 +170,7 @@ fun ChatExportSheet(
     visible: Boolean,
     onDismissRequest: () -> Unit,
     conversation: Conversation,
-    selectedMessages: List<UIMessage>
+    selectedNodes: Set<kotlin.uuid.Uuid>
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -210,7 +217,7 @@ fun ChatExportSheet(
     fun export(action: ChatExportAction) {
         if (exporting != null) return
         // 面板关掉后多选会被清空，这里先把要导出的内容取出来
-        val messages = selectedMessages
+        val messages = conversation.exportCards(selectedNodes)
         val options = exportOptions
         val exportFormat = format
         exporting = action

@@ -108,7 +108,7 @@ internal fun ChatControlSheet(
     attachmentPickerActions: ChatAttachmentPickerActions,
     onStartVoiceMode: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
-    currentReasoning: ReasoningOptions?,
+    execution: me.rerere.rikkahub.service.RunningExecution?,
     historyEstimate: suspend () -> RequestSizeEstimate,
     previewMaintenance: suspend (MaintenanceOptions) -> MaintenancePreview,
     onMaintain: (ConversationAction.Maintain) -> Unit,
@@ -285,8 +285,10 @@ internal fun ChatControlSheet(
                         onOpenLocalTools = { page = ControlSheetPage.LOCAL },
                     )
                     val next = options?.takeIf { it.selected == conversation.config }?.reasoning
-                    if (currentReasoning != null && currentReasoning != next) {
-                        ReasoningSummary("本轮", currentReasoning)
+                    execution?.source?.let { source ->
+                        Text("本轮：${source.model.displayName.ifBlank { source.model.modelId }} · ${source.providerName}")
+                        execution.reasoning?.let { ReasoningSummary("本轮", it) }
+                        Text("下轮：${chatModel?.displayName ?: "不可用"} · ${provider?.name.orEmpty()}")
                     }
                     if (next != null && (next.enabledOnModel || next.declaredEfforts != null || next.requested.fields.isNotEmpty())) {
                         ReasoningSummary("下轮", next)

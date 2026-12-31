@@ -43,7 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ReasoningOptions
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.hugeicons.HugeIcons
@@ -139,6 +139,7 @@ internal fun ChatComposerBar(
     loading: Boolean,
     assistant: Assistant,
     chatModel: Model?,
+    reasoning: ReasoningOptions?,
     modelListState: ModelListState,
     contextPolicy: ConversationContextPolicy,
     onUsage: () -> Unit,
@@ -184,9 +185,10 @@ internal fun ChatComposerBar(
                 onClick = { modelListState.open() },
             )
 
-            if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+            if (reasoning != null) {
                 ReasoningButton(
-                    reasoningLevel = assistant.reasoningLevel,
+                    options = reasoning,
+                    reasoningLevel = reasoning.selected,
                     onUpdateReasoningLevel = {
                         onChoice(ConversationAction.Configure(reasoning = it))
                     },

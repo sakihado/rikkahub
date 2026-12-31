@@ -668,8 +668,7 @@ private fun ChatListNormal(
                     selectedItems.clear()
                 },
                 conversation = conversation,
-                selectedMessages = conversation.messageNodes.filter { it.id in selectedItems }
-                    .map { it.currentMessage }
+                selectedNodes = selectedItems.toSet(),
             )
 
             val captureProgress = LocalScrollCaptureInProgress.current

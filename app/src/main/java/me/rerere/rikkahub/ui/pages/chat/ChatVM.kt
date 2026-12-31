@@ -51,6 +51,8 @@ import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.service.DebugGrantOptions
 import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.service.ChatControls
+import me.rerere.rikkahub.service.nextReasoning
+import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.service.acp.AcpPermission
 import me.rerere.rikkahub.service.DraftKey
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -260,6 +262,10 @@ class ChatVM internal constructor(
     val assistant: StateFlow<Assistant> = combine(settings, configuredConversation) { settings, conversation ->
         settings.getAssistantOf(conversation)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, settings.value.getAssistantOf(conversation.value))
+
+    internal val nextReasoning = combine(settings, configuredConversation) { settings, chat ->
+        if (chat.config == null) null else chat.nextReasoning(settings.localResources(chat, includeLegacyMemory = false))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, 0), null)
 
     // 当前模型
     val currentChatModel: StateFlow<Model?> = combine(settings, configuredConversation) { settings, conversation ->

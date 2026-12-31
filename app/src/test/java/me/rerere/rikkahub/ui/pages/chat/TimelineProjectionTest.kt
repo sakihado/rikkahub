@@ -215,6 +215,9 @@ class TimelineProjectionTest {
         val next = TimelineProjection.project(ConversationDisplay(updated, null), ContextHistory(updated), cache, previous = first)
         val step = (next.items[1] as TimelineItem.Thinking).steps.single() as ThinkingStep.ToolStep
         assertTrue(step.tool.isHistoryTrimmed())
+        val card = updated.exportCards(setOf(node.id)).single()
+        assertEquals(step.tool, card.getTools().single())
+        assertEquals(edited.visibleMarks(), card.visibleMarks())
         assertFalse(tool.isHistoryTrimmed())
         assertNotSame(first.items[2], next.items[2])
         assertEquals("edited", next.document(next.items[2] as TimelineItem.Markdown, cache).source)
@@ -299,6 +302,7 @@ class TimelineProjectionTest {
         assertTrue(overlay.isPreview(overlay.items.last()))
         assertFalse(overlay.matchesCommitted(answer))
         assertTrue(export.matchesCommitted(answer))
+        assertEquals(listOf(answer), c.exportCards(setOf(b.id)))
         assertEquals(2, (export.items[1] as TimelineItem.Markdown).partIndex)
     }
 

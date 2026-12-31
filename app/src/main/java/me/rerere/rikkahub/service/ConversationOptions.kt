@@ -93,6 +93,12 @@ internal fun ConversationConfig.searchUnavailable(resources: LocalResources) =
 
 private val SERVER_NAME = Regex("[a-zA-Z0-9]+")
 
+/** Lightweight query for the composer and connected observers. No tool probing, legacy
+ * history scan or model request. The full options query uses the very same projection. */
+internal fun Conversation.nextReasoning(resources: LocalResources) = resources.target?.let {
+    it.setting.reasoningOptions(resources.bind(this).params(), it.capabilities)
+}
+
 internal fun Conversation.options(
     inputs: LocalOptions,
     canSwitch: Boolean,
@@ -163,9 +169,7 @@ internal fun Conversation.options(
     )
     return ConversationOptions(
         selected = config,
-        reasoning = target?.let {
-            it.setting.reasoningOptions(resources.bind(this).params(), it.capabilities)
-        },
+        reasoning = nextReasoning(resources),
         canSwitch = canSwitch,
         canReapply = inputs.canReapply,
         unavailable = reasons,

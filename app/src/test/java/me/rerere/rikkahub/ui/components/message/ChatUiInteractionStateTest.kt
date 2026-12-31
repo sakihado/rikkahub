@@ -9,6 +9,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.reasoningOptions
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.executionSource
@@ -28,10 +32,29 @@ import org.junit.Test
 import kotlin.time.Instant
 
 class ChatUiInteractionStateTest {
+    @Test fun `opening the same picker respects folded efforts and never normalizes a selected maximum`() {
+        val model = Model("grok-4.6", abilities = listOf(ModelAbility.REASONING))
+        val p = TextGenerationParams(model = model, reasoningLevel = ReasoningLevel.MAX)
+        val before = ProviderSetting.OpenAI(useResponseApi = true).reasoningOptions(p)
+        val after = ProviderSetting.Grok().reasoningOptions(p)
+        assertEquals(ReasoningLevel.MAX, before.selected)
+        assertEquals(listOf(ReasoningLevel.XHIGH, ReasoningLevel.MAX), after.equivalent(ReasoningLevel.MAX))
+        assertTrue(ReasoningLevel.MAX in after.controls)
+        assertFalse(ReasoningLevel.XHIGH in after.controls)
+        assertNull(after.declaredEfforts)
+        assertTrue(ReasoningLevel.HIGH in after.controls)
+        assertTrue(after.requests.getValue(ReasoningLevel.AUTO).fields.isEmpty())
+        val minimum = ProviderSetting.Google(useInteractionsApi = true).reasoningOptions(
+            p.copy(model = model.copy(modelId = "gemini-2.5-flash"), reasoningLevel = ReasoningLevel.OFF),
+        )
+        assertEquals("low", minimum.requested.fields["generation_config.thinking_level"])
+    }
+
     @Test fun `context slider preserves a non preset batch count and an exact strict limit`() {
         val ticks = listOf(1, 2, 4, 8)
         assertEquals(listOf(1, 2, 4, 5, 8), ticks.includingCurrent(5))
         assertEquals(ticks, ticks.includingCurrent(8))
+        assertEquals(60, (ticks + 40).includingCurrent(60).last())
         assertEquals(listOf(4100, 8000), listOf(8000).includingCurrent(4100))
     }
 
