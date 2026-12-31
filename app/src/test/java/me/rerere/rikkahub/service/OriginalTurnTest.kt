@@ -636,6 +636,38 @@ class OriginalTurnTest {
         assertTrue(reader.search("discard").hits.isEmpty())
     }
 
+    @Test fun missingConfirmationSourceIsDistinctFromAStaleRefAndCanBeCorrected() = scenario("use blue") {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        fun note(id: String, input: String) = UIMessagePart.Tool(id, SESSION_STATE, input)
+        send = { n -> when (n) {
+            1 -> listOf(
+                note("missing", """{"action":"update","confirmed":"use blue","progress":"private-draft"}"""),
+                note("blank", """{"action":"update","confirmed":"use blue","source":"  "}"""),
+                note("stale", """{"action":"update","confirmed":"use blue","source":"stale-ref"}"""),
+            )
+            2 -> listOf(note("correct", """{"action":"update","confirmed":"use blue","source":"last_user"}"""))
+            3 -> listOf(note("clear", """{"action":"update","confirmed":""}"""))
+            else -> text("ok")
+        } }
+        preparedTurn(settings, notes = true)
+        val receipts = requests[1].flatMap { it.getTools() }
+        assertEquals(listOf("missing", "blank", "stale"), receipts.map { it.toolCallId })
+        for (receipt in receipts.take(2)) {
+            val hint = receipt.output.toString()
+            assertTrue(hint, "Missing source" in hint && "last_user" in hint && "omit confirmed" in hint)
+            assertFalse("search conversation_history" in hint)
+        }
+        assertTrue("search conversation_history" in receipts.last().output.toString())
+        assertFalse("private-draft" in receipts.toString())
+        reopen()
+        val history = ContextHistory(chat)
+        assertEquals(listOf("use blue", ""), history.state.work.map { it.patch.confirmed })
+        assertEquals(history.branch.first().bodyRef(), history.state.work.first().patch.source)
+        assertNull(history.work.task.source)
+        assertNull(history.work.task.progress)
+    }
+
     @Test fun sessionValidationReturnsSafeHints() = scenario {
         val notes = SessionStateTool()
         tools = listOf(notes.definition("note") { ContextHistory(chat) to live.replyMessageId.value }.boundTo("note") { true })

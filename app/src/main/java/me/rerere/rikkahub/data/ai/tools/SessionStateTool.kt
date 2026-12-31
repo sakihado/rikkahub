@@ -43,6 +43,8 @@ private const val VIEW = "See current session snapshot."
 private const val EMPTY = "Working memory available; empty. Use update to write."
 private const val FULL = "Release an older reference first"
 private const val MISSING = "Unavailable or ambiguous ref"
+private const val SOURCE_REQUIRED = "Missing source. Cite a user message or answered ask_user; use source=\"last_user\" " +
+    "only if the latest user message supports it. For update without evidence, omit confirmed"
 private const val DECISION = "Use a user decision source, or proposed instead"
 private const val BASIS = "Include the option definition as basis or quote the self-contained decision"
 private const val INVALID = "No confirmed session change. Check action, short fields and visible source refs."
@@ -56,7 +58,7 @@ private fun rejectionHint(text: String?): String {
     return when (val reason = error.substringBefore('\n').removePrefix("[java.lang.IllegalArgumentException] ")) {
         FULL -> "Not changed. $FULL (limit $ACTIVE_LIMIT)."
         MISSING -> "Not changed. $MISSING; search conversation_history for a current ref."
-        DECISION, BASIS -> "Not changed. $reason."
+        SOURCE_REQUIRED, DECISION, BASIS -> "Not changed. $reason."
         else -> INVALID
     }
 }
@@ -132,7 +134,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
         description = """
             临时记忆 / 会话工作笔记 (session working memory): this branch only, not files or long-term memory.
             Use when asked to test/view/record. view even when empty. update phase fields (empty clears);
-            confirmed needs user evidence.
+            Non-empty confirmed requires source in the same call. Use source="last_user" only if the latest user message confirms it.
             Save useful findings, ruled-out causes (with evidence), hypotheses to check and next steps;
             correct stale notes. Prefer alongside independent calls, separately if important. Not every step.
             decide ONLY for explicit user decisions spanning phases of this task: confirmed, scope, source;
@@ -156,7 +158,8 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
                     put(key, buildJsonObject {
                         put("type", "string")
                         put("description", when (key) {
-                            "source" -> "last_user, personal message ref or answered ask_user ref"
+                            "confirmed" -> "User-confirmed text (max 600 characters); include source unless clearing with an empty string"
+                            "source" -> "Required for non-empty confirmed or revoke: last_user, personal message ref or answered ask_user ref"
                             "scope" -> "Task and applicability conditions (decide)"
                             "basis" -> "Earlier message ref defining the choice, required unless quoting a standalone decision"
                             "target" -> "Active decision ID to replace, revoke or expire"
@@ -205,6 +208,7 @@ private suspend fun ContextHistory.patch(
         return value.content.trim()
     }
     fun resolve(value: String?, decision: Boolean = false): HistoryEvidence {
+        if (decision && value.isNullOrBlank()) throw ToolFailure(SOURCE_REQUIRED)
         val ref = if (value == "last_user") modelBranch.lastOrNull {
             it.role == MessageRole.USER
         }?.takeIf { it.personalInput }?.bodyRef() else value
