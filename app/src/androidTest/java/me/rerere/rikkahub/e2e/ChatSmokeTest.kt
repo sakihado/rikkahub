@@ -193,8 +193,26 @@ class ChatSmokeTest {
         context.writeBooleanPreference("create_new_conversation_on_start", false)
     }
 
+    private fun awaitMockChat() {
+        val model = By.textContains("SmokeModel")
+        if (device.wait(Until.findObject(model), 20_000) != null) return
+
+        // On a cold API 35 AVD the launcher's ANR can own the accessibility window even
+        // though the chat has rendered. Handle only that panel, once, before any input.
+        val panel = By.pkg("android").res("android:id/parentPanel").hasDescendant(
+            By.res("android:id/alertTitle").text("Pixel Launcher isn't responding"),
+        )
+        val wait = device.findObject(panel)?.findObject(
+            By.res("android:id/aerr_wait").text("Wait").enabled(true).clickable(true),
+        ) ?: error("Missing UI: $model")
+        step("Pixel Launcher ANR before first input: wait once")
+        wait.click()
+        check(device.wait(Until.gone(panel), 5_000)) { "Pixel Launcher ANR still blocking chat" }
+        node(model)
+    }
+
     private fun chat() {
-        node(By.textContains("SmokeModel"))
+        awaitMockChat()
         send("First101")
         node(By.textContains("ReplyFirst101"))
         node(By.res("chat_send_button").enabled(false))
