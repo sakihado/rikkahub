@@ -150,18 +150,6 @@ class LocalStrategySupplementTest : LocalStrategyReplay() {
         assertEquals(once.getValue(Arm.F).map { it.wire }, once.getValue(Arm.USE).map { it.wire })
     }
 
-    private fun logs(size: Int = 12_000, length: Int = 12): LongLoopWorkload {
-        fun log(id: String) = C01.assistantMessage(if (id == "early") 601 else 603,
-            listOf(C01.shellCall(id, 1, "check $id", C01.asciiBlock(id, size).replace('\n', ' '))), stepCount = 1)
-        val empty = backlog.initialMessages.last().copy(parts = emptyList(), committedPartCount = 0, stepCount = 0)
-        val messages = listOf(C01.userMessage(600, C01.asciiBlock("constraints", 50_000)), log("early"),
-            C01.userMessage(604, C01.asciiBlock("scope", 50_000 - size)), C01.assistantMessage(605, listOf(UIMessagePart.Text("ok"))),
-            C01.userMessage(602, "phase A\n" + C01.asciiBlock("context", 50_000)), log("late"),
-            C01.userMessage(606, C01.asciiBlock("plan", 18_000)), empty)
-        val work = (1..length).map { C01.shellCall("check-$it", it, "inspect $it", C01.asciiBlock("result-$it", 550)) }
-        return backlog.copy(name = "logs", initialMessages = messages, stepAdditions = work)
-    }
-
     @Test fun whenToMove() = runTest(timeout = 6.minutes) {
         val task = logs()
         val mark = mapOf(2 to Control("processed", "late"))

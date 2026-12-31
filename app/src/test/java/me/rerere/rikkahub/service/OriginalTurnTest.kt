@@ -1919,10 +1919,13 @@ class OriginalTurnTest {
         assertFalse(requests.last().any { it.toText() == "late" })
     }
 
-    @Test fun `eight business steps retire the preceding log even when every later response includes a parallel mark`() = scenario {
+    @Test fun `mixed marks can accumulate below preference`() = mixedLogs(30_000)
+    @Test fun `mixed marks retire the preceding log under continuing pressure`() = mixedLogs(25_000)
+
+    private fun mixedLogs(watermark: Int) = scenario {
         val settings = bindSettings()
         live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy =
-            ConversationContextPolicy(keepRecentAgentSteps = 0, triggerTokens = 30_000, allowHandoff = false))) }
+            ConversationContextPolicy(keepRecentAgentSteps = 0, triggerTokens = watermark, allowHandoff = false))) }
         report = { null }
         tools = listOf(Tool("workspace_shell", "build", isReadOnly = true) {
             text("log-${++reads}:" + "x".repeat(56_000))
@@ -1943,20 +1946,28 @@ class OriginalTurnTest {
         val saved = ContextHistory(chat)
         assertEquals(7, saved.work.processed.size)
         assertNull(saved.work.progressAt)
-        assertEquals((1..7).map { "log$it" }.toSet(), saved.state.trimmed.map { it.toolCallId }.toSet())
-        assertTrue(budgets.map { it.inputTokens }.toString(), budgets.all { it.inputTokens <= 30_000 })
+        val lastMoved = if (watermark == 30_000) 6 else 7
+        assertEquals((1..lastMoved).map { "log$it" }.toSet(), saved.state.trimmed.map { it.toolCallId }.toSet())
+        assertTrue(budgets.map { it.inputTokens }.toString(), budgets.all { it.inputTokens <= watermark })
         val reader = ConversationHistoryReader(database.archives, chat.id) { saved.modelBranch }
         for (i in 1..8) {
             val sent = requests[i].flatMap { it.getTools() }
             assertEquals(i - 1, sent.count { it.toolName == SESSION_STATE })
             assertEquals(1, sent.count { call -> call.output.any { it is UIMessagePart.Text && it.text.startsWith("log-$i:") } })
-            if (i > 1) assertFalse(sent.any { call -> call.output.any { it is UIMessagePart.Text && it.text.startsWith("log-${i - 1}:") } })
+            val first = if (watermark == 30_000 && i % 2 == 0) i - 1 else i
+            assertEquals((first..i).map { "log$it" }, sent.filter { call ->
+                call.output.any { it is UIMessagePart.Text && it.text.startsWith("log-") }
+            }.map { it.toolCallId })
             val ref = reader.search("log-$i:", tool = "workspace_shell").hits.single().ref
             assertTrue("log-$i:" in reader.read(ref, limit = 128).content)
         }
     }
 
-    @Test fun `processed is a committed batch judgement not a new model step or permission`() = scenario {
+    @Test fun `processed remains a judgement when calibrated input fits`() = markedPair(pressured = false)
+    @Test fun `processed is a committed batch judgement not a new model step or permission`() = markedPair(pressured = true)
+
+    private fun markedPair(pressured: Boolean) = scenario {
+        if (pressured) report = { null } // no small synthetic input anchor on the deciding step
         val root = Files.createTempDirectory("processed-research").toFile()
         try {
             val journal = ContextJournal(backgroundScope, kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)) { root }
@@ -1979,9 +1990,12 @@ class OriginalTurnTest {
             val budgets = preparedTurn(settings, notes = true, journal = journal)
             assertEquals(3, budgets.size)
             assertEquals(3, reads)
-            assertEquals(2, chat.contextState.trimmed.size)
-            assertTrue(budgets.last().localTokens < budgets[1].localTokens)
-            assertFalse(requests.last().any { secret in it.toText() })
+            val moved = if (pressured) 2 else 0
+            assertEquals(moved, chat.contextState.trimmed.size)
+            assertEquals(pressured, budgets.last().localTokens < budgets[1].localTokens)
+            assertEquals(2 - moved, requests.last().flatMap { it.getTools() }.count { call ->
+                call.output.any { it is UIMessagePart.Text && secret in it.text }
+            })
             reopen()
             val h = ContextHistory(chat)
             assertEquals(2, h.work.processed.size)
@@ -1994,10 +2008,10 @@ class OriginalTurnTest {
             val records = root.listFiles()!!.flatMap { it.readLines() }
             assertFalse(records.any { secret in it || "call:wrong" in it })
             val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
-            assertEquals(listOf(7, 7, 7), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
+            assertEquals(listOf(8, 8, 8), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
             assertEquals(2, events.filterIsInstance<ResearchEvent.Staged>().single().refs.size)
             assertEquals(2, events.filterIsInstance<ResearchEvent.Work>().single { it.use == WorkUse.COMMITTED }.processed.size)
-            assertEquals(2, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
+            assertEquals(moved, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
                 me.rerere.rikkahub.data.ai.context.UseSignal.PROCESSED in it.signals
             })
             assertEquals(3, events.filterIsInstance<ResearchEvent.Sample>().size)

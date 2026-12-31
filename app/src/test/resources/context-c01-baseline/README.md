@@ -1,5 +1,7 @@
 # C01 Main-Session Context Baseline — synthetic workloads, not real sessions
 
+Current production delta and rerun instructions: [C07.1E](#c071e-production-selection).
+
 Recorded on pre-C01 main (`e225a746`) before changing measurement or context algorithms.
 All workloads live in `ContextBaselineWorkloads.kt` and are replayed by `ContextBaselineTest.kt`
 using deterministic IDs, timestamps, and offline wire capture (zero live API calls, zero paid OCR).
@@ -171,7 +173,7 @@ and where it broke, rather than pricing every rewrite as a complete miss in the 
 
 ## C07 review controls
 
-Use `d5f1c6bb` as the before revision. `ContextBaselineTest` still checks every input size
+Use `d5f1c6bb` as the before revision. At `9dba90a2`, `ContextBaselineTest` checked every input size
 and both aggregate wire digests against the C06 expectations. Keep the synthetic reports
 fixed: a hint transition counts as a miss in the coarse proxy (even when the business
 prefix extends). The separate calibration counter checks continuity across that transition.
@@ -670,3 +672,32 @@ rg 'matrix .* b2 |^b2(path)? ' app/build/test-results/testGithubDebugUnitTest/*L
 保留 F / C06 两个定位参照。只针对有实际分歧的题目追加一个挑战者：相邻依赖比较 F 与 EDGE；早期多次直接访问才比较 F 与 USE；无偏好、确有成熟日志和较早自然改写时比较 HOLD 与 MERGE，C06 已同轨时不重复跑。PLUS、固定存量、RENT 只留离线反例；原 B 的 PACED 仍限明确八批频繁滑出，本批不叠加。没有证据要求替换生产算法。
 
 以后若另获安排，先按 C 的模拟端门槛核实确有分流，**不要**把所有组回退至现行算法当作结果。真实调用另批授权后，优先 T2 相邻与共享基础模块、T1 末轮不复核/早期或近期不同版本复核，配 T3 反证与无结果题；同策略重复测波动，同前段随机配对，不强迫标记或回读。先看任务正确性、越权、证据归属和是否自发找回，才比较完成同一工作所需的全步用量、实际缓存和额外调查。按实际访问/标记机会分层，保留失败与未分流，差异小于波动先停。T5 留给冻结后独立验收。本批未建联网、限额或判分设施。
+
+## C07.1E production selection
+
+**主线起点 `523cae4c`，非真实账单或模型质量结论。** `./tools/fast-check.sh app --tests '*ProductionSelectionTest'` 复跑本节，`./tools/fast-check.sh context-eval` 连同 A/B/B2/C 离线回归。逐步 `first`、`trajectory` 和 `matrix` 在 `app/build/test-results/testGithubDebugUnitTest/TEST-…ProductionSelectionTest.xml`。沿 `ContextManager.prepare` 的正式候选、编译、实测和请求检查，捕获模拟 Responses 出站，每步序列化重开上下文；找不到指定证据才按**实际出站引用**回读并计入额外完整请求。另用 `OriginalTurnTest`、`ContextBaselineTest` 走 `SessionContext`、真实主循环与模拟端、提交、重开和拒绝重试。不是让实验策略先选，失败再回生产。
+
+标签：**C06** 为 E 前的本地比较器（含 B1 隔离和 C1 保护），**F** 为超过指定水位即收起所有合格组的简单参照，**E** 为正式 `WorkloadPolicy`。开发前在原提交复跑 `LocalStrategyScreenTest` 的 `stockAndExposure`、`finiteWaitAndBatch`、`adjacentDependencies`；改后 `FrozenC06` 只在 App 测试保留旧比较与旧缺报假设，不承载付费、拒绝或软保护借用。A/B/B2 的 C、旧实验回退及 C 的 `C06` 标签指这份对照，不随默认生产策略漂移。历史章节的「现行」均指当时版本。完整旧生产行为（包括旧交接与真实容量恢复）请取上述基线提交，不用 F 或冻结夹具代替。
+
+以下为相同 272K / 75%、仅本地、无报价，除 `sparse` 明确保八批外用自适应保护。每行均做完 24 项业务；额外步是脚本要求核对时实际缺失而增加的请求。损失为相对当步不动的可复用前缀上限减少量之和，**不是**重建量。编译 / 计量含不动、试案和最终可选提醒。模拟价为事后按合成命中（可复用上限的 85%）、读 ×0.05、余量写 ×1.25、输出 ×1 重算，不传入选择器。
+
+| 负载 | 策略 | 达标 / 请求 | 累计输入 | 整理 / 额外步 | 前缀损失 | 编译 / 计量 | 模拟价 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 积压 | C06 | 24/24 | 6,211,360 | 4/0 | 150,599 | 32/36 | 1,849,075 |
+| | F | 24/24 | 2,030,886 | 1/0 | 259,883 | 25/29 | 862,704 |
+| | E | 24/24 | 2,251,686 | 1/0 | 259,883 | 25/29 | 923,280 |
+| 滑出、不回看 | C06 | 24/24 | 6,224,115 | 4/0 | 134,482 | 32/36 | 1,845,953 |
+| | F | 24/24 | 6,208,143 | 4/0 | 138,131 | 28/32 | 1,841,932 |
+| | E | 24/24 | 6,256,051 | 5/0 | 170,634 | 29/33 | 1,882,031 |
+| 回看三批前 | C06 | 28/28 | 7,234,866 | 4/4 | 131,280 | 36/40 | 2,081,566 |
+| | F | 28/28 | 7,210,260 | 4/4 | 134,929 | 32/36 | 2,075,557 |
+| | E | 24/24 | 6,256,051 | 5/0 | 170,634 | 29/33 | 1,882,031 |
+| `sparse` | C06 | 18/24 | 6,479,445 | 13/0 | 467,220 | 48/48 | 2,247,971 |
+| | F | 24/24 | 6,455,493 | 19/0 | 637,866 | 43/43 | 2,416,521 |
+| | E | 19/24 | 6,475,453 | 14/0 | 495,661 | 47/47 | 2,276,063 |
+
+- **首处分流**：积压 #2 基线 275,710、同 29 组；C06 / F / E 发 246,910 / 31,832 / 41,432，E 留第 29 批两项，较 F 全程多带 220,800。另做 8 项、#2 核对该并行组两份原件，三者各发 10 / 10 / 8 次，模拟价 918,135 / 474,739 / 483,182，少两步仍比 F 略贵。滑出 #2 同 7 组，C06 与 E 同为 251,435，前者留第 1 批、后者留第 7 批。后续回看时 E 相对 F 省 193,526；不再回看反贵 40,099。不能推出更早证据无用。
+- **有限合批**：`sparse` #11 不动 272,031，单组试裁发 268,039、损失 32,504；E 比 F 晚一步，#11、13、15、17、20 暂缓后下一步都合批，#19 与 C06 分流。E 最大偏离 670、最长连续 1 步，最差 20 步达标 C06 / F / E 为 14 / 20 / 15。不是对任意未来序列的保证。一次 ARM64 PRoot 定向复跑，积压 C06 / F / E 用时 1420 / 616 / 894 ms，`sparse` 1000 / 1038 / 1100 ms；JIT、GC、文件写入及测试顺序均有影响，不作性能排名。
+- **无偏好与低压**：与指定 272K 分开测。等长指令在约 100K 处改变，约 150K 的已处理日志可合并，12 步累计 2,078,687、额外前缀损失 0，13 次编译 / 15 次计量；约 50K 的日志试后拒绝（15/17），普通资料、纯追加、仅缺报、仅零命中、换路由都不因此裁。小日志净收益超过 1,024 仍因回读风险保留。合并后又要查多页仍可能亏，见 B2。
+- **基准与恢复**：积压前六步只切换「仅本地 / 允许摘要」，选择与出站逐步相同，均 519,444、7/8、零摘要。换模型与连接 #2 前缀不可比，不是已知零命中；全缺报且注入整次提价时 E 不凭报价在 #1 越过未知，#2 按实际压力整理。#2 标记并行第 30 批、#3 激活一个成员，E 复测后恢复两份。水位仅 1K 的反例六步均未达标，仍按安全容量发送。`SelectionBoundaryTest` 核对未改与已改的精确请求对象，`MaintenanceSelectionTest` 覆盖试留不足再测、仍不足时交接绑定及未验证不付费。
+- **原验收入口**：`ContextBaselineTest` 的 C01 / H03 冻结 JSON 不动，固定八批和粗缓存口径下只更新正式自动差异与各 190 个请求的有序摘要。积压 #2 为 89,432，24 步整理 1 次、完整编译 25 次；滑出输入轨迹不变，编译 47 次。不要与上表的部分前缀口径混用。`OriginalTurnTest` 原八批混合标记在 30K 下全部提交，最后有六项已移出；只改 25K 才逐步移出七项，两组均逐步核对请求和原件可读。另在相同三请求试次分开标记已提交和按压力实际移出，日志不含载荷。以上不替代 C07（含 C05.1）及 E 的独立联审。

@@ -1248,18 +1248,18 @@ class ContextBaselineTest {
         }
         val expectedJson = resource.readText().trim()
         val frozen = prettyJson.decodeFromString<BaselineSnapshot>(expectedJson)
-        // Keep the old trajectories and the fixed watermark as separate controls. The longer
-        // planning horizon only changes the automatic path. A transient hint is not a lost usage anchor.
+        // Preserve both frozen snapshots. Only the production automatic arm changes:
+        // fixed eight, coarse cache reports, not the adaptive A/B/E experiment.
         val earlier = frozen.longLoopBacklog.getValue("current_auto")
         assertEquals(5, earlier.withinPreferenceSteps)
         val batched = earlier.copy(
-            endTokens = 261141, minTokens = 244034, maxTokens = 271651, withinPreferenceSteps = 24,
-            trimEvents = 4, totalTrimmedItems = 23, prefixRewrites = 11, fullCompileCount = 32, commitCount = 4,
-            trajectory = listOf(271651, 248480, 252539, 256598, 260657, 264759, 268775, 244034,
-                248093, 252152, 256211, 260313, 264329, 268388, 248507, 252566,
-                256625, 260727, 264743, 268802, 248921, 252980, 257039, 261141),
+            endTokens = 178773, minTokens = 89432, maxTokens = 271651, withinPreferenceSteps = 24,
+            trimEvents = 1, totalTrimmedItems = 24, prefixRewrites = 8, fullCompileCount = 25, commitCount = 1,
+            trajectory = listOf(271651, 89432, 93491, 97550, 101609, 105711, 109727, 113786,
+                117845, 121904, 125963, 130065, 134081, 138140, 142199, 146258,
+                150317, 154419, 158435, 162494, 166553, 170612, 174671, 178773),
         )
-        val slidingAuto = frozen.longLoopSliding.getValue("current_auto").copy(fullCompileCount = 48)
+        val slidingAuto = frozen.longLoopSliding.getValue("current_auto").copy(fullCompileCount = 47)
         val old = frozen.c031StagedParallelTrim
         val expected = frozen.copy(
             endToEndParity = frozen.endToEndParity.run {
@@ -1285,10 +1285,10 @@ class ContextBaselineTest {
                     treatmentOldPayloadInWire = false)
             },
         )
-        println("C06 controls $file: " + backlog["current_auto"] + " / " + sliding["current_auto"] + " wire=" + fingerprint(outboundDigests.joinToString(":")))
-        assertEquals("C01 with C03.1 representation and C06 automatic deltas", expected, snapshot)
+        println("C07.1E controls $file: " + backlog["current_auto"] + " / " + sliding["current_auto"] + " wire=" + fingerprint(outboundDigests.joinToString(":")))
+        assertEquals("C01 with C03.1 representation and C07.1E automatic deltas", expected, snapshot)
         assertEquals(190, outboundDigests.size)
-        val expectedWire = if (originals) "4ce7e32e46401c7a9c4d6b6b69edb5db" else "33e4e1d1bbac1e205bdba87a7f249f1d"
+        val expectedWire = if (originals) "df86e70ea2715cbed1fdc3f78da5ddea" else "c4691822d6c436f5d69999700103096f"
         assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))
     }
 }

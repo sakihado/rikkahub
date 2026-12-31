@@ -49,7 +49,7 @@ abstract class LocalStrategyReplay {
     private class Trace(private val delegate: ResourcePolicy) : ResourcePolicy by delegate {
         var groups: List<List<MaterialChange>>? = null
         override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
-            check(limits.input.mode == SelectionMode.AUTOMATIC && !limits.input.allowHandoff)
+            check(limits.input.mode == SelectionMode.AUTOMATIC && (!limits.input.allowHandoff || delegate === WorkloadPolicy))
             return delegate.choose(limits, object : MaintenanceCandidates by offers {
                 override suspend fun trims() = offers.trims().also { groups = it.map(TrimGroup::changes) }
             })
@@ -102,6 +102,19 @@ abstract class LocalStrategyReplay {
         return copy(state = state.copy(work = state.work + change))
     }
 
+    internal fun logs(size: Int = 12_000, length: Int = 12): C01.LongLoopWorkload {
+        val backlog = C01.longLoopWithBacklog()
+        fun log(id: String) = C01.assistantMessage(if (id == "early") 601 else 603,
+            listOf(C01.shellCall(id, 1, "check $id", C01.asciiBlock(id, size).replace('\n', ' '))), stepCount = 1)
+        val empty = backlog.initialMessages.last().copy(parts = emptyList(), committedPartCount = 0, stepCount = 0)
+        val messages = listOf(C01.userMessage(600, C01.asciiBlock("constraints", 50_000)), log("early"),
+            C01.userMessage(604, C01.asciiBlock("scope", 50_000 - size)), C01.assistantMessage(605, listOf(UIMessagePart.Text("ok"))),
+            C01.userMessage(602, "phase A\n" + C01.asciiBlock("context", 50_000)), log("late"),
+            C01.userMessage(606, C01.asciiBlock("plan", 18_000)), empty)
+        val work = (1..length).map { C01.shellCall("check-$it", it, "inspect $it", C01.asciiBlock("result-$it", 550)) }
+        return backlog.copy(name = "logs", initialMessages = messages, stepAdditions = work)
+    }
+
     internal suspend fun simulate(
         task: C01.LongLoopWorkload, label: String, keep: Int, resource: ResourcePolicy,
         quote: Quote = Quote.UNKNOWN, cap: Int = 400_000, coarse: Boolean = false, enabled: Boolean = true,
@@ -109,6 +122,7 @@ abstract class LocalStrategyReplay {
         prose: Int = 0, invalidateAt: Int? = null, missing: Boolean = false,
         window: MainInputWindow = MainInputWindow(),
         hitPercent: Int = 85, changeAt: Int? = null, switchAt: Int? = null, coldAt: Int? = null,
+        allowHandoff: Boolean = false, switchModel: Boolean = false,
     ): List<Step> {
         val model = C01.defaultModel(providerInputLimit = cap)
         val provider = C01.defaultResponsesProvider().copy(models = listOf(model))
@@ -116,7 +130,7 @@ abstract class LocalStrategyReplay {
         val defaultCompiler = C01.offlineCompiler(provider, model)
         val tools = C01.baselineTools()
         val params = TextGenerationParams(model, tools = tools, sessionId = task.name)
-        val policy = task.initialState.policy.copy(enabled = enabled, allowHandoff = false, keepRecentAgentSteps = keep)
+        val policy = task.initialState.policy.copy(enabled = enabled, allowHandoff = allowHandoff, keepRecentAgentSteps = keep)
         var state = originalWorkload(task.initialMessages, task.initialState.copy(policy = policy)).state
         val file = folder.newFile()
         val preference = policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) }
@@ -164,8 +178,9 @@ abstract class LocalStrategyReplay {
             val research = ContextResearch({ true }, { events.add(it) }, { error("lost observation") })
             val now = steps.size.toLong() + 1
             val switched = switchAt != null && business >= switchAt
-            val route = if (switched) provider.copy(baseUrl = "https://other.invalid") else provider
-            val compiler = if (switched) C01.offlineCompiler(route, model) else defaultCompiler
+            val target = if (switched && switchModel) C01.defaultModel(9002, "alternate-model", providerInputLimit = cap) else model
+            val route = if (switched) provider.copy(baseUrl = "https://other.invalid", models = listOf(target)) else provider
+            val compiler = if (switched) C01.offlineCompiler(route, target) else defaultCompiler
             val manager = ContextManager(route, meter = AppRequestMeter, policy = trace) { _, _ -> error("no handoff") }
             val current = if (switched) SampleScope("other", emptyList(), emptySet(), preference) else scope
             val outlook = live.outlook(current, quote.rates, now)
@@ -173,7 +188,7 @@ abstract class LocalStrategyReplay {
             val prepared = try {
                 manager.prepare(history, { throw it }, previous, outlook = outlook, research = research) {
                     compiles++
-                    val request = compiler.compile(it, settings, null)
+                    val request = compiler.compile(it, settings.copy(model = target), null)
                     // Equal-size synthetic instruction in the same slot in *every* projection.
                     val changed = if (changeAt == null) request else request.copy(messages = request.messages.map { row ->
                         if (row.id != C01.fixedUuid(602)) row else row.copy(parts = row.parts.map { part ->
@@ -225,7 +240,7 @@ abstract class LocalStrategyReplay {
             }
             val wire = C01.captureWireBody(route, prepared.request)
             if (changeAt != null) check((if (business < changeAt) "phase A" else "phase B") in wire)
-            check(addition.toolCallId in wire && model.modelId in wire && "conversation_history" in wire)
+            check(addition.toolCallId in wire && target.modelId in wire && "conversation_history" in wire)
             check(if (state.pins.isEmpty()) "constraints: metric=ok" in wire else
                 "core-spec: metric=ok" in wire && "design-doc: metric=ok" in wire)
             val change = outlook.compare(prepared.baseline, budget)
@@ -252,11 +267,15 @@ abstract class LocalStrategyReplay {
             else check(sample?.measured == size && sample.cacheRead == read.takeUnless { coarse && it == 0 })
             if (preference == null) check(live.feedback == null)
             val paths = events.filterIsInstance<ResearchEvent.Path>()
-            val actual = arm?.actual ?: if (resource === WorkloadPolicy) "C" else "control"
-            if (policy.enabled && (actual == "C" || actual.startsWith("C:"))) {
+            val actual = arm?.actual ?: when (resource) {
+                FrozenC06 -> "C"
+                WorkloadPolicy -> "E"
+                else -> "control"
+            }
+            if (policy.enabled && (actual == "E" || actual == "C" || actual.startsWith("C:"))) {
                 val selected = paths.single { it.selected }
                 if (prefix.hintTokens == 0L) check(selected.input == size) else check(selected.input < size)
-                check(paths.all { (it.cost == null) == (quote.rates == null) })
+                check(paths.all { (it.cost == null) == (quote.rates == null || actual == "E" && it.reusable == null) })
                 check(paths.all { it.tier == quote.rates?.tier?.exposure(it.input..it.input) })
             }
             steps += Step(business, fingerprint(wire), prepared.baseline.inputTokens, size, read, change.additionalRewrite,

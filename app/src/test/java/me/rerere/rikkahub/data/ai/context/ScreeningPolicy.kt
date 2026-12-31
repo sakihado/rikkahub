@@ -38,7 +38,7 @@ internal class ScreeningPolicy(
         // Only compare discretionary local cuts. Preserve the production handling of genuine
         // restoration demand (including exchanges), stages and capacity/recovery pressure.
         fallback = fallbackReason(limits, offers) ?: if (target <= 0) "adaptive" else null
-        if (fallback != null) return WorkloadPolicy.choose(limits, offers)
+        if (fallback != null) return FrozenC06.choose(limits, offers)
         if (rule == Rule.F) return LocalStrategyReplay.Watermark.choose(limits, object : MaintenanceCandidates by offers {
             override suspend fun trims() = eligible(offers.trims())
         })

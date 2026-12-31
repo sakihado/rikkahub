@@ -96,7 +96,7 @@ class RequestRates(
     }
 
     // A comparable path, not a bill. If creation is priced, assume new tokens are written.
-    internal fun projected(size: Int, reusable: Int): Double? {
+    fun projected(size: Int, reusable: Int): Double? {
         val read = reusable.coerceIn(0, size)
         return inputCharge(size, read, if (cacheWrite != null) size - read else 0)?.high
     }

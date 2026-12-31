@@ -117,4 +117,28 @@ class MaintenanceSelectionTest {
         assertEquals(evidence, fact.signals)
     }
 
+    @Test fun `actual measurement can veto a retained group before handoff on every grant`() = runTest {
+        for (grant in listOf(false, true)) for (water in listOf(7000, 0)) {
+            // No preference: create real planning pressure, not an artificial user target.
+            val budget = initial.copy(inputLimit = if (water == 0) 8500 else 10000)
+            val offers = Offers(5900, budget)
+            val late = change.copy(from = fact.copy(signals = emptySet(), carriesResult = true, batch = BatchKey(id, 2, -1)))
+            val edge = TrimGroup(listOf(late), 1800, 500, MaterialUse.ORDINARY, false, false)
+            val measured = mutableListOf<LocalOption>()
+            val host = object : MaintenanceCandidates by offers {
+                override suspend fun trims() = listOf(offers.group, edge)
+                override suspend fun trim(base: LocalOption, groups: List<TrimGroup>): LocalOption {
+                    assertSame(offers.original, base)
+                    val size = if (groups.size == 1) 8300 else 6200
+                    return LocalOption(budget.copy(inputTokens = size), groups.flatMap { it.changes }).also(measured::add)
+                }
+            }
+            val input = ResourceSnapshot(budget, SelectionMode.AUTOMATIC, water, null, false,
+                lazyOf(emptyList()), false, true, false, false, false, null, allowHandoff = grant)
+            val choice = policy.choose(policy.targets(input), host)
+            assertEquals(listOf(listOf(change), listOf(change, late)), measured.map { it.changes })
+            assertSame(measured.last(), choice.local)
+            assertEquals(0, offers.summaries)
+        }
+    }
 }

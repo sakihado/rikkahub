@@ -550,7 +550,7 @@ class SessionWorkTest {
             fun history(sibling: UIMessagePart.Tool, keep: Int = 0): ContextHistory {
                 val parts = listOf(tool, sibling, next)
                 val row = old.copy(parts = parts, committedPartCount = parts.size)
-                val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = keep, allowHandoff = false))
+                val state = ConversationContext(policy = ConversationContextPolicy(triggerTokens = 1200, keepRecentAgentSteps = keep, allowHandoff = false))
                 return ContextHistory(listOf(question, row), state).change(WorkPatch(processed = listOf(ref)))
             }
             suspend fun run(h: ContextHistory) = ContextManager(null) { _, _ -> error("no summary") }
@@ -572,7 +572,7 @@ class SessionWorkTest {
         val logs = old.copy(parts = listOf(big))
         val tail = UIMessage.assistant("").copy(parts = listOf(tool.copy(toolCallId = "tail", stepIndex = 2)), committedPartCount = 1)
         val h = ContextHistory(listOf(question, logs, UIMessage.user("continue"), tail), initial.state.copy(
-            policy = ConversationContextPolicy(keepRecentAgentSteps = 0, allowHandoff = false)))
+            policy = ConversationContextPolicy(triggerTokens = 1200, keepRecentAgentSteps = 0, allowHandoff = false)))
         val resultOnly = h.trimmed(h.trimCandidates(null).filter { it.messageId == logs.id }.map { it.copy(foldCall = false) }, manual = true)
         val marked = resultOnly.change(WorkPatch(processed = listOf(historyRef(old.id, big))))
         suspend fun run(source: ContextHistory) = ContextManager(null) { _, _ -> error("no summary") }
@@ -648,7 +648,8 @@ class SessionWorkTest {
             assertEquals(3, result.state.trimmed.size)
             assertEquals(3, events.filterIsInstance<ResearchEvent.Processed>().count { it.status == MarkStatus.SELECTED })
             val path = events.filterIsInstance<ResearchEvent.Path>().single { it.selected }
-            assertEquals(rates == null, path.cost == null)
+            assertNull(path.reusable)
+            assertNull(path.cost) // even a quote cannot establish the first cache hit
             assertTrue(result.budget.localTokens < untouched.budget.localTokens - 3000)
             // Tiny arguments can remain as protocol pairs. Check payload and retrieval, not call count.
             val projected = result.request.messages.last()

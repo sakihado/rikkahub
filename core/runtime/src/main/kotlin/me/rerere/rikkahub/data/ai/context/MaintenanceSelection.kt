@@ -52,7 +52,7 @@ class SelectionTargets(val input: ResourceSnapshot, private val runway: Int = 0)
         !now.fits -> "window"
         input.rejected && now.inputTokens >= input.baseline.inputTokens -> "rejected"
         remaining(now) < 0 -> "headroom"
-        input.trigger > 0 && now.inputTokens >= input.trigger -> "preference"
+        input.trigger > 0 && (now.inputTokens > input.trigger || !input.automatic && now.inputTokens == input.trigger) -> "preference"
         else -> null
     }
 }

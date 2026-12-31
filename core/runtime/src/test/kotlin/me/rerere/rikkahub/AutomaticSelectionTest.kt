@@ -26,15 +26,22 @@ class AutomaticSelectionTest {
 
     private suspend fun select(
         keep: Int, rates: RequestRates?, natural: Boolean = false, expansion: Int = 25, preference: Int = 272_000,
-        age: Long = 1,
+        age: Long = 1, continuing: Boolean = false,
     ): Selection {
         val window = MainInputWindow()
         val scope = SampleScope("target", listOf(id), emptySet(), InputPreference(preference))
-        val prior = budget(inputs, 270_000)
-        window.complete(scope, id, prior, window.compare(scope, prior, prior, rates, 1),
-            TokenUsage(270_000, 10, cachedTokens = 270_000), true, 1)
+        val size = if (continuing) 239_000 else 270_000
+        val prior = budget(inputs, size)
+        val usage = TokenUsage(size, 10, cachedTokens = size)
+        val before = if (continuing) {
+            val start = budget(inputs + PrefixBlock("old", MessageRole.ASSISTANT, 275_000), size + 5000)
+            window.complete(scope, null, start, window.compare(scope, start, start, rates, 0), usage, true, 0)
+            start
+        } else prior
+        window.complete(scope, id, prior, window.compare(scope, before, prior, rates, 1), usage, true, 1)
         val parts = if (natural) listOf(common, PrefixBlock("new note", MessageRole.USER, 260_000)) else inputs
-        val base = budget(parts, 273_000)
+        val appended = budget(parts, 273_000)
+        val base = if (continuing) appended.copy(prefix = prior.prefix?.copy(boundaries = listOf(size.toString(), "next"))) else appended
         val offers = object : MaintenanceCandidates {
             override val original = LocalOption(base)
             override suspend fun trims() = listOf(group)
@@ -145,7 +152,9 @@ class AutomaticSelectionTest {
         val write = choices(276_900, 272_000, rates, warm = false, misses = 1, written = 268_000).second.baseline()
         assertEquals(0, write.reusable)
         assertEquals(after.cost, write.cost)
-        assertEquals(cold.cost, choices(276_900, 272_000, rates, warm = false, misses = 1, written = 300_000).second.baseline().cost)
+        val invalid = choices(276_900, 272_000, rates, warm = false, misses = 1, written = 300_000).second.baseline()
+        assertEquals(null, invalid.reusable)
+        assertEquals(null, invalid.cost) // an inconsistent report is not an explicit miss
         assertEquals(0, after.reusable)
         assertEquals(cold.cost, choices(276_900, 272_000, rates, misses = 2).second.baseline().cost)
         assertTrue(checkNotNull(after.cost) < checkNotNull(cold.cost))
@@ -184,9 +193,11 @@ class AutomaticSelectionTest {
     }
 
     @Test fun `expansion stops waiting but neither preference nor temporary expansion blocks dispatch`() = runTest {
-        val wait = select(1, null, preference = 240_000)
+        // An isolated opportunity is not evidence of continuing turnover.
+        assertEquals(SelectionOutcome.LOCAL, select(1, null, preference = 240_000).outcome)
+        val wait = select(1, null, preference = 240_000, continuing = true)
         assertEquals("wait_batch", wait.deferred)
-        val now = select(1, null, expansion = 10, preference = 240_000)
+        val now = select(1, null, expansion = 10, preference = 240_000, continuing = true)
         assertEquals(SelectionOutcome.LOCAL, now.outcome)
         assertTrue(now.local.budget.inputTokens > 264_000 && now.local.budget.canSendChat)
     }

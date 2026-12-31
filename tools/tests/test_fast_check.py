@@ -131,7 +131,7 @@ class FastCheckTest(unittest.TestCase):
         args = self.calls()[-1]["args"]
         experiments = [args[i + 1] for i, arg in enumerate(args) if arg == "--tests"]
         self.assertEqual({"LocalStrategyMatrixTest", "LocalStrategyScreenTest", "LocalStrategySupplementTest",
-                          "StrategyTrialTest"}, {x.split(".")[-1] for x in experiments})
+                          "ProductionSelectionTest", "StrategyTrialTest"}, {x.split(".")[-1] for x in experiments})
         self.assertTrue(set(smoke).isdisjoint(experiments))
         ci = (ROOT / "tools/app-core-tests.txt").read_text().splitlines()
         for suite in smoke + experiments:

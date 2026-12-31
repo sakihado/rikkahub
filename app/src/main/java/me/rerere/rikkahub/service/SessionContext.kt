@@ -155,7 +155,7 @@ internal class SessionContext(
         history.noteOrigins = NoteOrigins()
         research.record {
             val policy = history.state.policy
-            ResearchEvent.Prepare(7, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+            ResearchEvent.Prepare(8, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
                 policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
                 step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
         }

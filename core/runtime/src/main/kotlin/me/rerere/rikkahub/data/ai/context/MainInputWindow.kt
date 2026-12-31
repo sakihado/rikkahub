@@ -146,13 +146,18 @@ class MainInputWindow {
 
 /** Frozen before selection: neither alternative can claim a different cache age or feedback window. */
 class InputOutlook internal constructor(
-    internal val prior: List<MainInputSample>,
+    /** Already bounded and scoped to comparable adopted steps; not a cross-route usage history. */
+    val prior: List<MainInputSample>,
     private val previous: InputPrefix?,
     private val observedAt: Long,
     private val now: Long,
     val feedback: PreferenceFeedback?,
-    internal val rates: RequestRates?,
+    val rates: RequestRates?,
 ) {
+    // Unrounded end of the last compiled input. A calibration-key change, a missing
+    // report or an incomplete cache block alone cannot identify a structural rewrite.
+    internal val previousEnd get() = previous?.let { it.order.lastOrNull()?.through ?: it.schemaTokens }
+
     fun compare(baseline: RequestBudget, selected: RequestBudget): InputComparison {
         val last = prior.lastOrNull()
         val errors = prior.mapNotNull { it.error }

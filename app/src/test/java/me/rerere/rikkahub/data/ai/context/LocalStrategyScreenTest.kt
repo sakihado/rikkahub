@@ -41,7 +41,7 @@ class LocalStrategyScreenTest : LocalStrategyReplay() {
                 }
                 check(window.feedback?.hits == 15 && window.feedback?.consecutive == 0)
             }
-            val policy = if (rule == Rule.C) WorkloadPolicy else ScreeningPolicy(rule, quote.rates) { window.samples }
+            val policy = if (rule == Rule.C) FrozenC06 else ScreeningPolicy(rule, quote.rates) { window.samples }
             simulate(task, "$label $rule k$keep $quote", keep, policy, quote, probes = probes, controls = controls,
                 prose = prose, invalidateAt = invalidateAt, missing = missing, window = window).also { run ->
                 if (seed.isNotEmpty()) {

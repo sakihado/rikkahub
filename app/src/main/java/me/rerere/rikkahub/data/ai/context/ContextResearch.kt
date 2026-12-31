@@ -71,7 +71,7 @@ internal sealed interface ResearchEvent {
         val protectedBatches: Int? = null, val availability: TrimAvailability? = null,
         val groups: Int? = null, val releasable: Long? = null, val relaxed: Boolean? = null,
         val localTokens: Int? = null, val handoffNet: Long? = null, val handoffCost: Long? = null,
-        val pinnedOrOnce: Int? = null,
+        val pinnedOrOnce: Int? = null, val localResult: LocalResultKind? = null,
     ) : ResearchEvent
 
     @Serializable @SerialName("candidate")
@@ -229,7 +229,7 @@ internal class ContextResearch(
                 plan.trimAvailability, plan.candidateGroups.takeIf { available != null }, available, plan.relaxed,
                 option.local.budget.localTokens, option.handoff?.netTokens, option.handoff?.cost,
                 // ProtectionWindow has already grouped the units; don't query their lazy protections.
-                plan.window.history.units.count { it.pinned || it.temporary })
+                plan.window.history.units.count { it.pinned || it.temporary }, plan.localResult)
         }
         fun changes(items: List<MaterialChange>, paid: Boolean) {
             // Only the selected delta (including a proposed handoff), never the material table.

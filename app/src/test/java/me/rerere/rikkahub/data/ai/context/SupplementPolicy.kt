@@ -58,7 +58,7 @@ internal class SupplementPolicy(
         val base = offers.original
         val before = base.budget
         val input = limits.input
-        if (arm == Arm.C) return WorkloadPolicy.choose(limits, offers)
+        if (arm == Arm.C) return FrozenC06.choose(limits, offers)
         if (arm in listOf(Arm.F, Arm.EDGE, Arm.PLUS, Arm.USE)) {
             // Filter only after the shared safety gate. C06 receives the original pool on fallback.
             val chosen = fixed.screen(limits, offers) { groups ->
@@ -78,7 +78,7 @@ internal class SupplementPolicy(
         val reason = fallbackReason(limits, offers) ?: limits.pressure(before)
         if (reason != null) {
             actual = "C:$reason"
-            return WorkloadPolicy.choose(limits, offers)
+            return FrozenC06.choose(limits, offers)
         }
         if (arm == Arm.HOLD) return Selection(base)
         val outlook = checkNotNull(input.outlook)

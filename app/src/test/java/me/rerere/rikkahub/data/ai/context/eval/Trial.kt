@@ -62,7 +62,7 @@ internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : Re
             }
         }
         supplement?.bind(history)
-        val choice = (supplement ?: if (strategy == Strategy.PACED) paced else WorkloadPolicy).choose(limits, observed)
+        val choice = (supplement ?: if (strategy == Strategy.PACED) paced else FrozenC06).choose(limits, observed)
         val fallback = if (strategy == Strategy.PACED) paced.fallback else supplement?.actual?.substringAfter("C:", "")
         val reason = fallback.orEmpty()
         val qualified = reason.isEmpty() && when (strategy) {

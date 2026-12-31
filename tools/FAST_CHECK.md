@@ -38,7 +38,7 @@
 ./tools/fast-check.sh web                         # 前端类型与 SSE，不运行 Gradle
 ./tools/fast-check.sh pre-push --plan             # 看本批选项；--with-web 可强制加 Web
 ./tools/fast-check.sh pre-push --wide             # 扩大本地范围，不等于完整 CI
-./tools/fast-check.sh context-eval                # 四个离线策略实验类，不调用在线模型
+./tools/fast-check.sh context-eval                # 生产对照和四个离线策略实验类，不调用在线模型
 ```
 
 - 本机短回归只列便宜、稳定的完整类名，避免包通配符把新实验自动带进来。新回归先确认纳入[远端 App 核心组](app-core-tests.txt)或相应模块。策略改动、评测专项按需跑 `context-eval`；需要可核对的 C07.1C 报告时仍用[专项流程](../docs/references/context-strategy-evaluation.md)，不把普通测试当成报告。

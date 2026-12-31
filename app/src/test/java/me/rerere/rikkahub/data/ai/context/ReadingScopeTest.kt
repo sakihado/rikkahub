@@ -250,7 +250,7 @@ class ReadingScopeTest : LocalStrategyReplay() {
     @Test fun pressure() = runTest(timeout = 6.minutes) {
         val start = C01.assistantMessage(2, emptyList(), stepCount = 0, stopReason = AssistantStopReason.RUNNING)
         val task = C01.LongLoopWorkload("reading", listOf(question("对比"), start), state, reads)
-        val steps = simulate(task, "C06", 0, WorkloadPolicy, cap = 500000)
+        val steps = simulate(task, "E", 0, WorkloadPolicy, cap = 500000)
         val firstEdit = steps.firstOrNull { it.removed.isNotEmpty() }
         println("scope last=${steps.last().input} first=${firstEdit?.decision()}")
         assertNotNull(firstEdit)

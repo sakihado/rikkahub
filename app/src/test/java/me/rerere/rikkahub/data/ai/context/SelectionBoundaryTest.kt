@@ -50,6 +50,25 @@ class SelectionBoundaryTest {
         assertTrue(history.state.trimmed.isEmpty())
     }
 
+    @Test fun `the local reference retains its exact compiled request even when unchanged`() = runTest {
+        for (target in listOf(0, 1000)) {
+            val current = history.copy(state = history.state.copy(policy = history.state.policy.copy(
+                triggerTokens = target, allowHandoff = false)))
+            suspend fun compile(source: ContextHistory) = StepRequest(
+                ContextProjection(source).render().requestHistory(), params,
+            ).measure(null)
+            val initial = compile(current)
+            val trials = mutableListOf<PreparedModelRequest>()
+            val plan = current.planMaintenance(MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, null,
+                compiled = initial, params = params, model = params.model, remeasure = { compile(it).also(trials::add) })
+            assertSame(if (target == 0) initial else trials.single(), plan.measured)
+            assertEquals(if (target == 0) 0 else 2, plan.selection.local.changes.size)
+            assertEquals(plan.selection.local.budget.localTokens, plan.measured!!.budget.localTokens)
+            assertEquals(plan.candidate.state.trimmed.map { it.partIndex }, plan.targets.map { it.partIndex })
+            if (target == 0) assertTrue(trials.isEmpty())
+        }
+    }
+
     @Test fun `a copied half group or a fabricated handoff never becomes an executable plan`() = runTest {
         val split = object : ResourcePolicy {
             override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {

@@ -53,6 +53,9 @@ internal fun HandoffPlan.agentSource(): String? {
 
 internal enum class TrimAvailability { NOT_EXAMINED, NO_CANDIDATE, NOT_SELECTED, SELECTED }
 
+/** Separate the local result from the possible handoff and its independent deferrals. */
+internal enum class LocalResultKind { KEEP, NO_CANDIDATE, DEFERRED, SELECTED, INSUFFICIENT }
+
 internal enum class MaintenanceDecision {
     TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, ACTIVE, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
 }
@@ -81,6 +84,17 @@ internal class MaintenancePlan(
     val trimAvailability: TrimAvailability,
 ) {
     val requiresModel get() = handoff != null
+    val localResult: LocalResultKind? get() {
+        if (!window.resources.automatic) return null
+        val changed = candidate !== window.history
+        return when {
+            !changed && (deferred == "wait_batch" || deferred == "rewrite_cost") -> LocalResultKind.DEFERRED
+            window.limits.pressure(selection.local.budget) != null ->
+                if (changed) LocalResultKind.INSUFFICIENT else LocalResultKind.NO_CANDIDATE
+            changed -> LocalResultKind.SELECTED
+            else -> LocalResultKind.KEEP
+        }
+    }
     val reused by lazy {
         val expanded = window.history.stages.filterNot { it.applied }.mapTo(mutableSetOf()) { it.id }
         candidate.stages.filter { it.applied && it.id in expanded }
@@ -139,18 +153,20 @@ internal suspend fun ContextHistory.planMaintenance(
     policy: ResourcePolicy = WorkloadPolicy,
     research: ContextResearch? = null,
     outlook: InputOutlook? = null,
+    compiled: PreparedModelRequest? = null,
     onFailure: (Exception) -> Unit = { throw it },
 ): MaintenancePlan {
     require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
         "planMaintenance requires a host-assembled RequestMeter when provider is set"
     }
-    val initial = budget ?: RequestBudget(
+    require(compiled == null || budget == null)
+    val initial = compiled?.budget ?: budget ?: RequestBudget(
         ContextProjection(this).historyTokens(provider, params, meter),
         model.inputCapacity(strict = state.policy.strictInputTokens).available, 0, Long.MAX_VALUE,
         scope = MeasurementScope.IDLE_HISTORY,
     )
     require(range == null || intent == MaintenanceIntent.HANDOFF)
-    require(options?.compactReads != true || intent == MaintenanceIntent.TRIM_ONLY && budget == null &&
+    require(options?.compactReads != true || intent == MaintenanceIntent.TRIM_ONLY && budget == null && compiled == null &&
         origin in setOf(MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG) && !attachmentsOnly)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val mode = when {
@@ -166,7 +182,7 @@ internal suspend fun ContextHistory.planMaintenance(
     require(limits.input === input)
     val window = ProtectionWindow(this, initial, keep, rejected, options, information, input, limits)
     val offers = HistoryCandidates(window, provider, model, params, meter, remeasure, instructions,
-        window.manual?.range ?: range, onFailure, policy, research)
+        window.manual?.range ?: range, onFailure, policy, research, compiled)
     val choice = policy.choose(limits, offers)
     currentCoroutineContext().ensureActive()
     return offers.resolve(choice, origin, intent)

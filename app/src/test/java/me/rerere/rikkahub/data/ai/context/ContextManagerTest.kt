@@ -86,7 +86,8 @@ class ContextManagerTest {
             }
         }
         assertNull(prepare(499, 426).record)
-        assertEquals("trimmed", prepare(500, 425).record?.result)
+        assertNull(prepare(500, 425).record) // equality is within preference
+        assertEquals("trimmed", prepare(501, 425).record?.result)
         assertEquals(0, calls)
         val combined = prepare(900, 660)
         assertEquals(1, calls)

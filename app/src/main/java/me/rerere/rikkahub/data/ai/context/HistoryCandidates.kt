@@ -40,6 +40,7 @@ internal class HistoryCandidates(
     private val onFailure: (Exception) -> Unit,
     private val policy: ResourcePolicy,
     override val observer: ContextResearch? = null,
+    compiled: PreparedModelRequest? = null,
 ) : MaintenanceCandidates {
     private class View(
         val history: ContextHistory,
@@ -59,7 +60,7 @@ internal class HistoryCandidates(
     )
     override val materials by lazy { history.units.map { history.effective(it) } }
     override val original = LocalOption(input.baseline)
-    private val views = mutableMapOf(original to View(history))
+    private val views = mutableMapOf(original to View(history, compiled))
     private val paid = mutableMapOf<HandoffOption, HandoffPlan>()
     private val groups = mutableMapOf<TrimGroup, List<TrimmableStepSize>>()
     private var stats: HistoryTrimStats? = null

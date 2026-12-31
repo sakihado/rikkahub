@@ -143,7 +143,7 @@ case "$mode" in
     resources) tasks=(:app:processGithubDebugResources) ;;
     context-eval)
         tasks=(:app:testGithubDebugUnitTest)
-        for suite in LocalStrategyMatrixTest LocalStrategyScreenTest LocalStrategySupplementTest eval.StrategyTrialTest; do
+        for suite in LocalStrategyMatrixTest LocalStrategyScreenTest LocalStrategySupplementTest ProductionSelectionTest eval.StrategyTrialTest; do
             tasks+=(--tests "me.rerere.rikkahub.data.ai.context.$suite")
         done ;;
     pre-push)

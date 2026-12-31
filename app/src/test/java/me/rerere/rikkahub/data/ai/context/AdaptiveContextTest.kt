@@ -133,10 +133,10 @@ class AdaptiveContextTest {
         assertTrue(active.budget.inputTokens > 2000)
         assertNull(active.record)
         assertEquals(book.original, active.request.messages)
-        val history = pages(true)
+        val history = pages(true).copy(state = preferred)
         val result = prepare(history)
         assertEquals(active.budget.inputTokens, result.record?.before)
-        assertEquals("redundancy", result.record?.reason)
+        assertEquals("preference", result.record?.reason)
         assertEquals(3, result.state.trimmed.size)
         assertTrue(result.budget.inputTokens < active.budget.inputTokens)
         assertEquals(history.original.last().parts.last(), result.request.messages.last().parts.last())
@@ -164,7 +164,7 @@ class AdaptiveContextTest {
     }
 
     @Test
-    fun `spare capacity cleans a duplicate without taking mixed shell evidence along`() = runTest {
+    fun `spare capacity alone cannot justify rewriting a duplicate or mixed shell evidence`() = runTest {
         val pages = pages(false, 12, "不需要通读所有实现")
         val reply = pages.original.last()
         val first = reply.getTools().first()
@@ -178,7 +178,7 @@ class AdaptiveContextTest {
         val model = large.copy(contextLength = 1000000)
         assertEquals(MaterialUse.ORDINARY, InformationPolicy.AGENT.assess(history.facts.fact(history.units(reply.id)[1]).signals))
         val result = prepare(history, model, previous = observed(history, model))
-        assertEquals(listOf(0), result.state.trimmed.map { it.partIndex })
+        assertTrue(result.state.trimmed.isEmpty())
         assertTrue(result.request.messages.last().parts.contains(parts[12]))
     }
 
@@ -197,7 +197,7 @@ class AdaptiveContextTest {
     }
 
     @Test
-    fun `hot comparable reads postpone small edits until a miss or hard pressure`() = runTest {
+    fun `neither a hit nor a miss is a rewrite opportunity but hard pressure still wins`() = runTest {
         val source = pages(true, 2)
         val padded = ContextHistory(listOf(UIMessage.user("序".repeat(15_000)), UIMessage.assistant("ok")) + source.original, state)
         val off = ContextHistory(padded.original, state.copy(policy = state.policy.copy(enabled = false)))
@@ -211,7 +211,7 @@ class AdaptiveContextTest {
         assertNull(append.record)
         assertEquals(padded.original, append.request.messages)
         val miss = append.budget.observation(hit.copy(cachedTokens = 0))!!
-        assertEquals(1, prepare(padded, previous = miss).state.trimmed.size)
+        assertNull(prepare(padded, previous = miss).record)
         val strict = state.copy(policy = state.policy.copy(strictInputTokens = hit.promptTokens - 200))
         val forced = prepare(ContextHistory(padded.original, strict), previous = warm)
         assertTrue(forced.budget.fits && forced.state.trimmed.isNotEmpty())
@@ -240,7 +240,7 @@ class AdaptiveContextTest {
 
     @Test
     fun `a lost correction is not a saving and cannot clear a strict budget on its own`() = runTest {
-        val history = pages(true, 2)
+        val history = pages(true, 2).copy(state = state.copy(policy = state.policy.copy(triggerTokens = 2000)))
         val off = ContextHistory(history.original, state.copy(policy = state.policy.copy(enabled = false)))
         val raw = prepare(off).budget
         val reported = raw.inputTokens + 3000

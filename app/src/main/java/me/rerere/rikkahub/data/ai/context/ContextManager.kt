@@ -208,16 +208,16 @@ internal class ContextManager(
         }
         val plan = if (agent == null || blocked != null) history.planMaintenance(
             MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-            model = request.step.params.model, params = request.step.params, budget = initial, remeasure = { remeasure(it) }, rejected = rejected,
+            model = request.step.params.model, params = request.step.params, compiled = request, remeasure = { remeasure(it) }, rejected = rejected,
             localRecovery = retryReceipt != null, outlook = outlook, meter = meter, onFailure = onFailure,
             information = information, policy = this.policy, research = research,
         ) else history.planMaintenance(
             MaintenanceOrigin.AGENT, MaintenanceIntent.HANDOFF, provider, instructions = agent.instructions,
-            model = request.step.params.model, params = request.step.params, budget = initial, range = agent.range, meter = meter, information = information, policy = this.policy, research = research,
+            model = request.step.params.model, params = request.step.params, compiled = request, range = agent.range, meter = meter, information = information, policy = this.policy, research = research,
         )
         validate(history)
         plan.deferred?.let { trace(it, initial.inputTokens) }
-        if (plan.measured == null && !plan.requiresModel && plan.skipReason == null) {
+        if (plan.candidate === history && !plan.requiresModel && plan.skipReason == null) {
             trace(plan.reason ?: "append", initial.inputTokens)
             return finish(history)
         }
@@ -232,7 +232,7 @@ internal class ContextManager(
         trace("candidate_groups", plan.candidateGroups)
         trace("after_trim", plan.afterTrim)
         if (plan.relaxed) trace("relax_soft_only", 1)
-        request = plan.measured ?: request
+        request = checkNotNull(plan.measured)
         var candidate = plan.candidate
         var applied = plan
         var result = plan.skipReason ?: when {
@@ -274,11 +274,11 @@ internal class ContextManager(
             if (!request.budget.canSendChat) {
                 applied = history.planMaintenance(
                     MaintenanceOrigin.AUTOMATIC, MaintenanceIntent.SMART, provider,
-                    model = request.step.params.model, params = request.step.params, budget = request.budget, localRecovery = true,
+                    model = request.step.params.model, params = request.step.params, compiled = request, localRecovery = true,
                     remeasure = { remeasure(it, result) }, meter = meter, onFailure = onFailure,
                     information = information, policy = this.policy, research = research,
                 )
-                request = applied.measured ?: request
+                request = checkNotNull(applied.measured)
                 candidate = applied.candidate
             }
         }

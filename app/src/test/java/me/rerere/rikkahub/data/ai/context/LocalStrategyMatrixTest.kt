@@ -9,7 +9,7 @@ import kotlin.time.Duration.Companion.minutes
 /** C07.1A: the C01 workload, not its old TRIM_ONLY comparator. Both choices go through SMART. */
 class LocalStrategyMatrixTest : LocalStrategyReplay() {
     private enum class Arm(val keep: Int, val resource: ResourcePolicy) {
-        F8(8, Watermark), C8(8, WorkloadPolicy), FA(0, Watermark), CA(0, WorkloadPolicy), OFF(8, WorkloadPolicy),
+        F8(8, Watermark), C8(8, FrozenC06), FA(0, Watermark), CA(0, FrozenC06), OFF(8, FrozenC06),
     }
 
     private enum class Need(val id: String, val evidence: String) {
