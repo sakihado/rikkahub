@@ -59,13 +59,16 @@ class ReadingScopeTest : LocalStrategyReplay() {
         compiler.compile(it, params, null).measure(provider, meter = AppRequestMeter)
     }
 
+    private val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+    private suspend fun maxPlan(h: ContextHistory) = h.planMaintenance(
+        MaintenanceOrigin.USER, max.intent, provider, model = model, options = max, params = params, meter = AppRequestMeter,
+    )
+
     // Exercise both entry points independently on the same committed originals. A preview or a
     // signal alone doesn't prove the provider received the old and new bodies (or their refs).
     private suspend fun checkWire(h: ContextHistory, expected: Set<Int>) {
         val question = h.questionText
-        val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
-        val plan = h.planMaintenance(MaintenanceOrigin.USER, max.intent, provider, model = model,
-            options = max, params = params, meter = AppRequestMeter)
+        val plan = maxPlan(h)
         val adopted = manager.applyManual(plan, System.nanoTime())
         val manual = prepare(adopted)
         val auto = prepare(h)
@@ -128,6 +131,40 @@ class ReadingScopeTest : LocalStrategyReplay() {
         }
     }
 
+    @Test fun prohibitionBeforeComparisonUnderPressure() = runTest {
+        val pair = (1..2).map { i -> C01.readFileCall("file-$i", i, price, C01.asciiBlock("evidence-$i", 1950)) }
+        val files = pair + reads.drop(2).take(148)
+        for (task in listOf("不要修改文件，但请对比 $price 的新旧版本", "不要修改文件但请对比 $price 的新旧版本",
+            "请对比 $price 的新旧版本但不要修改文件")) {
+            val h = originalWorkload(listOf(C01.userMessage(1, task), C01.assistantMessage(2, files, stepCount = 150)), state)
+            assertEquals(150, h.facts.timeline.size)
+            val plan = maxPlan(h)
+            val manual = prepare(manager.applyManual(plan, System.nanoTime()))
+            val auto = prepare(h)
+            suspend fun retained(result: PreparedContext): List<Int> {
+                val wire = C01.captureWireBody(provider, result.request)
+                return (1..2).filter { "evidence-$it: metric=ok" in wire }
+            }
+            val sent = listOf(retained(manual), retained(auto))
+            println("$task: before=${auto.baseline.localTokens} targets=${plan.targets.size} autoTrim=${auto.state.trimmed.size} sent=$sent")
+            assertEquals(task, listOf(listOf(1, 2), listOf(1, 2)), sent)
+            assertEquals(145, plan.targets.size)
+            assertTrue(auto.baseline.localTokens > 300000 && auto.state.trimmed.isNotEmpty())
+        }
+    }
+
+    @Test fun negationAppliesToTheActionNotTheVersionLabel() = runTest {
+        checkWire(history("不再对比 $price 的新旧版本", drafts), emptySet())
+        checkWire(history("不再对比 $price 的新旧版本但请对比 $cost 的新旧版本", drafts), setOf(3, 4))
+        checkWire(history("请对比 $cost 的新旧版本但不再对比 $price 的新旧版本", drafts), setOf(3, 4))
+        checkWire(history("不要修改 $other 但请对比 $price 的新旧版本", drafts), setOf(1, 2))
+        checkWire(history("不要再对比 $price 的新旧版本", drafts), emptySet())
+        checkWire(history("不需要对比 $price 的新旧版本", drafts), emptySet())
+        checkWire(history("不再继续对比 $price 的新旧版本", drafts), emptySet())
+        checkWire(history("不要修改文件但请通读 $price", drafts), setOf(1, 2))
+        checkWire(history("不再对比 /workspace/diff.kt 和 $price 的新旧版本", drafts), emptySet())
+    }
+
     @Test fun negatedObject() = runTest {
         checkWire(history("不要对比 $other，只对比 $price", drafts), setOf(1, 2))
         checkWire(history("请对比 $price 但不要对比 $cost", drafts), setOf(1, 2))
@@ -165,6 +202,8 @@ class ReadingScopeTest : LocalStrategyReplay() {
         val locked = active.applyCommand(ContextCommand(pin.messageId, version, ContextAction.PIN_TOOL, pin.index), null)
         assertEquals(8, locked.facts.timeline.size)
         checkWire(locked, setOf(1, 2, 3))
+        checkWire(locked.copy(original = locked.original + C01.userMessage(5, "不再对比 $price 和 $cost 的新旧版本")),
+            setOf(1, 2, 3))
     }
 
     @Test fun laterNamedComparisonRestoresOnlyItsOwnAutomaticReferences() = runTest {
@@ -177,6 +216,35 @@ class ReadingScopeTest : LocalStrategyReplay() {
         assertEquals("restored", restored.record?.result)
         val wire = C01.captureWireBody(provider, restored.request)
         for (i in 1..6) assertEquals(i <= 2, "sample-$i: metric=ok" in wire)
+    }
+
+    @Test fun negatedComparisonDoesNotRestoreAutomaticReferences() = runTest {
+        val h = history("检查项目", drafts)
+        val folded = prepare(h)
+        assertEquals(6, folded.state.trimmed.size)
+        val plan = maxPlan(h)
+        val manual = manager.applyManual(plan, System.nanoTime()).state
+        assertEquals(6, manual.trimmed.count { it.manual })
+        suspend fun checkNext(saved: ConversationContext, task: String, restore: Boolean) {
+            val next = h.copy(original = h.original + C01.userMessage(5, task), state = saved.copy(policy = state.policy))
+            val result = prepare(next)
+            val wire = C01.captureWireBody(provider, result.request)
+            val sent = (1..6).filter { "sample-$it: metric=ok" in wire }
+            println("$task: manual=${saved.trimmed.first().manual} result=${result.record?.result} sent=$sent")
+            assertEquals(if (restore) listOf(1, 2) else emptyList<Int>(), sent)
+            if (restore) {
+                assertEquals("restored", result.record?.result)
+            } else {
+                assertEquals(saved.trimmed, result.state.trimmed)
+                for (unit in h.units.filter { it.part is UIMessagePart.Tool }.take(2)) {
+                    assertTrue(h.byId.getValue(unit.messageId).historyRef(unit.index) in wire)
+                }
+            }
+        }
+        val compare = "不要修改文件但请对比 $price 的新旧版本"
+        checkNext(folded.state, "不再对比 $price 的新旧版本", restore = false)
+        checkNext(folded.state, compare, restore = true)
+        checkNext(manual, compare, restore = false)
     }
 
     @Test fun pressure() = runTest(timeout = 6.minutes) {
@@ -197,9 +265,7 @@ class ReadingScopeTest : LocalStrategyReplay() {
             val messages = if (verb == "跨轮") listOf(question("对比"), reply, C01.userMessage(3, "比较两个方案的费用"))
                 else listOf(question(verb), reply)
             val h = originalWorkload(messages, state)
-            val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
-            val plan = h.planMaintenance(MaintenanceOrigin.USER, max.intent, provider, model = model,
-                options = max, params = params, meter = AppRequestMeter)
+            val plan = maxPlan(h)
             assertTrue(max.protectActive)
             assertEquals(150, h.facts.timeline.size)
             val active = h.units.filter { plan.window.material(it) == MaterialUse.ACTIVE }

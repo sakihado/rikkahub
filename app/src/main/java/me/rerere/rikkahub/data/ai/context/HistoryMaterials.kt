@@ -73,18 +73,30 @@ private fun List<FileOp>.continuousReads(): List<FileOp> {
     return filter { it.page in connected }
 }
 
-// Limited hints, not a document parser. A comma or newline before another file belongs to
-// the list. A prohibition ends the positive span; it doesn't erase the request before it.
+// Limited hints, not a document parser. A comma or newline before another file belongs to the list.
 private const val FILE_NAME = """(?:[A-Za-z0-9_.-]*/[A-Za-z0-9_./-]+|[A-Za-z0-9_-]+\.[A-Za-z0-9]+|[A-Za-z][A-Za-z0-9_-]*\d)"""
 private val fileName = Regex("""(?<![A-Za-z0-9_.-])$FILE_NAME(?![A-Za-z0-9_.-])""")
 private val clauseSplit = Regex("""[。;；?？!！]|\.(?=\s|$)|[,，\n](?![\s`*\-]*$FILE_NAME)""")
-private val negated = Regex("不需|不用|无需|不要|不必|do not|don't|no need", RegexOption.IGNORE_CASE)
-private val fullRead = Regex("通读|全文|整本|逐行|完整阅读|read (?:the )?(?:whole|entire|full)|in full", RegexOption.IGNORE_CASE)
+private val negated = Regex("不需|不用|无需|不要|不必|不再|do not|don't|no need", RegexOption.IGNORE_CASE)
+private const val READ_ACTION = "通读|完整阅读|read (?:the )?(?:whole|entire|full)"
+private val fullRead = Regex("$READ_ACTION|全文|整本|逐行|in full", RegexOption.IGNORE_CASE)
 private val compare = Regex("""对比|比较|\b(?:compare|diff)\b""", RegexOption.IGNORE_CASE)
 private val versions = Regex("""旧稿|新旧版本|版本差异|\bversions\b""", RegexOption.IGNORE_CASE)
+private val resumeReading = Regex("""(?:但|请|只|\bbut|\bplease)\s*(?:${compare.pattern}|$READ_ACTION)""", RegexOption.IGNORE_CASE)
+
 private val moduleList = Regex("""(?:模块|\bmodules?\s+)\s*(\d+(?:\s*(?:和|与|、|and|&)\s*\d+)*)""", RegexOption.IGNORE_CASE)
 private val number = Regex("""\d+""")
 private val moduleStem = Regex("""module[-_]?\d+""", RegexOption.IGNORE_CASE)
+
+// Keep the request before a prohibition. Within its scope only an explicit new action
+// can resume the hint, not a trailing version label or a filename such as diff.kt.
+private fun positiveSpans(task: String): List<String> = clauseSplit.split(task).flatMap { clause ->
+    negated.split(clause).mapIndexedNotNull { i, span ->
+        if (i == 0) return@mapIndexedNotNull span
+        val masked = fileName.replace(span) { " ".repeat(it.value.length) }
+        resumeReading.find(masked)?.let { span.substring(it.range.first) }
+    }
+}
 
 // A module number is shorthand for a filename, not for every path or body containing it.
 // Only fall back to a single numbered series explicitly named in the question (e.g. r1 … r9).
@@ -105,7 +117,7 @@ private fun ContextHistory.markReading(
     mark: (Pair<Uuid, Int>, UseSignal) -> Unit,
 ) {
     if (files.isEmpty()) return
-    val spans = clauseSplit.split(task).map { part -> negated.find(part)?.let { part.take(it.range.first) } ?: part }
+    val spans = positiveSpans(task)
     val byPath = files.keys.groupBy { it.path }
     val byStem by lazy { byPath.keys.groupBy { it.substringAfterLast('/').substringBeforeLast('.') } }
     val modules by lazy { byStem.keys.moduleNames(spans) }
