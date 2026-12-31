@@ -36,9 +36,10 @@ class AdaptiveContextTest {
     private val local = ContextManager(provider, meter = AppRequestMeter) { _, _ -> throw AssertionError("unexpected paid handoff") }
 
     private fun pages(duplicate: Boolean, count: Int = 4, task: String = "通读并比较每一页"): ContextHistory {
+        val book = (1..count + 1).joinToString("\n") { "%02d:".format(it) + "书".repeat(1600) }
         val parts = (1..count).map { step ->
-            val id = if (duplicate) 1 else step
-            val page = workspaceTextPage("/workspace/chapter$id", "$id:" + "书".repeat(1600), 1, 1)
+            val line = if (duplicate) 1 else step
+            val page = workspaceTextPage("/workspace/book.txt", book, line, 1)
             UIMessagePart.Tool("p$step", "workspace_read_file", "{}", listOf(UIMessagePart.Text(page)), stepIndex = step)
         }
         return ContextHistory(listOf(UIMessage.user(task), UIMessage.assistant("").copy(
@@ -105,6 +106,23 @@ class AdaptiveContextTest {
         assertTrue(high.budget.inputTokens < run(75).budget.inputTokens)
         assertTrue(run(95, "通读并比较每一页").state.trimmed.isEmpty())
         assertTrue(run(95, keep = 3).state.trimmed.isEmpty())
+
+        // Real contiguous pages stay active outside the recent window while a mixed-in unrelated read exits.
+        val multi = pages(false, 4, "通读并比较每一页")
+        val reply = multi.original.last()
+        val unrelated = UIMessagePart.Tool(
+            "u0", "workspace_read_file", """{"path":"/workspace/unrelated.log","offset":1}""",
+            listOf(UIMessagePart.Text(workspaceTextPage("/workspace/unrelated.log", "noise:" + "杂".repeat(1600), 1, 1))),
+            stepIndex = 0,
+        )
+        val mixed = ContextHistory(
+            listOf(multi.original.first(), reply.copy(parts = listOf(unrelated) + reply.parts, committedPartCount = 5)),
+            state.copy(policy = state.policy.copy(triggerTokens = 4000, targetPercent = 95, keepRecentAgentSteps = 1, allowHandoff = false)),
+        )
+        val trimmed = prepare(mixed, previous = observed(mixed))
+        assertEquals(listOf("u0"), trimmed.state.trimmed.map { it.toolCallId })
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(directory.root), Uuid.random()) { mixed.modelBranch }
+        assertTrue(reader.read(historyRef(reply.id, unrelated)).content.contains("noise:"))
     }
 
     @Test

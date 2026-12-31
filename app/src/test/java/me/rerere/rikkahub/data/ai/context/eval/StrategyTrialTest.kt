@@ -132,4 +132,64 @@ class StrategyTrialTest {
             check(disabled.sumOf { it.projections } == 0 && enabled.all { it.projections > 0 })
         }
     }
+
+    /** Verify T2_COMPARE keeps the actually compared objects (r1, r2) protected in outbound requests
+     * while unrelated reports (r3, r4) enter the candidate pool and exit under pressure. */
+    @Test fun compareScope() = runTest(timeout = 3.minutes) {
+        val plan = matrix.single { it.task == T2_COMPARE }
+        val results = mutableMapOf<Strategy, Pair<List<Sent>, List<String>>>()
+        for (arm in listOf(F, C06, EDGE, OFF)) {
+            val root = Files.createTempDirectory("journal").toFile()
+            val wires = mutableListOf<String>()
+            try {
+                HistoryDatabase().use { db ->
+                    db.create()
+                    val trial = Trial(this, db, root, arm, plan.target, plan.keep, observe = true, funds = Allowance())
+                    trial.start()
+                    val problem = Problem(T2_COMPARE, SEED)
+                    val script = Script()
+                    trial.endpoint.reply = { messages ->
+                        wires += messages.toString()
+                        script.respond(messages)
+                    }
+                    val answers = problem.prompts.mapIndexed { i, prompt ->
+                        problem.supply(trial.desk, i)
+                        trial.turn(prompt)
+                    }
+                    trial.finish()
+                    check(problem.grade(trial.desk, answers).isEmpty())
+                    results[arm] = trial.endpoint.steps to wires
+                }
+            } finally { root.deleteRecursively() }
+        }
+        val (fSteps, fWires) = results.getValue(F)
+        val (cSteps, cWires) = results.getValue(C06)
+        val (edgeSteps, edgeWires) = results.getValue(EDGE)
+        val (offSteps, _) = results.getValue(OFF)
+        // Step 10: r1 (3:0) and r2 (4:0) are compared targets and stay protected; r3 (5:0) and r4 (6:0) enter the pool.
+        for ((arm, steps, wires) in listOf(Triple(F, fSteps, fWires), Triple(C06, cSteps, cWires), Triple(EDGE, edgeSteps, edgeWires))) {
+            val s10 = steps[9]
+            check(s10.decision.groups == 2) { "$arm step 10 groups=${s10.decision.groups}" }
+            check("3:0" !in s10.decision.pool && "4:0" !in s10.decision.pool) { "$arm pool leaked compared targets: ${s10.decision.pool}" }
+            check("5:0" in s10.decision.pool && "6:0" in s10.decision.pool) { "$arm pool missing unrelated reports: ${s10.decision.pool}" }
+            // Compared evidence stays present in every outbound request from step 10 onward.
+            for (wire in wires.drop(9)) {
+                check("module=1 driver=" in wire && "module=2 driver=" in wire) { "$arm dropped compared object from wire" }
+            }
+            // Unrelated r3 exits on step 10 for all active strategies.
+            check("module=3 driver=" !in wires[9]) { "$arm failed to trim unrelated r3" }
+            check(s10.budget.localTokens < s10.decision.before && s10.budget.localTokens <= plan.target)
+        }
+        // F/C06 trim both r3 and r4 (then recall r4); EDGE keeps just-slid r4 and diverges on step 10 wire/action.
+        check(fSteps[9].decision.selected == listOf("5:0:RESULT_REFERENCE", "6:0:RESULT_REFERENCE"))
+        check(cSteps[9].decision.selected == listOf("5:0:RESULT_REFERENCE", "6:0:RESULT_REFERENCE"))
+        check("module=4 driver=" !in fWires[9] && "module=4 driver=" !in cWires[9])
+        check(edgeSteps[9].decision.selected == listOf("5:0:RESULT_REFERENCE"))
+        check("module=4 driver=" in edgeWires[9])
+        val split = compare(fSteps, edgeSteps)
+        check(split.attribution == "policy" && split.firstChoice == 10 && split.firstWire == 10 && split.firstAction == 10)
+        check(edgeSteps.sumOf { it.recalled } == 0 && fSteps.sumOf { it.recalled } == 1 && edgeSteps.size < fSteps.size)
+        check(compare(fSteps, offSteps).firstWire == 10)
+        println("T2_COMPARE compareScope F=${fSteps.size}/${fSteps.sumOf { it.parsed }} C06=${cSteps.size}/${cSteps.sumOf { it.parsed }} EDGE=${edgeSteps.size}/${edgeSteps.sumOf { it.parsed }} OFF=${offSteps.size}/${offSteps.sumOf { it.parsed }}")
+    }
 }

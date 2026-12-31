@@ -127,14 +127,103 @@ class HistoryMaterialsTest {
         val old = comparing.units(reply.id)[1]
         val expected = comparing.facts.fact(old)
         assertTrue(expected.signals.containsAll(setOf(UseSignal.COMPARISON, UseSignal.FULL_READ, UseSignal.SUPERSEDED)))
+        assertTrue(UseSignal.FULL_READ in comparing.facts.fact(comparing.units(reply.id)[2]).signals)
+        assertTrue(comparing.facts.fact(comparing.units(reply.id)[4]).signals.containsAll(setOf(UseSignal.COMPARISON, UseSignal.FULL_READ)))
+        assertTrue(UseSignal.COMPARISON in comparing.facts.fact(comparing.units(reply.id)[5]).signals)
+        val otherScope = comparing.facts.fact(comparing.units(reply.id)[3])
+        assertFalse(UseSignal.COMPARISON in otherScope.signals || UseSignal.FULL_READ in otherScope.signals)
+        assertEquals(MaterialUse.ORDINARY, InformationPolicy.AGENT.assess(otherScope.signals))
         val small = ProtectionWindow(comparing, RequestBudget(200, 300, 0, Long.MAX_VALUE))
         val large = ProtectionWindow(comparing, RequestBudget(200, 300000, 0, Long.MAX_VALUE, trend = InputTrend(cacheRead = 10000)))
         assertEquals(expected, small.fact(old))
         assertEquals(expected, large.fact(old))
         val comparison = comparing.manualTrim(null, 0)
-        assertEquals(setOf(0), comparison.state.trimmed.map { it.partIndex }.toSet())
+        assertEquals(setOf(0, 3), comparison.state.trimmed.map { it.partIndex }.toSet())
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(root.root), Uuid.random()) { comparison.modelBranch }
+        assertTrue(reader.read(historyRef(reply.id, reply.parts[3] as UIMessagePart.Tool)).content.contains("old draft"))
         val excluded = ContextHistory(h.original, state.copy(excludedMessages = setOf(reply.id)))
         assertTrue(excluded.facts.signals(emptySet()).isEmpty())
+    }
+
+    @Test
+    fun `reading and comparison hints respect explicit targets parallel groups scopes negation processed marks and phase end`() = runTest {
+        fun fileRead(
+            id: String, step: Int, file: String, body: String, scope: String? = "ws-main",
+        ) = UIMessagePart.Tool(
+            id, "workspace_read_file", """{"path":"$file","offset":1}""",
+            output = listOf(UIMessagePart.Text(workspaceTextPage(file, body, 1, 200))),
+            stepIndex = step, executionScope = scope,
+        )
+        val mod1 = fileRead("m1", 1, "/workspace/src/module1.kt", "m1-evidence\n".repeat(300))
+        val sibling = fileRead("sib", 1, "/workspace/src/sibling.kt", "sibling-evidence\n".repeat(300))
+        val mod2 = fileRead("m2", 2, "/workspace/src/module2.kt", "m2-evidence\n".repeat(300))
+        val mod3 = fileRead("m3", 3, "/workspace/src/module3.kt", "m3-evidence\n".repeat(300))
+        val otherBook = fileRead("b-old", 4, "/workspace/book.txt", "other-book\n".repeat(300), scope = "ws-other")
+        val mainBookOld = fileRead("b-v1", 5, "/workspace/book.txt", "main-v1\n".repeat(300), scope = "ws-main")
+        val mainBookNew = fileRead("b-v2", 6, "/workspace/book.txt", "main-v2\n".repeat(300), scope = "ws-main")
+        val tail = fileRead("tail", 7, "/workspace/src/tail.kt", "tail\n".repeat(50))
+        val reply = UIMessage.assistant("").copy(
+            parts = listOf(mod1, sibling, mod2, mod3, otherBook, mainBookOld, mainBookNew, tail),
+            committedPartCount = 8,
+        )
+        val user = UIMessage.user("对比模块 1 和 2，不要对比模块 3，再检查其余文件")
+        val h = ContextHistory(listOf(user, reply), state)
+        val plan = h.planMaintenance(MaintenanceOrigin.USER, MaintenanceIntent.TRIM_ONLY, null)
+        assertTrue(UseSignal.COMPARISON in h.facts.fact(h.units(reply.id)[0]).signals)
+        assertTrue(UseSignal.COMPARISON in h.facts.fact(h.units(reply.id)[2]).signals)
+        assertFalse(UseSignal.COMPARISON in h.facts.fact(h.units(reply.id)[3]).signals)
+        assertEquals(MaterialUse.ACTIVE, plan.window.material(h.units(reply.id)[0]))
+        assertEquals(MaterialUse.ORDINARY, plan.window.material(h.units(reply.id)[1]))
+        assertEquals(MaterialUse.ORDINARY, plan.window.material(h.units(reply.id)[3]))
+        // Parallel sibling of module1 stays protected as one group; independent unrelated batches trim cleanly.
+        val trimmed = h.manualTrim(null, 0)
+        assertEquals(setOf(3, 4, 5, 6), trimmed.state.trimmed.map { it.partIndex }.toSet())
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(root.root), Uuid.random()) { trimmed.modelBranch }
+        assertTrue(reader.read(historyRef(reply.id, mod3)).content.contains("m3-evidence"))
+
+        // Explicit filename target disambiguates same-path files across distinct execution scopes.
+        val byFile = ContextHistory(listOf(UIMessage.user("对比 book.txt"), reply), state)
+        assertFalse(UseSignal.COMPARISON in byFile.facts.fact(byFile.units(reply.id)[4]).signals)
+        assertTrue(UseSignal.COMPARISON in byFile.facts.fact(byFile.units(reply.id)[5]).signals)
+        assertTrue(UseSignal.COMPARISON in byFile.facts.fact(byFile.units(reply.id)[6]).signals)
+        assertEquals(setOf(0, 1, 2, 3, 4), byFile.manualTrim(null, 0).state.trimmed.map { it.partIndex }.toSet())
+
+        // Processed marks help unrelated files exit without overriding active comparison evidence.
+        val markRefs = listOf(historyRef(reply.id, mod1), historyRef(reply.id, mod3))
+        val marked = h.copy(state = h.state.copy(work = listOf(
+            me.rerere.rikkahub.data.model.WorkChange(
+                h.ids, reply.parts.size, checkNotNull(h.workSources.version(reply.parts.size)),
+                me.rerere.rikkahub.data.model.WorkPatch(processed = markRefs),
+            ),
+        )))
+        val markedWindow = ProtectionWindow(marked, RequestBudget(500, 2000, 0, Long.MAX_VALUE))
+        assertEquals(MaterialUse.ACTIVE, markedWindow.material(marked.units(reply.id)[0]))
+        assertEquals(MaterialUse.PROCESSED, markedWindow.material(marked.units(reply.id)[3]))
+
+        // Ending the phase releases old comparison locks; a later read or fresh comparison re-evaluates cleanly.
+        val closed = h.copy(state = h.state.copy(work = listOf(
+            me.rerere.rikkahub.data.model.WorkChange(
+                h.ids, reply.parts.size, checkNotNull(h.workSources.version(reply.parts.size)),
+                me.rerere.rikkahub.data.model.WorkPatch(endPhase = true),
+            ),
+        )))
+        assertFalse(UseSignal.COMPARISON in closed.facts.fact(closed.units(reply.id)[0]).signals)
+        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6), closed.manualTrim(null, 0).state.trimmed.map { it.partIndex }.toSet())
+        val switched = ContextHistory(listOf(user, reply, UIMessage.user("比较两个方案的费用")), state)
+        assertFalse(UseSignal.COMPARISON in switched.facts.fact(switched.units(reply.id)[0]).signals)
+        assertFalse(UseSignal.COMPARISON in switched.facts.fact(switched.units(reply.id)[2]).signals)
+        // Re-accessing a closed file via conversation_history protects the present original without re-locking unrelated ones.
+        val recallRef = historyRef(reply.id, mod1)
+        val recall = UIMessagePart.Tool(
+            "rec", "conversation_history", """{"action":"read","ref":"$recallRef"}""",
+            output = listOf(UIMessagePart.Text("""{"action":"read","ref":"$recallRef","content":"m1-evidence"}""")),
+            stepIndex = 8, executionScope = "ws-main", finishedAt = kotlin.time.Clock.System.now(),
+        )
+        val reopened = ContextHistory(listOf(user, reply, UIMessage.user("复核旧证据"),
+            UIMessage.assistant("").copy(parts = listOf(recall), committedPartCount = 1)), closed.state)
+        val reopenedTrimmed = reopened.manualTrim(null, 0).state.trimmed.map { it.partIndex }.toSet()
+        assertFalse(0 in reopenedTrimmed)
+        assertTrue(setOf(2, 3, 4).all { it in reopenedTrimmed })
     }
 
     @Test
