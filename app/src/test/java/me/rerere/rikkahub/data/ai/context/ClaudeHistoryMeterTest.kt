@@ -89,7 +89,7 @@ class ClaudeHistoryMeterTest {
             val cut = checkNotNull(explicit.handoff)
             assertEquals(3500, cut.estimatedTokens)
             assertEquals(500, cut.slices.size)
-            val input = compressionMessages(cut.projection.render(), buildCompressPrompt(cut.instructions))
+            val input = compressionMessages(cut.projection.render(), buildCompressPrompt(cut.instructions, targetTokens = cut.projection.summaryTarget))
             val params = checkNotNull(target.replayParams(chat))
             val summary = meter.prepareCompressionStep(input, params, route)
             assertEquals(summary.budget.inputTokens, paid.summaryInput)

@@ -123,6 +123,10 @@ data class OmittedBlock(val source: ContextSource, val bytes: Long)
 @Serializable
 data class RetainOnce(val source: ContextSource, val branch: List<Uuid>, val replyId: Uuid? = null)
 
+/** A presentation choice, not another copy of a decision or its text. */
+@Serializable
+data class DecisionReference(val source: ContextSource, val anchor: Uuid, val version: String)
+
 @Serializable
 data class BodySummary(
     val source: ContextSource,
@@ -185,6 +189,9 @@ data class ConversationContext(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val regeneratingReplyId: Uuid? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val decisionReferences: Set<DecisionReference> = emptySet(),
 ) {
     /** Candidate exclusions cover all its rows. Supplements also depend on the opening question. */
     fun excludes(message: UIMessage): Boolean {

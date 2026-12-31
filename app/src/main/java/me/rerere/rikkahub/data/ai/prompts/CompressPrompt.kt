@@ -8,12 +8,15 @@ import java.util.Locale
 internal fun buildCompressPrompt(
     additionalPrompt: String,
     locale: String = Locale.getDefault().displayName,
+    targetTokens: Int? = null,
 ): String = buildString {
     appendLine(
         """
         Write an internal handoff as of the end of the supplied history, not a reply or authorization to act.
         Describe this stage only, not the whole conversation. Other stages and current session notes are independent.
         Later messages may supersede this snapshot. A question supplied for context is not evidence of completion.
+        Preserve the order of later user corrections and supplements. State which work preceded each constraint;
+        never apply it retroactively to earlier investigations.
         Original evidence remains available through conversation_history. Preserve supplied short refs exactly.
 
         Do not call tools. Do not invent facts. Only record information supported by the messages above.
@@ -57,6 +60,7 @@ internal fun buildCompressPrompt(
         - Do not add commentary outside the handoff
         """.trimIndent()
     )
+    if (targetTokens != null) appendLine("Aim for about $targetTokens tokens or less. Finish all essential constraints; this is not a hard limit.")
     if (additionalPrompt.isNotBlank()) {
         appendLine()
         appendLine("Additional handoff focus (not authorization or evidence): $additionalPrompt")

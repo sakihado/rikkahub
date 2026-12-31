@@ -157,6 +157,10 @@ internal class ContextHistory(
     var noteOrigins: NoteOrigins? = null
     var baselineResearch: ContextResearch? = null
     val work by lazy { resolveWork() }
+    val decisionCopies by lazy { decisionCopies() }
+    val usedDecisions by lazy {
+        if (state.decisionReferences.isEmpty()) emptyMap() else decisionCopies.filterValues { it in state.decisionReferences }
+    }
     val liveRetain = state.retain.filter { once ->
         if (once.replyId != null) nodeIds == once.branch && nodeIds.lastOrNull() == once.replyId
         else nodeIds.hasPrefix(once.branch) && nodeIds.drop(once.branch.size).let { suffix ->
@@ -222,6 +226,7 @@ internal class ContextHistory(
                 withheld || pin || part.decision || part.lacksFinalResult -> part.normalRepresentation()
                 key in last && !once && !override -> Representation.COVERED
                 useSummary -> Representation.SUMMARY
+                text && !once && message.id in usedDecisions -> Representation.REFERENCE
                 allowReference && !once && ref != null && part.recoverable &&
                     (part !is UIMessagePart.ServerTool || message.canReferenceServer()) -> Representation.REFERENCE
                 else -> part.normalRepresentation()
@@ -252,10 +257,10 @@ internal class ContextHistory(
     }
 
     /** Full transcript for UI. Only the copy used for tool cards carries presentation metadata. */
-    fun display(message: UIMessage): UIMessage {
+    fun display(message: UIMessage, keepResults: Set<Int> = emptySet()): UIMessage {
         if (message.id !in trims) return message
         val refs = units(message.id).mapNotNull { unit ->
-            if (unit.representation != Representation.REFERENCE) null
+            if (unit.representation != Representation.REFERENCE || unit.index in keepResults) null
             else unit.intent?.copy(foldCall = unit.folded)
         }
         return message.markTrimmedOutputs(refs)
@@ -263,8 +268,8 @@ internal class ContextHistory(
 
     // Only the resolved snapshot can supply note text. Obsolete updates and view results are not
     // independent evidence: keep the protocol pair, not a second copy of a possibly invalid note.
-    private fun requestDisplay(message: UIMessage): UIMessage {
-        val marked = display(message)
+    private fun requestDisplay(message: UIMessage, keepResults: Set<Int> = emptySet()): UIMessage {
+        val marked = display(message, keepResults)
         if (marked.parts.none { it.isDerivedReceipt }) return marked
         return marked.copy(parts = marked.parts.map { part ->
             if (part is UIMessagePart.Tool && part.toolName == "conversation_history") receipts.project(part)
@@ -279,18 +284,21 @@ internal class ContextHistory(
         return if (row === visible) row else requestDisplay(row)
     }
 
-    fun project(message: UIMessage, include: (ContextUnit) -> Boolean): UIMessage? {
-        val selected = projectUnits(message, include) ?: return null
+    fun project(message: UIMessage, keepResults: Set<Int> = emptySet(), include: (ContextUnit) -> Boolean): UIMessage? {
+        val selected = projectUnits(message, include, keepResults) ?: return null
         return if (message.originalSite?.imported == true) selected.importedBody() else selected
     }
 
     private fun projectUnits(
-        message: UIMessage, include: (ContextUnit) -> Boolean,
+        message: UIMessage, include: (ContextUnit) -> Boolean, keepResults: Set<Int> = emptySet(),
         onTool: ((Int, UIMessagePart) -> Unit)? = null,
     ): UIMessage? {
         if (excluded(message.id)) return null
         val selected = units(message.id).filter { !it.covered && include(it) }
         if (selected.isEmpty()) return null
+        if (selected.singleOrNull()?.let { it.part is UIMessagePart.Text && it.representation == Representation.REFERENCE } == true) {
+            return message.decisionPointer()
+        }
         val replace = selected.lastOrNull { it.representation == Representation.SUMMARY }
         val replacement = replace?.let { checkNotNull(summary(message)) }
         val site = message.originalSite
@@ -303,7 +311,7 @@ internal class ContextHistory(
             val view = selected.joinToString { "${it.index}:${it.part.isOmitted()}" } + ":" +
                 replacement?.let { "${it.id}:${fingerprint(it.text)}" }
             message.copy(originalSite = site.copy(inputView = fingerprint(view)))
-        } else requestDisplay(message)
+        } else requestDisplay(message, keepResults)
         val verbatim = selected.any { (it.pinned || it.temporary) && it.part is UIMessagePart.Text }
         if (replace == null && selected.size == message.parts.size && !verbatim) {
             if (onTool != null) marked.parts.forEachIndexed { index, part -> if (part.callId != null) onTool(index, part) }
@@ -554,6 +562,7 @@ internal class ContextHistory(
         input: Int? = null,
         duration: Long? = null,
         offset: Int = start,
+        retained: List<CoveredSlice> = emptyList(),
     ): ContextHistory {
         require(count in 0..branch.size - offset && summary.isNotBlank())
         val covered = branch.subList(offset, offset + count).map { CoveredMessage(it.id, it.parts.size) }
@@ -578,6 +587,7 @@ internal class ContextHistory(
                     add(bindEvidence(CoveredSlice(input.id, parts)))
                 }
             }
+            retained.forEach { add(bindEvidence(it)) }
             replaced.forEach { add(bindEvidence(it)) }
         }
         val entry = next.copy(replaced = replaced, evidence = evidence.sortedBy { positions.getValue(it.messageId) })

@@ -3,8 +3,6 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.provider.Model
 import me.rerere.ai.registry.ModelRegistry
 
-private const val COMPRESSION_MAX_TOKENS = 4096
-
 enum class WindowSource { USER, PROVIDER, CATALOG, UNKNOWN }
 
 /** Only a shared window has to make room for output. An input-only cap already excludes it. */
@@ -49,5 +47,7 @@ fun Model.inputCapacity(reserve: Int? = null, strict: Int? = null): InputCapacit
     )
 }
 
-fun Model.compressionReserve(): Int = inputCapacity().window
-    ?.let { minOf(COMPRESSION_MAX_TOKENS, (it / 4).coerceAtLeast(1)) } ?: COMPRESSION_MAX_TOKENS
+/** Planning headroom, not a requested length or a claim about the provider's output support. */
+fun Model.compressionReserve(): Int = inputCapacity().window?.let { window ->
+    minOf((window / 4).coerceAtLeast(1), (window / 8).coerceIn(4096, 16384))
+} ?: 4096

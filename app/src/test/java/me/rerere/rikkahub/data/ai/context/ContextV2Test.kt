@@ -210,7 +210,7 @@ class ContextV2Test {
         val second = ContextHistory(pinned.original + UIMessage.assistant("reply") + UIMessage.user("next"), pinned.state)
             .compacted(2, "new handoff")
         val reboot = ContextHistory(second.original, Json.decodeFromString<ConversationContext>(Json.encodeToString(second.state)))
-        assertEquals(listOf("plan-1", "next"), reboot.sent().drop(1).map { it.bodyText })
+        assertEquals(listOf("plan-1", "next"), reboot.sent().filterNot { it.isSynthetic }.map { it.bodyText })
         assertEquals(id, reboot.statuses.getValue(messages[2].id).firstId)
         assertEquals(id, reboot.statuses.getValue(messages[2].id).handoffId)
         assertNull(reboot.statuses.getValue(messages[1].id).handoffId)
@@ -237,7 +237,7 @@ class ContextV2Test {
         val answer = tool(2).copy(approvalState = ToolApprovalState.Answered("never remove"))
         val denial = tool(3).copy(approvalState = ToolApprovalState.Denied("do not repeat"))
         val reply = UIMessage.assistant("body").copy(parts = listOf(tool(1), answer, denial, UIMessagePart.Text("plan")))
-        val h = ContextHistory(listOf(UIMessage.user("test"), reply, UIMessage.user("ok")),
+        val h = ContextHistory(listOf(UIMessage.user("test".repeat(250)), reply, UIMessage.user("ok")),
             state.copy(policy = policy.copy(keepRecentAgentSteps = 1)))
             .change(reply, ContextAction.PIN_BODY).manualTrim(null, 0)
         val status = h.statuses.getValue(reply.id)

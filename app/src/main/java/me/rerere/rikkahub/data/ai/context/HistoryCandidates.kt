@@ -19,7 +19,8 @@ internal fun ContextHistory.resources(
     outlook: InputOutlook? = null,
     information: InformationPolicy = InformationPolicy.AGENT,
 ) = ResourceSnapshot(baseline, mode, state.policy.triggerTokens, options?.target(baseline.inputTokens), rejected,
-    facts.running, work.phaseEnd != null, canMeasure, (canMeasure || options != null) && stages.any { !it.applied },
+    facts.running, work.phaseEnd != null, canMeasure, (canMeasure || options != null) &&
+        (stages.any { !it.applied } || mode == SelectionMode.AUTOMATIC && work.decisions.isNotEmpty() && work.phaseEnd != null),
     options?.includeAttachments == true, attachmentsOnly, state.lastUnproductiveSource, preview = options != null,
     targetPercent = state.policy.targetPercent, expansionPercent = state.policy.expansionPercent,
     allowHandoff = mode == SelectionMode.MANUAL || mode == SelectionMode.HANDOFF || state.policy.canHandoff,
@@ -167,7 +168,8 @@ internal class HistoryCandidates(
     override suspend fun reuse(base: LocalOption, borrow: Boolean): LocalOption? {
         require(input.smart && input.canReuse && (!borrow || input.emergency(base.budget)))
         val before = views.getValue(base).history
-        val next = before.reuseStages(window, borrow)
+        val stages = before.reuseStages(window, borrow)
+        val next = if (input.mode == SelectionMode.AUTOMATIC) stages.reuseDecisions(window) else stages
         if (next === before) return base
         return project(base, next, changes(before, next), Comparison.REUSE)
     }
@@ -210,18 +212,32 @@ internal class HistoryCandidates(
             observer?.record { ResearchEvent.Candidate(Comparison.HANDOFF, available = false) }
             return null
         }
-        val source = when (input.mode) {
-            SelectionMode.AGENT -> plan.agentSource() ?: return null
-            SelectionMode.HANDOFF -> null
-            else -> fingerprint(plan.projection.messages.joinToString { "${it.id}:${it.version()}" } + model.id + ":" + window.high + instructions)
-        }
+        // Changing intent, pressure or focus is not new evidence. Only an explicit user
+        // confirmation may retry a previously unproductive handoff of the very same work.
+        val source = if (input.mode == SelectionMode.HANDOFF) null else plan.evidenceSource() ?: return null
         val changes = plan.slices.flatMap { slice ->
             slice.parts.map { index -> MaterialChange(candidate.effective(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
         }
-        val offer = HandoffOption(base, changes, plan.estimatedNetTokens, plan.inputTokens.toLong() + capacity.reserve,
-            capacity.canRelieveLimits(plan, base.budget), source)
+        // Only a priced comparison needs the exact position of the first compiled difference.
+        // A marker is never offered for adoption and never goes to a provider.
+        val prefix = if (input.automatic && base.budget.canSendChat && input.outlook?.rates != null && remeasure != null) {
+            try {
+                val marker = candidate.compacted(plan.count, "[proposed stage]", plan.batch, plan.slices,
+                    automatic = true, offset = plan.offset, retained = plan.retained)
+                remeasure.invoke(marker).budget.prefix
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = "handoff_failed"
+                onFailure(error)
+                return null
+            }
+        } else null
+        val output = checkNotNull(plan.projection.summaryTarget)
+        val offer = HandoffOption(base, changes, plan.estimatedNetTokens, plan.inputTokens.toLong() + output,
+            capacity.canRelieveLimits(plan, base.budget), source, plan.inputTokens, output, prefix)
         observer?.record { ResearchEvent.Candidate(Comparison.HANDOFF, handoffNet = offer.netTokens,
-            handoffCost = offer.cost, available = true) }
+            handoffCost = offer.cost, available = true, summaryInput = plan.inputTokens, summaryOutput = output) }
         paid[offer] = plan
         return offer
     }

@@ -11,7 +11,7 @@ internal class HandoffBudget(
     private val model: Model = Model(),
     private val provider: ProviderSetting? = null,
     private val chat: RequestBudget? = null,
-    target: Int = 0,
+    private val target: Int = 0,
     private val strictInputTokens: Int? = null,
     private val params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
     val meter: RequestMeter = RequestMeter.PROVIDERLESS,
@@ -24,15 +24,23 @@ internal class HandoffBudget(
     }
 
     val replay = meter.replayTarget(provider, params)
-    val reserve = model.compressionReserve()
+    private val reserve = model.compressionReserve()
+    private val cap = params.summaryCap(provider) ?: reserve
+
+    // A soft writing goal, not the dispatch ceiling. Leave slack for reasoning and framing.
+    private fun expected(tokens: Long): Int = minOf(12000L, maxOf(384L, tokens * 24 / 100), cap * 3L / 4).toInt()
     // A new stage adds a directory entry. Never credit the previous summary: it may stay relevant.
     private val headerTokens = 6L + estimateText(HANDOFF_HEADER + STAGE_LOOKUP)
     private val headerBytes = 32L + (HANDOFF_HEADER + STAGE_LOOKUP).toByteArray().size
 
-    val needTokens = chat?.let { (it.inputTokens.toLong() - target + headerTokens + reserve).coerceAtLeast(1) } ?: Long.MAX_VALUE
-    val needBytes = if (chat != null && chat.bodyBytes > chat.bodyLimit) {
-        (chat.bodyBytes - chat.bodyLimit + headerBytes + reserve * 4L).coerceAtLeast(1L)
-    } else 0L
+    val needBytes = if (chat != null && chat.bodyBytes > chat.bodyLimit) chat.bodyBytes - chat.bodyLimit else 0L
+
+    fun sufficient(tokens: Long, bytes: Long): Boolean {
+        val base = chat ?: return false
+        val output = expected(tokens)
+        return tokens - headerTokens - output >= maxOf(1L, base.inputTokens.toLong() - target) &&
+            (needBytes == 0L || bytes - headerBytes - output * 4L >= needBytes)
+    }
 
     /** Do not relax protection just because the reserved output might be larger than the actual summary. */
     fun canRelieveLimits(plan: HandoffPlan, chat: RequestBudget): Boolean =
@@ -43,7 +51,7 @@ internal class HandoffBudget(
             (needBytes == 0L || bytes - headerBytes >= budget.bodyBytes - budget.bodyLimit)
 
     fun considerPhase(tokens: Long, bytes: Long) = chat == null ||
-        policy.considerPhase(tokens - headerTokens - reserve, canRelieveLimits(tokens, bytes, chat), chat)
+        policy.considerPhase(tokens - headerTokens - expected(tokens), canRelieveLimits(tokens, bytes, chat), chat)
 
     /** Turns already stop at the target. For a single reply, bisect verified batches to avoid overshooting.
      * If the target cannot fit in a summary request, use the largest safe prefix instead. */
@@ -61,14 +69,18 @@ internal class HandoffBudget(
                 // cannot be extended, but a shorter prefix before the hole may still be complete.
                 high = index - 1
             } else {
-                val messages = compressionMessages(plan.projection.render(), buildCompressPrompt(plan.instructions))
+                val target = expected(plan.estimatedTokens.toLong())
+                // Never ask for a partial handoff when even a terse description would exceed the cap.
+                val bounded = target >= 96 && plan.estimatedTokens <= target * 32
+                val projection = plan.projection.copy(summaryTarget = target)
+                val messages = compressionMessages(projection.render(), buildCompressPrompt(plan.instructions, targetTokens = target))
                 val budget = meter.prepareCompressionStep(messages, params, provider, strictInputTokens).budget
-                if (budget.fits) {
+                if (budget.fits && bounded) {
                     val measured = plan.copy(
-                        inputTokens = budget.inputTokens,
-                        estimatedNetTokens = plan.estimatedTokens - headerTokens - reserve,
+                        projection = projection, inputTokens = budget.inputTokens,
+                        estimatedNetTokens = plan.estimatedTokens - headerTokens - target,
                     )
-                    if (plan.batch != null && plan.estimatedTokens >= needTokens && plan.estimatedBytes >= needBytes) {
+                    if (plan.batch != null && sufficient(plan.estimatedTokens.toLong(), plan.estimatedBytes)) {
                         sufficient = measured
                         high = index - 1
                     } else {
@@ -83,7 +95,10 @@ internal class HandoffBudget(
             index = low + (high - low) / 2
         }
         val best = sufficient ?: fallback
-        if (manual && best == null) overflow?.requireFits()
+        if (manual && best == null && overflow != null) {
+            overflow.requireFits()
+            throw ContextStateException("HANDOFF_OUTPUT_LIMIT", "当前输出上限不足以可靠交接所选材料")
+        }
         return best
     }
 }

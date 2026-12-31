@@ -504,6 +504,7 @@ private suspend fun ContextJournal.researchPage(
         when (val event = row.event) {
             is ResearchEvent.Sample -> visible(event.responseId, null)
             is ResearchEvent.Read -> visible(event.originalId, event.index)
+            is ResearchEvent.DecisionCopy -> visible(event.originalId, null) && visible(event.anchor, null)
             is ResearchEvent.Fallback -> visible(event.originalId, event.index)
             is ResearchEvent.Processed -> visible(event.originalId, event.index)
             is ResearchEvent.Staged -> visible(event.originalId, event.index) && event.refs.all { it in allowedTools }

@@ -57,7 +57,7 @@ internal class ContextManager(
         } finally {
             trace("handoff_ms", elapsed(start).toInt())
         }
-        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start), plan.offset)
+        return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start), plan.offset, plan.retained)
     }
 
     suspend fun compact(
@@ -88,6 +88,9 @@ internal class ContextManager(
         var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider, manualParams, meter) else plan.afterTrim
         val local = plan.selection.local.budget
         val noGain = plan.requiresModel && !plan.policy.acceptGenerated(window.resources.mode, local, local.copy(inputTokens = after))
+        if (noGain && plan.intent == MaintenanceIntent.HANDOFF) {
+            throw ContextStateException("INSUFFICIENT_GAIN", "交接后历史没有缩小，未替换原文")
+        }
         if (noGain) {
             result = plan.candidate
             after = plan.afterTrim
@@ -160,6 +163,7 @@ internal class ContextManager(
         } finally {
             history.baselineResearch = null
         }
+        history.reportDecisions(research)
         val initial = request.budget
         research?.record {
             val capacity = initial.capacity
@@ -237,7 +241,8 @@ internal class ContextManager(
         var applied = plan
         var result = plan.skipReason ?: when {
             reason == "active_evidence" -> "restored"
-            candidate.state.checkpoints != history.state.checkpoints -> "reused"
+            candidate.state.checkpoints != history.state.checkpoints ||
+                candidate.state.decisionReferences != history.state.decisionReferences -> "reused"
             plan.targets.isNotEmpty() -> "trimmed"
             protected > 0 -> "protected"
             else -> "no_safe_range"
@@ -248,13 +253,13 @@ internal class ContextManager(
                 check(policy.canHandoff && !rejected)
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
-                val accepted = plan.policy.reviewChat(window.resources.mode, request.budget, next.budget)
+                val accepted = plan.policy.reviewChat(window.resources, request.budget, next.budget)
                 research?.record { ResearchEvent.Review(request.budget.localTokens, next.budget.localTokens, accepted) }
                 if (accepted) {
                     request = next
                     candidate = compressed
                     result = "handoff"
-                } else result = if (agent != null) "handoff_budget" else "insufficient_gain"
+                } else result = if (agent != null && !next.budget.fits) "handoff_budget" else "insufficient_gain"
             } catch (cancelled: CancellationException) {
                 trace("cancelled", 1)
                 throw cancelled
@@ -282,6 +287,7 @@ internal class ContextManager(
                 candidate = applied.candidate
             }
         }
+        if (candidate !== history) candidate.reportDecisions(research, history)
         val trimmed = applied.targets.size
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)

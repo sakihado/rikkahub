@@ -78,6 +78,7 @@ internal sealed interface ResearchEvent {
     data class Candidate(
         val candidate: Comparison, val tokens: Int? = null, val bytes: Long? = null,
         val handoffNet: Long? = null, val handoffCost: Long? = null, val available: Boolean,
+        val summaryInput: Int? = null, val summaryOutput: Int? = null,
     ) : ResearchEvent
 
     @Serializable @SerialName("fallback")
@@ -86,6 +87,10 @@ internal sealed interface ResearchEvent {
 
     @Serializable @SerialName("changes")
     data class Changes(val handoff: Boolean, val items: List<Change>) : ResearchEvent
+
+    @Serializable @SerialName("decisionCopy")
+    data class DecisionCopy(val originalId: Uuid, val sourceVersion: Uuid, val anchor: Uuid,
+        val version: Uuid, val applied: Boolean) : ResearchEvent
 
     @Serializable @SerialName("summary")
     data class Summary(val input: Measurement) : ResearchEvent

@@ -54,6 +54,7 @@ internal fun MessageContextStatus.labels(): List<String> = buildList {
     }
     if (bodyPinned) add(if (whole && tools.isNotEmpty()) "整条已保护" else "正文已保护")
     if (!whole && tools.any { it.pinned }) add("工具已保护 ${tools.count { it.pinned }}/${tools.size}")
+    if (body == "REFERENCE") add("正文见有效决定")
     if (body == "SUMMARY") add("本条使用摘要")
     if (coveredCount > 0) add(if (coveredCount == total) "已纳入交接摘要" else "部分已交接")
     val trimmed = tools.count { it.representation == "REFERENCE" }

@@ -10,9 +10,11 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
+import me.rerere.rikkahub.data.model.StageEvidence
 
 // Request-only metadata. Historical evidence is not an assistant template or a placeholder expression.
 internal fun UIMessagePart.Text.verbatim() = copy(metadata = JsonObject(metadata.orEmpty() +
@@ -28,22 +30,36 @@ internal const val HANDOFF_HEADER = "[Internal handoff — historical snapshot, 
 internal data class ContextProjection(
     val checkpoint: ContextCheckpoint?,
     val messages: List<UIMessage>,
-    private val summaryText: String? = checkpoint?.handoff,
+    private val stage: StagePresentation? = checkpoint?.let { StagePresentation(it.handoff) },
+    val summaryTarget: Int? = null,
 ) {
     constructor(history: ContextHistory, compactionResult: String? = null) : this(
-        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.handoffText(),
+        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.stagePresentation(),
     )
 
     fun render(): List<UIMessage> {
         val summary = checkpoint ?: return messages
-        val text = HANDOFF_HEADER + checkNotNull(summaryText)
+        val presentation = checkNotNull(stage)
+        val text = HANDOFF_HEADER + presentation.header
         val handoff = UIMessage.user(text).copy(
             id = summary.id,
             createdAt = messages.firstOrNull()?.createdAt ?: LocalDateTime(1970, 1, 1, 0, 0),
             isSynthetic = true,
             parts = listOf(UIMessagePart.Text(text).verbatim().from(ProjectedText.SUMMARY)),
         )
-        return listOf(handoff) + messages
+        val detail = presentation.detail ?: return listOf(handoff) + messages
+        // Before the current personal turn, never between its supplement and a signed response.
+        val at = messages.indexOfFirst { it.id == presentation.question }.coerceAtLeast(0)
+        val body = HANDOFF_HEADER + detail
+        val note = handoff.requestNote("stage", body).copy(
+            parts = listOf(UIMessagePart.Text(body).verbatim().from(ProjectedText.SUMMARY)),
+        )
+        return buildList {
+            add(handoff)
+            addAll(messages.take(at))
+            add(note)
+            addAll(messages.drop(at))
+        }
     }
 }
 
@@ -52,7 +68,7 @@ internal const val PROGRESS_HINT = "[Optional: if useful, save findings, ruled-o
 
 /** Append at the last change, not at every new question. Never insert inside a signed tool batch. */
 private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIMessage> {
-    if (work.agreement == null && work.anchor == null && work.decisions.isEmpty() && compactionResult == null) return active
+    if (work.agreement == null && work.anchor == null && work.decisions.isEmpty() && compactionResult == null && stages.isEmpty()) return active
     val notes = mutableMapOf<Int, UIMessage>()
     fun insert(anchor: UIMessage?, kind: String, text: String?) {
         if (text == null) return
@@ -62,6 +78,25 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
         val content = notes[at]?.let { it.bodyText + "\n" + text } ?: text
         val note = UIMessagePart.Text(content).verbatim().from(ProjectedText.MOVING_NOTE)
         notes[at] = origin.requestNote(kind, content).copy(parts = listOf(note))
+    }
+    // Keep the temporal boundary even if the generated prose omits it or another stage gets focus.
+    for (stage in stages) {
+        if (!stage.applied) continue
+        val evidence = stage.evidence.orEmpty()
+        for ((i, source) in evidence.withIndex()) {
+            val row = byId.getValue(source.messageId)
+            if (row.originalSite?.supplement != true || stage.replaced.orEmpty().any { it.messageId == row.id }) continue
+            fun locator(slice: StageEvidence): String? {
+                val item = byId.getValue(slice.messageId)
+                if (item.answerOrInput != row.answerOrInput) return null
+                val tool = slice.parts.firstOrNull { item.parts[it] is UIMessagePart.Tool } ?: return null
+                return item.historyRef(tool)
+            }
+            val before = evidence.take(i).asReversed().firstNotNullOfOrNull(::locator)
+            val after = evidence.drop(i + 1).firstNotNullOfOrNull(::locator)
+            insert(row, "supplement", "[${stage.stageRef}: preceding user supplement effective here, not retroactively" +
+                (before?.let { "; after $it" } ?: "") + (after?.let { "; before $it" } ?: "") + ".]")
+        }
     }
     // Agent progress must not move the stable user agreement down the transcript on every update.
     insert(branch.lastOrNull { it.answerOrInput == work.agreement?.branch?.lastOrNull() }, "agreement", work.prompt(agent = false))
@@ -79,6 +114,7 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
             "disabled" -> "skipped; maintenance disabled."
             "same_source" -> "skipped; no new evidence since the last attempt."
             "no_safe_range" -> "skipped; no safe completed range outside protected or recent work."
+            "insufficient_gain" -> "skipped; the summary did not reduce the request enough."
             "handoff_budget" -> "skipped; the handoff would exceed a request limit."
             else -> "failed; no usable summary returned. No new handoff was applied."
         }

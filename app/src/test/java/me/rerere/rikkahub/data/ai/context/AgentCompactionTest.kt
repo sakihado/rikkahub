@@ -156,7 +156,7 @@ class AgentCompactionTest {
 
     @Test
     fun `only the current local durable receipt can request its closed phase and no history can replay it`() = runTest {
-        val end = UIMessage.assistant("phase B")
+        val end = UIMessage.assistant("phase B".repeat(160))
         val prefix = earlier + UIMessage.user("B") + end
         val base = ContextHistory(prefix, state)
         val changes = listOf(2, 4).map { n ->

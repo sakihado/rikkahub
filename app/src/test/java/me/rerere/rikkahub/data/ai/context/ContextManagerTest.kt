@@ -159,18 +159,18 @@ class ContextManagerTest {
 
     @Test
     fun `compaction keeps independent stages and preserves the current user and reply`() = runTest {
-        val source = ContextHistory(history.original + UIMessage.assistant("in progress"), state)
+        val source = ContextHistory(history.original + UIMessage.assistant("in progress".repeat(90)), state)
         val manager = ContextManager(null) { projection, _ ->
             assertEquals(listOf(oldBody, "b"), projection.messages.map { it.toText() })
             "summary one"
         }
         val result = manager.prepare(source, { throw it }) { it.request(if (it.checkpoint == null) 1600 else 420) }
-        assertEquals(listOf("c", "in progress"), result.request.messages.drop(1).map { it.toText() })
+        assertEquals(listOf("c", "in progress".repeat(90)), result.request.messages.drop(1).map { it.toText() })
         val extended = ContextHistory(source.original + UIMessage.user("d"), result.state)
         val second = ContextManager(null) { projection, _ ->
             assertNull(projection.checkpoint)
             assertFalse(projection.render().any { it.toText().contains("summary one") })
-            assertEquals(listOf("c", "in progress"), projection.messages.map { it.toText() })
+            assertEquals(listOf("c", "in progress".repeat(90)), projection.messages.map { it.toText() })
             "summary two"
         }.compact(extended, 1, "")
         assertEquals(listOf("summary one", "summary two"), second.stages.map { it.handoff })
@@ -258,7 +258,7 @@ class ContextManagerTest {
                 UIMessagePart.Reasoning("r1"),
                 UIMessagePart.Reasoning("r2"),
                 UIMessagePart.Reasoning("r3"),
-                UIMessagePart.Text("partial answer before network drop"),
+                UIMessagePart.Text("partial answer before network drop".repeat(40)),
             ),
             committedPartCount = 0,
             stopReason = me.rerere.ai.ui.AssistantStopReason.ERROR,
@@ -310,7 +310,7 @@ class ContextManagerTest {
             UIMessage.user("turn1"),
             historicalInterrupted,
             UIMessage.user("turn2"),
-            UIMessage.assistant("answer2"),
+            UIMessage.assistant("answer2".repeat(120)),
             UIMessage.user("turn3"),
             UIMessage.assistant("answer3"),
         )
@@ -322,7 +322,7 @@ class ContextManagerTest {
         // Incomplete historical message is kept whole rather than stripped to a tool-only orphan
         val preserved = compacted.active.first { it.id == historicalInterrupted.id }
         assertEquals(historicalInterrupted.parts, preserved.parts)
-        assertFalse(compacted.active.any { it.toText() == "answer2" })
+        assertFalse(compacted.active.any { it.toText() == "answer2".repeat(120) })
         assertTrue(compacted.active.any { it.toText() == "answer3" })
 
         // Still-running or malformed uncommitted messages remain hard barriers

@@ -139,7 +139,7 @@ internal class SessionContext(
         session.processingStatus.value = compressing
         try {
             generateSummary(
-                turn, source.render(), buildCompressPrompt(instructions), trace,
+                turn, source.render(), buildCompressPrompt(instructions, targetTokens = source.summaryTarget), trace,
             )
         } finally {
             session.processingStatus.value = null
@@ -155,7 +155,7 @@ internal class SessionContext(
         history.noteOrigins = NoteOrigins()
         research.record {
             val policy = history.state.policy
-            ResearchEvent.Prepare(8, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+            ResearchEvent.Prepare(9, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
                 policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
                 step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
         }
@@ -693,7 +693,7 @@ internal class ConversationContextController(
                     requestFactory.generateCompressionSummary(
                         turn,
                         source.render(),
-                        buildCompressPrompt(instructions),
+                        buildCompressPrompt(instructions, targetTokens = source.summaryTarget),
                         trace,
                     )
                 }

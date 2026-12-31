@@ -96,6 +96,14 @@ class RequestRates(
         return inputCharge(size, read, if (cacheWrite != null) size - read else 0)?.high
     }
 
+    /** Independent, uncached ordinary summary input. No assumed cache writes or free output. */
+    internal fun summary(size: Int, expected: Int): Double? {
+        val charge = inputCharge(size, 0, 0) ?: return null
+        val rate = output ?: return null
+        val scale = if (tier != null && size > tier.above && ChargeItem.OUTPUT in tier.items) tier.multiplier else 1.0
+        return charge.high + expected * rate * scale
+    }
+
     private fun inputCharge(size: Int, read: Int, write: Int): PriceRange? {
         if (read < 0 || write < 0 || read.toLong() + write > size) return null
         val ordinary = size - read - write

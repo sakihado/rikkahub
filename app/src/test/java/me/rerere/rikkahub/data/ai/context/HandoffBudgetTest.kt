@@ -62,10 +62,11 @@ class HandoffBudgetTest {
         val budget = HandoffBudget(model, chat = chat, target = window.target)
         val plan = requireNotNull(h.handoffPlan(window, budget = budget))
         assertEquals(2, plan.offset)
-        assertEquals(4, plan.count)
-        assertTrue(plan.estimatedNetTokens < plan.estimatedTokens - 2048)
+        assertEquals(2, plan.count) // the writing target, not the 2048 safety reserve, suffices
+        assertEquals(384, plan.projection.summaryTarget)
+        assertTrue(plan.estimatedNetTokens in 800L..1200L)
         assertFalse(plan.projection.render().any { "旧" in it.toText() })
-        val input = compressionMessages(plan.projection.render(), buildCompressPrompt(""))
+        val input = compressionMessages(plan.projection.render(), buildCompressPrompt("", targetTokens = plan.projection.summaryTarget))
         val expected = AppRequestMeter.prepareCompressionStep(input, TextGenerationParams(model), ProviderSetting.OpenAI())
         assertEquals(expected.budget.inputTokens, plan.inputTokens)
         assertTrue(plan.inputTokens < plan.estimatedTokens + 1800)
@@ -169,8 +170,8 @@ class HandoffBudgetTest {
         val window = ProtectionWindow(h, chat)
         val budget = HandoffBudget(model, chat = chat, target = window.target)
         val plan = requireNotNull(h.handoffPlan(window, budget = budget))
-        assertEquals(2, plan.batch?.throughParts)
-        assertEquals(listOf(0, 1), plan.slices.single().parts)
+        assertEquals(1, plan.batch?.throughParts)
+        assertEquals(listOf(0), plan.slices.single().parts)
     }
 
     @Test

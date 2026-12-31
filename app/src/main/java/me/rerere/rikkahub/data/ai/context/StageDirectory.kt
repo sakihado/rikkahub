@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.ai.history.committedForRecall
 import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.model.ContextCheckpoint
 import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.uuid.Uuid
 
 internal const val STAGE_LOOKUP = "Historical stages: conversation_history handoff(stage=index or s:…) for the directory or summary; " +
     "search(stage=s:…) for original refs.\n"
@@ -107,17 +108,22 @@ internal fun ContextHistory.relevantStage(candidates: List<ContextCheckpoint> = 
     } ?: candidates.last()
 }
 
-/** Render one compact directory and at most one expanded independent stage. The legacy rolling
- * baseline is separate: it cannot be reconstructed from individual historical phases. */
-internal fun ContextHistory.handoffText(): String? {
+/** Keep the multi-stage directory independent of which stage the current question selects.
+ * If there is no safe late turn boundary, retain the original front placement. */
+internal class StagePresentation(val header: String, val detail: String? = null, val question: Uuid? = null)
+
+internal fun ContextHistory.stagePresentation(): StagePresentation? {
     val applied = stages.filter { it.applied }
-    val focus = relevantStage(applied) ?: return baseline?.handoff
-    return buildString {
+    val focus = relevantStage(applied) ?: return baseline?.let { StagePresentation(it.handoff) }
+    val question = if (applied.size > 1) facts.question else null
+    val detail = "[Stage ${focus.stageRef}]\n${focus.handoff}"
+    val header = buildString {
         baseline?.let { appendLine("[Legacy baseline]\n${it.handoff}") }
         append(STAGE_LOOKUP)
-        val others = applied.filterNot { it.id == focus.id }
-        if (others.size > 23) appendLine("${others.size - 23} earlier entries in index")
-        for (stage in others.takeLast(23)) appendLine("${stage.stageRef} ${stage.stageTitle()}")
-        append("[Stage ${focus.stageRef}]\n${focus.handoff}")
+        val directory = if (question != null) applied else applied.filterNot { it.id == focus.id }
+        if (directory.size > 23) appendLine("${directory.size - 23} earlier entries in index")
+        for (stage in directory.takeLast(23)) appendLine("${stage.stageRef} ${stage.stageTitle()}")
+        if (question == null) append(detail)
     }
+    return StagePresentation(header, detail.takeIf { question != null }, question)
 }

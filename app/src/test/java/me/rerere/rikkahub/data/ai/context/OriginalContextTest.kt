@@ -246,6 +246,119 @@ class OriginalContextTest {
             ExecutionEnd(start.id, AssistantStopReason.COMPLETED))
     }
 
+    @Test fun closedAnswerKeepsSupplementWhenOpeningHasAnExactCopy() = isolated {
+        val wording = "只读调查，保留原始日志，所有修改都必须另行确认。".repeat(12)
+        val opening = question.copy(parts = text(wording))
+        val restriction = input.copy(parts = text("只查 Android 16"))
+        val before = step()
+        val after = step(restriction)
+        val done = step()
+        val one = call("older")
+        val two = call("newer")
+        val first = ModelResponse(before.id, listOf(one))
+        val second = ModelResponse(after.id, listOf(two))
+        val end = ModelResponse(done.id, listOf(ResponseBlock.Content(UIMessagePart.Text("调查结果".repeat(600)))))
+        val firstAttempt = ModelAttempt(before.id)
+        val secondAttempt = ModelAttempt(after.id)
+        val lastAttempt = ModelAttempt(done.id)
+        val raw = Conversation.ofId(chat.id).addCandidate(Uuid.random(), HistoryCandidate.input(opening))
+            .addCandidate(node, answer).append(ExecutionStart(chat.id, before.source, 1, "fixture", id = run),
+                before, firstAttempt, first.copy(attemptId = firstAttempt.id), result(one, "first"),
+                restriction, after, secondAttempt, second.copy(attemptId = secondAttempt.id), result(two, "second"),
+                done, lastAttempt, end.copy(attemptId = lastAttempt.id), ExecutionEnd(run, AssistantStopReason.COMPLETED))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("continue"))))
+        val h = ContextHistory(raw)
+        val ref = h.branch.first().bodyRef()
+        val length = h.ids.indexOf(end.id) + 1
+        val version = checkNotNull(h.workSources.version(1, length))
+        val decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE, null, wording, "调查", ref, null)
+        val work = listOf(WorkPatch(decision = decision), WorkPatch(endPhase = true)).map {
+            WorkChange(h.ids.take(length), 1, version, it)
+        }
+        val closed = h.copy(state = h.state.copy(work = work))
+        val exact = closed.decisionCopies.getValue(opening.id)
+        val withCopy = closed.copy(state = closed.state.copy(decisionReferences = setOf(exact)))
+        val manager = ContextManager(a, manualModel = model, meter = AppRequestMeter) { projection, _ ->
+            assertTrue(projection.messages.any { it.id == restriction.id && it.toText() == "只查 Android 16" })
+            assertFalse(projection.messages.any { it.id == opening.id })
+            "investigation complete"
+        }
+        val next = manager.compact(withCopy, 1, "", range = HandoffRange.Messages(opening.id, end.id))
+        val stage = next.stages.single()
+        assertTrue(stage.evidence.orEmpty().any { it.messageId == restriction.id })
+        assertFalse(stage.replaced.orEmpty().any { it.messageId == restriction.id || it.messageId == opening.id })
+        val outgoing = wire(next)
+        assertTrue("User decision $ref" in outgoing && wording in outgoing && "只查 Android 16" in outgoing)
+        assertTrue("not retroactively" in outgoing && "investigation complete" in outgoing)
+        val hidden = next.command(restriction.id, ContextAction.EXCLUDE)
+        assertFalse("只查 Android 16" in wire(hidden) || "investigation complete" in wire(hidden))
+    }
+
+    @Test fun exactDecisionAcrossReopen() = isolated {
+        val terms = "仅内部测试采用本地缓存；生产禁用，除非用户另行批准。拒绝上传，因为会包含私有资料。" +
+            (1..12).joinToString("；") { "项目 $it 保留原始日志且不得自动清理" }
+        val opening = question.copy(parts = text(terms))
+        val first = step()
+        val middle = HistoryInput(InputOrigin.User, text("another investigation"))
+        val second = step().copy(executionId = Uuid.random())
+        fun complete(step: ModelStep, value: String) = settled(step,
+            ModelResponse(step.id, text(value).map { ResponseBlock.Content(it) }))
+        val source = Conversation.ofId(chat.id).addCandidate(Uuid.random(), HistoryCandidate.input(opening))
+            .addCandidate(node, answer.append(*complete(first, "acknowledged")))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(middle))
+            .addCandidate(Uuid.random(), HistoryCandidate.answer(middle.id).append(*complete(second, "近".repeat(5000))))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("continue"))))
+        val raw = ContextHistory(source)
+        val ref = raw.branch.first().bodyRef()
+        fun change(patch: WorkPatch) = WorkChange(raw.ids.take(2), 1, checkNotNull(raw.workSources.version(1, 2)), patch)
+        val decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE, null, terms, "测试", ref, null)
+        val closed = change(WorkPatch(endPhase = true))
+        val live = source.copy(contextState = ConversationContext(policy = ConversationContextPolicy(
+            triggerTokens = 1000, allowHandoff = false), work = listOf(change(WorkPatch(decision = decision)), closed)))
+        val saved = repo.insertConversation(live)
+        val events = mutableListOf<ResearchEvent>()
+        val research = ContextResearch({ true }, { events += it }, { error("lost research") })
+        suspend fun prepare(h: ContextHistory) = ContextManager(a, meter = AppRequestMeter) { _, _ ->
+            error("reuse must be local")
+        }.prepare(h, { throw it }, research = research) {
+            StepRequest(it.render().requestHistory().expandNotices(), params).measure(a, trackPrefix = true, meter = AppRequestMeter)
+        }
+        val prepared = prepare(ContextHistory(saved))
+        assertEquals("reused", prepared.record?.result)
+        assertTrue(prepared.state.checkpoints.isEmpty())
+        val entry = prepared.state.decisionReferences.single()
+        assertEquals(opening.id, entry.source.messageId)
+        assertEquals(raw.ids[1], entry.anchor)
+        assertTrue(events.filterIsInstance<ResearchEvent.DecisionCopy>().single().applied)
+        repo.commitConversation(saved, saved.copy(contextState = prepared.state))
+        val reopened = reopen(saved.id)
+        val h = ContextHistory(reopened)
+        val wire = wire(h)
+        assertEquals(1, wire.split(terms).size - 1)
+        assertTrue("User decision $ref" in wire && "Task decision" in wire)
+        assertTrue(h.statusFor(opening.id)!!.canRestore)
+        val reader = ConversationHistoryReader(archives, saved.id) { h.modelBranch }
+        assertTrue(terms in reader.read(ref).content)
+        val restored = h.command(opening.id, ContextAction.RESTORE)
+        assertTrue(restored.state.decisionReferences.isEmpty())
+        assertEquals(terms, restored.active.first().toText())
+        val pinned = h.command(opening.id, ContextAction.PIN_BODY)
+        assertEquals(terms, pinned.active.first().toText())
+        for (replacement in listOf("对，是 B", terms.substringBefore("除非"), terms.replace("私有资料", "超时"))) {
+            val altered = h.copy(state = h.state.copy(work = listOf(change(WorkPatch(decision = decision.copy(text = replacement))), closed)))
+            assertEquals(terms, prepare(altered).request.messages.first { it.id == opening.id }.toText())
+            assertFalse(events.filterIsInstance<ResearchEvent.DecisionCopy>().last().applied)
+        }
+        val hidden = h.command(opening.id, ContextAction.EXCLUDE)
+        assertFalse(terms in wire(hidden) || ref in wire(hidden))
+        assertEquals(terms, h.command(entry.anchor, ContextAction.EXCLUDE).active.first().toText())
+        val edited = ContextHistory(reopened.editMessage(opening.id, text("changed exception")))
+        assertFalse(ref in wire(edited) || terms in wire(edited))
+        val other = h.copy(original = h.branch.toMutableList().apply { set(1, UIMessage.assistant("alternative")) })
+        assertEquals(terms, other.active.first().toText())
+        assertFalse(terms in events.toString())
+    }
+
     @Test fun releaseWithSummarizedQuestionUsesOnlyVisibleSearchEvidence() = isolated {
         fun search(id: String, query: String, result: String) = ResponseBlock.Content(
             ContextBaselineWorkloads.responsesServerSearch(id, query, result))
@@ -565,11 +678,12 @@ class OriginalContextTest {
         val two = call()
         val three = call()
         val first = step()
+        val input = this@OriginalContextTest.input.copy(parts = text("只查 Android 16"))
         val second = step(input)
         val later = input.copy(id = Uuid.random(), parts = text("outside-cut"))
         val third = step(later)
         val cut = ModelResponse(second.id, listOf(two))
-        val saved = repo.insertConversation(chat.append(first, ModelResponse(first.id, listOf(one)), result(one, "before-input"),
+        val saved = repo.insertConversation(chat.append(first, ModelResponse(first.id, listOf(one)), result(one, "before-input".repeat(120)),
             input, second, cut, result(two, "after-input"), later, third, ModelResponse(third.id, listOf(three)),
             result(three, "recent-result")).copy(contextState = ConversationContext(
             policy = ConversationContextPolicy(keepRecentAgentSteps = 1))))
@@ -578,7 +692,7 @@ class OriginalContextTest {
         val manager = ContextManager(a, manualModel = model, meter = AppRequestMeter) { projection, _ ->
             calls++
             val source = projection.render()
-            assertEquals(listOf("opening-task", "before-input", "android-constraint", "after-input"), source.map {
+            assertEquals(listOf("opening-task", "before-input".repeat(120), "只查 Android 16", "after-input"), source.map {
                 it.getTools().singleOrNull()?.let { tool -> (tool.output.single() as UIMessagePart.Text).text } ?: it.toText()
             })
             "derived-from-android"
@@ -593,7 +707,8 @@ class OriginalContextTest {
         val reopened = ContextHistory(read)
         assertEquals(stage, reopened.stages.single())
         val body = wire(reopened)
-        assertTrue(listOf("opening-task", "android-constraint", "outside-cut", "recent-result", "derived-from-android").all { it in body })
+        assertTrue("not retroactively" in body && "; after t:" in body && "; before t:" in body)
+        assertTrue(listOf("opening-task", "只查 Android 16", "outside-cut", "recent-result", "derived-from-android").all { it in body })
         assertFalse("before-input" in body || "after-input" in body)
         val fork = read.fork(answer.id, emptySet()) { it }!!
         assertEquals(stage, ContextHistory(fork).stages.single())

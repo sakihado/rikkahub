@@ -40,9 +40,10 @@ internal data class HandoffPlan(
     val offset: Int,
     val inputTokens: Int = 0,
     val estimatedNetTokens: Long = 0,
+    val retained: List<CoveredSlice> = emptyList(),
 )
 
-private data class TurnCut(val cursor: Int, val size: Int, val tokens: Long, val bytes: Long)
+private data class TurnCut(val cursor: Int, val size: Int, val messages: Int, val tokens: Long, val bytes: Long)
 
 /** Progress over whole turns is independent of the sparse list of parts actually replaced. */
 internal suspend fun ContextHistory.handoffPlan(
@@ -53,7 +54,8 @@ internal suspend fun ContextHistory.handoffPlan(
     instructions: String = "",
     range: HandoffRange? = null,
 ): HandoffPlan? {
-    // This receiver is the measured candidate. The compressor sees evidence *before* this pass's trims.
+    // Replacement and net gain belong to the measured local view. A retained question or
+    // supplement can inform the handoff without contributing a single token of gain.
     val evidence = window.history
     val normalEnd = window.turnEnd(false)
     val safeEnd = window.turnEnd(true)
@@ -106,7 +108,8 @@ internal suspend fun ContextHistory.handoffPlan(
         if (message.id in indexedRows) return
         val group = range.filterNot { it.covered }
         val available = group.filterNot {
-            it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
+            it.part is UIMessagePart.Text && it.representation == Representation.REFERENCE ||
+                it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
                 it.part.isAttachmentPart() && !it.part.isOmitted() ||
                 !relax && it.batch in window.batches
         }
@@ -120,11 +123,17 @@ internal suspend fun ContextHistory.handoffPlan(
                 it.part.followingPartCount > 0 }) return
         val selected = available.filterNot { it.batch in locked }.mapTo(linkedSetOf()) { it.index }
         if (selected.isEmpty()) return
-        val part = evidence.project(message) { it.index in selected } ?: return
-        if (part.parts.all { it is UIMessagePart.Reasoning }) return
         // Trim flags are not the payload. Count only visible content and do not credit a retained
         // message's envelope or the interruption note added specifically for the summarizer.
-        val counted = if (this == evidence) part else project(message) { it.index in selected } ?: return
+        val counted = project(message) { it.index in selected } ?: return
+        if (counted.parts.all { it is UIMessagePart.Reasoning }) return
+        // A complete folded operation or redundant result already has facts and a locator.
+        // Other newly referenced results can still be needed to establish what happened.
+        val keepResults = if (this === evidence) emptySet() else group.mapNotNullTo(mutableSetOf()) { unit ->
+            unit.index.takeIf { it in selected && unit.representation == Representation.REFERENCE && !unit.folded &&
+                !window.redundant(unit.batch) && evidence.units(message.id)[it].representation != Representation.REFERENCE }
+        }
+        val part = if (keepResults.isEmpty()) counted else project(message, keepResults) { it.index in selected } ?: return
         val slice = listOf(counted).requestHistory().expandNotices()
         val sharedFrame = message.originalSite != null && message.role == MessageRole.ASSISTANT &&
             active.any { it.id != message.id && it.answerOrInput == message.answerOrInput && it.role == MessageRole.ASSISTANT }
@@ -146,12 +155,17 @@ internal suspend fun ContextHistory.handoffPlan(
     var offset = if (end > begin) position(modelBranch[begin]) else 0
     for (i in begin until end) {
         val message = modelBranch[i]
-        select(message)
+        // Even a completed answer may have changed direction mid-investigation. The input
+        // stays verbatim at its original position. It is evidence, never a paid saving.
+        if (message.originalSite?.supplement == true) {
+            project(message) { true }?.let(source::add)
+        } else select(message)
         val next = modelBranch.getOrNull(i + 1)
         val boundary = if (range != null && i + 1 == end) position(message) + 1 else next?.let(::position) ?: branch.size
         if (i + 1 == end || range == null && (message.id in boundaries || next?.startsTurn == true)) {
             if (slices.isEmpty()) {
                 if (range == null) offset = boundary
+                source.clear()
                 continue
             }
             if (message.id in boundaries && !explicit && range == null && !budget.considerPhase(tokens, bytes)) {
@@ -165,16 +179,20 @@ internal suspend fun ContextHistory.handoffPlan(
                 offset = boundary
                 continue
             }
-            cuts += TurnCut(boundary, slices.size, tokens, bytes)
-            if (message.id in boundaries || tokens >= budget.needTokens && bytes >= budget.needBytes) break
+            cuts += TurnCut(boundary, slices.size, source.size, tokens, bytes)
+            if (message.id in boundaries || budget.sufficient(tokens, bytes)) break
         }
     }
     if (cuts.isNotEmpty()) {
         return budget.fit(cuts.size, manual = explicit) { index ->
             val cut = cuts[index]
+            val messages = source.take(cut.messages)
             HandoffPlan(
-                cut.cursor - offset, null, slices.take(cut.size), ContextProjection(null, source.take(cut.size)),
+                cut.cursor - offset, null, slices.take(cut.size), ContextProjection(null, messages),
                 cut.tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), cut.bytes, instructions, offset,
+                retained = messages.filter { it.originalSite?.supplement == true }.map { row ->
+                    CoveredSlice(row.id, units(row.id).filterNot { it.covered }.map { it.index })
+                },
             )
         }
     }

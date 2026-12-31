@@ -165,6 +165,7 @@ internal class HistoryFacts(private val history: ContextHistory) {
             unit.covered -> Presentation.COVERED
             unit.part.isOmitted() -> Presentation.OMITTED
             unit.batch != null -> tool?.presentation ?: Presentation.ABSENT
+            unit.representation == Representation.REFERENCE -> Presentation.DECISION_REFERENCE
             unit.representation == Representation.SUMMARY -> Presentation.SUMMARY
             else -> Presentation.ORIGINAL
         }

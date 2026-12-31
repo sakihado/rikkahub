@@ -701,3 +701,17 @@ rg 'matrix .* b2 |^b2(path)? ' app/build/test-results/testGithubDebugUnitTest/*L
 - **无偏好与低压**：与指定 272K 分开测。等长指令在约 100K 处改变，约 150K 的已处理日志可合并，12 步累计 2,078,687、额外前缀损失 0，13 次编译 / 15 次计量；约 50K 的日志试后拒绝（15/17），普通资料、纯追加、仅缺报、仅零命中、换路由都不因此裁。小日志净收益超过 1,024 仍因回读风险保留。合并后又要查多页仍可能亏，见 B2。
 - **基准与恢复**：积压前六步只切换「仅本地 / 允许摘要」，选择与出站逐步相同，均 519,444、7/8、零摘要。换模型与连接 #2 前缀不可比，不是已知零命中；全缺报且注入整次提价时 E 不凭报价在 #1 越过未知，#2 按实际压力整理。#2 标记并行第 30 批、#3 激活一个成员，E 复测后恢复两份。水位仅 1K 的反例六步均未达标，仍按安全容量发送。`SelectionBoundaryTest` 核对未改与已改的精确请求对象，`MaintenanceSelectionTest` 覆盖试留不足再测、仍不足时交接绑定及未验证不付费。
 - **原验收入口**：`ContextBaselineTest` 的 C01 / H03 冻结 JSON 不动，固定八批和粗缓存口径下只更新正式自动差异与各 190 个请求的有序摘要。积压 #2 为 89,432，24 步整理 1 次、完整编译 25 次；滑出输入轨迹不变，编译 47 次。不要与上表的部分前缀口径混用。`OriginalTurnTest` 原八批混合标记在 30K 下全部提交，最后有六项已移出；只改 25K 才逐步移出七项，两组均逐步核对请求和原件可读。另在相同三请求试次分开标记已提交和按压力实际移出，日志不含载荷。以上不替代 C07（含 C05.1）及 E 的独立联审。
+
+## C08 C09 paid handoff and exact copies
+
+主线基线 `6bfe40b1`。以下均为本地模拟，不调用模型；无真实命中、费用或摘要质量结论。冻结的 C01/H03 请求、负载和预期不变。
+
+```sh
+./tools/fast-check.sh :core:runtime:test --tests '*PaidHandoffTest' --tests '*MaintenanceSelectionTest'
+./tools/fast-check.sh app --tests '*PaidSelectionTest' --tests '*StageHandoffTest' --tests '*OriginalContextTest' --tests '*AgentCompactionTest' --tests '*ContextBaselineTest'
+```
+
+- `same276k`：前 12 步 11 次达标，4K 增量，独立调用按 50K 输入、12K 输出，模拟价同[业务算例](../../../../../docs/context-management-design.md#同样的-276k为什么做不同选择)。基线在六组都只裁日志。新比较保持同一实测本地对象，依次只改目标、原本可用的前缀、持续依据和更便宜的本地机会。稳定前缀 75% / 95% 都不买；只剩 20K 可复用，75% 不买、95% 可买；后者改为短任务，或本地已能省 40K，又不买。生产估算另含回读风险，不将示例成本当作账单。
+- `paidOnceAndReviewedAgainstTheChosenLocalRequest`：用同一 24K 旧回答、同一个无工具切点，分别返回 64、11,000、23,900、25,000 字及截断。前两组采用，后三组沿用原本地请求，重入不再付费。切换本地选择器但复用正式付费比较和复核。`samePassFoldIsNotSentOrCreditedAgain` 核对已退出的大参数和结果不回灌，`manualLossDoesNotApplyEvenALocalFallback` 保留极短的负收益反例。以往用数个词触发手动成功的用例改用足够长的原件，仍须到达原来的提交、撤权、停止或重开断言。
+- `exactDecisionAcrossReopen`：真实原件进入 SQLite，复用关闭阶段的逐字决定，按出站引用回读原件。分别改变确认、条件、否决理由、分支和排除，再看请求、恢复和研发记录。轮内交接以「只查 Android 16」在两次工具调用间生效，检查限制原文和前后调用的引用，不依赖生成文本补齐。
+- `sameReleaseAtDifferentPositions`：以相同编译器、前缀口径比较等量退出；每次相对上一次的新增处理量取本次本地估计减共同前缀。两次早改、一次合并、两次靠后改均少 6,000，累计新增处理分别为 51,560、24,281、3,528。只用于区分位置和次数，不预测缓存价格或自动许可正文退出。`switchingStageKeepsTheSharedPrefix` 另核对真实选择、目录、展开和当前问题。

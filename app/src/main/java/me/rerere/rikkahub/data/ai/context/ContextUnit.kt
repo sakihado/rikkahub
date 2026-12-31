@@ -184,7 +184,7 @@ data class MessageContextStatus(
     val canProtect get() = editable && !excluded && (hasBody || tools.isNotEmpty())
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault
-    val canRestore = allows(ContextAction.RESTORE) && (coveredCount > 0 || summary != null)
+    val canRestore = allows(ContextAction.RESTORE) && (coveredCount > 0 || summary != null || body == "REFERENCE")
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault
     val actions = ContextAction.entries.filter { allows(it) }

@@ -120,6 +120,7 @@ internal fun Conversation.fork(
             pins = contextState.pins.mapNotNullTo(mutableSetOf()) { it.rebind() },
             summaries = contextState.summaries.filter { it.source.messageId in copiedIds },
             excludedMessages = contextState.excludedMessages.filterTo(mutableSetOf(), copiedIds::contains),
+            decisionReferences = emptySet(), // Re-establish exact coverage on the new branch.
             retain = emptySet(), // A one-answer request never transfers to a new conversation.
             agreements = contextState.agreements.filter { it.branch.all(copiedIds::contains) },
             work = contextState.forkWork(originals, copies, access),

@@ -2288,7 +2288,7 @@ class OriginalTurnTest {
             val records = root.listFiles()!!.flatMap { it.readLines() }
             assertFalse(records.any { secret in it || "call:wrong" in it })
             val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
-            assertEquals(listOf(8, 8, 8), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
+            assertEquals(listOf(9, 9, 9), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
             assertEquals(2, events.filterIsInstance<ResearchEvent.Staged>().single().refs.size)
             assertEquals(2, events.filterIsInstance<ResearchEvent.Work>().single { it.use == WorkUse.COMMITTED }.processed.size)
             assertEquals(moved, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
@@ -3396,7 +3396,12 @@ class OriginalTurnTest {
     private fun manualHandoff(preview: Boolean, revoke: Revoke? = null) = scenario {
         val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = true)
         val settings = sample.settings
-        val initial = sample.conversation.originalWorkload().bindConfig(settings)
+        // This test must reach acknowledgement rather than rejecting a longer replacement.
+        // Keep the shared frozen investigation intact; expand only this test's earlier question.
+        val nodes = sample.conversation.messageNodes.toMutableList()
+        val old = nodes.first().currentMessage
+        nodes[0] = old.copy(parts = listOf(UIMessagePart.Text(old.toText().repeat(40)))).toMessageNode()
+        val initial = sample.conversation.copy(messageNodes = nodes).originalWorkload().bindConfig(settings)
         open(database.repo.insertConversation(initial))
         val source = chat
         val inputs = settings.compressionInputs(source)

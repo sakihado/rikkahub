@@ -8,7 +8,7 @@ class ContextStateException(
     override val errorCode: String,
     message: String,
 ) : IllegalStateException(message), DiagnosticErrorCode {
-    val budgetExceeded get() = errorCode == "INPUT_WINDOW_EXCEEDED" || errorCode == "REQUEST_BODY_TOO_LARGE"
+    val budgetExceeded get() = errorCode == "INPUT_WINDOW_EXCEEDED" || errorCode == "REQUEST_BODY_TOO_LARGE" || errorCode == "HANDOFF_OUTPUT_LIMIT"
 }
 
 class ContextArgumentException(

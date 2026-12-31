@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.ai.context
 
 import kotlinx.coroutines.test.runTest
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.requestHistory
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -41,8 +44,8 @@ import kotlin.uuid.Uuid
 class StageHandoffTest {
     @get:Rule val temp = TemporaryFolder()
     private val state = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))
-    private val a = listOf(UIMessage.user("苹果：用青色，不要红色"), UIMessage.assistant("noted"))
-    private val b = listOf(UIMessage.user("make a calendar"), UIMessage.assistant("first draft"))
+    private val a = listOf(UIMessage.user("苹果：用青色，不要红色"), UIMessage.assistant("noted".repeat(220)))
+    private val b = listOf(UIMessage.user("make a calendar"), UIMessage.assistant("first draft".repeat(120)))
     private val current = UIMessage.user("继续")
     private val messages = a + b + current
     private val aSummary = "[Context Handoff]\n## Goal\n苹果配色\n## Decisions\n青色已确认"
@@ -53,6 +56,86 @@ class StageHandoffTest {
     private fun ContextHistory.changed(index: Int, patch: WorkPatch): ContextHistory {
         val change = WorkChange(ids.take(index + 1), 1, checkNotNull(workSources.version(1, index + 1)), patch)
         return ContextHistory(branch, this.state.copy(work = this.state.work + change))
+    }
+
+    @Test fun sameReleaseAtDifferentPositions() = runTest {
+        val model = ContextBaselineWorkloads.defaultModel()
+        val route = ContextBaselineWorkloads.defaultResponsesProvider()
+        val compile = ContextBaselineWorkloads.offlineCompiler(route, model)
+            .preparation(route, TextGenerationParams(model), null, AppRequestMeter)
+        val original = List(10) { index ->
+            listOf(UIMessage.user("q$index"), UIMessage.assistant("$index" + "文".repeat(3000)))
+        }.flatten() + current
+        suspend fun cost(groups: List<List<Int>>): Pair<Int, Long> {
+            val rows = original.toMutableList()
+            suspend fun measure() = compile(ContextProjection(ContextHistory(rows.toList(), state))).budget
+            val first = measure()
+            var previous = first
+            var extra = 0L
+            for (group in groups) {
+                for (i in group) rows[i] = rows[i].copy(parts = listOf(UIMessagePart.Text("ref")))
+                val next = measure()
+                extra += next.localTokens - checkNotNull(next.prefix!!.commonTokens(previous.prefix!!))
+                previous = next
+            }
+            return first.localTokens - previous.localTokens to extra
+        }
+        val early = cost(listOf(listOf(1), listOf(3)))
+        val merged = cost(listOf(listOf(1, 3)))
+        val late = cost(listOf(listOf(17), listOf(19)))
+        assertEquals(early.first, merged.first)
+        assertEquals(early.first, late.first)
+        assertTrue(early.second > merged.second && merged.second > late.second)
+        println("C09 same release: early=$early merged=$merged late=$late")
+    }
+
+    @Test fun progressAndReadExcerptLeaveStableFrontAlone() = runTest {
+        val model = ContextBaselineWorkloads.defaultModel()
+        val route = ContextBaselineWorkloads.defaultResponsesProvider()
+        val compile = ContextBaselineWorkloads.offlineCompiler(route, model)
+            .preparation(route, TextGenerationParams(model), null, AppRequestMeter)
+        val stable = UIMessage.assistant("保".repeat(6000))
+        val ref = stable.bodyRef()
+        val reply = UIMessage.assistant("")
+        suspend fun prepare(progress: String, excerpt: String): InputPrefix {
+            val call = UIMessagePart.Tool("lookup", "conversation_history", """{"action":"read","ref":"$ref"}""",
+                output = listOf(UIMessagePart.Text("""{"action":"read","ref":"$ref","content":"$excerpt"}""")), stepIndex = 1)
+            val tail = reply.copy(parts = listOf(call), committedPartCount = 1)
+            val history = ContextHistory(listOf(a[0], stable, current, tail), state).changed(3, WorkPatch(progress = progress))
+            val request = compile(ContextProjection(history))
+            val wire = ContextBaselineWorkloads.captureWireBody(route, request.step)
+            assertTrue(progress in wire && excerpt in wire && ref in wire && current.toText() in wire)
+            return checkNotNull(request.budget.prefix)
+        }
+        val base = prepare("progress-1", "excerpt-1")
+        for (changed in listOf(prepare("progress-2", "excerpt-1"), prepare("progress-1", "excerpt-2"))) {
+            assertTrue(checkNotNull(base.commonTokens(changed)) >= 6000)
+        }
+    }
+
+    @Test fun switchingStageKeepsTheSharedPrefix() = runTest {
+        val middle = listOf(UIMessage.user("intervening task"), UIMessage.assistant("保".repeat(6000)))
+        val both = ContextHistory(a + b + middle + current, state).compacted(2, aSummary).compacted(2, bSummary)
+        val model = ContextBaselineWorkloads.defaultModel()
+        val route = ContextBaselineWorkloads.defaultResponsesProvider()
+        val compile = ContextBaselineWorkloads.offlineCompiler(route, model)
+            .preparation(route, TextGenerationParams(model), null, AppRequestMeter)
+        suspend fun choose(index: Int): PreparedModelRequest {
+            val focus = both.stages[index]
+            val question = current.copy(parts = listOf(UIMessagePart.Text("continue ${focus.stageRef}")))
+            val h = both.copy(original = both.original.dropLast(1) + question)
+            val compiled = ContextProjection(h).render().requestHistory()
+            assertEquals(question, compiled.last())
+            assertTrue(focus.handoff in compiled[compiled.lastIndex - 1].toText())
+            assertTrue(both.stages.all { it.stageRef in compiled.first().toText() })
+            return compile(ContextProjection(h)).also { measured ->
+                val wire = ContextBaselineWorkloads.captureWireBody(route, measured.step)
+                assertTrue(focus.stageRef in wire && "保".repeat(500) in wire)
+            }
+        }
+        val old = choose(0).budget.prefix!!
+        val next = choose(1).budget.prefix!!
+        assertTrue(checkNotNull(old.commonTokens(next)) >= 6000)
     }
 
     @Test
@@ -183,7 +266,7 @@ class StageHandoffTest {
     @Test
     fun `closed operations stay protected without locking the reply or later completed batches`() = runTest {
         fun done(step: Int) = UIMessagePart.Tool("c$step", "read", "{}", stepIndex = step,
-            output = listOf(UIMessagePart.Text("done $step")))
+            output = listOf(UIMessagePart.Text("done $step".repeat(160))))
         val old = listOf(
             done(0).copy(approvalState = ToolApprovalState.Denied("leave it")),
             UIMessagePart.Tool("pending", "publish", "{}", stepIndex = 1, retired = true, approvalState = ToolApprovalState.Pending),
@@ -262,7 +345,7 @@ class StageHandoffTest {
     @Test
     fun `phase end in a parallel batch is rounded once and cannot consume a later step`() = runTest {
         fun tool(id: String, step: Int) = UIMessagePart.Tool(id, id, "{}", stepIndex = step,
-            output = listOf(UIMessagePart.Text("ok")))
+            output = listOf(UIMessagePart.Text("ok".repeat(160))))
         val reply = UIMessage.assistant("").copy(committedPartCount = 4,
             parts = listOf(tool("session_state", 1), tool("sibling", 1), tool("next", 2), tool("latest", 3)))
         val h = ContextHistory(listOf(current, reply), state).changed(1, WorkPatch(endPhase = true))
@@ -281,7 +364,7 @@ class StageHandoffTest {
     @Test
     fun `batch handoff binds read-only question and exact completed groups without indexing future text`() = runTest {
         fun call(id: String, step: Int) = UIMessagePart.Tool(id, "tool", "{}", stepIndex = step,
-            output = listOf(UIMessagePart.Text("done $id")))
+            output = listOf(UIMessagePart.Text("done $id".repeat(160))))
         val parts = listOf(UIMessagePart.Text("first evidence"), call("a", 1), call("b", 1),
             UIMessagePart.Text("future secret"), call("c", 2))
         val reply = UIMessage.assistant("").copy(parts = parts, committedPartCount = parts.size)

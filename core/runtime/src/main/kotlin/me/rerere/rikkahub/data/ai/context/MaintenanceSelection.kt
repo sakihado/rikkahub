@@ -79,7 +79,13 @@ class HandoffOption(
     val cost: Long,
     val relievesLimits: Boolean,
     val source: String?,
-)
+    val summaryInput: Int? = null,
+    val summaryOutput: Int? = null,
+    val projectedPrefix: InputPrefix? = null,
+) {
+    // With no output quote, keep a margin for framing, generation and a possible lookup.
+    internal val uncertainty get() = summaryOutput?.let { maxOf(2560L, it / 2L) } ?: 0L
+}
 
 /** Observations contain only decisions already made. Never ask an offer to materialize for tracing. */
 enum class Comparison { UNCHANGED, REDUNDANCY, TRIM_ESTIMATE, TRIM, REUSE, HANDOFF, RESTORE }
@@ -103,7 +109,7 @@ interface MaintenanceCandidates {
 }
 
 enum class SelectionOutcome { UNCHANGED, LOCAL, HANDOFF, DEFERRED, UNREACHABLE }
-class Selection(
+data class Selection(
     val local: LocalOption,
     val handoff: HandoffOption? = null,
     val reason: String? = null,
@@ -131,11 +137,13 @@ interface ResourcePolicy {
     fun considerPhase(net: Long, relieves: Boolean, chat: RequestBudget): Boolean = true
     fun targets(input: ResourceSnapshot): SelectionTargets = SelectionTargets(input)
     suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection
+    fun review(input: ResourceSnapshot, base: RequestBudget, result: RequestBudget): Boolean =
+        acceptGenerated(input.mode, base, result)
     fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean = false
 }
 
 /** Only the immutable chat send ceiling is mandatory here. The independent summary
  * request has already been checked against its own full capacity before generation. */
-fun ResourcePolicy.reviewChat(mode: SelectionMode, base: RequestBudget, result: RequestBudget): Boolean =
+fun ResourcePolicy.reviewChat(input: ResourceSnapshot, base: RequestBudget, result: RequestBudget): Boolean =
     result.scope == MeasurementScope.COMPILED_REQUEST && result.canSendChat &&
-        acceptGenerated(mode, base.forSelection(), result.forSelection())
+        review(input, base.forSelection(), result.forSelection())

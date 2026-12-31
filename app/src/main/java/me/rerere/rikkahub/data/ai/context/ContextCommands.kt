@@ -181,6 +181,7 @@ internal suspend fun ContextHistory.applyCommand(
                 val choice = checkNotNull(units(message.id)[tool.index].intent)
                 return copy(state = next.copy(trimmed = next.trimmed - choice))
             }
+            next = next.copy(decisionReferences = next.decisionReferences.filterNotTo(mutableSetOf()) { it.source == body })
             val old = summary(message)
             if (old != null) next = next.copy(
                 summaries = next.summaries - old,
@@ -198,6 +199,9 @@ internal suspend fun ContextHistory.applyCommand(
             val invalid = affectedHandoffs(message.id)
             next = next.copy(
                 excludedMessages = next.excludedMessages + message.id,
+                decisionReferences = next.decisionReferences.filterNotTo(mutableSetOf()) {
+                    it.source.messageId == message.id || it.anchor == message.id
+                },
                 work = next.work.filterNot { message.id in it.branch },
                 checkpoints = next.checkpoints.filterNot { it.id in invalid },
                 pins = next.pins.filterNotTo(mutableSetOf()) { it.messageId == message.id },

@@ -70,10 +70,10 @@ class MaintenanceSelectionTest {
         assertEquals(0, agent.projections)
         assertEquals("same_source", agent.run(SelectionMode.AGENT, "source").skipped)
         assertFalse(policy.acceptGenerated(SelectionMode.AUTOMATIC, initial, initial))
-        assertTrue(policy.acceptGenerated(SelectionMode.AGENT, initial, initial))
+        assertFalse(policy.acceptGenerated(SelectionMode.AGENT, initial, initial))
         assertFalse(policy.acceptGenerated(SelectionMode.AGENT, initial, initial.copy(bodyLimit = 1)))
         assertFalse(policy.acceptGenerated(SelectionMode.MANUAL, initial, initial))
-        assertTrue(policy.acceptGenerated(SelectionMode.HANDOFF, initial, initial))
+        assertFalse(policy.acceptGenerated(SelectionMode.HANDOFF, initial, initial))
         assertFalse(policy.acceptGenerated(SelectionMode.RECOVERY, initial, initial.copy(inputTokens = 100)))
     }
 
@@ -104,9 +104,11 @@ class MaintenanceSelectionTest {
         val bounded = initial.copy(inputLimit = 7168, capacity = InputCapacity(8192, WindowSource.USER, 40000, 1024, null))
         val smaller = bounded.copy(inputTokens = 8354)
         assertFalse(policy.acceptGenerated(SelectionMode.AUTOMATIC, bounded, smaller))
-        assertTrue(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller))
-        assertFalse(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller.copy(bodyLimit = 10)))
-        assertFalse(alternative.reviewChat(SelectionMode.AUTOMATIC, bounded, smaller.copy(inputTokens = 41000)))
+        val review = ResourceSnapshot(bounded, SelectionMode.AUTOMATIC, 0, null, false, lazyOf(emptyList()), false,
+            true, false, false, false, null)
+        assertTrue(alternative.reviewChat(review, bounded, smaller))
+        assertFalse(alternative.reviewChat(review, bounded, smaller.copy(bodyLimit = 10)))
+        assertFalse(alternative.reviewChat(review, bounded, smaller.copy(inputTokens = 41000)))
         assertTrue(alternative.considerPhase(-1, false, initial))
         assertFalse(policy.considerPhase(-1, false, initial))
         val old = Restoration(100, 0, 0, false)

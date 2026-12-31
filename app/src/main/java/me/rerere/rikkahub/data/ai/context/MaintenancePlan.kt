@@ -40,7 +40,7 @@ internal class AgentCompaction(reason: String, focus: String, val range: Handoff
 }
 
 // Neither a reworded request nor the growing control traffic in a reply constitutes new evidence.
-internal fun HandoffPlan.agentSource(): String? {
+internal fun HandoffPlan.evidenceSource(): String? {
     val evidence = projection.messages.drop(if (batch == null) 0 else 1).mapNotNull { message ->
         val parts = message.parts.filterNot { part ->
             part.isDerivedReceipt ||

@@ -32,10 +32,18 @@ object WorkloadPolicy : ResourcePolicy {
         return SelectionTargets(input, runway.toInt())
     }
 
+    /** A local-only alternative can opt into exactly the production paid comparison. */
+    suspend fun withHandoff(limits: SelectionTargets, offers: MaintenanceCandidates, local: Selection) =
+        CarryForecast(limits.input).withHandoff(limits, offers, local)
+
+    override fun review(input: ResourceSnapshot, base: RequestBudget, result: RequestBudget) =
+        if (input.mode == SelectionMode.AUTOMATIC) CarryForecast(input).review(base, result)
+        else acceptGenerated(input.mode, base, result)
+
     override fun acceptGenerated(mode: SelectionMode, base: RequestBudget, result: RequestBudget) = when (mode) {
-        SelectionMode.AGENT -> result.fits
+        SelectionMode.AGENT -> result.fits && result.improves(base)
         SelectionMode.AUTOMATIC -> result.fits && result.improves(base)
-        SelectionMode.HANDOFF -> true
+        SelectionMode.HANDOFF -> result.localTokens < base.localTokens
         SelectionMode.MANUAL -> result.localTokens < base.localTokens
         SelectionMode.TRIM, SelectionMode.RECOVERY -> false
     }
@@ -146,7 +154,7 @@ object WorkloadPolicy : ResourcePolicy {
                 val closed = pending == null
                 if (closed && reason == null) reason = "closed_phase"
                 paid = offers.handoff(local, limits.target, false, closed)
-                if (paid != null && (paid.netTokens <= 0 || !worthwhile(Comparison.HANDOFF, paid.netTokens, paid.cost))) {
+                if (paid != null && (paid.netTokens <= 0 || !worthwhile(Comparison.HANDOFF, paid.netTokens, paid.cost + paid.uncertainty))) {
                     deferred = "not_worthwhile"
                     paid = null
                 }

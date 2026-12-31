@@ -131,15 +131,19 @@ fun RequestBudget.improves(previous: RequestBudget): Boolean {
  * summary parameters. A local output reservation stays separate from wire-level `maxTokens` on
  * OpenAI-compatible gateways that reject an added cap.
  */
+fun TextGenerationParams.summaryCap(provider: ProviderSetting?): Int? {
+    val configured = maxTokens?.takeIf { it > 0 }
+    if (configured == null && ProviderCapabilities.resolve(provider, model).openAiHandoff) return null
+    return minOf(configured ?: Int.MAX_VALUE, model.compressionReserve())
+}
+
 private fun TextGenerationParams.forToollessCompression(provider: ProviderSetting?): Pair<TextGenerationParams, Int> {
     val reserve = model.compressionReserve()
     val params = copy(
         model = model.copy(tools = emptySet()),
         tools = emptyList(),
         builtInTools = emptySet(),
-        maxTokens = if (ProviderCapabilities.resolve(provider, model).openAiHandoff) {
-            maxTokens?.takeIf { it > 0 }?.coerceAtMost(reserve)
-        } else reserve,
+        maxTokens = summaryCap(provider),
         // OFF would explicitly send effort=none, which some reasoning models reject.
         reasoningLevel = ReasoningLevel.AUTO,
         customBody = customBody.filterNot { it.key.lowercase() in HANDOFF_RESERVED_KEYS },

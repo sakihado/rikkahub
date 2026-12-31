@@ -200,7 +200,7 @@ class TurnEngineTest {
                         current.copy(contextState = state.copy(policy = state.policy.copy(enabled = false)))
                     }
                 }
-                listOf(UIMessagePart.Text("finding-$inspections"))
+                listOf(UIMessagePart.Text("finding-$inspections".repeat(90)))
             }
             val tools = listOf(request, inspect)
             val turn = ChatTurnContext(settings.retryPolicy(), chat, null, scope, { true }, tools)
