@@ -60,9 +60,13 @@ def score(directory, cases, code):
     return dict(compile=True, original=counts[0], hidden=counts[1:], failed=sorted(failed))
 
 
-def run(source, cases, log):
+def google_stub(source):
     # Same inert fixture as the CI test job; never copy a developer's local configuration.
     (source / 'app/google-services.json').write_text('{"project_info":{"project_number":"123456789012","project_id":"rikkahub-fileapi-build"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef012345","android_client_info":{"package_name":"me.rerere.rikkahub.debug"}},"api_key":[{"current_key":"dummy"}]}]}')
+
+
+def run(source, cases, log):
+    google_stub(source)
     # Only fixed test selectors. Never consume test names or flags from a submission.
     cmd = ['./gradlew', '--offline', '--no-daemon', '--console=plain', '--no-configuration-cache',
            ':app:testGithubDebugUnitTest', '--rerun', '-x', ':web:buildWebUi']
@@ -88,4 +92,8 @@ if __name__ == '__main__':
     if Path.cwd() != Path('/work') or os.getuid() != 10001:
         sys.exit('isolated worker required')
     signal.alarm(1680)  # PID 1: even a stuck build cannot outlive this container.
-    print(json.dumps(run(Path('input/source'), json.loads(Path('input/cases.json').read_bytes()), Path('build.log'))))
+    result = run(Path('input/source'), json.loads(Path('input/cases.json').read_bytes()), Path('build.log'))
+    if result.get('compile') is not True:
+        # Only trusted historical controls have a stderr sink on the runner.
+        print(Path('build.log').read_text(errors='replace')[-3000:], file=sys.stderr)
+    print(json.dumps(result))

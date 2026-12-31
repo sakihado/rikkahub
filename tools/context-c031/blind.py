@@ -203,7 +203,7 @@ def binding(report, trial):
     return dict(run=report['run'], sha=report['sha'], input=digest)
 
 
-def isolated(folder, image, report):
+def isolated(folder, image, report, indices=range(-1, 5)):
     import tarfile
     args = command(image)
     with tempfile.TemporaryDirectory() as tmp:
@@ -216,7 +216,8 @@ def isolated(folder, image, report):
         corrected = {p: (fixed / p.removeprefix('/workspace/')).read_bytes().decode() for p in public['writable']}
     dest = folder / 'grading.jsonl'
     with dest.open('x') as out:
-        for i in range(-1, 5):
+        for i in indices:
+            print(f'isolated worker {i}', flush=True)
             link = binding(report, i)
             changes = {} if i < 0 else corrected if i == 0 else submission(
                 folder / f'trial{i}/changes.json', public, link['input'])
@@ -228,7 +229,8 @@ def isolated(folder, image, report):
                     tar.add(root / 'cases.json', 'cases.json')
                     tar.add(Path(__file__).with_name('grade.py'), 'grade.py')
                 archive.seek(0)
-                proc = subprocess.run(args, stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                proc = subprocess.run(args, stdin=archive, stdout=subprocess.PIPE,
+                                      stderr=None if i <= 0 else subprocess.DEVNULL,
                                       timeout=1800, check=True, env={'PATH': '/usr/bin:/bin', 'HOME': tmp})
                 result = checked_result(proc.stdout, cases)
                 if i <= 0:

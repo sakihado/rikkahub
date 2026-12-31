@@ -1,14 +1,14 @@
 name: Context Flash D0
-run-name: Context Flash / C071D0-96 / ${{ github.sha }}
+run-name: Context / ${{ inputs.batch }} / ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
       approved:
-        description: Approved full main SHA (paid DeepSeek Flash batch)
+        description: Approved full commit SHA
         required: true
         type: string
       batch:
-        description: Type C071D0-96 to approve up to 96 requests, 1024 output each, 20 minutes
+        description: C071D0-96 (main only) or C031-check (test/context-eval, offline only)
         required: true
         type: string
 permissions:
@@ -16,6 +16,7 @@ permissions:
 concurrency: context-flash
 jobs:
   trial:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -72,4 +73,33 @@ jobs:
             build/context-flash/stop
             build/context-flash/report.jsonl
             build/context-flash/progress.jsonl
+          if-no-files-found: error
+
+  c031-check:
+    if: >-
+      github.repository == 'sakihado/rikkahub' && github.actor == 'sakihado' &&
+      github.ref == 'refs/heads/test/context-eval' && github.run_attempt == 1 &&
+      inputs.approved == github.sha && inputs.batch == 'C031-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      APPROVED: ${{ inputs.approved }}
+      BATCH: ${{ inputs.batch }}
+      C031_LANE: check
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 80
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: jetbrains
+          java-version: '21'
+      - name: Rehearse without credentials and calibrate isolated workers
+        run: bash tools/context-c031/prepare.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c031-check-${{ github.run_id }}-${{ github.sha }}
+          path: build/c031-safe/
           if-no-files-found: error
