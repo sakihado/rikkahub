@@ -29,8 +29,8 @@ sealed interface ConversationAction {
     ) : ConversationAction
     data class Regenerate(val messageId: Uuid, val expectedScope: String) : Immediate
     data class Continue(val messageId: Uuid) : Immediate
-    data class RemoveQueued(val itemId: Uuid) : Immediate
-    data class EditQueued(val itemId: Uuid, val parts: List<UIMessagePart>) : Immediate
+    data class RemoveQueued(val itemId: Uuid) : ConversationAction
+    data class EditQueued(val itemId: Uuid, val parts: List<UIMessagePart>) : ConversationAction
     data object ResumeQueue : Immediate
     data object Stop : ConversationAction
     data class Edit(

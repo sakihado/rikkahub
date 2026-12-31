@@ -21,6 +21,13 @@ import me.rerere.rikkahub.data.model.AcpSessionBinding
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.ExecutionStart
+import me.rerere.rikkahub.data.model.ExecutionEnd
+import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.ResponseBlock
+import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.fork
@@ -50,7 +57,7 @@ class AcpTurnHostTest {
         messageNodes = listOf(branch, MessageNode.of(answer)),
         config = initial.config!!.copy(acp = AcpConfig(binding = binding)),
     )
-    private val queued = QueuedMessage(parts = question.parts)
+    private val queued = QueuedMessage(parts = question.parts, savedPersonal = true)
 
     private suspend fun CoroutineScope.loaded(store: FakeConversationStore): ConversationSession =
         ConversationSession(initial.id, initial, this, store, {}).also {
@@ -58,9 +65,52 @@ class AcpTurnHostTest {
         }
 
     private suspend fun ConversationSession.send(pipe: AgentPipe, fingerprint: String = "fixture"): TurnOutcome =
-        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, if (committed.value.messageNodes.any { it.selectedId == queued.id }) queued.copy(id = Uuid.random()) else queued) { prepared ->
+        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this,
+            (if (committed.value.messageNodes.any { it.selectedId == queued.id }) queued.copy(id = Uuid.random()) else queued)
+                .also { submittingMessage = it },
+        ) { prepared ->
             TurnEngine().runTurn(this, "test-${Uuid.random()}") { prepared }
         }
+
+    @Test fun `durable ACP handshake failure preserves only unaccepted inputs and never restores a binding`() = runBlocking {
+        for (first in listOf(true, false)) {
+            val dir = kotlin.io.path.createTempDirectory().toFile()
+            val file = dir.resolve("acp.db")
+            try {
+                val owner = me.rerere.ai.provider.ProviderSetting.OpenAI().executionSource(me.rerere.ai.provider.Model("fixture"))
+                val start = ExecutionStart(initial.id, owner, 1, "fixture")
+                val step = ModelStep(start.id, owner)
+                val attempt = me.rerere.rikkahub.data.model.ModelAttempt(step.id)
+                val opening = HistoryCandidate.input(QueuedMessage(parts = question.parts).asHistoryInput())
+                val reply = HistoryCandidate.answer(opening.id, answer.id).append(start, step, attempt,
+                    ModelResponse(step.id, answer.parts.map { ResponseBlock.Content(it) }, attemptId = attempt.id),
+                    ExecutionEnd(start.id, AssistantStopReason.COMPLETED))
+                val source = if (first) initial else existing.copy(messageNodes = listOf(
+                    MessageNode(candidates = listOf(opening)), MessageNode(candidates = listOf(reply)),
+                ))
+                val pending = me.rerere.rikkahub.data.model.QueuedInput(queued.id, queued.parts, true)
+                FolderMembershipConsistencyTest.SqliteFolderHarness(dir, file).use { h ->
+                    h.conversationRepo.insertConversation(source)
+                    val session = ConversationSession(source.id, source, this, h.store, {})
+                    session.initialize(load = { h.conversationRepo.getConversationById(source.id) })
+                    session.enqueuePersonal(pending)
+                    val next = (session.inbox.takeNext() as InboxTurn.Message).message
+                    session.submittingMessage = next
+                    var opened = false
+                    val host = AcpTurnHost { AcpTarget("/fixture", "fixture") { opened = true; error("offline") } }
+                    assertTrue(runCatching { host.send(session, next) { error("no dispatch") } }.isFailure)
+                    assertTrue(opened)
+                    assertEquals(if (first) 0 else 1, session.inbox.state.value.messages.size)
+                }
+                FolderMembershipConsistencyTest.SqliteFolderHarness(dir, file).use { h ->
+                    val chat = checkNotNull(h.conversationRepo.getConversationById(source.id))
+                    assertNull(chat.config?.acp?.binding)
+                    assertEquals(if (first) 1 else 0, chat.messageNodes.count { it.selectedId == queued.id })
+                    assertEquals(if (first) emptyList() else listOf(pending), h.conversationRepo.readQueue(source.id))
+                }
+            } finally { dir.deleteRecursively() }
+        }
+    }
 
     @Test fun `fresh then reloaded host sends only the new text and ignores all historical events`() = resume(false)
     @Test fun `v2 ACP reload uses observations without inventing internal model steps`() = resume(true)

@@ -60,3 +60,19 @@ data class ConversationArchiveEntity(
     @PrimaryKey @ColumnInfo("conversation_id") val conversationId: String,
     @ColumnInfo("archived_at") val archivedAt: Long,
 )
+
+/** Confirmed personal input only. Sequence is allocated by SQLite, never a clock or bubble index. */
+@Entity(
+    tableName = "conversation_queue",
+    foreignKeys = [ForeignKey(
+        entity = ConversationEntity::class, parentColumns = ["id"], childColumns = ["conversation_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [androidx.room.Index(value = ["conversation_id", "item_id"], unique = true)],
+)
+data class QueuedInputEntity(
+    @PrimaryKey(autoGenerate = true) val sequence: Long = 0,
+    @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "item_id") val itemId: String,
+    val payload: String,
+)

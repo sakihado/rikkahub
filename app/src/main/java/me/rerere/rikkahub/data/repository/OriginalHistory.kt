@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.repository
 
 import kotlinx.serialization.Serializable
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.PendingSupplement
 import androidx.sqlite.db.SupportSQLiteDatabase
 import me.rerere.rikkahub.data.ai.context.encodedOriginal
@@ -19,9 +20,49 @@ internal class OriginalHistory(
 ) {
     private fun transaction() = database().also { check(it.inTransaction()) }
 
+    fun queued(id: String): List<QueuedInput> = transaction().query(
+        "SELECT item_id, payload FROM conversation_queue WHERE conversation_id = ? ORDER BY sequence", arrayOf(id),
+    ).use { rows ->
+        buildList {
+            while (rows.moveToNext()) {
+                val entry = JsonInstant.decodeFromString<QueuedInput>(rows.getString(1))
+                check(entry.id.toString() == rows.getString(0)) { "Invalid queued identity" }
+                add(entry)
+            }
+        }
+    }
+
+    fun changeQueue(id: String, previous: QueuedInput?, next: QueuedInput?, handoff: Boolean = false) {
+        val db = transaction()
+        val encoded = next?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() }
+        if (previous == null) {
+            db.execSQL("INSERT INTO conversation_queue(conversation_id, item_id, payload) VALUES(?, ?, ?)",
+                arrayOf(id, checkNotNull(next).id.toString(), encoded))
+            return
+        }
+        val key = previous.id.toString()
+        val sql = if (handoff) "SELECT payload FROM conversation_queue WHERE conversation_id = ? ORDER BY sequence LIMIT 1"
+            else "SELECT payload FROM conversation_queue WHERE conversation_id = ? AND item_id = ?"
+        db.query(sql, if (handoff) arrayOf(id) else arrayOf(id, key)).use { rows ->
+            check(rows.moveToFirst() && JsonInstant.decodeFromString<QueuedInput>(rows.getString(0)) == previous) {
+                "Queued input changed before commit"
+            }
+        }
+        if (next == null) {
+            db.execSQL("DELETE FROM conversation_queue WHERE conversation_id = ? AND item_id = ?", arrayOf(id, key))
+        } else {
+            check(next.id == previous.id)
+            db.execSQL("UPDATE conversation_queue SET payload = ? WHERE conversation_id = ? AND item_id = ?",
+                arrayOf(encoded, id, key))
+        }
+    }
+
     fun contains(value: String, conversationId: String? = null): Boolean {
         val filter = if (conversationId == null) "" else " AND conversation_id = ?"
         val args = listOfNotNull(JsonInstant.encodeToString(value), conversationId).toTypedArray()
+        if (conversationId == null && transaction().query(
+                "SELECT 1 FROM conversation_queue WHERE instr(payload, ?) > 0 LIMIT 1", args,
+            ).use { it.moveToFirst() }) return true
         return transaction().query(
             "SELECT 1 FROM history_original WHERE instr(payload, ?) > 0$filter LIMIT 1", args,
         ).use { it.moveToFirst() } || transaction().query(

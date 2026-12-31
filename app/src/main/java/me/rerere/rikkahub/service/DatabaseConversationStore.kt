@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.newConversation
@@ -211,6 +212,14 @@ internal class DatabaseConversationStore(
             conversation.folderId?.takeIf { conversationRepo.folderExists(it) }
         }
 
+    override suspend fun readQueue(id: Uuid) = conversationRepo.readQueue(id)
+
+    override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
+        conversationRepo.changeQueue(id, previous, next)
+
+    override suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput) =
+        conversationRepo.commitConversation(previous, current, handoff = input).conversation
+
     override suspend fun write(
         previous: Conversation?,
         current: Conversation,
@@ -339,13 +348,14 @@ internal class DatabaseConversationStore(
         val discardedDraftUrls = chatDraftManager.discard(DraftKey.Conversation(conversationId))
         val sessionManager = sessionLookup()
         val session = sessionManager.getOrCreate(conversationId)
-        val discardedQueueUrls = collectAndDiscardQueuedMessages(session)
+        session.inbox.pause()
         session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
             val stored = conversationRepo.getConversationById(conversationId)
             val candidateUrls = stored?.attachmentUrls().orEmpty() +
                 previous?.attachmentUrls().orEmpty() +
                 discardedDraftUrls +
-                discardedQueueUrls
+                session.inbox.state.value.messages.flatMap { it.parts }.localFileUrls() +
+                conversationRepo.readQueue(conversationId).flatMap { it.parts }.localFileUrls()
             val candidateArchives = stored?.toolArchiveIds().orEmpty() +
                 previous?.toolArchiveIds().orEmpty()
             val token = runCatching {
@@ -368,18 +378,6 @@ internal class DatabaseConversationStore(
         }
         shellApprovalStore?.clearConversation(conversationId.toString())
         appScope.launch { backgroundShellManager.killConversation(conversationId) }
-    }
-
-    private fun collectAndDiscardQueuedMessages(session: ConversationSession): Set<String> {
-        session.inbox.pause()
-        val urls = LinkedHashSet<String>()
-        session.inbox.state.value.messages.forEach { queued ->
-            (session.inbox.remove(queued.id) as? QueuedMessage)?.let { removed ->
-                urls.addAll(removed.parts.localFileUrls())
-            }
-        }
-        session.inbox.takeNotices()
-        return urls
     }
 
     private fun copyChatFile(url: String): String =

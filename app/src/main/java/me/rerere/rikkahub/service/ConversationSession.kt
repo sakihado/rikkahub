@@ -26,7 +26,9 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ExecutionSource
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.changeCandidate
@@ -128,6 +130,11 @@ interface ConversationStore {
 
     /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. Returns the persisted snapshot. */
     suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation
+
+    suspend fun readQueue(id: Uuid): List<QueuedInput> = emptyList()
+    suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?): Unit = error("No queue store")
+    suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput): Conversation =
+        error("No atomic handoff")
 
     /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
     suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean
@@ -294,6 +301,7 @@ class ConversationSession(
                 existsInDatabase = exists
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
+                val saved = if (exists) store.readQueue(id) else emptyList()
                 val pending = exists && store.hasPendingMaintenance(id)
                 pendingMaintenance = if (pending) {
                     PendingMaintenance(initialSnapshot, RemovedConversationReferences())
@@ -304,6 +312,7 @@ class ConversationSession(
                     inMemoryRemoved = RemovedConversationReferences()
                     _committed.value = initialSnapshot
                     written.value = ConversationRevision(incarnation, 0L, committed.value)
+                    inbox.restore(saved)
                     isInitialized = true
                 }
             }
@@ -633,6 +642,59 @@ class ConversationSession(
         return writeMutex.withLock { flushLocked(reason, validate, retainDraft, expectedDraft) }
     }
 
+    /** Only explicitly submitted personal input enters this lane. Waiters, authorizations and
+     * running turns remain transient. The writer serializes accepted order with history/deletion. */
+    internal suspend fun enqueuePersonal(input: QueuedInput, expected: Int = incarnation) = writeMutex.withLock {
+        check(expected == incarnation && isInitialized && !deleted)
+        require(input.parts.isNotEmpty())
+        if (!existsInDatabase) flushLocked(ConversationWriteReason.USER_EDIT, {}, retainDraft = true)
+        withContext(NonCancellable) {
+            store.changeQueue(id, null, input)
+            inbox.accepted(input)
+        }
+    }
+
+    internal suspend fun changeQueued(
+        held: QueuedMessage, replacement: List<UIMessagePart>?, editor: String?, expected: Int = incarnation,
+    ): QueuedMessage = writeMutex.withLock {
+        check(expected == incarnation && !deleted)
+        check(inbox.state.value.messages.single { it.id == held.id } == held.copy(isEditing = true))
+        withContext(NonCancellable) {
+            held.durable()?.let { previous ->
+                // A delegated replacement is authorized only in this process. Withdraw the
+                // personal row in the same barrier; never restore remote text as personal.
+                val next = if (replacement == null || editor != null) null else previous.copy(parts = replacement)
+                store.changeQueue(id, previous, next)
+            }
+            if (replacement == null) inbox.remove(held.id) else inbox.finishEdit(held.id, replacement, editor)
+            held
+        }
+    }
+
+    /** The speculative append never becomes the baseline of a later unrelated flush on failure. */
+    internal suspend fun acceptInput(
+        queued: QueuedMessage, checkpoint: Boolean = false,
+        transform: (Conversation) -> Conversation,
+    ): Conversation = writeMutex.withLock {
+        check(!deleted && isInitialized)
+        val reason = if (checkpoint) ConversationWriteReason.CHECKPOINT else ConversationWriteReason.USER_EDIT
+        try {
+            flushLocked(reason, {}, input = queued, contextEdit = transform)
+        } catch (failure: Throwable) {
+            synchronized(this) { returnUncommitted(queued) }
+            throw failure
+        }
+    }
+
+    @Synchronized
+    internal fun returnUncommitted(queued: QueuedMessage) {
+        if (submittingMessage?.id != queued.id) return
+        submittingMessage = null
+        if (queued.savedPersonal && !deleted) inbox.holdUnsent(queued)
+    }
+
+    @Volatile private var deleted = false
+
     /** Context edits have no optimistic readers. Only a successful primary write publishes
      * the proposed projection, under the same mutex as original checkpoints and normal saves. */
     internal suspend fun writeContext(
@@ -658,6 +720,7 @@ class ConversationSession(
         retainDraft: Boolean = false,
         expectedDraft: Int = incarnation,
         contextEdit: ((Conversation) -> Conversation)? = null,
+        input: QueuedMessage? = null,
     ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
@@ -682,7 +745,7 @@ class ConversationSession(
             if (!checkpoint) finishMaintenance(reason)
             return latest
         }
-        if (!retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
+        if (input == null && !retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
             check(!checkpoint) { "Cannot checkpoint an empty draft" }
             return latest
         }
@@ -690,7 +753,7 @@ class ConversationSession(
         val (base, current) = synchronized(this) {
             val base = update(prepare)
             val candidate = contextEdit?.invoke(base) ?: base
-            if (contextEdit != null) require(candidate.copy(contextState = base.contextState, chatSuggestions = base.chatSuggestions) == base)
+            if (contextEdit != null && input == null) require(candidate.copy(contextState = base.contextState, chatSuggestions = base.chatSuggestions) == base)
             base to candidate
         }
         validate(current)
@@ -727,7 +790,10 @@ class ConversationSession(
         // Carry failures across the context boundary without copying the original exception.
         val commitResult = withContext(NonCancellable) {
             try {
-                runCatching { store.write(previous, current, reason) }
+                runCatching {
+                    input?.durable()?.let { store.writeInput(previous, current, it) }
+                        ?: store.write(previous, current, reason)
+                }
             } finally {
                 try {
                     store.endWrite(stageToken)
@@ -739,7 +805,20 @@ class ConversationSession(
             synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
         }.getOrThrow()
         synchronized(this) {
-            val acknowledged = if (contextEdit != null) {
+            val acknowledged = if (input != null) {
+                val now = committed.value
+                // Metadata may have changed while SQLite was busy. Preserve the newer values,
+                // never replace an already confirmed append with a stale in-memory snapshot.
+                val merged = if (now === base) persisted else now.copy(
+                    messageNodes = if (now.messageNodes === base.messageNodes) persisted.messageNodes else
+                        now.messageNodes + persisted.messageNodes.drop(base.messageNodes.size),
+                    config = if (now.config == base.config) persisted.config else now.config,
+                    folderId = if (now.folderId == base.folderId) persisted.folderId else now.folderId,
+                )
+                publishCommitted(merged, clearPreview = false)
+                if (submittingMessage?.id == input.id) submittingMessage = null
+                if (committed.value == persisted) committed.value else persisted
+            } else if (contextEdit != null) {
                 // While SQL ran, the owner may have switched a branch, settled a reply,
                 // edited attachments or changed unrelated metadata. Never replace that snapshot.
                 val live = committed.value
@@ -955,6 +1034,9 @@ class ConversationSession(
                     _liveSupplementStep.value = null
                     baseVersion++
                     incarnation++
+                    deleted = !existsInDatabase
+                    submittingMessage = null
+                    inbox.state.value.items.forEach { inbox.remove(it.id) }
                     subagents.clear()
                     _committed.value = conversation
                     _preview.value = null

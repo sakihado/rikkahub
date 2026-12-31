@@ -219,7 +219,7 @@ fun ChatFloatingPanel(
     onOpenConversation: () -> Unit,
     onToolApproval: (toolCallId: String, approved: Boolean) -> Unit,
     onStop: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, (Boolean) -> Unit) -> Unit,
     onResumeQueue: () -> Unit,
 ) {
     // 窗口和屏幕一样宽，大屏上限制宽度并居中
@@ -447,18 +447,25 @@ private fun QueueRow(count: Int, paused: Boolean, onResume: () -> Unit) {
 private fun ReplyBar(
     conversationId: Uuid,
     generating: Boolean,
-    onSend: (String) -> Unit,
+    onSend: (String, (Boolean) -> Unit) -> Unit,
     onStop: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     var text by rememberSaveable(conversationId) { mutableStateOf("") }
 
+    var saving by remember(conversationId) { mutableStateOf(false) }
     fun send() {
+        val original = text
         val content = text.trim()
-        if (content.isEmpty()) return
-        onSend(content)
-        text = ""
-        focusManager.clearFocus()
+        if (saving || content.isEmpty()) return
+        saving = true
+        onSend(content) { saved ->
+            saving = false
+            if (saved && text == original) {
+                text = ""
+                focusManager.clearFocus()
+            }
+        }
     }
 
     Row(

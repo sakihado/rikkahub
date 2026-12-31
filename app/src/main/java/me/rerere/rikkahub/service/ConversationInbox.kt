@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.owns
 import me.rerere.rikkahub.data.model.PendingSupplement
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.data.model.selectedCandidate
@@ -37,8 +38,14 @@ data class QueuedMessage(
     val debugRequestId: String? = null,
     // Editing does not make this a newly authorized remote execution, nor a personal input.
     val editedBy: String? = null,
+    internal val savedPersonal: Boolean = false,
 ) : InboxItem {
     val isDelegated: Boolean get() = debugRequestId != null || editedBy != null
+    internal fun durable(): QueuedInput? {
+        if (!savedPersonal) return null
+        check(!isDelegated && reply == null)
+        return QueuedInput(id, parts, answer)
+    }
 }
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
@@ -127,6 +134,21 @@ class ConversationInbox {
     val state = mutableState.asStateFlow()
 
     @Synchronized
+    internal fun restore(inputs: List<QueuedInput>) {
+        if (inputs.isEmpty()) return
+        val restored = inputs.map { QueuedMessage(it.id, it.parts, it.answer, savedPersonal = true) }
+        mutableState.value = InboxState(restored + state.value.items, paused = true)
+    }
+
+    @Synchronized
+    internal fun accepted(input: QueuedInput) {
+        val current = state.value
+        mutableState.value = current.copy(items = current.items + QueuedMessage(
+            input.id, input.parts, input.answer, savedPersonal = true,
+        ))
+    }
+
+    @Synchronized
     fun enqueue(
         parts: List<UIMessagePart>,
         answer: Boolean = true,
@@ -189,7 +211,7 @@ class ConversationInbox {
     @Synchronized
     internal fun holdUnsent(message: QueuedMessage) {
         val current = state.value
-        mutableState.value = current.copy(items = listOf(message) + current.items, paused = true)
+        mutableState.value = current.copy(items = listOf(message) + current.items.filterNot { it.id == message.id }, paused = true)
     }
 
     /** 取出全部通知，按放入顺序；不受暂停影响 */
@@ -226,7 +248,8 @@ class ConversationInbox {
         mutableState.value = state.value.copy(
             items = state.value.items.map {
                 if (it.id == id) {
-                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false, editedBy = editor ?: previous.editedBy)
+                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false, editedBy = editor ?: previous.editedBy,
+                        savedPersonal = previous.savedPersonal && editor == null)
                 } else {
                     it
                 }

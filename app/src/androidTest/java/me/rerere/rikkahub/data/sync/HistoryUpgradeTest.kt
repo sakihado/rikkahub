@@ -101,7 +101,7 @@ class HistoryUpgradeTest {
 
     private suspend fun verifyBatch() = opened { room, repository ->
         val db = room.openHelper.writableDatabase
-        assertEquals(42, db.version)
+        assertEquals(43, db.version)
         for ((table, count) in mapOf("ConversationEntity" to 2, "message_node" to 5, "history_candidate" to 6,
             "history_original" to 6, "usage_record" to 1, "favorites" to 1, "conversation_archive" to 1)) {
             db.query("SELECT COUNT(*) FROM $table").use { assertTrue(it.moveToFirst()); assertEquals(table, count, it.getInt(0)) }
@@ -253,19 +253,25 @@ class HistoryUpgradeTest {
         context.upgradeHistory()
         verifyBatch()
         val next = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("post-upgrade")))
+        val pending = me.rerere.rikkahub.data.model.QueuedInput(Uuid.random(), next.parts, false)
         val updated = opened { room, repository ->
             val chat = repository.getConversationById(work)!!
             val appended = chat.addCandidate(Uuid.random(), HistoryCandidate.input(next))
             repository.commitConversation(chat, appended)
+            repository.changeQueue(work, null, pending)
             val service = manager(room)
             val zip = service.createBackup(true, true)
+            repository.changeQueue(work, pending, null)
             repository.commitConversation(appended, chat)
             service.stageRestore(zip, true, true)
             appended
         }
         assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
         context.upgradeHistory()
-        opened { _, repository -> assertEquals(updated.messageNodes, repository.getConversationById(work)!!.messageNodes) }
+        opened { _, repository ->
+            assertEquals(updated.messageNodes, repository.getConversationById(work)!!.messageNodes)
+            assertEquals(listOf(pending), repository.readQueue(work))
+        }
         assertFalse(BackupManager.applyPendingRestore(context, JsonInstant))
     }
 

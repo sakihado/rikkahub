@@ -45,7 +45,8 @@ internal fun MessageQueuePanel(
     state: InboxState,
     onRemove: (Uuid) -> Unit,
     onBeginEdit: (Uuid) -> QueuedMessage?,
-    onFinishEdit: (Uuid, List<UIMessagePart>?) -> Unit,
+    onFinishEdit: (Uuid, List<UIMessagePart>, (Boolean) -> Unit) -> Unit,
+    onCancelEdit: (Uuid) -> Unit,
     onResume: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<QueuedMessage?>(null) }
@@ -153,22 +154,30 @@ internal fun MessageQueuePanel(
                 setContents(message.parts)
             }
         }
-        val finishEdit by rememberUpdatedState(onFinishEdit)
+        val cancelEdit by rememberUpdatedState(onCancelEdit)
+        var saving by remember(message.id) { mutableStateOf(false) }
+        var left by remember(message.id) { mutableStateOf(false) }
         // Leaving the page or dismissing the dialog must release the queue item.
         DisposableEffect(message.id) {
-            onDispose { finishEdit(message.id, null) }
+            onDispose {
+                left = true
+                if (!saving) cancelEdit(message.id)
+            }
         }
         RikkaConfirmDialog(
             show = true,
             title = stringResource(R.string.chat_page_queue_edit_title),
             confirmText = stringResource(R.string.chat_page_save),
             dismissText = stringResource(R.string.cancel),
-            confirmEnabled = !input.isEmpty(),
+            confirmEnabled = !input.isEmpty() && !saving,
             onConfirm = {
-                onFinishEdit(message.id, input.getContents())
-                editing = null
+                saving = true
+                onFinishEdit(message.id, input.getContents()) { saved ->
+                    saving = false
+                    if (saved) editing = null else if (left) cancelEdit(message.id)
+                }
             },
-            onDismiss = { editing = null },
+            onDismiss = { if (!saving) editing = null },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (input.messageContent.isNotEmpty()) MediaFileInputRow(input)

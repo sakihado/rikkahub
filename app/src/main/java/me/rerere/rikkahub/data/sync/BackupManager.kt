@@ -276,7 +276,7 @@ class BackupManager(
                         // A pre-upgrade journal can already have moved a v1 file. Roll back that
                         // whole batch, rather than committing settings before validating the DB.
                         val installed = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
-                        check(SQLiteConfiguration.openReadOnly(context, installed).use { it.version } == 42)
+                        check(SQLiteConfiguration.openReadOnly(context, installed).use { it.version } == 43)
                     } else context.upgradeHistory()
                     SettingsStore.prepareConversationRestore(context, replacing)
                 },

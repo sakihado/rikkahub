@@ -274,9 +274,7 @@ internal class ConversationTurnCoordinator(
                     error = cause,
                 )
             }
-            synchronized(session) {
-                if (session.submittingMessage?.id == queued.id) session.submittingMessage = null
-            }
+            session.returnUncommitted(queued)
         }
         session.setJob(job)
         return job
@@ -705,11 +703,10 @@ internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessa
     // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
-    val submitted = update {
+    val submitted = acceptInput(queued) {
         it.appendNotices(notices).addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput()))
             .retireOrphanedPending()
     }
-    flush()
     return queued.answer && submitted.config?.pendingFirstSend == true
 }
 

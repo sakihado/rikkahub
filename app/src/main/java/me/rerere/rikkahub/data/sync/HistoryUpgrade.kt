@@ -35,8 +35,9 @@ internal suspend fun Context.upgradeHistory() {
     if (Files.notExists(live.toPath(), NOFOLLOW_LINKS)) return
     check(live.length() > 0) { "Empty source database" }
     val version = SQLiteConfiguration.openReadOnly(this, live).use { it.version }
-    check(version in 1..42) { "Unsupported source database" }
-    if (version == 42) return
+    check(version in 1..43) { "Unsupported source database" }
+    // 42 already has original history. Room only adds the empty queue table in place.
+    if (version >= 42) return
 
     val staging = restore.createStagingDirectory()
     try {
@@ -90,7 +91,18 @@ internal suspend fun Context.validateHistoryCopy(copy: File, incoming: File? = n
     val room = AppDatabaseFactory.staged(this, copy, ::relocate)
     try {
         room.withTransaction {
-            room.openHelper.writableDatabase.verifyHistory { id, nodes ->
+            val db = room.openHelper.writableDatabase
+            if (incoming != null) {
+                db.query("SELECT payload FROM conversation_queue").use { rows ->
+                    while (rows.moveToNext()) {
+                        val saved = me.rerere.rikkahub.utils.JsonInstant.decodeFromString<me.rerere.rikkahub.data.model.QueuedInput>(rows.getString(0))
+                        for (url in saved.parts.localFileUrls()) check(relocate(url) == url) {
+                            "Queued attachment belongs to a different install path"
+                        }
+                    }
+                }
+            }
+            db.verifyHistory { id, nodes ->
                 if (incoming != null) for (node in nodes) node.forEachStoredParts { parts ->
                     for (url in parts.localFileUrls()) {
                         // V2 references are immutable. Do not silently change an identity-bound input.

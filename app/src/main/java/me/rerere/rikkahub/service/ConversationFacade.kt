@@ -57,7 +57,7 @@ interface ConversationFacade {
     fun enqueueVoiceMessage(conversationId: Uuid, text: String): Deferred<String?>
     fun postNotice(conversationId: Uuid, key: String, notice: UIMessagePart.Notice)
     fun beginEditQueuedMessage(conversationId: Uuid, messageId: Uuid): QueuedMessage?
-    fun finishEditQueuedMessage(conversationId: Uuid, messageId: Uuid, parts: List<UIMessagePart>? = null)
+    fun cancelQueueEdit(conversationId: Uuid, messageId: Uuid)
 
     /** Completes with true once a generic tool decision is saved, not when generation finishes. */
     fun handleToolApproval(

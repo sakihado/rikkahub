@@ -32,7 +32,8 @@ internal fun ChatStatusStrip(
     messageQueue: InboxState,
     onRemoveQueuedMessage: (Uuid) -> Unit,
     onBeginEditQueuedMessage: (Uuid) -> QueuedMessage?,
-    onFinishEditQueuedMessage: (Uuid, List<UIMessagePart>?) -> Unit,
+    onFinishEditQueuedMessage: (Uuid, List<UIMessagePart>, (Boolean) -> Unit) -> Unit,
+    onCancelEditQueuedMessage: (Uuid) -> Unit,
     onResumeMessageQueue: () -> Unit,
     runningBackgroundTasks: Int,
     onShowBackgroundTasks: () -> Unit,
@@ -57,6 +58,7 @@ internal fun ChatStatusStrip(
             onRemove = onRemoveQueuedMessage,
             onBeginEdit = onBeginEditQueuedMessage,
             onFinishEdit = onFinishEditQueuedMessage,
+            onCancelEdit = onCancelEditQueuedMessage,
             onResume = onResumeMessageQueue,
         )
         if (hasPills) {

@@ -8,6 +8,10 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.QueuedInput
+import me.rerere.rikkahub.service.FolderMembershipConsistencyTest.SqliteFolderHarness
+import kotlin.io.path.createTempDirectory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.selectBranch
@@ -20,6 +24,97 @@ import java.io.IOException
 import kotlin.uuid.Uuid
 
 class ConversationCheckpointPersistenceTest {
+    @Test fun `personal queue survives take and SQL rollback but never replays acknowledged originals`() = runTest {
+        val dir = createTempDirectory().toFile()
+        val db = dir.resolve("chat.db")
+        val id = Uuid.random()
+        val shared = "file:///sample/a.png"
+        val parts = listOf(UIMessagePart.Text("same"), UIMessagePart.Image(shared))
+        val a = QueuedInput(Uuid.random(), parts, true)
+        val b = a.copy(id = Uuid.random(), answer = false)
+        suspend fun open(block: suspend ConversationSession.(SqliteFolderHarness) -> Unit) {
+            SqliteFolderHarness(dir, db).use { h ->
+                val source = Conversation.ofId(id)
+                val session = ConversationSession(id, source, backgroundScope, h.store, {})
+                session.initialize(load = { h.conversationRepo.getConversationById(id) }, create = { source })
+                session.block(h)
+            }
+        }
+        fun ConversationSession.take(): QueuedMessage {
+            inbox.resume()
+            inbox.resume()
+            return (inbox.takeNext() as InboxTurn.Message).message.also { submittingMessage = it }
+        }
+        try {
+            open { h ->
+                enqueuePersonal(a)
+                enqueuePersonal(b)
+                assertTrue(h.conversationRepo.hasFileReference(shared))
+                assertTrue(committed.value.messageNodes.isEmpty())
+                assertEquals(a.id, take().id)
+            }
+            open { h ->
+                assertEquals(listOf(a, b), inbox.state.value.messages.map { it.durable() })
+                repeat(2) { assertEquals(null, inbox.takeNext()) }
+                val input = take()
+                h.execSql("CREATE TRIGGER block_remove BEFORE DELETE ON conversation_queue BEGIN SELECT RAISE(ABORT,'fail'); END")
+                assertTrue(runCatching { commitQueuedMessage(input) }.isFailure)
+                assertTrue(committed.value.messageNodes.isEmpty())
+                assertTrue(inbox.state.value.paused)
+                assertEquals(listOf(a, b), inbox.state.value.messages.map { it.durable() })
+                h.execSql("DROP TRIGGER block_remove")
+                assertTrue(h.conversationRepo.hasFileReference(shared))
+                inbox.beginEdit(a.id)
+                inbox.resume()
+                assertEquals(null, inbox.takeNext())
+            }
+            open { h ->
+                assertTrue(inbox.state.value.paused)
+                assertTrue(inbox.state.value.messages.none { it.isEditing })
+                val input = take()
+                commitQueuedMessage(input)
+                returnUncommitted(input) // cancellation/late job callback after the write
+                assertEquals(listOf(b), h.conversationRepo.readQueue(id))
+                assertEquals(listOf(a.id), committed.value.messageNodes.map { it.selectedId })
+            }
+            val revised = b.copy(parts = listOf(UIMessagePart.Text("edit")))
+            open { h ->
+                assertEquals(listOf(a.id), committed.value.messageNodes.map { it.selectedId })
+                assertEquals(null, inbox.takeNext())
+                changeQueued(checkNotNull(inbox.beginEdit(b.id)), revised.parts, null)
+                assertTrue(h.conversationRepo.hasFileReference(shared))
+                val fork = Conversation.ofId(Uuid.random()).copy(title = "fork")
+                h.conversationRepo.insertFork(id, fork)
+                assertTrue(h.conversationRepo.readQueue(fork.id).isEmpty())
+            }
+            open { h ->
+                assertEquals(revised, inbox.state.value.messages.single().durable())
+                assertFalse(take().also { commitQueuedMessage(it) }.answer)
+                assertEquals(listOf(a.id, b.id), committed.value.messageNodes.map { it.selectedId })
+                assertTrue(h.conversationRepo.readQueue(id).isEmpty())
+                enqueuePersonal(a.copy(id = Uuid.random()))
+                val held = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
+                changeQueued(held, null, null)
+                assertTrue(h.conversationRepo.readQueue(id).isEmpty())
+                enqueuePersonal(a.copy(id = Uuid.random()))
+                val edited = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
+                changeQueued(edited, revised.parts, "debug")
+                assertTrue(inbox.state.value.messages.single().isDelegated)
+                assertTrue(h.conversationRepo.readQueue(id).isEmpty())
+            }
+            open { h ->
+                assertTrue(inbox.state.value.messages.isEmpty())
+                val old = incarnation
+                enqueuePersonal(a.copy(id = Uuid.random()))
+                replace(Conversation.ofId(id), false) { previous -> h.conversationRepo.deleteConversationRecord(checkNotNull(previous)) }
+                assertTrue(runCatching { enqueuePersonal(b, old) }.isFailure)
+                assertTrue(h.conversationRepo.readQueue(id).isEmpty())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private val reply = UIMessage.assistant("same").copy(committedPartCount = 1, stepCount = 1)
     private val other = reply.copy(id = Uuid.random())
     private val node = MessageNode(messages = listOf(reply, other))

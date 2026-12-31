@@ -68,7 +68,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             val firstSend = previous == null && session.committed.value.messageNodes.isEmpty()
             // Consume the binding durably *before* launching anything. A crash or Stop anywhere
             // below leaves no loadable remote ID. Never roll back a newer edit with the old snapshot.
-            val source = session.update { latest ->
+            val invalidate: (Conversation) -> Conversation = { latest ->
                 val config = latest.config ?: reset()
                 if (config.acp !== selected || session.incarnation != incarnation) reset()
                 latest.copy(
@@ -76,13 +76,16 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                     messageNodes = if (firstSend) latest.messageNodes + input else latest.messageNodes,
                 )
             }
+            val source = if (firstSend) {
+                session.acceptInput(queued, checkpoint = true, transform = invalidate)
+            } else session.update(invalidate)
             accepted = firstSend
             var guard = source.config?.acp ?: reset()
             fun validate(chat: Conversation) {
                 if (session.incarnation != incarnation || chat.config?.acp !== guard) reset()
             }
-            session.flush(ConversationWriteReason.CHECKPOINT, ::validate)
-            if (firstSend) session.submittingMessage = null
+            if (!firstSend) session.flush(ConversationWriteReason.CHECKPOINT, ::validate)
+            validate(session.committed.value)
             val target = resolve(source)
             if (selected.backendId != AcpConfig.LOCAL) reset()
             if (previous != null) {
@@ -106,14 +109,13 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                 val backend = connection.session(target.cwd, previous?.remoteSessionId)
                 recheck()
                 if (!firstSend) {
-                    val added = session.update { latest ->
+                    val added = session.acceptInput(queued, checkpoint = true) { latest ->
                         validate(latest)
                         latest.copy(messageNodes = latest.messageNodes + input)
                     }
                     accepted = true
                     guard = added.config?.acp ?: reset()
-                    session.flush(ConversationWriteReason.CHECKPOINT, ::validate)
-                    session.submittingMessage = null
+                    validate(session.committed.value)
                 }
                 val prepared = PreparedTurn(
                     backend = TurnBackend { history, sink ->
@@ -153,7 +155,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                 outcome
             }
         } finally {
-            if (!accepted && queued.reply == null && queued.debugRequestId == null) session.inbox.holdUnsent(queued)
+            if (!accepted) session.returnUncommitted(queued)
         }
     }
 }

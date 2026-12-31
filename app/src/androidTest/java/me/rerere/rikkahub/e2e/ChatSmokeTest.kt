@@ -21,11 +21,14 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.service.FailureOrigin
 import me.rerere.baselineprofile.MockOpenAIServer
 import me.rerere.rikkahub.R
@@ -227,6 +230,43 @@ class ChatSmokeTest {
         File(evidence, "conversation").writeText(checkNotNull(context.readStringPreference("lastConversationId")))
     }
 
+    // Seed a confirmed row before the harness force-stops the app. Opening the same chat must
+    // show that identity as pending, without changing the four-request history or starting work.
+    private fun pendingAcrossRestart(seed: Boolean) = runBlocking {
+        val id = Uuid.parse(File(evidence, "conversation").readText())
+        val repo = GlobalContext.get().get<ConversationRepository>()
+        val marker = File(evidence, "pending-id")
+        if (seed) {
+            val pending = me.rerere.rikkahub.data.model.QueuedInput(
+                Uuid.random(), listOf(UIMessagePart.Text("Paused919")), false,
+            )
+            check(repo.readQueue(id).isEmpty())
+            repo.changeQueue(id, null, pending)
+            marker.writeText(pending.id.toString())
+        } else {
+            node(By.text("1. Paused919"))
+            node(By.text(context.getString(R.string.chat_page_queue_resume)))
+            val facade = GlobalContext.get().get<ConversationFacade>()
+            val state = facade.getInboxFlow(id).value
+            val item = state.messages.single()
+            check(state.paused && !item.isEditing && !item.answer)
+            assertEquals(marker.readText(), item.id.toString())
+            check(repo.readQueue(id).single().id == item.id)
+            check(repo.getConversationById(id)!!.messageNodes.none { it.selectedId == item.id })
+            node(By.text(context.getString(R.string.chat_page_queue_resume))).click()
+            withTimeout(15_000) {
+                facade.observeCommitted(id).first { chat -> chat.messageNodes.any { it.selectedId == item.id } }
+                facade.observeExecution(id).first { it == null }
+            }
+            check(repo.readQueue(id).isEmpty())
+            val confirmed = checkNotNull(repo.getConversationById(id))
+            assertEquals(1, confirmed.messageNodes.count { it.selectedId == item.id })
+            val scope = me.rerere.rikkahub.data.ai.HistoryActionScopes(confirmed).truncation
+            facade.perform(id, me.rerere.rikkahub.service.ConversationAction.Delete(item.id, scope))
+            step("pending queue reopened paused then manually committed once without generation")
+        }
+    }
+
     private fun verifyHistory(expected: List<String>) {
         val id = File(evidence, "conversation").readText()
         assertEquals(id, context.readStringPreference("lastConversationId"))
@@ -425,6 +465,7 @@ class ChatSmokeTest {
                         "chat" -> {
                             chat()
                             verifyHistory(history)
+                            pendingAcrossRestart(true)
                         }
                         "supplement" -> supplement()
                         "verify" -> {
@@ -438,6 +479,7 @@ class ChatSmokeTest {
                         }
                         "restart", "reopen" -> {
                             node(By.textContains(if (phase == "restart") "ReplyLast404" else "Gateway502"))
+                            if (phase == "restart") pendingAcrossRestart(false)
                             verifyHistory(if (phase == "restart") history else rejected)
                             synchronized(this) { assertEquals(0, requestCount) }
                         }

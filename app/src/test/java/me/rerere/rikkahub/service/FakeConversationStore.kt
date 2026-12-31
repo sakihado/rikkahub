@@ -12,6 +12,10 @@ class FakeConversationStore(var persisted: Conversation? = null) : ConversationS
 
     override suspend fun prepareWrite(): (Conversation) -> Conversation = prepare
 
+    override suspend fun writeInput(
+        previous: Conversation?, current: Conversation, input: me.rerere.rikkahub.data.model.QueuedInput,
+    ): Conversation = write(previous, current, ConversationWriteReason.CHECKPOINT)
+
     override suspend fun write(
         previous: Conversation?,
         current: Conversation,

@@ -239,7 +239,7 @@ fun Route.conversationRoutes(
             val folderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
 
             chatService.initializeConversation(uuid, request.assistantId?.toUuid("assistant id"), folderId)
-            chatService.submit(uuid, ConversationAction.Send(request.parts))
+            chatService.perform(uuid, ConversationAction.Send(request.parts))
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }

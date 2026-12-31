@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.ai.context.readContext
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.computePreview
 import me.rerere.rikkahub.service.toolArchiveIds
 import me.rerere.rikkahub.utils.JsonInstant
@@ -82,6 +83,11 @@ class ConversationRepository internal constructor(
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
     }
+
+    internal suspend fun readQueue(id: Uuid) = runTransaction { originals.queued(id.toString()) }
+
+    internal suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
+        runTransaction { originals.changeQueue(id.toString(), previous, next) }
 
     suspend fun hasFileReference(fileUrl: String): Boolean =
         runTransaction { originals.contains(fileUrl) }
@@ -252,6 +258,7 @@ class ConversationRepository internal constructor(
         previous: Conversation?,
         current: Conversation,
         rewriteKnown: Boolean = false,
+        handoff: QueuedInput? = null,
     ): ConversationCommit = runTransaction {
         // Re-validate folder membership inside the SQLite write transaction so a concurrent
         // folder deletion cannot be undone by an in-flight flush, recovery write, or fork insert.
@@ -274,6 +281,11 @@ class ConversationRepository internal constructor(
             favoriteDAO.deleteByRefKeys(removed.map { NodeFavoriteAdapter.buildRefKey(id, it.toString()) })
         }
         val appended = originals.write(previous, persisted)
+        if (handoff != null) {
+            check(persisted.messageNodes.last().selectedId == handoff.id &&
+                previous?.messageNodes?.none { it.selectedId == handoff.id } != false)
+            originals.changeQueue(id, handoff, null, handoff = true)
+        }
         val result = ConversationCommit(
             committedNodeIds = (writes.inserts.asSequence() + writes.updates.asSequence())
                 .mapTo(appended.toMutableSet()) { Uuid.parse(it.id) },

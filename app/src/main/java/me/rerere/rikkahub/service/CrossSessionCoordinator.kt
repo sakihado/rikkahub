@@ -499,6 +499,10 @@ internal class CrossSessionCoordinator(
                         diagnostics.updateRequest(request, DebugRequestStatus.ACCEPTED, request)
                         when (action) {
                             ConversationAction.Stop -> stoppedJobs = host.stopTargetJobs(target)
+                            is ConversationAction.EditQueued -> checkNotNull(target.inbox.beginEdit(action.itemId))
+                            is ConversationAction.RemoveQueued -> if (inbox.messages.any { it.id == action.itemId }) {
+                                checkNotNull(target.inbox.beginEdit(action.itemId))
+                            } else Unit
                             is ConversationAction.Immediate -> host.submitTargetAction(id, action, request)
                             else -> Unit
                         }

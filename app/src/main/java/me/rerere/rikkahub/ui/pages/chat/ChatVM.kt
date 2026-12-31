@@ -278,13 +278,32 @@ class ChatVM internal constructor(
 
     val messageQueue = chatService.getInboxFlow(_conversationId)
 
-    fun removeQueuedMessage(id: Uuid) = chatService.submit(_conversationId, ConversationAction.RemoveQueued(id))
+    fun removeQueuedMessage(id: Uuid) {
+        queueCommand(ConversationAction.RemoveQueued(id)) {}
+    }
 
     fun beginEditQueuedMessage(id: Uuid) = chatService.beginEditQueuedMessage(_conversationId, id)
+    fun cancelQueueEdit(id: Uuid) = chatService.cancelQueueEdit(_conversationId, id)
 
-    fun finishEditQueuedMessage(id: Uuid, parts: List<UIMessagePart>?) =
-        if (parts == null) chatService.finishEditQueuedMessage(_conversationId, id)
-        else chatService.submit(_conversationId, ConversationAction.EditQueued(id, parts))
+    fun confirmQueueEdit(id: Uuid, parts: List<UIMessagePart>, done: (Boolean) -> Unit) {
+        queueCommand(ConversationAction.EditQueued(id, parts), done)
+    }
+
+    private fun queueCommand(action: ConversationAction, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                chatService.perform(_conversationId, action)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (action is ConversationAction.EditQueued) cancelQueueEdit(action.itemId)
+                throw e
+            } catch (e: Exception) {
+                chatService.addError(e, _conversationId, title = "未保存排队输入")
+                done(false)
+                return@launch
+            }
+            done(true)
+        }
+    }
 
     fun resumeMessageQueue() = chatService.submit(_conversationId, ConversationAction.ResumeQueue)
 
@@ -338,12 +357,21 @@ class ChatVM internal constructor(
         }
     }
 
+    private var sending = false
     fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
-        if (content.isEmptyInputMessage()) return
-        chatDraftManager.clearOnSend(draftKey, draftOwnerId)
-        analytics.logEvent("ai_send_message", null)
-
-        chatService.submit(_conversationId, ConversationAction.Send(content, answer))
+        if (sending || content.isEmptyInputMessage()) return
+        val original = inputState.getContents()
+        sending = true
+        queueCommand(ConversationAction.Send(content, answer)) { saved ->
+            sending = false
+            if (saved) {
+                analytics.logEvent("ai_send_message", null)
+                if (!inputState.isEditing() && inputState.getContents() == original) {
+                    chatDraftManager.clearOnSend(draftKey, draftOwnerId)
+                    inputState.clearInput()
+                }
+            }
+        }
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {

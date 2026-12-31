@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.entity.ProjectEntity
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.ConversationFilter
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Project
@@ -79,15 +80,16 @@ class FolderMembershipConsistencyTest {
 
         init {
             connection.createStatement().use { it.execute("PRAGMA foreign_keys = ON") }
-            if (file == null || file.length() == 0L) installSchema(42)
+            if (file == null || file.length() == 0L) installSchema(43)
         }
 
-        private fun installSchema(version: Int) {
+        internal fun installSchema(version: Int, only: String? = null) {
             val schema = File("schemas/me.rerere.rikkahub.data.db.AppDatabase/$version.json")
             val db = JsonInstant.parseToJsonElement(schema.readText()).jsonObject.getValue("database").jsonObject
             connection.createStatement().use { statement ->
                 for (entity in db.getValue("entities").jsonArray) {
                     val table = entity.jsonObject.getValue("tableName").jsonPrimitive.content
+                    if (only != null && only != table) continue
                     for (part in listOf(entity) + entity.jsonObject["indices"]?.jsonArray.orEmpty()) {
                         val sql = part.jsonObject.getValue("createSql").jsonPrimitive.content
                         statement.execute(sql.replace("\${TABLE_NAME}", table))
@@ -355,7 +357,14 @@ class FolderMembershipConsistencyTest {
                 }
             }
 
-            override suspend fun delete(conversation: ConversationEntity) = error("unused")
+            override suspend fun delete(conversation: ConversationEntity) {
+                runSql {
+                    connection.prepareStatement("DELETE FROM ConversationEntity WHERE id = ?").use {
+                        it.setString(1, conversation.id)
+                        check(it.executeUpdate() == 1)
+                    }
+                }
+            }
             override suspend fun diagnosticCandidates(observer: String): List<DiagnosticCandidateRow> = error("unused")
             override suspend fun archive(id: String, archivedAt: Long) = error("unused")
             override suspend fun restore(id: String) = error("unused")
@@ -518,6 +527,14 @@ class FolderMembershipConsistencyTest {
                 } else {
                     conversation.folderId?.takeIf { conversationRepo.folderExists(it) }
                 }
+
+            override suspend fun readQueue(id: Uuid) = conversationRepo.readQueue(id)
+
+            override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
+                conversationRepo.changeQueue(id, previous, next)
+
+            override suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput) =
+                conversationRepo.commitConversation(previous, current, handoff = input).conversation
 
             override suspend fun write(
                 previous: Conversation?,

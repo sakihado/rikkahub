@@ -41,6 +41,7 @@ internal class HistoryDatabase : AutoCloseable {
         harness.runInTransaction {
             me.rerere.rikkahub.data.db.migrations.Migration_41_42 { it }.migrate(support)
             support.verifyHistory()
+            harness.installSchema(43, only = "conversation_queue")
         }
     }
 

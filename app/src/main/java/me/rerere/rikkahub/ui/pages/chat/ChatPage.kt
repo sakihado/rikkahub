@@ -284,7 +284,6 @@ private fun ChatPageContent(
             is ChatSendDecision.SendMessage -> {
                 chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                 vm.handleMessageSend(content = decision.parts, answer = decision.answer)
-                inputState.clearInput()
             }
 
             is ChatSendDecision.Rejected -> when (decision.reason) {
@@ -362,7 +361,8 @@ private fun ChatPageContent(
                         messageQueue = messageQueue,
                         onRemoveQueuedMessage = vm::removeQueuedMessage,
                         onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
-                        onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
+                        onFinishEditQueuedMessage = vm::confirmQueueEdit,
+                        onCancelEditQueuedMessage = vm::cancelQueueEdit,
                         onResumeMessageQueue = vm::resumeMessageQueue,
                         runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
                         onShowBackgroundTasks = { showBackgroundTasks = true },

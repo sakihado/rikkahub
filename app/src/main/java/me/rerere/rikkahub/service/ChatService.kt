@@ -55,6 +55,7 @@ import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.ToolPartEditException
 import me.rerere.rikkahub.data.model.editMessage
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
@@ -515,17 +516,11 @@ internal class ChatService(
 
     override fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String?) {
         when (action) {
-            is ConversationAction.Send -> sendMessage(id, action.parts, action.answer, requestId)
+            is ConversationAction.Send -> sendDelegated(id, action.parts, action.answer, checkNotNull(requestId))
             is ConversationAction.Regenerate -> {
                 turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)
             }
             is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId)
-            is ConversationAction.RemoveQueued -> removeInboxItem(id, action.itemId)
-            is ConversationAction.EditQueued -> {
-                sessionManager.get(id)?.inbox?.finishEdit(action.itemId, action.parts, requestId)
-                    ?.let(::cleanupQueuedAttachments)
-                dispatchInbox(id)
-            }
             ConversationAction.ResumeQueue -> resumeInbox(id)
         }
     }
@@ -540,6 +535,24 @@ internal class ChatService(
                     throw me.rerere.rikkahub.web.ConflictException("Conversation is busy or changed before regenerate")
                 }
             }
+            is ConversationAction.Send -> {
+                if (requestId != null) submit(id, action, requestId)
+                else sessionManager.withSession(id) { session ->
+                    val expected = session.incarnation
+                    require(!action.parts.isEmptyInputMessage())
+                    val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
+                    ensureInitialized(session)
+                    synchronized(session) {
+                        if (session.inbox.state.value.messages.isEmpty() && session.submittingMessage == null) session.inbox.resume()
+                    }
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        session.enqueuePersonal(input, expected)
+                        dispatchInbox(id)
+                    }
+                }
+            }
+            is ConversationAction.EditQueued -> changeQueue(id, action.itemId, action.parts, requestId)
+            is ConversationAction.RemoveQueued -> changeQueue(id, action.itemId, null, requestId)
             is ConversationAction.Immediate -> submit(id, action, requestId)
             ConversationAction.Stop -> stop(id, expected = null)
             is ConversationAction.Supplement -> {
@@ -630,25 +643,37 @@ internal class ChatService(
     override fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState> =
         sessionManager.getInboxFlow(conversationId)
 
-    private fun removeInboxItem(conversationId: Uuid, itemId: Uuid) {
-        (sessionManager.get(conversationId)?.inbox?.remove(itemId) as? QueuedMessage)
-            ?.let {
-                diagnostics.progress(it.debugRequestId, "withdrawn", DebugExecution.CANCELLED)
-                cleanupQueuedAttachments(it)
+    private suspend fun changeQueue(id: Uuid, itemId: Uuid, parts: List<UIMessagePart>?, editor: String?) {
+        val session = checkNotNull(sessionManager.get(id))
+        val inbox = session.inbox
+        require(parts?.isEmptyInputMessage() != true)
+        val held = synchronized(session) {
+            val item = inbox.state.value.items.singleOrNull { it.id == itemId } ?: error("队列已改变")
+            when {
+                item is QueuedNotice -> { check(parts == null); inbox.remove(itemId); null }
+                parts == null && editor == null -> checkNotNull(inbox.beginEdit(itemId))
+                else -> (item as QueuedMessage).also { check(it.isEditing) }
             }
-        dispatchInbox(conversationId)
+        }
+        if (held != null) {
+            try {
+                session.changeQueued(held, parts?.toList(), editor)
+            } catch (e: Throwable) {
+                if (parts == null || editor != null) inbox.finishEdit(itemId)
+                throw e
+            }
+            if (parts == null) diagnostics.progress(held.debugRequestId, "withdrawn", DebugExecution.CANCELLED)
+            cleanupQueuedAttachments(held)
+        }
+        dispatchInbox(id)
     }
 
     override fun beginEditQueuedMessage(conversationId: Uuid, messageId: Uuid): QueuedMessage? =
-        sessionManager.get(conversationId)?.inbox?.beginEdit(messageId)
+        sessionManager.get(conversationId)?.let { synchronized(it) { it.inbox.beginEdit(messageId) } }
 
-    override fun finishEditQueuedMessage(
-        conversationId: Uuid,
-        messageId: Uuid,
-        parts: List<UIMessagePart>?,
-    ) {
-        sessionManager.get(conversationId)?.inbox?.finishEdit(messageId, parts)
-            ?.let(::cleanupQueuedAttachments)
+    override fun cancelQueueEdit(conversationId: Uuid, messageId: Uuid) {
+        val session = sessionManager.get(conversationId) ?: return
+        synchronized(session) { session.inbox.finishEdit(messageId) }
         dispatchInbox(conversationId)
     }
 
@@ -663,11 +688,11 @@ internal class ChatService(
         dispatchInbox(conversationId)
     }
 
-    private fun sendMessage(
+    private fun sendDelegated(
         conversationId: Uuid,
         content: List<UIMessagePart>,
         answer: Boolean = true,
-        debugRequestId: String? = null,
+        debugRequestId: String,
     ) {
         if (content.isEmptyInputMessage()) return
         val session = sessionManager.getOrCreate(conversationId)

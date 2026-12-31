@@ -44,6 +44,7 @@ import me.rerere.rikkahub.utils.JsonInstant
     entities = [
         ConversationEntity::class,
         ConversationArchiveEntity::class,
+        me.rerere.rikkahub.data.db.entity.QueuedInputEntity::class,
         MemoryFileEntity::class,
         MemoryConsolidationEntity::class,
         MessageNodeEntity::class,
@@ -60,7 +61,7 @@ import me.rerere.rikkahub.utils.JsonInstant
         TranslationHistoryEntity::class,
         UsageRecordEntity::class,
     ],
-    version = 42,
+    version = 43,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -90,6 +91,7 @@ import me.rerere.rikkahub.utils.JsonInstant
         AutoMigration(from = 35, to = 36, spec = Migration_35_36::class),
         AutoMigration(from = 36, to = 37),
         AutoMigration(from = 37, to = 38, spec = Migration_37_38::class),
+        AutoMigration(from = 42, to = 43),
     ]
 )
 @TypeConverters(TokenUsageConverter::class)

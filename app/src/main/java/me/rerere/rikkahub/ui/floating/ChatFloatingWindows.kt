@@ -211,8 +211,13 @@ class ChatFloatingWindows(
                     onStop = {
                         state.executionId?.let { run -> appScope.launch { chatService.stopExecution(conversationId, run) } }
                     },
-                    onSend = { text ->
-                        chatService.submit(conversationId, ConversationAction.Send(listOf(UIMessagePart.Text(text))))
+                    onSend = { text, done ->
+                        appScope.launch(Dispatchers.Main.immediate) {
+                            val saved = runCatching {
+                                chatService.perform(conversationId, ConversationAction.Send(listOf(UIMessagePart.Text(text))))
+                            }.isSuccess
+                            done(saved)
+                        }
                     },
                     onResumeQueue = { chatService.submit(conversationId, ConversationAction.ResumeQueue) },
                 )

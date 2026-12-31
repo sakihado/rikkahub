@@ -238,7 +238,7 @@ internal fun ConversationAction.approvalVersion(
     return when (this) {
         ConversationAction.Stop -> "stop:$jobToken"
         ConversationAction.ResumeQueue -> "resume:${inbox.paused}:${inbox.items.map(::queued)}"
-        is ConversationAction.RemoveQueued -> queued(inbox.items.single { it.id == itemId })
+        is ConversationAction.RemoveQueued -> queued(inbox.items.single { it.id == itemId && (it !is QueuedMessage || !it.isEditing) })
         is ConversationAction.EditQueued -> inbox.messages.single { it.id == itemId && !it.isEditing }.let { item ->
             "${queued(item)}:$scope:${item.answer}:${item.debugRequestId}:${item.editedBy}"
         }
