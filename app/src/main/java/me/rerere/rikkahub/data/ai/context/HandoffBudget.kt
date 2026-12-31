@@ -16,6 +16,7 @@ internal class HandoffBudget(
     private val params: TextGenerationParams = TextGenerationParams(model, customHeaders = model.customHeaders),
     val meter: RequestMeter = RequestMeter.PROVIDERLESS,
     private val policy: ResourcePolicy = WorkloadPolicy,
+    private val directed: Boolean = false,
 ) {
     init {
         require(provider == null || meter !== RequestMeter.PROVIDERLESS) {
@@ -51,7 +52,8 @@ internal class HandoffBudget(
             (needBytes == 0L || bytes - headerBytes >= budget.bodyBytes - budget.bodyLimit)
 
     fun considerPhase(tokens: Long, bytes: Long) = chat == null ||
-        policy.considerPhase(tokens - headerTokens - expected(tokens), canRelieveLimits(tokens, bytes, chat), chat)
+        if (directed) tokens > headerTokens + expected(tokens)
+        else policy.considerPhase(tokens - headerTokens - expected(tokens), canRelieveLimits(tokens, bytes, chat), chat)
 
     /** Turns already stop at the target. For a single reply, bisect verified batches to avoid overshooting.
      * If the target cannot fit in a summary request, use the largest safe prefix instead. */
@@ -95,7 +97,7 @@ internal class HandoffBudget(
             index = low + (high - low) / 2
         }
         val best = sufficient ?: fallback
-        if (manual && best == null && overflow != null) {
+        if ((manual || directed) && best == null && overflow != null) {
             overflow.requireFits()
             throw ContextStateException("HANDOFF_OUTPUT_LIMIT", "当前输出上限不足以可靠交接所选材料")
         }

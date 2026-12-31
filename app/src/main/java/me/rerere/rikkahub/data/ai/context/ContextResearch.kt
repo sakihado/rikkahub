@@ -26,7 +26,7 @@ internal enum class ResearchCode {
     REJECTED, PREFERENCE, HEADROOM, WINDOW, BYTES, REDUNDANCY, CLOSED_PHASE, ACTIVE_EVIDENCE,
     AGENT, HANDOFF, HANDOFF_BUDGET, HANDOFF_FAILED, INSUFFICIENT_GAIN, TRIMMED, RESTORED, REUSED,
     WAIT_BATCH, REWRITE_COST, PRICE_TIER, PROTECTED_FLOOR, GROWTH, LOCAL_ONLY,
-    PROTECTED, LOCAL, LIVE_USAGE, LAST_USAGE, USAGE_OUTLIER, UNKNOWN,
+    MANUAL, GOAL, PROTECTED, LOCAL, LIVE_USAGE, LAST_USAGE, USAGE_OUTLIER, UNKNOWN,
 }
 
 internal fun String.researchCode() = ResearchCode.entries.firstOrNull { it.name.equals(this, ignoreCase = true) }
@@ -38,6 +38,13 @@ internal enum class ResearchStage {
 
 @Serializable
 internal sealed interface ResearchEvent {
+    @Serializable @SerialName("manual")
+    data class Manual(
+        val preview: Boolean, val debug: Boolean, val intent: MaintenanceIntent, val scope: MaintenanceScope,
+        val goal: MaintenanceGoal, val moveCompleted: Boolean, val includeActivated: Boolean,
+        val includeRecent: Boolean, val toolsOnly: Boolean, val attachments: Boolean, val exceptions: Int,
+    ) : ResearchEvent
+
     @Serializable @SerialName("prepare")
     data class Prepare(
         val policyVersion: Int, val providerId: Uuid, val modelId: Uuid, val recovery: Boolean,

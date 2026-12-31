@@ -372,6 +372,7 @@ function ContextPanel({
                     {tr("alsoTrim")}
                   </label>
                 )}
+                <p>{tr("previewCost")}</p>
                 {action(draft ? "regenerate" : "generate", "PREVIEW")}
                 <Textarea
                   value={draft}
@@ -568,7 +569,12 @@ function ContextPanel({
               .reverse()
               .map((r, i) => (
                 <p key={i} className="text-xs">
+                  {r.manualIntent && `${tr(r.manualIntent)} · `}
                   {r.reason} · {r.result} · {r.elapsedMs} ms
+                  {` · ${tr("summaryCalls")} ${r.summaryCalls ?? "—"}`}
+                  {r.indexed != null && ` · ${tr("indexed")} ${r.indexed}`}
+                  {r.folded != null && ` · ${tr("folded")} ${r.folded}`}
+                  {r.shortfall != null && ` · ${tr("goal")} ${r.target}`}
                   <br />
                   {r.before} → {r.afterTrim} → {r.after} tokens · {tr("trimmed")} {r.trimmed} ·{" "}
                   {tr("protected")} {r.protectedCount} · {tr("estimate")}{" "}

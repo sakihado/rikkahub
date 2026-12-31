@@ -170,6 +170,7 @@ fun UIMessage.inspectToolPayloads(
     allowFold: (Int) -> Boolean = { true },
     user: ReplayQuestion? = null,
     visible: UIMessage = this,
+    includeSmall: Boolean = false,
 ): HistoryTrimStats {
     if (role != MessageRole.ASSISTANT) return HistoryTrimStats.Empty
     val prefixLimit = localResultLimit()
@@ -179,7 +180,7 @@ fun UIMessage.inspectToolPayloads(
     }.filter { group ->
         val marked = parts[group.first].foldRequested
         group.all { parts[it].foldRequested == marked } &&
-            (marked || group.sumOf { (parts[it] as UIMessagePart.Tool).input.toByteArray().size.toLong() } >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES)
+            (marked || includeSmall || group.sumOf { (parts[it] as UIMessagePart.Tool).input.toByteArray().size.toLong() } >= MIN_TRIMMABLE_TOOL_OUTPUT_BYTES)
     }.associateBy { it.first }
     var active = 0L
     val steps = mutableListOf<TrimmableStepSize>()
@@ -256,7 +257,7 @@ fun UIMessage.inspectToolPayloads(
             else -> continue
         }
         active += output.bytes
-        if (part.foldRequested || !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
+        if (part.foldRequested || !includeSmall && !trimmed && output.bytes < MIN_TRIMMABLE_TOOL_OUTPUT_BYTES) continue
         val gain = if (part is UIMessagePart.Tool && i in evidence) {
             original(i, part) - referenced(i, part)
         } else output - marker(i).cost()
@@ -272,6 +273,7 @@ fun UIMessage.inspectToolPayloads(
 suspend fun List<UIMessage>.inspectHistoryTrim(
     replay: ReplayTarget?,
     original: (UIMessage) -> UIMessage = { it },
+    includeSmall: Boolean = false,
     allowFold: (Uuid, Int) -> Boolean = { _, _ -> true },
     include: (Uuid, Int) -> Boolean = { _, _ -> true },
 ): HistoryTrimStats = withContext(Dispatchers.Default) {
@@ -282,7 +284,7 @@ suspend fun List<UIMessage>.inspectHistoryTrim(
         user = message.advanceQuestion(user)
         if (message.role != MessageRole.ASSISTANT) return@forEachIndexed
         val stats = original(message).inspectToolPayloads(replay, index, index == this@inspectHistoryTrim.lastIndex,
-            { include(message.id, it) }, { allowFold(message.id, it) }, user, visible = message)
+            { include(message.id, it) }, { allowFold(message.id, it) }, user, visible = message, includeSmall = includeSmall)
         active += stats.activeBytes
         steps += stats.steps
     }

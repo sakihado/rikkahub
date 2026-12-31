@@ -127,7 +127,8 @@ private fun maintenanceSchema() = buildJsonObject {
         put("goal", choice(MaintenanceGoal.entries.map { it.name }))
         for (key in listOf("throughParts", "tokens", "keepTurns", "keepSteps")) put(key, field("integer"))
         for (key in listOf("messageId", "focus")) put(key, field("string"))
-        for (key in listOf("protectActive", "includeAttachments", "compactReads")) put(key, field("boolean"))
+        for (key in listOf("protectActive", "includeAttachments", "compactReads",
+            "moveCompleted", "includeActivated", "includeRecent", "toolsOnly")) put(key, field("boolean"))
         putJsonObject("protect") { put("type", "array"); put("items", field("string")) }
     }
 }
@@ -139,7 +140,7 @@ internal fun buildDebugReadTool(read: suspend (JsonObject) -> String): Tool = To
         messages: newest nodes first, alternatives, IDs, partCount/committedPartCount, previews (set includeText=false for lightweight metadata only), attachment indices and message context versions.
         message: messageId and optional tool part index for original text/output. queue: pending items.
         config: current chat configuration and chat model IDs. context: policy, maintenance, branchVersion, checkpoint IDs.
-        maintenance: free local plan, options default SMART; PHASE uses the end messageId, BATCHES a reply messageId and throughParts from cuts. RELEASE/SIZE use tokens. Protect by message ID.
+        maintenance: free local plan. CLEAN_TOOLS optionally moveCompleted then includeActivated. FINISHED or TARGET (SIZE/RELEASE) may includeRecent; TARGET toolsOnly forbids summaries and attachments. Defaults legacy SMART; PHASE uses the end messageId, BATCHES a reply messageId and throughParts from cuts. RELEASE/SIZE use tokens. Protect by message ID.
         handoff: checkpointId for summary text. request: latest prepared step, budget, final message shapes and source projection (newest first, last 256 each,
         first 64 parts per message). dump: paginated readback of an approved dump_request JSON export (optional requestId) when no local workspace is bound.
         research: private context decisions, newest first on the visible branch. Optional stepId; pass nextCursor as cursor, even for empty pages. Best effort, not billing.

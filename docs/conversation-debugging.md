@@ -62,11 +62,14 @@
 
 ### 手动维护计划
 
+- `options.intent` 可指定 `CLEAN_TOOLS`（保留对话）、`FINISHED`（已完成的工作）或 `TARGET`（`goal=SIZE` 整理到指定历史规模，或 `RELEASE` 释放指定量，均传 `tokens`）。`CLEAN_TOOLS` 默认保留工作集；只在该方式下可用 `moveCompleted=true` 纳入近期与推断活跃项，再另传 `includeActivated=true` 才纳入 Agent 显式激活项。`TARGET` 可设 `toolsOnly=true`，不省略附件、不动正文、不调用模型。两种允许正文交接的方式可独立选择 `includeRecent`、`includeAttachments` 和 `focus`。不兼容选项会被拒绝。
+- `before`、`target` 和 `shortfall` 是历史估算。`tools` 分列所选工具构成与本地处理后整份历史仍带的参数、结果和引用；`readBack=false` 时不要承诺目标能回读。`rows` 分列结果引用、短记录、索引及未选理由。批量预览免费，不代表执行或成功；有偿新方案须用同一参数和 `version`，另传 `confirmModel=true`。`started` 只表示已启动模型任务，实际结果查回执及维护记录。
+
 先 `debug_read(target, view="maintenance", options={...})`，只返回本地预览：`rows` 中的 `messageId`、消息编号、`phase`、可切分的 `cuts` 和选中项数，及整体 `counts`、`reason`、`requiresModel`、预计 tokens 和版本。行按原顺序分页，版本不依赖分页。排除项不参与。例：`options={"intent":"TRIM_ONLY","scope":"ALL","keepTurns":1,"keepSteps":3,"goal":"RELEASE","tokens":8000}`。
 
 - v2 维护 `rows` 是当前可用的原件，不是气泡。优先成对使用同一行的 `messageId`、`cuts`（原件内块数）。指定回答候选的 `MESSAGE` 作用于整组；若用候选坐标的 `BATCHES`，只接受可对应到完整响应的截止位置。确认必须复用预览的目标、选区和版本，不能沿用另一次预览的编号。
-- `intent` 默认 `SMART`，也可 `TRIM_ONLY`、`HANDOFF`。`scope` 默认 `AUTO`，或 `ALL`；`BEFORE`、`MESSAGE`、`PHASE`、`BATCHES` 要求 `messageId`，阶段用结束消息，批次还需 `throughParts`（取自该回复的 `cuts`，不是工具序号）。`protect` 为本次额外保护的消息 ID 列表，`protectActive` 默认 true，`includeAttachments` 默认 false。
-- `compactReads=true` 只适用于 `TRIM_ONLY` + `MAX`、保护活跃资料且不省略附件。预览的 `indexedCalls` 是将共用索引的操作数，不是索引数。未指定时不启用。
+- 为兼容旧端，省略 `intent` 仍为 `SMART`，同时保留 `TRIM_ONLY` 和 `HANDOFF`。`scope` 默认 `AUTO`，或 `ALL`；`BEFORE`、`MESSAGE`、`PHASE`、`BATCHES` 要求 `messageId`，阶段用结束消息，批次还需 `throughParts`（取自该回复的 `cuts`，不是工具序号）。`protect` 为本次额外保护的消息 ID 列表，`protectActive` 默认 true，`includeAttachments` 默认 false。
+- `compactReads=true` 只适用于 `TRIM_ONLY` + `MAX`、保护活跃资料且不省略附件。预览的 `indexedCalls` 是将共用索引的操作数，不是索引数。旧方式未指定时不启用；`CLEAN_TOOLS` 选 `moveCompleted` 时随之启用。
 - `goal` 为 `AUTO`、`MAX`、`RELEASE` 或 `SIZE`，后两者要求正整数 `tokens`。交接可附 `focus`。执行另需授权：`debug_action(target, action="maintain", options=原选项, version=预览版本)`。智能计划显示需要模型时，确认费用后额外传 `confirmModel=true`；明确的 `HANDOFF` 自身即申请模型调用。预览版本不是授权。失效后重新预览，不自动重试。
 - 调用 `debug_conversation` 检查执行终态，模型任务由目标压缩任务报告完成，不把调度成功当作写入。`debug_read(view="context")` 的 `maintenance` 含主 Agent 请求的交接结果，`followUp` 是维护后缓存读和回读次数，不包含历史参数。旧命令的 `keep` 仍是可见消息数。
 

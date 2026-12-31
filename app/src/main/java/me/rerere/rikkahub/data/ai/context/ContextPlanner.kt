@@ -115,9 +115,19 @@ internal class ProtectionWindow(
 ) {
     private val policy = history.state.policy
     val before = budget.inputTokens
-    val keepSteps = options?.keepSteps ?: policy.keepRecentAgentSteps
+    val keepSteps = if (options?.intent?.directed == true) {
+        maxOf(options.keepSteps ?: 0, policy.keepRecentAgentSteps)
+    } else options?.keepSteps ?: policy.keepRecentAgentSteps
     val manual = options?.let { ManualSelection(history, it, keepSteps) }
-    private val turns = options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
+    // Scope bounds the search, not consent to remove recent prose. Explicit minima still win.
+    private val directed = options?.intent?.directed == true
+    private val turns = when {
+        !directed -> options?.keepTurns ?: if (options != null && options.scope != MaintenanceScope.AUTO) 0 else null
+        options?.includeRecent == true -> options.keepTurns ?: 0
+        else -> null
+    }
+    private val minimumTurns = options?.keepTurns ?: 0
+    private val heldTurns = mutableSetOf<Uuid>()
     private val protectActive = options?.protectActive != false
     private val extra = options?.protect.orEmpty().flatMapTo(mutableSetOf()) { history.cards[it]?.ids ?: listOf(it) }
     val high = resources.high
@@ -138,6 +148,11 @@ internal class ProtectionWindow(
     private val materials by lazy { signals.mapValues { information.assess(it.value) } }
     fun material(unit: ContextUnit) = materials[unit.key] ?: information.assess(emptySet())
     fun fact(unit: ContextUnit) = facts.fact(unit, signals[unit.key].orEmpty())
+    private val explicit by lazy {
+        groups.filterValues { units -> units.any { UseSignal.EXPLICIT in signals[it.key].orEmpty() } }.keys
+    }
+    fun activated(batch: BatchKey?) = batch in explicit
+    fun working(batch: BatchKey?) = batch in active || batch in batches
     private val active by lazy {
         if (!protectActive) return@lazy emptySet()
         groups.filterValues { units -> units.any { material(it) == MaterialUse.ACTIVE } }.keys
@@ -157,13 +172,19 @@ internal class ProtectionWindow(
         }
     }
 
-    fun soft(batch: BatchKey?) = batch in active || batch in batches && !finished(batch)
+    private val moving = options?.moveCompleted == true
+    private val includeActivated = options?.includeActivated == true
+    fun soft(batch: BatchKey?): Boolean {
+        if (moving) return keepSteps > 0 && batch in batches || !includeActivated && activated(batch)
+        return batch in active || directed && activated(batch) || batch in batches && !finished(batch)
+    }
 
-    fun protected(id: Uuid) = id in kept || id in extra || turns != null && id in recent
+    fun protected(id: Uuid) = id in kept || id in extra || id in heldTurns
 
     fun allows(unit: ContextUnit) = !protected(unit.messageId) && manual?.includes(unit) != false
 
-    fun protectsActive(unit: ContextUnit) = protectActive && material(unit) == MaterialUse.ACTIVE
+    fun protectsActive(unit: ContextUnit) = protectActive && (material(unit) == MaterialUse.ACTIVE ||
+        directed && UseSignal.EXPLICIT in signals[unit.key].orEmpty())
 
     // The stable preview category describes a range/batch hold, not the target meter's veto.
     // The actual trim offers already passed facts.trimAllowed and protocol measurement.
@@ -188,7 +209,9 @@ internal class ProtectionWindow(
                     estimateText(history.summary(message)?.text.orEmpty()).toInt()
                 } else body.sumOf { it.tokens }
             }
-            if (turns?.let { count >= it } ?: !information.retainRecent(count, recentTokens, tokens, recentBudget)) break
+            if (turns?.let { count >= it } ?: (count >= minimumTurns &&
+                    !information.retainRecent(count, recentTokens, tokens, recentBudget))) break
+            if (count < minimumTurns) heldTurns.addAll(turn.map { it.id })
             count++
             recentTokens += tokens
             addAll(turn.map { it.id })

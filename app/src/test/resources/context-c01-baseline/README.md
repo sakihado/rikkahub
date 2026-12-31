@@ -1,6 +1,6 @@
 # C01 Main-Session Context Baseline — synthetic workloads, not real sessions
 
-Current production delta and rerun instructions: [C07.1E](#c071e-production-selection).
+Current automatic and manual controls: [C07.1E](#c071e-production-selection), [C08–C09](#c08-c09-targeted-rework), [C10](#c10-manual-maintenance).
 
 Recorded on pre-C01 main (`e225a746`) before changing measurement or context algorithms.
 All workloads live in `ContextBaselineWorkloads.kt` and are replayed by `ContextBaselineTest.kt`
@@ -734,3 +734,25 @@ rg 'matrix .* b2 |^b2(path)? ' app/build/test-results/testGithubDebugUnitTest/*L
 - `reviewMixedLocator` / `onlyControlBeforeConsecutiveSupplements`：从最终报文解析 `after` / `before`，由 `ConversationHistoryReader` 核实原件版本、部件及前后调查内容。管理回执混批跳过回执，只有管理回执的一侧没有伪地址，连续补充仍指向正确调查。
 - `unpricedRebuild`：无报价下同样 276K → 272K，额外破坏可复用前缀时拒绝；本地本来就要重建时允许。另验 276K → 32K，不把移出的内容再算作重建。`same276k` 继续核对六组有价对照。
 - `reviewLongStage`：本地 29,268；每组交接一次，输入 24,886、目标 5,763。返回 `archive` 加 200 字，当前目录 5,404，展开 5,603，两种焦点均采用。加 24,500 字，目录仍为 5,404，展开变为 29,903，首审版本仅目录焦点采用，返工后两组都拒绝并保留本地请求。相应累计估计输入为 30,290 / 30,489 和 54,154 / 54,154，未重复扣除已付代价。
+
+## C10 manual maintenance
+
+`0100a34a` 是手动入口改造前主线。保留两份 C01 冻结文件和各自 190 份有序模拟 HTTP 请求校验。原预览在 `ALL` 下把选区内项目统记为 `OUTSIDE_RANGE`；本次只改这部分原因和近期批次的归类：v2 为保留正文 8、协议限制 3、近期批次 8、当前 1、处理 50；聚合对照为 8 / 9 / 8 / 1 / 44。历史计量与原有 C03.1、C07.1E 结果对齐。不是按新结果重录出站基线。
+
+- `CompactReadsTest.directed cleanup`：同一 v2 设计讨论、20 份普通读取、写入、失败、用户决定及末次读取，关闭自动维护、批数自适应。只改变本次范围。原历史估算 7,054。固定问题、目标和工具表，序列化重开后比模拟请求；原件与工作笔记不变，零次摘要。旧端最大裁剪不获得新授权。以下为 token 估算，不是实际账单。
+
+| 方式 | 合并项 | 本地历史 | 下个完整请求 | 参数 / 结果 / 引用及索引 |
+| --- | ---: | ---: | ---: | ---: |
+| 保留工作集 | 0 | 1,471 | 1,663 | 55 / 537 / 659 |
+| 尽量移出，保留显式激活 | 19 | 659 | 851 | 28 / 304 / 146 |
+| 另选同时移出显式激活 | 20 | 306 | 498 | 12 / 12 / 120 |
+| 同上，另留第十份 | 19 | 660 | 852 | 28 / 304 / 146 |
+
+- `ContextBaselineTest.same C01 composite`：v2 混排，关闭自动后 `ALL / TRIM_ONLY / MAX`，40 项连同参数精简，10 项只裁结果；历史 55,679 → 19,821，下一步完整请求 55,891 → 20,033。参数 / 结果 / 引用残留 3,087 / 14,792 / 1,423，逐项核对编译后贡献。相同输入改为自动仅本地、20K 水位，也得到 20,033。两组都没有交接，原始脚本不再发送，正文仍在。仅凭空闲预览不能推断完整请求低于 20K。
+- `ManualMaintenanceTest` 的 150K 历史目标：230,785 → 预计 177,936 → 模拟生成后 190,622。受保护的当前问题本身已超过目标；给出 40,622 差额，没有第二次交接。阶段、近期、例外、附件、同长正文变更分别核对；没有放开近期时，单条选区也不能借机纳入近期正文。
+- `OriginalTurnTest`：在真实会话提交、文件 SQLite 和可控供应商上，补充进入第二个请求，中断后只清工具、重开换模接手，保留已发条件，未发补充不入历史，重新生成隔离；另验单卡预览与整卡裁剪的主写入、恢复、手动和自动研发事件。`DebugActionsTest` 核对调试解码和 Web 确认 DTO 共用的计划，非浏览器点击验收。`MaintenanceSelectionTest` 单独在 Runtime 验目标停止、复测和仅工具边界。
+- 自动选择与手动入口分开复验。`ProductionSelectionTest` 的积压、滑动和相邻回看仍按 [C07.1E 对照](#c071e-production-selection)比较相同业务量、回读、前缀、编译和模拟价格。积压 24 步 E 与 F 都全部达标，E 多带 220,800；滑动不回看时 E 仍多花 40,099 模拟单位，相邻回看时 E 省 4 个附加步骤、193,526 模拟单位，不推断日用优胜。C01 只读调查同时复验带笔记和无笔记的换模接手，不以 U2 代替该对照。真实判断、回读意愿和任务效果仍未知。
+
+本机 ARM64 PRoot 同轮观测：v2 24 步积压，当前自动 / 简单水位 492 / 334 ms；滑动 732 / 691 ms。对应 JVM 堆净增量（负数截零）分别为 0 / 66,818 KiB、0 / 117,729 KiB；另一份聚合对照的自动积压净增量为 112,860 KiB。GC、顺序、预热均有影响，记录的是回放整段而非纯规划时间，零不表示未分配，不能据此推算 Android 峰值或端上流畅度。
+
+复跑：`./tools/fast-check.sh app --tests '*ContextBaselineTest' --tests '*CompactReadsTest' --tests '*ManualMaintenanceTest' --tests '*OriginalTurnTest' --tests '*DebugActionsTest' --tests '*ProductionSelectionTest'`，另跑 `./tools/fast-check.sh :core:runtime:test --tests '*MaintenanceSelectionTest'`。读 XML 的 `C10`、`C01_BASELINE_PERF` 和 `matrix` 行。不同测试夹具的总输入不可相减。

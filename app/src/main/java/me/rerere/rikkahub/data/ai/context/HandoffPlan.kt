@@ -110,6 +110,7 @@ internal suspend fun ContextHistory.handoffPlan(
         val available = group.filterNot {
             it.part is UIMessagePart.Text && it.representation == Representation.REFERENCE ||
                 it.hard || !window.allows(it) || window.protectsActive(it) && !relax ||
+                window.resources.directed && message.id in window.recent ||
                 it.part.isAttachmentPart() && !it.part.isOmitted() ||
                 !relax && it.batch in window.batches
         }

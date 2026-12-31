@@ -42,7 +42,7 @@ internal enum class DebugOperation(val arguments: String) {
     CONTEXT("messageId, version, command, optional index/text/trimTools"),
     POLICY("partial: enabled, triggerTokens, keepRecentAgentSteps (0 = adaptive), targetPercent (60/70/75/80/90/95), expansionPercent (0/10/25/50/66)"),
     REVISE("checkpointId, version=branchVersion, text"), REMOVE_CHECKPOINT("checkpointId, version=branchVersion"),
-    MAINTAIN("options and version from debug_read maintenance; confirmModel=true only for a paid SMART plan"),
+    MAINTAIN("options and version from debug_read maintenance; confirmModel=true for a paid SMART, FINISHED or TARGET plan"),
     TRIM("keep"), COMPRESS("keep, optional text instructions"), COMPACT_ATTACHMENTS("keep"),
     RESTORE_ATTACHMENT("messageId, index, version for v2"), IGNORE_SIGNATURES("messageId, enabled"),
     DUMP_REQUEST("no extra fields; manual single-shot approval only, exports sanitized StepRequest + outbound HTTP JSON"),
@@ -199,7 +199,7 @@ internal fun parseDebugCommand(args: JsonObject, chat: Conversation, lookup: (Uu
             used += "options"
             val options = args.maintenanceOptions()
             val confirm = "confirmModel" in args && bool("confirmModel")
-            require(!confirm || options.intent == MaintenanceIntent.SMART)
+            require(!confirm || !options.onlyTools && options.intent in setOf(MaintenanceIntent.SMART, MaintenanceIntent.FINISHED, MaintenanceIntent.TARGET))
             ConversationAction.Maintain(options, string("version").also { require(it.isNotBlank()) }, confirm)
         }
         DebugOperation.TRIM -> ConversationAction.Trim(int("keep"))
@@ -274,7 +274,8 @@ internal fun ActionResult.debugResult(): JsonObject? = when {
         put("tokens", context.tokens)
     }
     maintenance != null -> buildJsonObject {
-        put("applied", maintenance.canApply)
+        put("applied", maintenance.canApply && !maintenance.requiresModel)
+        put("started", maintenance.requiresModel)
         put("reason", maintenance.reason)
         put("estimatedNetTokens", maintenance.estimatedNetTokens)
     }

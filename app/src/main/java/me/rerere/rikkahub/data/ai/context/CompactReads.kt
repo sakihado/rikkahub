@@ -27,7 +27,7 @@ internal suspend fun ProtectionWindow.compactReads(
     params: TextGenerationParams,
     meter: RequestMeter,
 ): List<List<TrimmableStepSize>> {
-    if (manual?.options?.compactReads != true) return emptyList()
+    if (manual?.options?.indexReads != true) return emptyList()
     val runs = history.branch.routineIndexes { id, i ->
         val unit = history.units(id)[i]
         allows(unit) && !soft(unit.batch) && history.facts.trimAllowed(unit, compact = true) && history.facts.canFold(unit)

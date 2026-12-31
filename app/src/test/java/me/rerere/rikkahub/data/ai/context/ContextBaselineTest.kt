@@ -424,6 +424,49 @@ class ContextBaselineTest {
         return results to perf
     }
 
+    @Test fun `same C01 composite directly reconciles manual residuals with the next compiled request`() = runTest {
+        val fixture = ContextBaselineWorkloads.mixedHistoryCompositeSession()
+        val chat = fixture.conversation.originalWorkload()
+        val target = LocalExecutionTarget(fixture.model, fixture.provider, false)
+        val params = LocalTurnBinding(chat, target, DataAccess()).params(tools = ContextBaselineWorkloads.baselineTools())
+        val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.provider, fixture.model)
+        val manager = ContextManager(fixture.provider, manualModel = fixture.model, manualParams = params,
+            meter = AppRequestMeter) { _, _ -> error("local only") }
+        suspend fun prepare(history: ContextHistory) = manager.prepare(history, { throw it }) { projection ->
+            compiler.compile(projection, params, null).measure(fixture.provider, trackPrefix = true, meter = AppRequestMeter)
+        }
+        val before = prepare(ContextHistory(chat, DataAccess()))
+        val options = MaintenanceOptions(MaintenanceIntent.TRIM_ONLY, MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+        val (plan, preview) = chat.manualPlan(target, options, MaintenanceOrigin.USER)
+        preview.requireApproval(options, preview.version, false)
+        assertEquals(3, preview.counts["PROTOCOL"])
+        assertFalse("OUTSIDE_RANGE" in preview.counts)
+        assertEquals(40, preview.rows.sumOf { it.folded })
+        assertEquals(10, preview.rows.sumOf { it.references })
+        assertFalse(preview.requiresModel)
+        val local = manager.applyManual(plan, System.nanoTime())
+        val reopened = chat.copy(contextState = Json.decodeFromString(Json.encodeToString(local.state)))
+        val after = prepare(ContextHistory(reopened, DataAccess()))
+        val residual = checkNotNull(preview.tools)
+        val costs = checkNotNull(after.budget.costs)
+        assertEquals(residual.arguments, costs.toolInput)
+        assertEquals(residual.results, costs.toolOutput)
+        assertEquals(residual.references, costs.references + costs.indexes)
+        assertEquals(preview.estimatedNetTokens, (before.budget.localTokens - after.budget.localTokens).toLong())
+        val policy = chat.contextState.policy.copy(enabled = true, allowHandoff = false, triggerTokens = 20_000)
+        val auto = prepare(ContextHistory(chat.copy(contextState = chat.contextState.copy(policy = policy)), DataAccess()))
+        assertEquals(0, local.state.records.single().summaryCalls)
+        assertEquals(0, auto.record?.summaryCalls)
+        val original = capture(fixture.provider, before.request)
+        assertTrue("inline-script-body" in original)
+        for (result in listOf(after, auto)) {
+            val wire = capture(fixture.provider, result.request)
+            assertTrue(wire.length < original.length && "inline-script-body" !in wire)
+            assertTrue("All 40 scripts finished." in wire && "Now trace" in wire)
+        }
+        println("C10 composite history=${preview.before}->${plan.afterTrim} request=${before.budget.localTokens}->${after.budget.localTokens} auto=${auto.budget.localTokens} $residual")
+    }
+
     private suspend fun runCompositeSessionBaseline(): CompositeMetrics {
         val sample = ContextBaselineWorkloads.mixedHistoryCompositeSession()
         val fixture = sample.copy(conversation = sample.conversation.sample())
@@ -1271,8 +1314,10 @@ class ContextBaselineTest {
                 idlePreviewEstimatedNetTokens = if (originals) 35858 else 20735,
                 idlePreviewRemainingTokens = if (originals) 19821 else 34944,
                 idlePreviewTargetCount = if (originals) 50 else 44,
-                idleDecisionCounts = mapOf("ACTIVE" to 8, "CURRENT" to 1,
-                    "OUTSIDE_RANGE" to if (originals) 11 else 17, "TRIM" to if (originals) 50 else 44),
+                // C10 classifies holds explicitly. ALL excludes no row: prose is kept,
+                // signed/server groups are protocol-limited, and recent batches count once.
+                idleDecisionCounts = mapOf("BODY_KEPT" to 8, "CURRENT" to 1, "RECENT_BATCH" to 8,
+                    "PROTOCOL" to if (originals) 3 else 9, "TRIM" to if (originals) 50 else 44),
             ),
             c031MixedServerAndThought = frozen.c031MixedServerAndThought.mapValues { (name, item) ->
                 if (!originals || name == "pure_local") item else item.copy(trimCount = 10,
@@ -1286,7 +1331,7 @@ class ContextBaselineTest {
             },
         )
         println("C07.1E controls $file: " + backlog["current_auto"] + " / " + sliding["current_auto"] + " wire=" + fingerprint(outboundDigests.joinToString(":")))
-        assertEquals("C01 with C03.1 representation and C07.1E automatic deltas", expected, snapshot)
+        assertEquals("C01 with C03.1 representation, C07.1E automatic and C10 reason deltas", expected, snapshot)
         assertEquals(190, outboundDigests.size)
         val expectedWire = if (originals) "df86e70ea2715cbed1fdc3f78da5ddea" else "c4691822d6c436f5d69999700103096f"
         assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))

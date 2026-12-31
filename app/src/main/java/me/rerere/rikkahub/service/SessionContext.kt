@@ -3,6 +3,10 @@ package me.rerere.rikkahub.service
 import me.rerere.rikkahub.data.ai.context.ResourcePolicy
 import me.rerere.rikkahub.data.ai.context.WorkloadPolicy
 import me.rerere.rikkahub.data.ai.context.ContextResearch
+import me.rerere.rikkahub.data.ai.context.MainInputWindow
+import me.rerere.rikkahub.data.ai.context.ManualFeedback
+import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.ai.context.NoteOrigins
 import me.rerere.rikkahub.data.ai.context.ResearchEvent
 import me.rerere.rikkahub.data.ai.context.ResearchLink
@@ -194,10 +198,7 @@ internal class SessionContext(
         // This is the first point after the *whole* batch, including any later siblings and notices.
         // An input-rejection retry repeats the receipt, never the agent request.
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
-        fun sampleScope() = with(history.state) {
-            SampleScope(route, history.nodeIds, excludedMessages,
-                policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) })
-        }
+        fun sampleScope() = history.sampleScope(route)
         var outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
         // Persist only the canonical source before the independent side effect. Neither a
         // blocked main request nor process death can make an uncertain purchase replayable.
@@ -268,7 +269,7 @@ internal class SessionContext(
         // A recompiled retry is still the same logical step. Keep its original no-change baseline.
         val baseline = input?.baseline?.takeIf { rejected != null } ?: prepared.baseline
         val now = System.currentTimeMillis()
-        val comparison = outlook.compare(baseline, prepared.budget)
+        val comparison = outlook.compare(baseline, prepared.budget).copy(deferred = prepared.deferred)
         val selected = prepared.budget.copy(comparison = comparison)
         input = PendingInput(scope, baseline, selected, now)
         preparedScope = result
@@ -348,6 +349,25 @@ internal class SessionContext(
 private fun maintenanceOrigin(requestId: String?) =
     if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
 
+private fun ContextHistory.sampleScope(route: String) = with(state) {
+    SampleScope(route, nodeIds, excludedMessages,
+        policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) })
+}
+
+// Anchor idle observations to a real selected response for the existing visibility filter.
+// No fabricated execution, duplicate transcript, or fallback across branches.
+private fun Conversation.manualResearch(journal: ContextJournal?): ContextResearch? {
+    if (journal == null || !journal.enabled.value) return null
+    val excluded = contextState.excludedMessages
+    for (node in messageNodes.asReversed()) {
+        val answer = node.selectedCandidate ?: continue
+        if (answer.id in excluded || answer.questionId in excluded || answer.originals.any { it.id in excluded }) continue
+        val step = answer.originals.lastOrNull { it is ModelStep } as? ModelStep ?: continue
+        return journal.open(ResearchLink(id, answer.id, step.executionId, step.id, Uuid.random()))
+    }
+    return null
+}
+
 /** The read-only debug view and the two clients use the same snapshot and the same projection. */
 internal suspend fun Conversation.manualPlan(
     target: LocalExecutionTarget?,
@@ -358,15 +378,31 @@ internal suspend fun Conversation.manualPlan(
     access: DataAccess = DataAccess(),
     meter: RequestMeter = AppRequestMeter,
     information: InformationPolicy = InformationPolicy.AGENT,
+    journal: ContextJournal? = null,
+    execute: Boolean = false,
+    samples: MainInputWindow? = null,
 ): Pair<MaintenancePlan, MaintenancePreview> {
     val model = target?.model ?: Model()
-    val plan = ContextHistory(this, access).planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
+    val history = ContextHistory(this, access)
+    val research = manualResearch(journal)
+    research?.record {
+        ResearchEvent.Manual(!execute, origin == MaintenanceOrigin.DEBUG, options.intent, options.scope,
+            options.goal, options.moveCompleted, options.includeActivated, options.includeRecent,
+            options.onlyTools, options.includeAttachments, options.protect.size)
+    }
+    val plan = history.planMaintenance(origin, options.intent, target?.setting, instructions = options.focus,
         model = model, options = options, params = target.replayParams(this) ?: TextGenerationParams(model),
-        meter = meter, information = information)
+        meter = meter, information = information, research = research)
+    val comparable = target?.let {
+        samples?.outlook(history.sampleScope(it.routeKey()), null, System.currentTimeMillis())
+    }
+    val feedback = comparable?.feedback?.run { ManualFeedback(preference.tokens, preference.percent, steps, measured, hits) }
     val preview = plan.preview(target?.model, target?.requestKey, offset, limit)
     // Bind even when the changed grant happened not to affect the current selection.
     val grant = fingerprint("${access.memorySource}:${access.historyScope}:${access.legacyMemoryScopes.sorted()}")
-    return plan to preview.copy(version = fingerprint("$maintenanceTarget:$grant:${preview.version}"))
+    val readBack = target?.capabilities?.supportsFunctions == true
+    return plan to preview.copy(version = fingerprint("$maintenanceTarget:$grant:$readBack:${preview.version}"),
+        readBack = readBack, feedback = feedback, lastDeferred = comparable?.prior?.lastOrNull()?.change?.deferred)
 }
 
 internal suspend fun ConversationSession.handoffBinding(turn: ChatTurnContext): (ConversationContext?) -> Unit {
@@ -421,21 +457,47 @@ internal suspend fun runTrackedCompaction(
             manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
         } else manager.applyManual(approved, start)
         reportStage("persisting")
-        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = { persisted = true }) {
+        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = {
+            persisted = true
+            approved?.research?.result(ResearchStage.COMMITTED)
+        }) {
             validateTarget(if (persisted) compacted.state else null)
         }
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
         onRefresh(session, null)
     } catch (e: CancellationException) {
+        if (!persisted) approved?.research?.result(ResearchStage.CANCELLED)
         diagnostics.record(session.id, "compress", "cancelled", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, currentStage, DebugExecution.CANCELLED, persisted = persisted)
         onRefresh(session, null)
         throw e
     } catch (e: Exception) {
+        if (!persisted) approved?.research?.result(ResearchStage.FAILED)
         diagnostics.record(session.id, "compress", "failed", requestId = debugRequestId, error = e)
         diagnostics.progress(debugRequestId, currentStage, DebugExecution.FAILED, persisted = persisted, error = e)
         onRefresh(session, null)
+        throw e
+    }
+}
+
+internal suspend fun ConversationSession.applyLocalMaintenance(
+    plan: MaintenancePlan,
+    start: Long,
+    meter: RequestMeter,
+    validate: (Conversation) -> Unit,
+) {
+    require(!plan.requiresModel)
+    var persisted = false
+    try {
+        val next = ContextManager(null, meter = meter) { _, _ -> error("Local maintenance cannot call a model") }
+            .applyManual(plan, start)
+        commitContext(plan.window.history, next.state, requireIdle = true, onAcknowledged = {
+            persisted = true
+            plan.research?.result(ResearchStage.COMMITTED)
+        }) { validate(it) }
+    } catch (e: Exception) {
+        if (!persisted) plan.research?.result(if (e is CancellationException) ResearchStage.CANCELLED else ResearchStage.FAILED)
         throw e
     }
 }
@@ -518,7 +580,8 @@ internal class ConversationContextController(
             val settings = settingsStore.awaitLoaded()
             chat.manualPlan(
                 settings.localTarget(chat), options, MaintenanceOrigin.USER,
-                access = settings.dataAccess(chat), meter = meter,
+                access = settings.dataAccess(chat), meter = meter, journal = diagnostics.contextJournal,
+                samples = session.mainInputs,
             ).second
         }
 
@@ -533,11 +596,20 @@ internal class ConversationContextController(
         val chat = session.committed.value
         val inputs = settings.compressionInputs(chat)
         val (plan, preview) = chat.manualPlan(inputs.resources.target, action.options, maintenanceOrigin(debugRequestId),
-            access = inputs.resources.access, meter = meter)
-        preview.requireApproval(action.options, action.version, action.confirmModel)
+            access = inputs.resources.access, meter = meter, journal = diagnostics.contextJournal, execute = true,
+            samples = session.mainInputs)
+        try {
+            preview.requireApproval(action.options, action.version, action.confirmModel)
+        } catch (e: ContextStateException) {
+            plan.research?.result(if (e.errorCode == "STALE_MAINTENANCE") ResearchStage.STALE else ResearchStage.BLOCKED)
+            throw e
+        }
         currentCoroutineContext().ensureActive()
         val history = plan.window.history
-        if (!preview.canApply) return@withContext preview
+        if (!preview.canApply) {
+            plan.research?.result(ResearchStage.BLOCKED)
+            return@withContext preview
+        }
         if (plan.requiresModel) {
             synchronized(session) {
                 check(session.getJob() == null)
@@ -554,8 +626,7 @@ internal class ConversationContextController(
                 }
             }
         } else {
-            val next = ContextManager(null, meter = meter) { _, _ -> error("Local maintenance cannot call a model") }.applyManual(plan, start)
-            session.commitContext(history, next.state, requireIdle = true) {
+            session.applyLocalMaintenance(plan, start, meter) {
                 requireBinding(it, inputs.resources.target, inputs.resources.access)
             }
         }
@@ -682,6 +753,7 @@ internal class ConversationContextController(
                     live = { settingsStore.settingsFlow.value.liveTurn(session.committed.value, checkNotNull(approved.config), compression = true) },
                     meter = meter,
                 )
+                turn.scope.research = plan?.research
                 tracking = true
                 runTrackedCompaction(
                     session = session,

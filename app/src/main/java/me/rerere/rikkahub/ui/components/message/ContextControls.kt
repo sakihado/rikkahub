@@ -252,7 +252,11 @@ private fun ContextSheet(
                         }
                         Text("${record.reason} · ${record.result} · ${record.elapsedMs} ms\n" +
                             (record.decisionInput?.let { "决策输入 $it（$basis）· 实测基准 ${record.reportedBase ?: "—"}\n" } ?: "") +
-                            "本地估算 ${record.before} → ${record.afterTrim} → ${record.after} tokens · 目标 ${record.target}\n" +
+                            (if (record.manualIntent != null) "历史估算" else "本地估算") +
+                            " ${record.before} → ${record.afterTrim} → ${record.after} tokens" +
+                            (if (record.manualIntent == null || record.shortfall != null) " · 目标 ${record.target}" else "") +
+                            " · 摘要调用 ${record.summaryCalls ?: "—"}\n" +
+                            (record.folded?.let { "连参数精简 $it 项 · 合并索引 ${record.indexed ?: "—"} 项\n" } ?: "") +
                             "预计释放 ${record.estimatedNetTokens ?: "—"} · 复测释放 ${record.before - record.after} tokens\n" +
                             "保护 ${record.protectedCount} 项 · 近期正文 ${record.recentTokens} · 保留 ${record.batches} 批 · 裁剪 ${record.trimmed} 项 · 附件 ${record.attachments}" +
                             (record.shortfall?.takeIf { it > 0 }?.let { "\n距目标还差 $it tokens" } ?: ""),
@@ -343,6 +347,7 @@ private fun ContextSheet(
                         }
                         is ContextPage.Summary -> {
                             Heading("压缩本条消息")
+                            Text("生成预览会调用模型，可能产生费用。确认前不修改历史。")
                             var focus by remember { mutableStateOf("") }
                             var draft by remember { mutableStateOf(status.summary.orEmpty()) }
                             var trim by remember { mutableStateOf(status.summary == null && status.allows(ContextAction.TRIM)) }

@@ -36,8 +36,26 @@ data class MaintenanceOptions(
     val focus: String = "",
     // Opt-in representation only. Never infer a wider scope from old TRIM_ONLY/MAX options.
     val compactReads: Boolean = false,
+    // Independent, one-confirmation grants. Never derive them from a legacy goal or protection switch.
+    val moveCompleted: Boolean = false,
+    val includeActivated: Boolean = false,
+    val includeRecent: Boolean = false,
+    val toolsOnly: Boolean = false,
 ) {
+    internal val onlyTools get() = intent == MaintenanceIntent.CLEAN_TOOLS || toolsOnly
+    internal val sizeGoal get() = goal == MaintenanceGoal.SIZE || goal == MaintenanceGoal.RELEASE
+    internal val indexReads get() = compactReads || moveCompleted
+
     init {
+        require(!toolsOnly || intent == MaintenanceIntent.TARGET)
+        require(!moveCompleted || intent == MaintenanceIntent.CLEAN_TOOLS)
+        require(!includeActivated || moveCompleted)
+        require(!includeRecent || intent.directed && !onlyTools)
+        require(!onlyTools || !includeAttachments && focus.isBlank())
+        if (intent.directed) {
+            require(protectActive)
+            require((intent == MaintenanceIntent.TARGET) == (goal == MaintenanceGoal.SIZE || goal == MaintenanceGoal.RELEASE))
+        }
         require(!compactReads || intent == MaintenanceIntent.TRIM_ONLY && goal == MaintenanceGoal.MAX &&
             protectActive && !includeAttachments)
         require((scope in setOf(MaintenanceScope.AUTO, MaintenanceScope.ALL)) == (messageId == null))
@@ -48,7 +66,7 @@ data class MaintenanceOptions(
     }
 
     internal fun target(before: Int): Int? = when (goal) {
-        MaintenanceGoal.AUTO -> null
+        MaintenanceGoal.AUTO -> if (intent.directed) 0 else null
         MaintenanceGoal.RELEASE -> before - checkNotNull(tokens)
         MaintenanceGoal.SIZE -> tokens
         MaintenanceGoal.MAX -> 0
@@ -156,6 +174,10 @@ data class MaintenanceRow(
     val cuts: List<Int>,
     val trim: Int,
     val handoff: Int,
+    val references: Int = 0,
+    val folded: Int = 0,
+    val indexed: Int = 0,
+    val retainedTools: Map<String, Int> = emptyMap(),
 )
 
 @Serializable
@@ -174,6 +196,12 @@ data class MaintenancePreview(
     val rows: List<MaintenanceRow>,
     val nextOffset: Int? = null,
     val indexedCalls: Int = 0,
+    val tools: ManualTools? = null,
+    val readBack: Boolean = false,
+    val target: Int? = null,
+    val limitation: String? = null,
+    val feedback: ManualFeedback? = null,
+    val lastDeferred: String? = null,
 )
 
 internal fun MaintenancePlan.preview(
@@ -188,33 +216,52 @@ internal fun MaintenancePlan.preview(
     val trims = (targets.map { it.messageId } + attachments.map { it.messageId }).groupingBy { it }.eachCount()
     val replaced = decisions.asSequence().filter { it.value == MaintenanceDecision.HANDOFF }
         .groupingBy { it.key.messageId }.eachCount()
+    val changed = targets.groupBy { it.messageId }
+    val retained = decisions.entries.filter { it.value != MaintenanceDecision.TRIM && it.value != MaintenanceDecision.HANDOFF &&
+        history.units(it.key.messageId)[it.key.index].batch != null }.groupBy { it.key.messageId }
     val rows = history.modelBranch.drop(offset).take(limit).map { message ->
         val cuts = if (message.role == MessageRole.ASSISTANT && message.parts.any { it is UIMessagePart.Tool }) {
             ContextPlanner.completedPrefixes(history, message.id, window.keepSteps).map { it.throughParts }
         } else emptyList()
+        val local = changed[message.id].orEmpty()
         MaintenanceRow(message.id, history.position(message) + 1, message.id in phases, cuts,
-            trims[message.id] ?: 0, replaced[message.id] ?: 0)
+            trims[message.id] ?: 0, replaced[message.id] ?: 0, local.count { !it.foldCall },
+            local.count { it.foldCall && !it.compact }, local.count { it.compact },
+            retained[message.id].orEmpty().groupingBy { it.value.name }.eachCount())
     }
-    val shortfall = options.target(window.before)?.takeUnless { options.goal == MaintenanceGoal.MAX }?.let {
+    val shortfall = options.target(window.before)?.takeIf { options.sizeGoal }?.let {
         (window.before.toLong() - it - estimatedNetTokens).coerceAtLeast(0L)
     }
     val version = fingerprint(buildString {
         append(history.maintenanceVersion(model, requestKey)).append(':').append(JsonInstant.encodeToString(options))
         append(':').append(estimatedNetTokens).append(':').append(handoff?.inputTokens).append(':').append(handoff?.slices)
         for (entry in reused) append(":s:${entry.id}")
+        for (entry in candidate.state.decisionReferences - history.state.decisionReferences) {
+            append(":d:${entry.source}:${entry.anchor}:${entry.version}")
+        }
         for (step in targets) append(":t:${step.messageId}:${step.partIndex}:${step.foldCall}:${step.compact}")
-        if (options.compactReads) for (group in candidate.readIndexes) append(":g:${group.ref}")
+        if (options.indexReads) for (group in candidate.readIndexes) append(":g:${group.ref}")
         for (item in attachments) append(":a:${item.messageId}:${item.partIndex}:${item.bytes}")
     })
-    return MaintenancePreview(version, skipReason ?: reason ?: "sufficient", window.before, estimatedNetTokens,
-        shortfall, requiresModel, handoff?.inputTokens, attachments.size, reused.size,
-        requiresModel || candidate !== history, decisions.values.groupingBy { it.name }.eachCount(),
-        rows, (offset + rows.size).takeIf { it < history.modelBranch.size }, targets.count { it.compact })
+    val canApply = requiresModel || candidate !== history
+    val explanation = if (canApply) reason ?: "manual" else skipReason ?: reason ?: "sufficient"
+    return MaintenancePreview(version, explanation, window.before, estimatedNetTokens,
+        shortfall, requiresModel, handoff?.inputTokens, attachments.size,
+        reused.size + decisions.values.count { it == MaintenanceDecision.REUSED },
+        canApply, decisions.values.groupingBy { it.name }.eachCount(),
+        rows, (offset + rows.size).takeIf { it < history.modelBranch.size }, targets.count { it.compact },
+        inspection?.summary, target = window.requested?.takeIf { options.sizeGoal }?.coerceAtLeast(0),
+        limitation = when {
+            (shortfall ?: 0) <= 0 -> null
+            handoff != null -> "single_handoff"
+            options.onlyTools || intent == MaintenanceIntent.TRIM_ONLY -> "tools_only"
+            else -> skipReason ?: deferred ?: "no_safe_range"
+        })
 }
 
 internal fun MaintenancePreview.requireApproval(options: MaintenanceOptions, confirmed: String, confirmModel: Boolean) {
     if (version != confirmed) throw ContextStateException("STALE_MAINTENANCE", "维护范围或目标已变化，请重新预览")
-    if (requiresModel && options.intent == MaintenanceIntent.SMART && !confirmModel) {
-        throw ContextStateException("CONFIRM_MODEL", "本次智能维护需要调用模型，请先确认")
+    if (requiresModel && options.intent != MaintenanceIntent.HANDOFF && !confirmModel) {
+        throw ContextStateException("CONFIRM_MODEL", "本次整理需要调用模型，请先确认")
     }
 }

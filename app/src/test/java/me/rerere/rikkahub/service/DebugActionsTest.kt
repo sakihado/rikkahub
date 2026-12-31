@@ -190,6 +190,40 @@ class DebugActionsTest {
         assertFalse("parts" in omitted || "sources" in omitted)
     }
 
+    @Test fun `web and debug cannot combine grants or reuse a preview across material choices`() = runTest {
+        val answer = UIMessage.assistant("early condition ".repeat(2000))
+        val source = chat.bindConfig(settings).copy(messageNodes = listOf(node, MessageNode.of(answer),
+            MessageNode.of(UIMessage.user("continue"))))
+        val target = settings.localTarget(source)
+        val access = settings.localOptions(source).resources.access
+        val options = MaintenanceOptions(MaintenanceIntent.FINISHED, includeRecent = true, focus = "private focus")
+        val fields = """"options":${JsonInstant.encodeToString(options)}"""
+        val result = read(""""view":"maintenance",$fields""", source)
+        val preview = JsonInstant.decodeFromString<MaintenancePreview>(result.toString())
+        val web = kotlinx.serialization.json.Json.decodeFromString<me.rerere.rikkahub.web.dto.MaintainRequest>(
+            """{$fields,"version":"${preview.version}","confirmModel":true}""")
+        val android = source.manualPlan(target, options, MaintenanceOrigin.USER, access = access).second
+        assertEquals(android, preview)
+        assertTrue(preview.requiresModel)
+        assertFalse(source.manualPlan(null, options, MaintenanceOrigin.USER, access = access).second.readBack)
+        assertFalse("private focus" in result.toString() || "early condition" in result.toString())
+        android.requireApproval(web.options, web.version, web.confirmModel)
+        val paid = action(""""action":"maintain",$fields,"version":"${web.version}","confirmModel":true""")
+        assertTrue(paid.requiresModel)
+        for (change in listOf(options.copy(includeRecent = false), options.copy(includeAttachments = true),
+            options.copy(protect = listOf(answer.id)))) {
+            val rebuilt = source.manualPlan(target, change, MaintenanceOrigin.DEBUG, access = access).second
+            assertTrue(runCatching { rebuilt.requireApproval(change, web.version, true) }.isFailure)
+        }
+        for (invalid in listOf("""{"intent":"SMART","moveCompleted":true}""",
+            """{"intent":"CLEAN_TOOLS","includeActivated":true}""",
+            """{"intent":"TARGET","goal":"SIZE","tokens":1,"toolsOnly":true,"includeAttachments":true}""")) {
+            assertTrue(runCatching { read(""""view":"maintenance","options":$invalid""", source) }.isFailure)
+        }
+        val old = args(""""options":{"intent":"TRIM_ONLY","goal":"MAX","protectActive":false}""").maintenanceOptions()
+        assertFalse(old.moveCompleted || old.includeActivated || old.indexReads)
+    }
+
     @Test
     fun `maintenance read is local paged and equivalent to the separately approved command`() = runTest {
         val current = UIMessage.user("next")

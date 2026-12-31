@@ -79,6 +79,7 @@ data class InputComparison(
     val additionalRewrite: Int?,
     val growth: Int?,
     val feedback: PreferenceFeedback?,
+    val deferred: String? = null,
 )
 
 /** One bounded, single-writer window per live session. No retained requests, paths, tool closures,
@@ -108,6 +109,7 @@ class MainInputWindow {
         now: Long,
     ): InputComparison = outlook(current, rates, now).compare(baseline, selected)
 
+    @Synchronized
     fun outlook(current: SampleScope, rates: RequestRates?, now: Long): InputOutlook {
         val comparable = scope?.let(current::continues) == true
         val prior = if (comparable) recent else emptyList()
@@ -116,6 +118,7 @@ class MainInputWindow {
     }
 
     /** Only an adopted main response calls this. Retry attempts and tool receipts are not steps. */
+    @Synchronized
     fun complete(
         current: SampleScope,
         stepId: Uuid?,

@@ -87,6 +87,70 @@ class ManualMaintenanceTest {
     }
 
     @Test
+    fun `150K history goal proposes one summary and reports actual shortfall without retry`() = runTest {
+        val old = UIMessage.assistant("early condition ".repeat(14_000))
+        val recent = UIMessage.assistant("last condition ".repeat(1_000))
+        val current = UIMessage.user("protected payload ".repeat(38_000))
+        val history = ContextHistory(listOf(question, old, UIMessage.user("next"), recent, current), state)
+        val finished = MaintenanceOptions(MaintenanceIntent.FINISHED, MaintenanceScope.ALL)
+        val goal = finished.copy(intent = MaintenanceIntent.TARGET, goal = MaintenanceGoal.SIZE, tokens = 150_000)
+        val plan = history.plan(goal)
+        val preview = plan.preview(model, null)
+        assertEquals(150_000, preview.target)
+        assertTrue(preview.requiresModel)
+        assertTrue(preview.shortfall!! > 0)
+        assertEquals(listOf(question, old), plan.handoff!!.projection.messages)
+        assertTrue(history.plan(finished).requiresModel)
+        assertFalse(history.plan(goal.copy(toolsOnly = true)).requiresModel)
+        assertFalse(history.plan(goal.copy(tokens = 400_000)).preview(model, null).canApply)
+        assertFalse(history.plan(goal.copy(scope = MaintenanceScope.MESSAGE, messageId = recent.id)).requiresModel)
+        assertTrue(runCatching { preview.requireApproval(goal, preview.version, false) }.isFailure)
+        for (option in listOf(goal.copy(includeRecent = true), goal.copy(includeAttachments = true),
+            goal.copy(protect = listOf(recent.id)), goal.copy(scope = MaintenanceScope.BEFORE, messageId = current.id))) {
+            val changed = history.plan(option)
+            if (option.includeRecent) assertTrue(recent in changed.handoff!!.projection.messages)
+            assertTrue(runCatching { changed.preview(model, null).requireApproval(option, preview.version, true) }.isFailure)
+        }
+        val edited = old.copy(parts = listOf(UIMessagePart.Text("other condition ".repeat(14_000))))
+        val updated = history.copy(original = history.original.map { if (it == old) edited else it })
+        assertTrue(runCatching { updated.plan(goal).preview(model, null).requireApproval(goal, preview.version, true) }.isFailure)
+        var calls = 0
+        val applied = ContextManager(null) { _, _ -> calls++; "longer than expected ".repeat(3000) }
+            .applyManual(plan, System.nanoTime())
+        assertEquals(1, calls)
+        val record = applied.state.records.single()
+        assertEquals("handoff", record.result)
+        assertEquals(1, record.summaryCalls)
+        assertEquals(record.after - 150_000L, record.shortfall)
+        assertEquals(1, applied.state.checkpoints.size)
+        println("C10 target ${preview.before} -> ${preview.before - preview.estimatedNetTokens} -> ${record.after}, short=${record.shortfall}")
+    }
+
+    @Test fun `a finished phase never buys a second summary and size may stop at an earlier exchange`() = runTest {
+        val earlier = UIMessage.assistant("old findings ".repeat(1800))
+        val later = UIMessage.assistant("new findings ".repeat(2300))
+        val rows = listOf(question, earlier, UIMessage.user("again"), later, UIMessage.user("new task"))
+        val base = ContextHistory(rows, state)
+        val end = WorkChange(base.ids.take(2), 1, checkNotNull(base.workSources.version(1, 2)), WorkPatch(endPhase = true))
+        val history = base.copy(state = state.copy(work = listOf(end)))
+        val size = MaintenanceOptions(MaintenanceIntent.TARGET, MaintenanceScope.ALL, includeRecent = true,
+            goal = MaintenanceGoal.SIZE, tokens = 1)
+        val selected = history.plan(size)
+        assertEquals(listOf(question, earlier), selected.handoff!!.projection.messages)
+        assertEquals("single_handoff", selected.preview(model, null).limitation)
+        val targeted = history.plan(size.copy(scope = MaintenanceScope.PHASE, messageId = earlier.id))
+        assertEquals(selected.handoff!!.slices, targeted.handoff!!.slices)
+        val called = mutableListOf<List<UIMessage>>()
+        val applied = ContextManager(null) { source, _ -> called.add(source.messages); "summary" }
+            .applyManual(selected, System.nanoTime())
+        assertEquals(listOf(listOf(question, earlier)), called)
+        assertTrue(later in applied.active)
+        assertTrue(applied.state.records.single().shortfall!! > 0)
+        val minimum = base.plan(size.copy(goal = MaintenanceGoal.RELEASE, tokens = 1))
+        assertEquals(listOf(question, earlier), minimum.handoff!!.projection.messages)
+    }
+
+    @Test
     fun `smart is a free no-op at low pressure and binds a paid call to choices target and scope`() = runTest {
         val large = UIMessage.assistant("long evidence".repeat(7000))
         val history = ContextHistory(listOf(question, large, UIMessage.user("continue")), state)

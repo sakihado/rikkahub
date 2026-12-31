@@ -81,10 +81,10 @@ internal fun ContextHistory.restoreActive(window: ProtectionWindow, room: Int, p
 }
 
 /** Reuse an existing handoff before paying for another one. Current protections always win. */
-internal fun ContextHistory.reuseStages(window: ProtectionWindow, relax: Boolean): ContextHistory {
+internal fun ContextHistory.reusableStages(window: ProtectionWindow, relax: Boolean): List<ContextCheckpoint> {
     val current = facts.inputs
     val live = modelBranch.lastOrNull()?.id
-    val reusable = stages.filter { stage ->
+    return stages.filter { stage ->
         stage.reversible && !stage.applied && stage.replaced.orEmpty().all { slice ->
             slice.messageId !in current && slice.parts.all { index ->
                 val unit = units(slice.messageId)[index]
@@ -94,5 +94,9 @@ internal fun ContextHistory.reuseStages(window: ProtectionWindow, relax: Boolean
             }
         }
     }
-    return view(reusable, expanded = false)
 }
+
+internal fun ContextHistory.collapse(stage: ContextCheckpoint) = view(listOf(stage), expanded = false)
+
+internal fun ContextHistory.reuseStages(window: ProtectionWindow, relax: Boolean) =
+    view(reusableStages(window, relax), expanded = false)

@@ -20,12 +20,14 @@ internal fun ContextHistory.resources(
     information: InformationPolicy = InformationPolicy.AGENT,
 ) = ResourceSnapshot(baseline, mode, state.policy.triggerTokens, options?.target(baseline.inputTokens), rejected,
     facts.running, work.phaseEnd != null, canMeasure, (canMeasure || options != null) &&
-        (stages.any { !it.applied } || mode == SelectionMode.AUTOMATIC && work.decisions.isNotEmpty() && work.phaseEnd != null),
+        (stages.any { !it.applied } || (mode == SelectionMode.AUTOMATIC || options?.intent?.directed == true) &&
+            work.decisions.isNotEmpty() && work.phaseEnd != null),
     options?.includeAttachments == true, attachmentsOnly, state.lastUnproductiveSource, preview = options != null,
     targetPercent = state.policy.targetPercent, expansionPercent = state.policy.expansionPercent,
-    allowHandoff = mode == SelectionMode.MANUAL || mode == SelectionMode.HANDOFF || state.policy.canHandoff,
+    allowHandoff = mode == SelectionMode.MANUAL || mode == SelectionMode.HANDOFF ||
+        mode != SelectionMode.TRIM && state.policy.canHandoff,
     outlook = outlook, canRestore = state.trimmed.isNotEmpty() || stages.any { it.applied && it.reversible },
-    redundancy = lazy { facts.hasRedundancy(information) })
+    redundancy = lazy { facts.hasRedundancy(information) }, directed = options?.intent?.directed == true)
 
 /** One preparation owns the bindings. A policy can request a projection, not supply a history,
  * a provider or offsets. Reconstruct only from the exact offers issued in this preparation. */
@@ -72,9 +74,9 @@ internal class HistoryCandidates(
         require(!input.explicit && !input.attachmentsOnly)
         if (!inspected) {
             inspected = true
-            if (input.smart && history.units.none { it.canTrim && window.allows(it) &&
+            if (!input.directed && input.smart && history.units.none { it.canTrim && window.allows(it) &&
                     (input.emergency(input.baseline) || !window.soft(it.batch)) }) return emptyList()
-            val sizes = history.trimStats(provider, params = params, meter = meter)
+            val sizes = history.trimStats(provider, params = params, meter = meter, includeSmall = input.directed)
             val compact = window.compactReads(provider, params, meter)
             val indexed = compact.flatten().mapTo(mutableSetOf()) { it.messageId }
             val regular = history.trimCandidates(sizes).filterNot { it.messageId in indexed }
@@ -168,6 +170,21 @@ internal class HistoryCandidates(
     override suspend fun reuse(base: LocalOption, borrow: Boolean): LocalOption? {
         require(input.smart && input.canReuse && (!borrow || input.emergency(base.budget)))
         val before = views.getValue(base).history
+        if (input.directed) {
+            // Reuse the exact opening before considering any lossy stage. Offer one
+            // complete change at a time; the runtime checks the remaining need.
+            val copy = before.reuseDecisions(window)
+            if (copy !== before) {
+                val tested = project(base, copy, changes(before, copy), Comparison.REUSE)
+                if (tested != null && tested.budget.localTokens < base.budget.localTokens) return tested
+            }
+            for (stage in before.reusableStages(window, false)) {
+                val next = before.collapse(stage)
+                val tested = project(base, next, changes(before, next), Comparison.REUSE)
+                if (tested != null && tested.budget.localTokens < base.budget.localTokens) return tested
+            }
+            return base
+        }
         val stages = before.reuseStages(window, borrow)
         val next = if (input.mode == SelectionMode.AUTOMATIC) stages.reuseDecisions(window) else stages
         if (next === before) return base
@@ -195,7 +212,7 @@ internal class HistoryCandidates(
         require(!borrow || input.emergency(base.budget))
         val candidate = views.getValue(base).history
         val capacity = HandoffBudget(model, provider, base.budget.takeIf { target != null }, target ?: window.target,
-            history.state.policy.strictInputTokens, params, meter, policy)
+            history.state.policy.strictInputTokens, params, meter, policy, directed = input.directed)
         val phase = if (closed) history.work.phaseEnd?.let { HandoffRange.Phase(it.branch.last()) } else null
         val plan = try {
             candidate.handoffPlan(window, explicit = input.explicit, relax = borrow, budget = capacity,
@@ -204,8 +221,13 @@ internal class HistoryCandidates(
             throw cancelled
         } catch (error: Exception) {
             if (input.explicit || input.automatic && !base.budget.canSendChat) throw error
-            failure = "handoff_failed"
-            onFailure(error)
+            if (input.directed && error is ContextStateException &&
+                (error.budgetExceeded || error.errorCode == "HANDOFF_OUTPUT_LIMIT")) {
+                failure = "handoff_budget"
+            } else {
+                failure = "handoff_failed"
+                onFailure(error)
+            }
             null
         }
         if (plan == null) {
@@ -261,7 +283,8 @@ internal class HistoryCandidates(
                 !inspected -> TrimAvailability.NOT_EXAMINED
                 groups.isEmpty() -> TrimAvailability.NO_CANDIDATE
                 else -> TrimAvailability.NOT_SELECTED
-            })
+            }, if (window.manual == null) null else ManualInspection(window, view.history, groups, meter.replayTarget(provider, params)),
+            observer)
         if (observer != null && inspected && window.evaluatedSignals.isNotEmpty()) {
             val marked = window.evaluatedSignals.filterValues { UseSignal.PROCESSED in it }.keys
             if (marked.isNotEmpty()) {

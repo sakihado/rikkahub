@@ -18,7 +18,7 @@ export function Maintenance({
   const tr = (key: string) => t(`context.${key}`);
   const [open, setOpen] = React.useState(false);
   const [options, setOptions] = React.useState<MaintenanceOptions>({
-    intent: "SMART",
+    intent: "CLEAN_TOOLS",
     scope: "AUTO",
     goal: "AUTO",
     protect: [],
@@ -50,6 +50,7 @@ export function Maintenance({
           signal,
         });
         if (!signal.aborted) {
+          setError("");
           setPlan(valid ? result : undefined);
           setRows(result.rows);
         }
@@ -64,7 +65,7 @@ export function Maintenance({
   }, [base, open, options, valid, disabled, running]);
   async function apply() {
     if (!plan) return;
-    const confirmModel = options.intent === "SMART" && plan.requiresModel;
+    const confirmModel = plan.requiresModel;
     if (confirmModel && !window.confirm(tr("confirmModel"))) return;
     setError("");
     setRunning(true);
@@ -78,6 +79,34 @@ export function Maintenance({
       setRunning(false);
     }
   }
+  const local = options.intent === "CLEAN_TOOLS" || !!options.toolsOnly;
+  const toggle = (
+    field:
+      | "toolsOnly"
+      | "moveCompleted"
+      | "includeActivated"
+      | "includeRecent"
+      | "includeAttachments",
+  ) => (
+    <label>
+      <input
+        type="checkbox"
+        checked={!!options[field]}
+        onChange={(e) =>
+          patch({
+            [field]: e.target.checked,
+            ...(field === "moveCompleted" && { includeActivated: undefined }),
+            ...(field === "toolsOnly" && {
+              includeRecent: undefined,
+              includeAttachments: undefined,
+              focus: undefined,
+            }),
+          })
+        }
+      />{" "}
+      {tr(field)}
+    </label>
+  );
   const selected = rows.find((row) => row.messageId === options.messageId);
   const targets = rows.filter((row) =>
     options.scope === "PHASE" ? row.phase : options.scope !== "BATCHES" || row.cuts.length,
@@ -93,7 +122,16 @@ export function Maintenance({
             [field]: e.target.value,
             ...(field === "scope" && { messageId: undefined, throughParts: undefined }),
             ...(field === "goal" && { tokens: undefined }),
-            ...(field === "intent" && { focus: undefined }),
+            ...(field === "intent" && {
+              goal: e.target.value === "TARGET" ? "SIZE" : "AUTO",
+              tokens: undefined,
+              focus: undefined,
+              includeAttachments: undefined,
+              toolsOnly: undefined,
+              includeRecent: undefined,
+              moveCompleted: undefined,
+              includeActivated: undefined,
+            }),
           })
         }
       >
@@ -108,13 +146,33 @@ export function Maintenance({
   return (
     <details
       onToggle={(e) => {
+        if (e.target !== e.currentTarget) return;
         setOpen(e.currentTarget.open);
         setPlan(undefined);
       }}
     >
       <summary className="cursor-pointer">{tr("bulk")}</summary>
       <fieldset disabled={disabled || running} className="mt-3 flex flex-col gap-3 text-sm">
-        {choice("intent", ["SMART", "TRIM_ONLY", "HANDOFF"])}
+        {choice("intent", ["CLEAN_TOOLS", "FINISHED", "TARGET"])}
+        {options.intent === "CLEAN_TOOLS" && (
+          <>
+            <p>{tr("preserveText")}</p>
+            {toggle("moveCompleted")}
+            {options.moveCompleted && toggle("includeActivated")}
+          </>
+        )}
+        {options.intent === "TARGET" && (
+          <>
+            {choice("goal", ["SIZE", "RELEASE"])}
+            {toggle("toolsOnly")}
+          </>
+        )}
+        {!local && (
+          <>
+            {toggle("includeRecent")}
+            {toggle("includeAttachments")}
+          </>
+        )}
         {choice("scope", ["AUTO", "ALL", "BEFORE", "MESSAGE", "PHASE", "BATCHES"])}
         {needsMessage && (
           <select
@@ -148,7 +206,6 @@ export function Maintenance({
             ))}
           </select>
         )}
-        {choice("goal", ["AUTO", "RELEASE", "SIZE", "MAX"])}
         {([...(needsAmount ? ["tokens" as const] : []), "keepTurns", "keepSteps"] as const).map(
           (field) => (
             <label key={field}>
@@ -167,31 +224,23 @@ export function Maintenance({
             </label>
           ),
         )}
-        <label>
-          <input
-            type="checkbox"
-            checked={options.protectActive ?? true}
-            onChange={(e) => patch({ protectActive: e.target.checked })}
-          />{" "}
-          {tr("protectActive")}
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={options.includeAttachments ?? false}
-            onChange={(e) => patch({ includeAttachments: e.target.checked })}
-          />{" "}
-          {tr("includeAttachments")}
-        </label>
         <details>
           <summary>
             {tr("extraProtect")} ({options.protect.length})
           </summary>
+          {!!options.protect.length && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => patch({ protect: [] })}>
+              {tr("clearExceptions")}
+            </Button>
+          )}
           <div className="flex max-h-36 flex-wrap gap-2 overflow-auto py-1">
             {rows.map((row) => (
               <label key={row.messageId}>
                 <input
                   type="checkbox"
+                  disabled={
+                    !options.protect.includes(row.messageId) && options.protect.length >= 100
+                  }
                   checked={options.protect.includes(row.messageId)}
                   onChange={(e) =>
                     patch({
@@ -206,7 +255,7 @@ export function Maintenance({
             ))}
           </div>
         </details>
-        {options.intent !== "TRIM_ONLY" && (
+        {!local && (
           <Textarea
             placeholder={tr("focus")}
             value={options.focus ?? ""}
@@ -216,7 +265,62 @@ export function Maintenance({
         )}
         {error && <p role="alert">{error}</p>}
         {plan && (
-          <div className="bg-muted space-y-1 rounded p-3" aria-live="polite">
+          <div className="bg-muted space-y-2 rounded p-3" aria-live="polite">
+            <p className="font-medium">
+              {tr("historyOnly")} · {plan.before} → {plan.before - plan.estimatedNetTokens} tokens
+              {plan.target != null && ` · ${tr("goal")} ${plan.target}`}
+            </p>
+            {plan.lastDeferred && (
+              <p>
+                {tr("lastDeferred")}: {tr(`why.${plan.lastDeferred}`)}
+              </p>
+            )}
+            {plan.feedback && (
+              <p>
+                {tr("recentHits")} {plan.feedback.preference} / {plan.feedback.percent}% ·{" "}
+                {tr("trusted")} {plan.feedback.trusted}/{plan.feedback.samples} · {tr("hits")}{" "}
+                {plan.feedback.trusted ? plan.feedback.hits : "—"}
+              </p>
+            )}
+            {plan.tools && (
+              <>
+                <p>
+                  {tr("working")} {plan.tools.working} · {tr("activated")} {plan.tools.activated} (≈{" "}
+                  {plan.tools.activatedTokens} tokens) · {tr("mandatory")} {plan.tools.mandatory} ·{" "}
+                  {tr("otherTools")} {plan.tools.other}
+                </p>
+                <p>
+                  {tr("releasable")} ≈ {plan.tools.releasable} tokens · {tr("indexed")}{" "}
+                  {plan.indexedCalls} · {tr("fallback")} {plan.tools.fallback}
+                </p>
+                <p>
+                  {tr("residual")} ≈ {plan.tools.arguments} / {plan.tools.results} /{" "}
+                  {plan.tools.references} tokens
+                </p>
+                <p>{tr(plan.readBack ? "readBack" : "manualRestore")}</p>
+                <details>
+                  <summary className="cursor-pointer">{tr("toolRows")}</summary>
+                  <div className="max-h-40 overflow-auto">
+                    {plan.rows
+                      .filter(
+                        (row) =>
+                          row.references ||
+                          row.folded ||
+                          row.indexed ||
+                          Object.keys(row.retainedTools).length,
+                      )
+                      .map((row) => (
+                        <p key={row.messageId}>
+                          #{row.number} · {row.references} / {row.folded} / {row.indexed}{" "}
+                          {Object.entries(row.retainedTools)
+                            .map(([key, n]) => `${tr(`kept.${key}`)} ${n}`)
+                            .join(" · ")}
+                        </p>
+                      ))}
+                  </div>
+                </details>
+              </>
+            )}
             <p>
               {tr(`why.${plan.reason}`)} · {tr("estimate")} {plan.estimatedNetTokens} /{" "}
               {plan.before} tokens
@@ -239,13 +343,14 @@ export function Maintenance({
             <p>
               {tr("retained")}{" "}
               {Object.entries(plan.counts)
-                .filter(([key]) => !["HANDOFF", "TRIM"].includes(key))
+                .filter(([key]) => !["HANDOFF", "TRIM", "REUSED"].includes(key))
                 .map(([key, n]) => `${tr(`kept.${key}`)} ${n}`)
                 .join(" · ")}
             </p>
             {!!plan.shortfall && (
               <p>
-                {tr("shortfall")} {plan.shortfall} tokens
+                {tr("shortfall")} {plan.shortfall} tokens{" "}
+                {plan.limitation && tr(`why.${plan.limitation}`)}
               </p>
             )}
             <p>

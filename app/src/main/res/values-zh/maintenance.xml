@@ -71,6 +71,43 @@
   <string name="maintenance_kept_recent_batch">近期批次</string>
   <string name="maintenance_kept_recent_turn">近期问答</string>
   <string name="maintenance_kept_current">当前问题</string>
-  <string name="maintenance_kept_outside_range">其他</string>
-  <string name="maintenance_reused">复用已有交接: %1$d</string>
+  <string name="maintenance_kept_outside_range">选区外</string>
+  <string name="maintenance_reused">复用可靠表示: %1$d</string>
+  <string name="maintenance_preserve_text">默认保留近期和活跃资料。不改正文、笔记、摘要或附件。</string>
+  <string name="maintenance_move_completed">尽量移出已完成的工具记录（含近期和推断活跃项）</string>
+  <string name="maintenance_include_activated">同时移出 Agent 显式激活项，后续可能需要额外回读</string>
+  <string name="maintenance_include_recent">同时整理近期非活跃对话</string>
+  <string name="maintenance_tools_only">只处理工具，不交接、不省略附件</string>
+  <string name="maintenance_history_only">仅估算历史，不含完整请求</string>
+  <string name="maintenance_read_back">当前目标支持按需回读；也可在消息详情恢复单项。</string>
+  <string name="maintenance_manual_restore">当前目标不能自行回读。请在消息详情查看或恢复原件。</string>
+  <string name="maintenance_tool_rows">逐条查看：仅裁结果 / 连同参数 / 合并索引</string>
+  <string name="maintenance_why_single_handoff">本次只交接一个安全范围，不会追加调用。</string>
+  <string name="maintenance_why_tools_only">仅在获准的工具范围内处理。</string>
+  <string name="maintenance_why_not_worthwhile">交接预计没有足够的净收益</string>
+  <string name="maintenance_kept_no_gain">无净收益</string>
+  <string name="maintenance_kept_not_selected">可处理，本次未选</string>
+  <string name="maintenance_kept_fallback">原标记受限回退</string>
+  <string name="maintenance_kept_already_reduced">已精简</string>
+  <string name="maintenance_kept_body_kept">保留原文</string>
+  <string name="maintenance_composition">近期或推断活跃 %1$d · 显式激活 %2$d（原件约 %3$d tokens）· 必须保留 %4$d · 其他工具 %5$d</string>
+  <string name="maintenance_available">工具可释放约 %1$d tokens · 原标记受限回退 %2$d 项</string>
+  <string name="maintenance_residual">本地整理后：参数 / 结果 / 引用与索引约 %1$d / %2$d / %3$d tokens</string>
+  <string name="maintenance_feedback">近期主请求目标 %1$d / %2$d%% · 可信样本 %3$d/%4$d · 其中达标 %5$s</string>
+  <string name="maintenance_details">查看明细和保留例外</string>
+  <string-array name="maintenance_tasks">
+    <item>保留全部对话，清理工具记录</item>
+    <item>整理已完成的工作</item>
+    <item>整理至指定规模</item>
+  </string-array>
+  <string-array name="maintenance_targets">
+    <item>整理到指定规模</item>
+    <item>释放指定量</item>
+  </string-array>
+  <string name="maintenance_clear_exceptions">清除例外</string>
+  <string name="maintenance_last_deferred">上次主请求暂缓整理: %1$s</string>
+  <string name="maintenance_why_wait_batch">等待合并处理，避免反复改写</string>
+  <string name="maintenance_why_rewrite_cost">重建前缀的代价过高</string>
+  <string name="maintenance_why_protected_floor">没有可安全释放的本地空间</string>
+  <string name="maintenance_why_unverified_input">缺少可信的输入计量</string>
 </resources>

@@ -45,6 +45,7 @@ import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.PROGRESS_HINT
 import me.rerere.rikkahub.data.ai.context.ContextBaselineWorkloads
 import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.requestHistory
@@ -1285,12 +1286,14 @@ class OriginalTurnTest {
         notes: Boolean = false,
         regenerate: Uuid? = null,
         journal: ContextJournal? = null,
+        resume: Boolean = false,
         summarize: suspend (ChatTurnContext, List<UIMessage>, String, me.rerere.rikkahub.data.ai.context.ContextTrace) -> String =
             { _, _, _, _ -> error("unexpected summary") },
         observe: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     ): List<RequestBudget> {
         val budgets = mutableListOf<RequestBudget>()
-        completed(engine.runTurn(live, Uuid.random().toString(), regenerate) { source ->
+        completed(engine.runTurn(live, Uuid.random().toString(), regenerate,
+            breakpoint = if (resume) chat.replyNode!!.currentMessage else null) { source ->
             val local = LocalTurnScope(settings.localResources(source), source)
             val compiler = PromptCompiler(prompt, null, null, TurnAttachments(local.binding.target.capabilities,
                 render = { _, _, _, _ -> error("unexpected render") }, ocr = { error("unexpected OCR") },
@@ -1321,6 +1324,176 @@ class OriginalTurnTest {
             }, resumeTarget = context.resumeTarget(executors), onDurableStep = maintenance::onDurableStep)
         })
         return budgets
+    }
+
+    @Test fun `manual cleanup keeps the delivered supplement through interruption handover and regeneration`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+            policy = ConversationContextPolicy(enabled = false, keepRecentAgentSteps = 0))) }
+        tools = listOf(Tool("read", "read", isReadOnly = true) {
+            reads++
+            text("payload-$reads-" + "x".repeat(2400))
+        })
+        send = { n -> when (n) {
+            1 -> {
+                live.commitSupplement(target, text("U2: Android only"))!!
+                listOf(writeCall.copy(toolName = "read"))
+            }
+            2 -> {
+                live.commitSupplement(target, text("unsent instruction"))!!
+                listOf(writeCall.copy(toolName = "read"))
+            }
+            else -> text("response-$n")
+        } }
+        durable = {
+            if (reads == 2 && chat.answer.calls.values.all { it.result != null }) throw CancellationException("after result")
+        }
+        assertTrue(runCatching { turn() }.exceptionOrNull() is CancellationException)
+        val saved = reopen()
+        assertEquals(2, requests.size)
+        assertEquals(1, requests.last().count { it.toText() == "U2: Android only" })
+        assertEquals(listOf(text("unsent instruction")), saved.returnedInputs.map { it.parts })
+        val other = settings.copy(providers = listOf(b.copy(models = listOf(model))))
+        val inputs = other.compressionInputs(chat)
+        val options = MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS, moveCompleted = true)
+        val (plan, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.USER, access = inputs.resources.access)
+        preview.requireApproval(options, preview.version, false)
+        assertTrue(plan.targets.isNotEmpty())
+        val next = ContextManager(null) { _, _ -> error("no model") }.applyManual(plan, System.nanoTime())
+        live.commitContext(plan.window.history, next.state, requireIdle = true)
+        assertEquals(saved, reopen())
+        assertTrue(ContextHistory(chat).modelBranch.none { "unsent instruction" in it.toText() })
+        preparedTurn(other, resume = true)
+        val outbound = requests.last().joinToString { it.parts.toString() }
+        assertTrue(outbound.indexOf("investigate") in 0 until outbound.indexOf("U2: Android only"))
+        assertFalse("payload-1-" in outbound || "unsent instruction" in outbound)
+        assertEquals(3, requests.size)
+        assertEquals(2, reads)
+        val node = chat.replyNode!!
+        preparedTurn(other, regenerate = node.id)
+        assertFalse(requests.last().any { "U2: Android only" in it.toText() })
+        live.update { it.selectBranch(node.id, 0) }
+        live.flush()
+        assertEquals(saved.id, reopen().id)
+        assertTrue(ContextHistory(chat).modelBranch.any { it.toText() == "U2: Android only" })
+    }
+
+    @Test fun `confirmed answer summary trims earlier responses atomically and respects standalone choices`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+            policy = ConversationContextPolicy(enabled = false))) }
+        tools = listOf(Tool("read", "read", isReadOnly = true) { text("evidence-${++reads}-" + "x".repeat(2500)) })
+        send = { n -> if (n <= 2) listOf(writeCall.copy(toolName = "read")) else text("original conclusion") }
+        preparedTurn(settings)
+        val card = reopen().id
+        fun command(h: ContextHistory, action: ContextAction, slot: Int = -1) =
+            ContextCommand(card, h.statusFor(card)!!.version, action, slot)
+        val first = ContextHistory(chat)
+        val slot = first.statusFor(card)!!.tools.first().index
+        val scoped = first.applyCommand(command(first, ContextAction.TRIM, slot), a, TextGenerationParams(model), AppRequestMeter)
+        live.commitContext(first, scoped.state, requireIdle = true)
+        reopen()
+        val h = ContextHistory(chat)
+        val preview = command(h, ContextAction.PREVIEW)
+        val (source, prompt) = h.summarySource(preview)
+        assertEquals(1, source.size)
+        assertTrue("original conclusion" in source.single().toText())
+        val turn = settings.compressionInputs(chat).compressionContext(chat) {
+            settings.liveTurn(chat, checkNotNull(chat.config), compression = true)
+        }
+        stream = {
+            emit(StreamChunk.TextStart("summary"))
+            emit(StreamChunk.TextDelta("summary", "short note"))
+            emit(StreamChunk.Finish("stop", "summary"))
+        }
+        val summary = turn.dispatchCompression(source, prompt) { provider }.message.toText()
+        stream = null
+        assertEquals("short note", summary)
+        assertEquals(4, requests.size)
+        assertTrue(chat.contextState.summaries.isEmpty())
+        assertEquals(1, chat.contextState.trimmed.size)
+        val confirm = preview.copy(action = ContextAction.SUMMARY, text = summary, trimTools = true)
+        val pinned = h.applyCommand(command(h, ContextAction.PIN_BODY), null)
+        assertTrue(runCatching { pinned.applyCommand(confirm, null) }.isFailure)
+        val combined = h.applyCommand(confirm, a, TextGenerationParams(model), AppRequestMeter)
+        var saves = 0
+        fault = { saves++ }
+        live.commitContext(h, combined.state, requireIdle = true)
+        assertEquals(1, saves)
+        fault = {}
+        reopen()
+        assertEquals(2, chat.contextState.trimmed.size)
+        assertEquals(1, chat.contextState.trimmed.count { it.owner == chat.contextState.summaries.single().id })
+        submit("follow up")
+        preparedTurn(settings)
+        val outbound = requests.last().joinToString { it.parts.toString() }
+        assertTrue("short note" in outbound && "original conclusion" !in outbound && "evidence-" !in outbound)
+        val now = ContextHistory(chat)
+        val restored = now.applyCommand(command(now, ContextAction.RESTORE), null)
+        live.commitContext(now, restored.state, requireIdle = true)
+        reopen()
+        assertEquals(scoped.state.trimmed, chat.contextState.trimmed)
+        assertTrue(chat.contextState.summaries.isEmpty())
+    }
+
+    @Test fun `local only floor is explained on the adopted route without a journal or maintenance write`() = scenario {
+        val settings = bindSettings()
+        val policy = ConversationContextPolicy(triggerTokens = 1, allowHandoff = false)
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy = policy)) }
+        preparedTurn(settings)
+        val target = checkNotNull(settings.localResources(chat).target)
+        suspend fun preview() = chat.manualPlan(target, MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS),
+            MaintenanceOrigin.USER, samples = live.mainInputs).second
+        assertEquals("protected_floor", preview().lastDeferred)
+        assertTrue(chat.contextState.records.isEmpty())
+        live.update { it.copy(contextState = it.contextState.copy(policy = policy.copy(triggerTokens = 150_000))) }
+        assertEquals(null, preview().lastDeferred)
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun `manual previews and commits have distinct research scopes without inventing a main step`() = scenario {
+        val root = Files.createTempDirectory("manual-research").toFile()
+        try {
+            val journal = ContextJournal(backgroundScope, kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)) { root }
+            journal.setEnabled(true)
+            val settings = bindSettings()
+            live.update { it.bindConfig(settings).copy(contextState = ConversationContext(
+                policy = ConversationContextPolicy(enabled = false, triggerTokens = 150_000, keepRecentAgentSteps = 0))) }
+            tools = listOf(Tool("read", "read", isReadOnly = true) { text("private evidence".repeat(300)) })
+            send = { n -> if (n == 1) listOf(writeCall.copy(toolName = "read")) else text("done") }
+            preparedTurn(settings, journal = journal)
+            val target = settings.localResources(chat).target
+            val options = MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS, moveCompleted = true)
+            val original = chat.contextState
+            val (_, preview) = chat.manualPlan(target, options, MaintenanceOrigin.DEBUG, journal = journal, samples = live.mainInputs)
+            assertTrue(preview.readBack && preview.canApply)
+            assertEquals(2, preview.feedback!!.samples)
+            assertEquals(original, chat.contextState)
+            val (plan, approved) = chat.manualPlan(target, options, MaintenanceOrigin.USER, journal = journal, execute = true)
+            approved.requireApproval(options, preview.version, false)
+            live.applyLocalMaintenance(plan, System.nanoTime(), me.rerere.rikkahub.data.ai.AppRequestMeter) {}
+            testScheduler.runCurrent()
+            assertEquals(2, requests.size)
+            val rows = root.listFiles()!!.flatMap { it.readLines() }.map {
+                assertFalse("private evidence" in it || "never-persist-this" in it)
+                kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it)
+            }
+            val groups = rows.groupBy { it.link.preparationId }.values.map { group -> group.map { it.event } }
+            assertTrue(groups.any { group -> group.any { it is ResearchEvent.Prepare } })
+            val manual = groups.filter { group -> group.any { it is ResearchEvent.Manual } }
+            assertEquals(2, manual.size)
+            for (events in manual) {
+                val input = events.filterIsInstance<ResearchEvent.Manual>().single()
+                assertTrue(input.moveCompleted && input.preview == input.debug)
+                assertTrue(events.any { it is ResearchEvent.Changes })
+                assertEquals(!input.preview, events.any { it is ResearchEvent.Result &&
+                    it.stage == me.rerere.rikkahub.data.ai.context.ResearchStage.COMMITTED })
+            }
+            reopen()
+            assertEquals(0, chat.contextState.records.single().summaryCalls)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun `a committed read index survives cold start and the next real turn never repeats a lookup`() = scenario {

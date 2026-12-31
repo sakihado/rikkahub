@@ -160,7 +160,11 @@ export interface Handoff {
 }
 
 export interface MaintenanceOptions {
-  intent: "SMART" | "TRIM_ONLY" | "HANDOFF";
+  intent: "SMART" | "TRIM_ONLY" | "HANDOFF" | "CLEAN_TOOLS" | "FINISHED" | "TARGET";
+  moveCompleted?: boolean;
+  includeActivated?: boolean;
+  includeRecent?: boolean;
+  toolsOnly?: boolean;
   scope: "AUTO" | "ALL" | "BEFORE" | "MESSAGE" | "PHASE" | "BATCHES";
   goal: "AUTO" | "RELEASE" | "SIZE" | "MAX";
   messageId?: string;
@@ -175,6 +179,30 @@ export interface MaintenanceOptions {
 }
 
 export interface MaintenancePreview {
+  lastDeferred?: string | null;
+  readBack: boolean;
+  indexedCalls: number;
+  target?: number | null;
+  limitation?: string | null;
+  tools?: {
+    mandatory: number;
+    activated: number;
+    activatedTokens: number;
+    working: number;
+    other: number;
+    releasable: number;
+    arguments: number;
+    results: number;
+    references: number;
+    fallback: number;
+  } | null;
+  feedback?: {
+    preference: number;
+    percent: number;
+    samples: number;
+    trusted: number;
+    hits: number;
+  } | null;
   version: string;
   reason: string;
   before: number;
@@ -193,10 +221,18 @@ export interface MaintenancePreview {
     cuts: number[];
     trim: number;
     handoff: number;
+    references: number;
+    folded: number;
+    indexed: number;
+    retainedTools: Record<string, number>;
   }[];
 }
 
 export interface MaintenanceRecord {
+  summaryCalls?: number | null;
+  manualIntent?: string | null;
+  indexed?: number | null;
+  folded?: number | null;
   estimatedNetTokens?: number | null;
   attachments?: number;
   shortfall?: number | null;

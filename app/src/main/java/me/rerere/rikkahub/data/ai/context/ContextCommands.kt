@@ -103,9 +103,11 @@ internal suspend fun ContextHistory.applyCommand(
         return scoped.trimmed(targets, manual = true, owner = owner)
     }
     val card = cards[command.messageId]
-    if (card != null) {
+    // A card summary has one authored body, but its optional tool scope is the
+    // confirmed card, not just the final response containing that body.
+    if (card != null && command.action != ContextAction.SUMMARY) {
         validateCommand(command)
-        if (command.index >= 0 || command.action == ContextAction.SUMMARY) {
+        if (command.index >= 0) {
             return applyCommand(resolve(command), provider, params, meter, trimAccess)
         }
         val ids = card.ids.toSet()
@@ -171,7 +173,7 @@ internal suspend fun ContextHistory.applyCommand(
             require(command.text.isNotBlank())
             val previous = summary(message)
             val summary = BodySummary(body, command.text.trim(), previous?.id ?: Uuid.random(), checkpoint?.id)
-            if (command.trimTools) next = trim(setOf(message.id), summary.id).state
+            if (command.trimTools) next = trim(card?.ids?.toSet() ?: setOf(message.id), summary.id).state
             next = next.copy(summaries = next.summaries.filterNot { it.source == body } + summary)
             if (units(message.id).any { it.firstCoverage != null && it.part is me.rerere.ai.ui.UIMessagePart.Text }) retain(body)
         }

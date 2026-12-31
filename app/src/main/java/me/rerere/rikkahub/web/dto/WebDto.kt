@@ -211,11 +211,16 @@ data class MaintenanceRecordDto(
     val estimatedNetTokens: Long?,
     val attachments: Int,
     val shortfall: Long?,
+    val summaryCalls: Int?,
+    val manualIntent: String?,
+    val indexed: Int?,
+    val folded: Int?,
 )
 
 private fun MaintenanceRecord.toWebRecord() = MaintenanceRecordDto(
     time, reason, result, before, afterTrim, after, target, recentTokens, protectedCount, batches,
     candidateGroups, trimmed, elapsedMs, softRelaxed, estimatedNetTokens, attachments, shortfall,
+    summaryCalls, manualIntent, indexed, folded,
 )
 
 @Serializable

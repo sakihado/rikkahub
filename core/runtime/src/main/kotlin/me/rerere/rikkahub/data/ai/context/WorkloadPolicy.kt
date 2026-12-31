@@ -26,6 +26,7 @@ object WorkloadPolicy : ResourcePolicy {
     }
 
     override fun targets(input: ResourceSnapshot): SelectionTargets {
+        if (input.directed) return SelectionTargets(input)
         val budget = input.baseline
         val growth = maxOf(256L, budget.trend.growth.toLong(), input.running.maxOrNull() ?: 0L)
         val runway = minOf(budget.inputLimit / 3L, growth * input.horizon + budget.trend.error)
@@ -48,10 +49,52 @@ object WorkloadPolicy : ResourcePolicy {
         SelectionMode.TRIM, SelectionMode.RECOVERY -> false
     }
 
+    /** An idle user task, not a prediction. Use complete low-loss groups up to the
+     * requested size; only the remeasured local history can justify one paid offer. */
+    private suspend fun directed(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+        val input = limits.input
+        require(!input.online && input.requested != null && !input.explicit)
+        var local = offers.original
+        fun need() = local.budget.localTokens.toLong() - limits.target
+        val reason = if (limits.target > 0) "goal" else "manual"
+        val groups = offers.trims().filter { !it.soft && it.savedTokens > 0 }.sortedBy { it.priority }.iterator()
+        if (need() <= 0) return Selection(local, reason = "sufficient")
+        while (groups.hasNext() && need() > 0) {
+            val next = mutableListOf<TrimGroup>()
+            var remaining = need()
+            do {
+                val group = groups.next()
+                next += group
+                remaining -= group.savedTokens
+            } while (remaining > 0 && groups.hasNext())
+            val tested = offers.trim(local, next) ?: break
+            if (tested.budget.localTokens < local.budget.localTokens) local = tested
+        }
+        while (need() > 0 && input.canReuse && input.smart) {
+            val tested = offers.reuse(local, false) ?: break
+            if (tested.budget.localTokens >= local.budget.localTokens) break
+            local = tested
+        }
+        if (need() > 0 && input.attachments) {
+            val tested = offers.omit(local, need())
+            if (tested.budget.localTokens < local.budget.localTokens) local = tested
+        }
+        if (need() <= 0) return Selection(local, reason = reason)
+        val paid = if (input.smart && input.allowHandoff) offers.handoff(local, limits.target, false, false) else null
+        val blocked = when {
+            paid == null -> "no_safe_range"
+            paid.netTokens <= 0 -> "not_worthwhile"
+            paid.source != null && paid.source == input.lastUnproductive -> "same_source"
+            else -> null
+        }
+        return Selection(local, paid.takeIf { blocked == null }, reason, skipped = blocked)
+    }
+
     override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
         val input = limits.input
         if (input.automatic) return AutomaticSelection(limits, offers).choose()
         // Manual plans (including their idle previews) do not spend automatic preferences.
+        if (input.directed) return directed(limits, offers)
         val original = offers.original
         val initial = original.budget
         val goal = input.requested != null

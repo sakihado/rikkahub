@@ -160,6 +160,10 @@ data class MaintenanceRecord(
     val decisionInput: Int? = null,
     val reportedBase: Int? = null,
     val inputBasis: String? = null,
+    val summaryCalls: Int? = null,
+    val manualIntent: String? = null,
+    val indexed: Int? = null,
+    val folded: Int? = null,
 )
 
 /** The transcript never contains maintenance events or disposable request previews. */

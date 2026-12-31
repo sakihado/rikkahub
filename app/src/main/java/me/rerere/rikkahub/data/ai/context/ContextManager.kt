@@ -21,6 +21,7 @@ internal data class PreparedContext(
     val state: ConversationContext,
     val record: MaintenanceRecord? = null,
     val baseline: RequestBudget = budget,
+    val deferred: String? = null,
 )
 
 internal typealias ContextTrace = (String, Int) -> Unit
@@ -99,6 +100,7 @@ internal class ContextManager(
             } ?: after
             !plan.policy.acceptGenerated(window.resources.mode, local, local.copy(inputTokens = maxOf(after, expanded)))
         }
+        if (plan.requiresModel) plan.research?.record { ResearchEvent.Review(plan.afterTrim, after, !noGain) }
         if (noGain && plan.intent == MaintenanceIntent.HANDOFF) {
             throw ContextStateException("INSUFFICIENT_GAIN", "交接后历史没有缩小，未替换原文")
         }
@@ -113,7 +115,7 @@ internal class ContextManager(
             result = when {
                 noGain -> "insufficient_gain"
                 plan.requiresModel -> "handoff"
-                plan.reused.isNotEmpty() -> "reused"
+                plan.reused.isNotEmpty() || result.state.decisionReferences != history.state.decisionReferences -> "reused"
                 else -> "trimmed"
             },
             before = before,
@@ -121,14 +123,18 @@ internal class ContextManager(
             target = if (plan.intent == MaintenanceIntent.SMART || window.requested != null) window.target else before,
             recentTokens = window.recentTokens,
             protectedCount = history.units.count { it.pinned || it.temporary || window.protected(it.messageId) },
-            batches = window.batches.size,
+            batches = window.batches.count { window.soft(it) },
             trimmed = plan.targets.size,
             elapsedMs = elapsed(start),
             afterTrim = plan.afterTrim,
             candidateGroups = plan.candidateGroups,
             estimatedNetTokens = plan.estimatedNetTokens,
             attachments = plan.attachments.size,
-            shortfall = window.requested?.takeUnless { options?.goal == MaintenanceGoal.MAX }?.let { (after.toLong() - it).coerceAtLeast(0) },
+            summaryCalls = if (plan.requiresModel) 1 else 0,
+            manualIntent = plan.intent.name,
+            indexed = plan.targets.count { it.compact },
+            folded = plan.targets.count { it.foldCall && !it.compact },
+            shortfall = window.requested?.takeIf { options?.sizeGoal == true }?.let { (after.toLong() - it).coerceAtLeast(0) },
         )
         return result.copy(state = result.state.withRecord(record))
     }
@@ -235,7 +241,9 @@ internal class ContextManager(
         plan.deferred?.let { trace(it, initial.inputTokens) }
         if (plan.candidate === history && !plan.requiresModel && plan.skipReason == null) {
             trace(plan.reason ?: "append", initial.inputTokens)
-            return finish(history)
+            // Surface only a real no-op in the existing adopted-step window, not in storage.
+            val deferred = plan.reason?.takeIf { it == "protected_floor" } ?: plan.deferred
+            return finish(history).copy(deferred = deferred)
         }
         val window = plan.window
         val reason = plan.reason ?: plan.skipReason ?: "local"
@@ -317,6 +325,8 @@ internal class ContextManager(
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             applied.afterTrim, applied.candidateGroups, applied.relaxed, plan.attempted,
             estimatedNetTokens = applied.estimatedNetTokens,
+            summaryCalls = if (plan.requiresModel) 1 else 0,
+            folded = applied.targets.count { it.foldCall },
             decisionInput = initial.inputTokens, reportedBase = initial.reportedBase, inputBasis = initial.inputBasis,
         ))
     }
@@ -328,8 +338,10 @@ internal suspend fun ContextHistory.trimStats(
     single: Int? = null,
     params: TextGenerationParams? = null,
     meter: RequestMeter = RequestMeter.PROVIDERLESS,
+    includeSmall: Boolean = false,
 ) = meter.inspectTrim(
     messages = active,
+    includeSmall = includeSmall,
     original = ::trimOriginal,
     provider = provider,
     params = params,

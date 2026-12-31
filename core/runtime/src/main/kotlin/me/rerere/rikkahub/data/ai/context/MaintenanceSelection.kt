@@ -23,6 +23,8 @@ class ResourceSnapshot(
     val outlook: InputOutlook? = null,
     val canRestore: Boolean = true,
     redundancy: Lazy<Boolean> = lazyOf(true),
+    // A user-selected task has its own stopping point, not a forecast or a waterline.
+    val directed: Boolean = false,
 ) {
     val baseline = baseline.forSelection()
     val running by running
@@ -31,7 +33,7 @@ class ResourceSnapshot(
     val explicit get() = mode == SelectionMode.HANDOFF || mode == SelectionMode.AGENT
     val smart get() = !explicit && mode != SelectionMode.TRIM
     val automatic get() = mode == SelectionMode.AUTOMATIC || mode == SelectionMode.RECOVERY
-    val high = minOf(trigger.takeIf { it > 0 } ?: Int.MAX_VALUE, baseline.inputLimit,
+    val high = minOf(trigger.takeIf { !directed && it > 0 } ?: Int.MAX_VALUE, baseline.inputLimit,
         if (rejected) baseline.inputTokens else Int.MAX_VALUE)
 
     // A speculative estimate, a soft preference or a manual size goal cannot lift protection.
@@ -44,7 +46,7 @@ class SelectionTargets(val input: ResourceSnapshot, private val runway: Int = 0)
     val target = input.requested?.coerceAtLeast(0) ?: minOf(input.baseline.inputTokens, input.high - minOf(runway, input.high / 3))
     val emergencyTarget = if (input.rejected) target else input.baseline.inputLimit - runway
     // A burst of tool output changes runway, not the reference value of a complete exchange.
-    val recentBudget = minOf(4096, (input.high - 1024).coerceAtLeast(0))
+    val recentBudget = if (input.directed) 4096 else minOf(4096, (input.high - 1024).coerceAtLeast(0))
     fun remaining(now: RequestBudget) = now.inputLimit - runway - now.inputTokens
     fun pressure(now: RequestBudget): String? = when {
         input.requested != null -> if (now.inputTokens > target) "goal" else null
@@ -121,7 +123,8 @@ data class Selection(
     val outcome get() = when {
         handoff != null -> SelectionOutcome.HANDOFF
         local.changes.isNotEmpty() -> SelectionOutcome.LOCAL
-        skipped != null || !local.budget.canSendChat -> SelectionOutcome.UNREACHABLE
+        skipped != null || local.budget.scope == MeasurementScope.COMPILED_REQUEST &&
+            !local.budget.canSendChat -> SelectionOutcome.UNREACHABLE
         deferred != null -> SelectionOutcome.DEFERRED
         else -> SelectionOutcome.UNCHANGED
     }

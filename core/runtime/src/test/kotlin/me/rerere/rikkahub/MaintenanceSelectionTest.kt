@@ -45,6 +45,26 @@ class MaintenanceSelectionTest {
         }
     }
 
+    @Test fun `explicit history goals ignore missing usage and never borrow emergency protection`() = runTest {
+        val idle = initial.copy(reportedBase = null, scope = MeasurementScope.IDLE_HISTORY)
+        suspend fun Offers.decide(mode: SelectionMode, size: Int): Selection {
+            val resources = ResourceSnapshot(idle, mode, 9000, size, false,
+                lazy { error("no growth forecast") }, false, false, false, false, false, null, directed = true)
+            return policy.choose(policy.targets(resources), this)
+        }
+        val satisfied = Offers(8000, idle)
+        val decision = satisfied.decide(SelectionMode.MANUAL, 8500)
+        assertEquals(SelectionOutcome.UNCHANGED, decision.outcome)
+        assertEquals("sufficient", decision.reason)
+        assertEquals(0, satisfied.projections)
+        assertEquals(0, satisfied.summaries)
+        assertEquals(SelectionOutcome.LOCAL, Offers(5500, idle).decide(SelectionMode.MANUAL, 6000).outcome)
+        assertEquals(SelectionOutcome.HANDOFF, Offers(8000, idle).decide(SelectionMode.MANUAL, 6000).outcome)
+        val trim = Offers(8000, idle)
+        assertEquals(SelectionOutcome.LOCAL, trim.decide(SelectionMode.TRIM, 6000).outcome)
+        assertEquals(0, trim.summaries)
+    }
+
     @Test fun `measured local result rather than estimated savings determines whether to propose a handoff`() = runTest {
         val enough = Offers(5900)
         assertEquals(SelectionOutcome.LOCAL, enough.run(SelectionMode.AUTOMATIC).outcome)

@@ -71,6 +71,43 @@
   <string name="maintenance_kept_recent_batch">Recent batches</string>
   <string name="maintenance_kept_recent_turn">Recent turns</string>
   <string name="maintenance_kept_current">Current turn</string>
-  <string name="maintenance_kept_outside_range">Other</string>
+  <string name="maintenance_kept_outside_range">Outside selection</string>
   <string name="maintenance_reused">Reuse existing handoffs: %1$d</string>
+  <string name="maintenance_preserve_text">Recent and active material stays by default. Text, notes, summaries and attachments stay unchanged.</string>
+  <string name="maintenance_move_completed">Move out completed tools, including recent and inferred active items</string>
+  <string name="maintenance_include_activated">Also move out agent-activated items. Later steps may need extra lookups.</string>
+  <string name="maintenance_include_recent">Include recent inactive exchanges</string>
+  <string name="maintenance_tools_only">Tools only, no handoff or attachment omission</string>
+  <string name="maintenance_history_only">History estimate, not the full request</string>
+  <string name="maintenance_read_back">The current target supports lookup. Restore individual items in message details.</string>
+  <string name="maintenance_manual_restore">This target cannot look up originals. View or restore them in message details.</string>
+  <string name="maintenance_tool_rows">Details: result only / with arguments / indexed</string>
+  <string name="maintenance_why_single_handoff">Only one eligible range will be summarized. No additional handoff.</string>
+  <string name="maintenance_why_tools_only">Limited to eligible tools.</string>
+  <string name="maintenance_why_not_worthwhile">Insufficient estimated handoff savings</string>
+  <string name="maintenance_kept_no_gain">No net savings</string>
+  <string name="maintenance_kept_not_selected">Eligible, not selected</string>
+  <string name="maintenance_kept_fallback">Prior choice limited</string>
+  <string name="maintenance_kept_already_reduced">Already reduced</string>
+  <string name="maintenance_kept_body_kept">Kept text</string>
+  <string name="maintenance_composition">Recent or inferred active %1$d · Agent-activated %2$d (original ≈ %3$d tokens) · Must keep %4$d · Other tools %5$d</string>
+  <string name="maintenance_available">Available tool savings ≈ %1$d tokens · Prior choices limited %2$d</string>
+  <string name="maintenance_residual">After local changes: arguments / results / references and indexes ≈ %1$d / %2$d / %3$d tokens</string>
+  <string name="maintenance_feedback">Recent request target %1$d / %2$d%% · Trusted samples %3$d/%4$d · Within target %5$s</string>
+  <string name="maintenance_details">Details and exceptions</string>
+  <string-array name="maintenance_tasks">
+    <item>Keep the conversation and clean up tools</item>
+    <item>Organize finished work</item>
+    <item>Reduce history to a target</item>
+  </string-array>
+  <string-array name="maintenance_targets">
+    <item>Size</item>
+    <item>Release</item>
+  </string-array>
+  <string name="maintenance_clear_exceptions">Clear exceptions</string>
+  <string name="maintenance_last_deferred">Last main request deferred maintenance: %1$s</string>
+  <string name="maintenance_why_wait_batch">Waiting to batch changes</string>
+  <string name="maintenance_why_rewrite_cost">Rebuilding the prefix would cost too much</string>
+  <string name="maintenance_why_protected_floor">No safe local savings</string>
+  <string name="maintenance_why_unverified_input">No reliable input measurement</string>
 </resources>

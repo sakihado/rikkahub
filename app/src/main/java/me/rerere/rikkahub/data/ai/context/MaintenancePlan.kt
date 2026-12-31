@@ -32,7 +32,11 @@ internal fun ContextHistory.requireConfirmed(version: String?, model: Model?, re
 
 internal enum class MaintenanceOrigin { AUTOMATIC, USER, AGENT, DEBUG }
 @kotlinx.serialization.Serializable
-enum class MaintenanceIntent { SMART, TRIM_ONLY, HANDOFF }
+enum class MaintenanceIntent {
+    SMART, TRIM_ONLY, HANDOFF, CLEAN_TOOLS, FINISHED, TARGET;
+
+    val directed get() = this == CLEAN_TOOLS || this == FINISHED || this == TARGET
+}
 
 /** Execution-local input, never a user instruction or an entry in context_state. */
 internal class AgentCompaction(reason: String, focus: String, val range: HandoffRange.Phase? = null) {
@@ -60,6 +64,7 @@ internal enum class LocalResultKind { KEEP, NO_CANDIDATE, DEFERRED, SELECTED, IN
 
 internal enum class MaintenanceDecision {
     TRIM, HANDOFF, KEEP, PIN, ONCE, DECISION, INCOMPLETE, PROTOCOL, ACTIVE, COVERED, RECENT_BATCH, RECENT_TURN, CURRENT, OUTSIDE_RANGE,
+    NO_GAIN, NOT_SELECTED, FALLBACK, ALREADY_REDUCED, BODY_KEPT, REUSED,
 }
 
 /** One transient proposal, including the already measured trim fallback. No session, tools or model client. */
@@ -84,6 +89,8 @@ internal class MaintenancePlan(
     val reason: String?,
     val deferred: String?,
     val trimAvailability: TrimAvailability,
+    val inspection: ManualInspection?,
+    val research: ContextResearch?,
 ) {
     val requiresModel get() = handoff != null
     val localResult: LocalResultKind? get() {
@@ -113,6 +120,8 @@ internal class MaintenancePlan(
             val next = candidate.units(unit.messageId)[unit.index]
             val reason = when {
                 covered[unit.messageId]?.contains(unit.index) == true || !unit.covered && next.covered -> MaintenanceDecision.HANDOFF
+                !unit.covered && unit.batch == null && unit.representation == Representation.ORIGINAL &&
+                    next.representation == Representation.REFERENCE -> MaintenanceDecision.REUSED
                 unit.covered && !next.covered || unit.representation == Representation.REFERENCE && next.representation != Representation.REFERENCE -> MaintenanceDecision.ACTIVE
                 (unit.messageId to unit.index) in trims -> MaintenanceDecision.TRIM
                 unit.pinned -> MaintenanceDecision.PIN
@@ -122,12 +131,13 @@ internal class MaintenancePlan(
                 unit.covered -> MaintenanceDecision.COVERED
                 window.protected(unit.messageId) -> MaintenanceDecision.KEEP
                 !window.allows(unit) -> MaintenanceDecision.OUTSIDE_RANGE
+                unit.batch != null && inspection != null -> inspection.retained(unit)
                 window.protectsActive(unit) -> MaintenanceDecision.ACTIVE
                 unit.hard || unit.canTrim && !window.permitsTrim(unit) -> MaintenanceDecision.PROTOCOL
                 unit.batch in window.batches -> MaintenanceDecision.RECENT_BATCH
                 unit.messageId in current -> MaintenanceDecision.CURRENT
                 unit.messageId in window.recent -> MaintenanceDecision.RECENT_TURN
-                else -> MaintenanceDecision.OUTSIDE_RANGE
+                else -> MaintenanceDecision.BODY_KEPT
             }
             ContextSource(unit.messageId, unit.index, history.byId.getValue(unit.messageId).blockVersion(unit.index)) to reason
         }
@@ -168,12 +178,15 @@ internal suspend fun ContextHistory.planMaintenance(
         scope = MeasurementScope.IDLE_HISTORY,
     )
     require(range == null || intent == MaintenanceIntent.HANDOFF)
+    require(options == null || options.intent == intent)
+    require(!intent.directed || options != null && budget == null && compiled == null && !attachmentsOnly &&
+        origin in setOf(MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG))
     require(options?.compactReads != true || intent == MaintenanceIntent.TRIM_ONLY && budget == null && compiled == null &&
         origin in setOf(MaintenanceOrigin.USER, MaintenanceOrigin.DEBUG) && !attachmentsOnly)
     require(!attachmentsOnly || intent == MaintenanceIntent.TRIM_ONLY)
     val mode = when {
         rejected || localRecovery -> SelectionMode.RECOVERY
-        intent == MaintenanceIntent.TRIM_ONLY -> SelectionMode.TRIM
+        intent == MaintenanceIntent.TRIM_ONLY || options?.onlyTools == true -> SelectionMode.TRIM
         intent == MaintenanceIntent.HANDOFF && origin == MaintenanceOrigin.AGENT -> SelectionMode.AGENT
         intent == MaintenanceIntent.HANDOFF -> SelectionMode.HANDOFF
         origin == MaintenanceOrigin.AUTOMATIC -> SelectionMode.AUTOMATIC

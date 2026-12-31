@@ -14,11 +14,14 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.ai.tools.createConversationHistoryTool
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.TrimmedOutput
+import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkPatch
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.*
 import org.junit.Rule
@@ -46,6 +49,59 @@ class CompactReadsTest {
         .measure(provider, meter = AppRequestMeter)
     private suspend fun ContextHistory.wire() = ContextBaselineWorkloads.captureWireBody(provider, measure().step)
     private fun ContextHistory.reopen() = copy(state = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(state)))
+
+    @Test fun `directed cleanup needs distinct grants and keeps verbatim discussion after reopening`() = runTest {
+        val base = fixture(20)
+        val note = WorkChange(base.ids, 1, checkNotNull(base.workSources.version(1)), WorkPatch(
+            goal = "retain the design", activate = base.branch[5].historyRef(0)))
+        val history = base.copy(state = base.state.copy(work = listOf(note),
+            policy = base.state.policy.copy(keepRecentAgentSteps = 0)))
+        val keep = MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS, MaintenanceScope.ALL)
+        val move = keep.copy(moveCompleted = true)
+        val include = move.copy(includeActivated = true)
+        val exception = include.copy(protect = listOf(base.branch[10].id))
+        val previews = mutableSetOf<String>()
+        for (options in listOf(keep, move, include, exception)) {
+            val plan = history.plan(options)
+            val preview = plan.preview(model, null)
+            assertTrue(previews.add(preview.version))
+            assertFalse(preview.requiresModel)
+            val tools = checkNotNull(preview.tools)
+            assertEquals(1, tools.activated)
+            assertTrue(tools.activatedTokens > 0 && tools.working > 0 && tools.mandatory > 0)
+            assertEquals(24, tools.working + tools.mandatory + tools.activated + tools.other)
+            val saved = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no summary") }
+                .applyManual(plan, System.nanoTime()).reopen()
+            assertEquals(history.original, saved.original)
+            assertEquals(history.state.work, saved.state.work)
+            assertTrue(saved.state.trimmed.all { it.manual })
+            assertEquals(0, saved.state.records.single().summaryCalls)
+            val body = saved.wire()
+            assertEquals(!options.includeActivated, "version-5" in body)
+            assertEquals(options === exception, "version-10" in body)
+            assertTrue(body.indexOf("Let's inspect") in 0 until body.indexOf("Design rationale:"))
+            assertTrue(body.indexOf("Good. Let") > body.indexOf("Design rationale:"))
+            assertTrue("Yes, idle preview" in body && "retain the design" in body)
+            assertEquals(options.moveCompleted, locator.containsMatchIn(body))
+            assertEquals(saved.measure().budget.costs!!.toolInput, tools.arguments)
+            assertEquals(saved.measure().budget.costs!!.toolOutput, tools.results)
+            println("C10 tools index=${preview.indexedCalls}, history=${plan.window.before}->${plan.afterTrim}, request=${saved.measure().budget.inputTokens}, residual=$tools")
+        }
+        val fixed = history.copy(state = history.state.copy(policy = history.state.policy.copy(keepRecentAgentSteps = 8)))
+        val bounded = fixed.plan(include.copy(keepSteps = 1))
+        assertTrue(bounded.targets.none { fixed.units(it.messageId)[it.partIndex].batch in fixed.facts.recent(8) })
+        assertFalse(history.plan(max).targets.any { it.compact })
+        assertTrue(runCatching { max.copy(moveCompleted = true) }.isFailure)
+        assertTrue(runCatching { keep.copy(includeActivated = true) }.isFailure)
+        assertTrue(runCatching { move.copy(includeAttachments = true) }.isFailure)
+        assertTrue(runCatching { keep.copy(protectActive = false) }.isFailure)
+        val size = MaintenanceOptions(MaintenanceIntent.TARGET, goal = MaintenanceGoal.SIZE, tokens = 1, toolsOnly = true)
+        assertTrue(runCatching { size.copy(moveCompleted = true) }.isFailure)
+        val local = history.plan(size)
+        assertFalse(local.requiresModel)
+        assertEquals(history.plan(keep).targets, local.targets)
+        assertEquals(local.afterTrim - 1L, local.preview(model, null).shortfall)
+    }
 
     @Test fun `same C01 reads share bounded wire cost and resolve repeated ids by page without any handoff`() = runTest {
         val costs = mutableListOf<Pair<Int, Int>>()
