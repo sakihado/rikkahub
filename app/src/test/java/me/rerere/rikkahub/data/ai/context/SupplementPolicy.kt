@@ -3,7 +3,7 @@ package me.rerere.rikkahub.data.ai.context
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ContextSource
 
-/** B2 only. Independent eligibility and timing experiments; never compose the two. */
+/** B2 candidates. Independent eligibility and timing experiments; never compose the two. */
 internal enum class Arm { F, C, PLUS, USE, EDGE, HOLD, MERGE, STOCK, RENT }
 
 internal class SupplementPolicy(
@@ -14,6 +14,8 @@ internal class SupplementPolicy(
     private var stock = emptySet<ContextSource>()
     private var carry = 0.0
     var previousPrefix: Int? = null
+    private var held = false
+    val qualified get() = fixed.qualified || held || comparison != "-"
     var actual = ""
         private set
     var scans = 0
@@ -22,6 +24,7 @@ internal class SupplementPolicy(
         private set
 
     fun bind(current: ContextHistory) {
+        held = false
         history = current
         actual = arm.name
         comparison = "-"
@@ -59,7 +62,11 @@ internal class SupplementPolicy(
         if (arm in listOf(Arm.F, Arm.EDGE, Arm.PLUS, Arm.USE)) {
             // Filter only after the shared safety gate. C06 receives the original pool on fallback.
             val chosen = fixed.screen(limits, offers) { groups ->
-                if (arm == Arm.PLUS || arm == Arm.USE) extraHold(groups) else groups
+                if (arm == Arm.PLUS || arm == Arm.USE) {
+                    extraHold(groups).also { kept ->
+                        held = groups.any { !it.soft && it.savedTokens > 0 && it !in kept }
+                    }
+                } else groups
             }
             fixed.fallback?.let { actual = "C:$it" }
             return chosen

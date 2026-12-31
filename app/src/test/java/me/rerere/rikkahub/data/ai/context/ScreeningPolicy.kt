@@ -17,6 +17,8 @@ internal class ScreeningPolicy(
     private val recent: () -> List<MainInputSample>,
 ) : ResourcePolicy by WorkloadPolicy {
     private var remainingStock: Long? = null
+    var qualified = false
+        private set
     var fallback: String? = null
         private set
 
@@ -25,6 +27,7 @@ internal class ScreeningPolicy(
     suspend fun screen(
         limits: SelectionTargets, offers: MaintenanceCandidates, eligible: (List<TrimGroup>) -> List<TrimGroup>,
     ): Selection {
+        qualified = false
         val input = limits.input
         val base = offers.original
         val now = base.budget
@@ -64,7 +67,10 @@ internal class ScreeningPolicy(
                 val ordinary = all.filter { !it.redundant && it.priority == MaterialUse.ORDINARY }
                 val exception = if (rule == Rule.FIRST) ordinary.firstOrNull() else ordinary.lastOrNull()
                 val rest = all.filterNot { it === exception }
-                if (rest.sumOf { it.savedTokens } >= gap) rest else all
+                if (rest.sumOf { it.savedTokens } >= gap) {
+                    qualified = exception != null
+                    rest
+                } else all
             }
             else -> all
         }
@@ -78,7 +84,7 @@ internal class ScreeningPolicy(
             }
             else -> false
         }
-        fun waitOne() = Selection(base, reason = "preference", deferred = "wait_batch")
+        fun waitOne() = Selection(base, reason = "preference", deferred = "wait_batch").also { qualified = true }
         if (mayWait) when (rule) {
             Rule.WAIT -> return waitOne()
             Rule.SINGLE -> if (all.size == 1) return waitOne()

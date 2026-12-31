@@ -1,0 +1,242 @@
+package me.rerere.rikkahub.data.ai.context.eval
+
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.serialization.json.Json
+import me.rerere.ai.agent.RetryPolicy
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.*
+import me.rerere.rikkahub.data.ai.context.*
+import me.rerere.rikkahub.data.ai.context.Selection
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.HistoryArchive
+import me.rerere.rikkahub.data.ai.tools.*
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.*
+import me.rerere.rikkahub.data.repository.HistoryDatabase
+import me.rerere.rikkahub.service.*
+import me.rerere.workspace.WorkspaceFileEntry
+import me.rerere.workspace.WorkspaceLayout
+import java.io.File
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.uuid.Uuid
+
+internal enum class Strategy { OFF, F, C06, EDGE, USE, HOLD, MERGE, PACED }
+
+/** Only inspect offers the installed B/B2 policy actually requested. No shadow choice on live offers. */
+internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : ResourcePolicy by WorkloadPolicy {
+    private val supplement = when (strategy) {
+        Strategy.PACED, Strategy.OFF, Strategy.C06 -> null
+        else -> SupplementPolicy(Arm.valueOf(strategy.name), null, window)
+    }
+    private val paced by lazy { ScreeningPolicy(Rule.PACED, null) { window.samples } }
+    lateinit var history: ContextHistory
+    private var decision: Decision? = null
+
+    fun prepared(budget: RequestBudget): Decision {
+        if (strategy == Strategy.OFF) return Decision(before = budget.inputTokens)
+        if (strategy == Strategy.MERGE) supplement?.previousPrefix = budget.prefix?.let { it.commonTokens(it) }
+        return checkNotNull(decision).also { decision = null }
+    }
+
+    override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
+        check(decision == null && strategy != Strategy.OFF && !limits.input.allowHandoff)
+        val before = offers.original.budget
+        val target = limits.input.trigger
+        var groups = -1
+        var pool = ""
+        fun coordinate(item: MaterialFact) = "${history.position(history.byId.getValue(item.source.messageId))}:${item.source.index}"
+        val observed = object : MaintenanceCandidates by offers {
+            override suspend fun trims() = offers.trims().also { all ->
+                val usable = all.filter { !it.soft && it.savedTokens > 0 }
+                groups = usable.size
+                pool = usable.joinToString(";") { group ->
+                    "${group.priority}:${group.savedTokens}:" + group.changes.joinToString("+") { coordinate(it.from) }
+                }
+            }
+        }
+        supplement?.bind(history)
+        val choice = (supplement ?: if (strategy == Strategy.PACED) paced else WorkloadPolicy).choose(limits, observed)
+        val fallback = if (strategy == Strategy.PACED) paced.fallback else supplement?.actual?.substringAfter("C:", "")
+        val reason = fallback.orEmpty()
+        val qualified = reason.isEmpty() && when (strategy) {
+            Strategy.F -> before.inputTokens > target && groups > 0
+            Strategy.C06 -> limits.pressure(before) != null && groups > 0 || choice.local.changes.isNotEmpty()
+            Strategy.PACED -> paced.qualified
+            else -> supplement?.qualified == true
+        }
+        val selected = choice.local.changes.map { (item, to) ->
+            // Stable coordinates within this synthetic committed branch, not random original IDs.
+            "${coordinate(item)}:$to"
+        }.sorted()
+        val intent = if (groups == 0) history.facts.signals(history.facts.recent).count { (_, signals) ->
+            UseSignal.COMPARISON in signals || UseSignal.FULL_READ in signals
+        } else null
+        decision = Decision(before.inputTokens, groups, qualified, reason, choice.outcome, selected, pool, intent,
+            (choice.deferred ?: choice.reason ?: choice.skipped)?.researchCode()?.name.orEmpty())
+        return choice
+    }
+}
+
+internal data class Decision(
+    val before: Int = 0, val groups: Int = -1, val qualified: Boolean = false, val fallback: String = "",
+    val outcome: SelectionOutcome = SelectionOutcome.UNCHANGED, val selected: List<String> = emptyList(),
+    val pool: String = "", val intentSignals: Int? = null, val why: String = "",
+)
+
+/** Not a path resolver: the entire synthetic filesystem is this trial's private map. */
+internal class Desk {
+    val files = mutableMapOf<String, String>()
+    val writes = mutableListOf<Pair<Int, String>>()
+    val reads = mutableListOf<Pair<Int, String>>()
+    var round = 0
+    private val layout = WorkspaceLayout("/workspace", listOf("/workspace"))
+    val tools = listOf(
+        createReadFileTool(layout, { false }, { reads += round to it; requireNotNull(files[it]) { "No such file" } }, { error("Text only") }),
+        createWriteFileTool(layout, { false }) { path, text, overwrite ->
+            require(path.matches(Regex("/workspace/[a-zA-Z0-9_.-]+")) && text.length <= 8192)
+            require(overwrite || path !in files)
+            writes += round to path
+            files[path] = text
+            WorkspaceFileEntry(path, path.substringAfterLast('/'), false, text.toByteArray().size.toLong(), 0)
+        },
+    )
+}
+
+internal class Trial(
+    private val scope: TestScope, private val db: HistoryDatabase, private val root: File,
+    val strategy: Strategy, target: Int, val keep: Int = 0, observe: Boolean = true, funds: Allowance = Allowance(),
+) {
+    val id get() = session.id
+    val desk = Desk()
+    val endpoint = MockExit(funds)
+    private val model = Model(modelId = FLASH, abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING))
+    private val route = ProviderSetting.OpenAI(baseUrl = HOST, apiKey = FAKE, models = listOf(model))
+    private val initial = Conversation.ofId(Uuid.random())
+    private val role = Assistant(id = initial.assistantId, chatModelId = model.id, streamOutput = false,
+        reasoningLevel = ReasoningLevel.OFF, maxTokens = OUTPUT, temperature = 0f)
+    private val settings = Settings(assistants = listOf(role), assistantId = role.id, providers = listOf(route))
+    private val policy = ConversationContextPolicy(enabled = strategy != Strategy.OFF, triggerTokens = target,
+        keepRecentAgentSteps = keep, allowHandoff = false)
+    private val session = ConversationSession(initial.id, initial, scope.backgroundScope, db.store, {})
+    private val chat get() = session.committed.value
+    private val resource = TrialPolicy(strategy, session.mainInputs)
+    private val journal = ContextJournal(scope.backgroundScope, StandardTestDispatcher(scope.testScheduler)) { root }
+    private val ledger = FakeUsageRecordDAO()
+    private val recorder = UsageRecorder(ledger, scope.backgroundScope)
+    private val engine = TurnEngine()
+
+    init {
+        require(strategy != Strategy.PACED || keep == 8)
+        journal.setEnabled(observe)
+    }
+
+    suspend fun start() {
+        session.initialize(load = { null }, create = {
+            initial.bindConfig(settings).copy(contextState = ConversationContext(policy = policy))
+        })
+    }
+
+    suspend fun turn(prompt: String): String {
+        endpoint.round = ++desk.round
+        session.inbox.enqueue(listOf(UIMessagePart.Text(prompt)))
+        session.commitQueuedMessage((session.inbox.takeNext() as InboxTurn.Message).message)
+        val result = engine.runTurn(session, Uuid.random().toString(), null) { source ->
+            val local = LocalTurnScope(settings.localResources(source), source)
+            val live: LiveTurn = { settings.localResources(chat, local.choices) to chat }
+            fun current() = local.requestCurrent(settings.localResources(chat, local.choices), chat)
+            fun history() = local.currentHistory(live, null, session.replyMessageId.value) to session.replyMessageId.value
+            val reader = ConversationHistoryReader(db.archives, chat.id) { history().first.modelBranch }
+            val archive = HistoryArchive(db.archives, chat.id)
+            val recall = createConversationHistoryTool(reader, stages = { history().first },
+                onRead = { local.research?.read(it) })
+            val state = local.sessionState.definition(local.toolBinding(SESSION_STATE),
+                verifyArchive = { id, bytes -> db.archives.withArchive(chat.id, id, bytes) { } }, current = ::history)
+            val tools = (desk.tools + recall + state).map {
+                archive.wrap(it).boundTo(local.toolBinding(it.name), allowed = ::current)
+            }
+            val compiler = PromptCompiler("Work with the supplied files in /workspace. Follow the user's authorization.",
+                null, null, TurnAttachments(local.binding.target.capabilities, render = { _, _, _, _ -> error("media") },
+                    ocr = { error("OCR") }, read = { _, _ -> error("attachments") }))
+            val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local, { current() }, tools)
+            val maintenance = SessionContext(session, context, { _, _, _, _ -> error("handoff") }, "",
+                journal = journal, resourcePolicy = resource, onPrepared = { step, budget, _ ->
+                    endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name })
+                })
+            val hooks = ChatStepHooks(GeneratedMediaSaver { error("media") }, session.inbox::takeNotices,
+                prepareOriginal = { input, rejected ->
+                    check(rejected == null)
+                    resource.history = ContextHistory(input.history, chat.contextState, access = local.binding.access)
+                    val project = compiler.preparation(context.providerSetting, context.chatParams(tools), null, context.meter)
+                    maintenance.prepare(input.history, null) { projection -> project(projection.forStep(input)) }
+                }) { _, _ -> error("aggregate") }
+            PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
+                context.agentRequest(endpoint.manager, recorder, messages, tools, maintenance::validateBudget) to hooks
+            }, resumeTarget = context.resumeTarget(tools), onDurableStep = { message ->
+                maintenance.onDurableStep(message)
+                if (endpoint.funds.pending != 0L) {
+                    val sample = session.mainInputs.samples.lastOrNull()
+                    val usage = message.lastUsage?.takeIf {
+                        it.completeRequest && sample?.report == InputReport.SINGLE &&
+                            sample.stepId != null && sample.stepId == message.originalSite?.stepId &&
+                            sample.reported == it.reportedInput && it.reportedInput == endpoint.steps.lastOrNull()?.budget?.localTokens
+                    }
+                    endpoint.funds.settle(usage?.reportedInput, usage?.completionTokens)
+                    val step = endpoint.steps.last()
+                    step.parsed = checkNotNull(usage?.reportedInput)
+                    step.coverage = session.mainInputs.samples.count { it.measured != null }
+                    step.rolling = session.mainInputs.feedback?.hits
+                    step.consecutive = session.mainInputs.feedback?.consecutive
+                }
+            })
+        }
+        if (result is TurnOutcome.Failed) throw result.error
+        check(result == TurnOutcome.Completed)
+        val response = chat.messageNodes.last().selectedCandidate!!.originals.filterIsInstance<ModelResponse>().last()
+        return response.blocks.filterIsInstance<ResponseBlock.Content>().joinToString("") { (it.part as UIMessagePart.Text).text }
+    }
+
+    suspend fun finish() {
+        scope.testScheduler.runCurrent()
+        val saved = db.reopen(chat.id)
+        check(saved.contextState == chat.contextState)
+        check(saved.messageNodes.map { it.selectedCandidate!!.originals } == chat.messageNodes.map { it.selectedCandidate!!.originals })
+        val originals = saved.messageNodes.flatMap { it.selectedCandidate!!.originals }
+        val responses = originals.filterIsInstance<ModelResponse>()
+        check(originals.filterIsInstance<LocalResult>().all { it.outcome == LocalResult.Outcome.SUCCESS })
+        check(responses.size == endpoint.steps.size && ledger.records.size == responses.size)
+        check(endpoint.received == responses.size && endpoint.funds.pending == 0L)
+        check(ledger.records.sumOf { it.promptTokens } == endpoint.steps.sumOf { it.parsed })
+        check(ledger.records.sumOf { it.completionTokens } == endpoint.steps.sumOf { it.output })
+        check(originals.filterIsInstance<ModelAttempt>().size == responses.size)
+        val events = root.listFiles().orEmpty().sortedBy { it.name }.flatMap { it.readLines() }
+            .map { Json.decodeFromString<ResearchRow>(it) }.groupBy { it.link.stepId }
+        responses.forEachIndexed { index, response ->
+            val step = endpoint.steps[index]
+            val usage = checkNotNull(response.usage)
+            check(response.windowKey != null && usage.reportedInput == step.budget.localTokens)
+            check(usage.completionTokens == step.output && usage.details?.cacheRead == step.hit)
+            if (journal.enabled.value) {
+                val records = events.getValue(response.stepId).map { it.event }
+                check(records.filterIsInstance<ResearchEvent.Sample>().single().report == InputReport.SINGLE)
+                check(records.filterIsInstance<ResearchEvent.Choice>().single().outcome == step.decision.outcome)
+                val dispatch = records.filterIsInstance<ResearchEvent.Attempt>().single { it.stage == ResearchStage.DISPATCH }
+                check(dispatch.attemptId == response.attemptId && !dispatch.summary)
+                val returned = records.filterIsInstance<ResearchEvent.Attempt>().single { it.stage == ResearchStage.RETURNED }
+                check(returned.attemptId == response.attemptId && returned.input == step.parsed && returned.output == step.output)
+                check(records.filterIsInstance<ResearchEvent.Changes>().sumOf { it.items.size } == step.decision.selected.size)
+                step.recalled = records.filterIsInstance<ResearchEvent.Read>().size
+                val work = records.filterIsInstance<ResearchEvent.Work>().filter { it.use == WorkUse.COMMITTED }
+                step.marked = work.sumOf { it.processed.size }
+                step.notes = work.count { it.processed.isEmpty() }
+                val ready = records.filterIsInstance<ResearchEvent.Result>().single { it.stage == ResearchStage.READY }
+                step.projections = ready.projections
+                step.ms = ready.elapsedMs
+            }
+        }
+    }
+}

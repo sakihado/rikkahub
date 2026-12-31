@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.context.ResourcePolicy
+import me.rerere.rikkahub.data.ai.context.WorkloadPolicy
 import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.context.NoteOrigins
 import me.rerere.rikkahub.data.ai.context.ResearchEvent
@@ -93,6 +95,7 @@ internal class SessionContext(
     private val compressing: String,
     private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     private val journal: ContextJournal? = null,
+    resourcePolicy: ResourcePolicy = WorkloadPolicy,
     private val diagnosticTrace: ContextTrace = { _, _ -> },
 ) {
     private val trace: ContextTrace = { kind, count ->
@@ -127,6 +130,7 @@ internal class SessionContext(
         provider = turn.providerSetting,
         trace = trace,
         manualModel = turn.model,
+        policy = resourcePolicy,
         validate = ::validate,
         manualParams = turn.chatParams(emptyList()),
         meter = turn.meter,
