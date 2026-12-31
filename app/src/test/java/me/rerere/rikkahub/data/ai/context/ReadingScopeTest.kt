@@ -13,6 +13,8 @@ import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkPatch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,6 +30,155 @@ class ReadingScopeTest : LocalStrategyReplay() {
     }
     private fun question(verb: String) = C01.userMessage(1, "constraints: metric=ok\n${verb}模块 1 和 2，再独立检查剩余模块")
 
+    private fun sample(step: Int, name: String, prefix: String = "") = C01.readFileCall(
+        "sample-$step", step, "/workspace/src/$name.kt", prefix + "sample-$step: metric=ok\n" + C01.asciiBlock("body", 1500),
+    )
+
+    private fun history(question: String, files: List<UIMessagePart.Tool>, previous: Int = 0): ContextHistory {
+        val messages = buildList {
+            if (previous > 0) {
+                add(C01.userMessage(1, "检查项目"))
+                add(C01.assistantMessage(2, files.take(previous), stepCount = previous))
+            }
+            add(C01.userMessage(3, question))
+            if (previous < files.size) {
+                val current = files.drop(previous).map { it.copy(stepIndex = checkNotNull(it.stepIndex) - previous) }
+                add(C01.assistantMessage(4, current, stepCount = current.last().stepIndex))
+            }
+        }
+        return originalWorkload(messages, state.copy(policy = state.policy.copy(triggerTokens = 5000)))
+    }
+
+    private val model = C01.defaultModel(providerInputLimit = 500000)
+    private val provider = C01.defaultResponsesProvider().copy(models = listOf(model))
+    private val params = TextGenerationParams(model, tools = C01.baselineTools())
+    private val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no handoff") }
+    private val compiler = C01.offlineCompiler(provider, model)
+
+    private suspend fun prepare(history: ContextHistory) = manager.prepare(history, { throw it }) {
+        compiler.compile(it, params, null).measure(provider, meter = AppRequestMeter)
+    }
+
+    // Exercise both entry points independently on the same committed originals. A preview or a
+    // signal alone doesn't prove the provider received the old and new bodies (or their refs).
+    private suspend fun checkWire(h: ContextHistory, expected: Set<Int>) {
+        val question = h.questionText
+        val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+        val plan = h.planMaintenance(MaintenanceOrigin.USER, max.intent, provider, model = model,
+            options = max, params = params, meter = AppRequestMeter)
+        val adopted = manager.applyManual(plan, System.nanoTime())
+        val manual = prepare(adopted)
+        val auto = prepare(h)
+        val tools = h.units.filter { it.part is UIMessagePart.Tool }
+        val keep = expected + (tools.size - 2..tools.size)
+        assertEquals(tools.map { it.batch }.distinct().size, h.facts.timeline.size)
+        assertTrue(max.protectActive)
+        assertEquals(plan.targets.map { it.messageId to it.partIndex }.toSet(),
+            adopted.state.trimmed.map { it.messageId to it.partIndex }.toSet())
+        val manualBody = C01.captureWireBody(provider, manual.request)
+        val autoBody = C01.captureWireBody(provider, auto.request)
+        fun present(wire: String) = (1..tools.size).filterTo(mutableSetOf()) { "sample-$it: metric=ok" in wire }
+        val sent = present(manualBody)
+        val automatic = present(autoBody)
+        println("$question: active=${tools.count { plan.window.material(it) == MaterialUse.ACTIVE }} " +
+            "targets=${plan.targets.size} manual=$sent auto=$automatic")
+        assertEquals(question, keep, sent)
+        assertEquals(tools.size - keep.size, plan.targets.size)
+        assertEquals(question, keep, automatic)
+        val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(folder.root), C01.fixedUuid(9)) { adopted.modelBranch }
+        for ((i, unit) in tools.withIndex()) {
+            if (i + 1 in keep) continue
+            val ref = h.byId.getValue(unit.messageId).historyRef(unit.index)
+            assertTrue(ref in manualBody && ref in autoBody)
+            if (i < 4) {
+                val body = ((unit.part as UIMessagePart.Tool).output.single() as UIMessagePart.Text).text
+                assertTrue(body in reader.read(ref, limit = 16000).content)
+            }
+        }
+    }
+
+    @Test fun dependencyMentions() = runTest {
+        val files = (1..150).map { sample(it, "module$it", "module=1\n") }
+        val h = history("对比模块1和2", files)
+        assertEquals(150, h.facts.timeline.size)
+        checkWire(h, setOf(1, 2))
+        val mixed = listOf("Module-1", "module_2", "r1", "r2", "module10", "module20", "tail")
+            .mapIndexed { i, name -> sample(i + 1, name, "module=1\n") }
+        checkWire(history("对比模块1和2，再检查 r1 和 r2", mixed), setOf(1, 2))
+    }
+
+    @Test fun unrelatedPreviousRevisions() = runTest {
+        // Both revisions have exactly the same line range, irrespective of the ID length.
+        val files = (1..150).map { sample(it, "module${(it - 1) % 75 + 1}") }
+        val h = history("比较两个方案的费用", files, previous = 150)
+        assertEquals(150, h.facts.timeline.size)
+        assertEquals(75, h.units.count { UseSignal.SUPERSEDED in h.facts.fact(it).signals })
+        checkWire(h, emptySet())
+    }
+
+    private val price = "/workspace/src/Price.kt"
+    private val cost = "/workspace/src/Cost.kt"
+    private val other = "/workspace/src/Other.kt"
+    private val drafts = listOf("Price", "Price", "Cost", "Cost", "Other", "Other", "Tail1", "Tail2", "Tail3")
+        .mapIndexed { i, name -> sample(i + 1, name) }
+
+    @Test fun unrelatedProhibition() = runTest {
+        for (separator in listOf("，", "", "\n")) {
+            checkWire(history("请对比 $price 的新旧版本${separator}但不要修改文件", drafts), setOf(1, 2))
+        }
+    }
+
+    @Test fun negatedObject() = runTest {
+        checkWire(history("不要对比 $other，只对比 $price", drafts), setOf(1, 2))
+        checkWire(history("请对比 $price 但不要对比 $cost", drafts), setOf(1, 2))
+        checkWire(history("不要对比 $price 的新旧版本", drafts), emptySet())
+        checkWire(history("请对比模块1和2，不要对比 r1 和 r2", (1..8).map { sample(it, "r$it") }), emptySet())
+        checkWire(history("检查 /workspace/src/diff.kt", listOf(sample(1, "diff")) + drafts.drop(1)), emptySet())
+    }
+
+    @Test fun pathList() = runTest {
+        checkWire(history("请对比 $price, $cost，不要对比 $other", drafts), setOf(1, 2, 3, 4))
+    }
+
+    @Test fun lineList() = runTest {
+        checkWire(history("请对比以下文件：\n- $price\n- $cost\n不要对比 $other", drafts), setOf(1, 2, 3, 4))
+    }
+
+    @Test fun adjacentRevisionsNeedASpecificDemand() = runTest {
+        val pair = drafts.take(2) + (3..8).map { sample(it, "other$it") }
+        checkWire(history("请对比新旧稿", pair, previous = 1), setOf(1, 2))
+        checkWire(history("比较两个方案的费用", pair, previous = pair.size), emptySet())
+        checkWire(history("请对比新旧稿", drafts, previous = drafts.size), emptySet())
+        checkWire(history("请对比 $price 的新旧版本", drafts, previous = drafts.size), setOf(1, 2))
+    }
+
+    @Test fun explicitActivationPinAndParallelSiblingSurviveWithoutHints() = runTest {
+        val files = drafts.mapIndexed { i, tool -> tool.copy(stepIndex = i.coerceAtLeast(1)) }
+        val h = history("比较两个方案的费用", files)
+        val first = h.units.first { it.part is UIMessagePart.Tool }
+        val ref = h.byId.getValue(first.messageId).historyRef(first.index)
+        val count = h.branch.last().parts.size
+        val activate = WorkChange(h.ids, count, checkNotNull(h.workSources.version(count)), WorkPatch(activate = ref))
+        val active = h.copy(state = h.state.copy(work = listOf(activate)))
+        val pin = active.units.single { (it.part as? UIMessagePart.Tool)?.toolCallId == "sample-3" }
+        val version = checkNotNull(active.statusFor(pin.messageId)).version
+        val locked = active.applyCommand(ContextCommand(pin.messageId, version, ContextAction.PIN_TOOL, pin.index), null)
+        assertEquals(8, locked.facts.timeline.size)
+        checkWire(locked, setOf(1, 2, 3))
+    }
+
+    @Test fun laterNamedComparisonRestoresOnlyItsOwnAutomaticReferences() = runTest {
+        val h = history("检查项目", drafts)
+        val folded = prepare(h)
+        assertEquals(6, folded.state.trimmed.size)
+        val demand = h.copy(original = h.original + C01.userMessage(5, "请对比 $price 的新旧版本但不要修改文件"),
+            state = folded.state.copy(policy = state.policy))
+        val restored = prepare(demand)
+        assertEquals("restored", restored.record?.result)
+        val wire = C01.captureWireBody(provider, restored.request)
+        for (i in 1..6) assertEquals(i <= 2, "sample-$i: metric=ok" in wire)
+    }
+
     @Test fun pressure() = runTest(timeout = 6.minutes) {
         val start = C01.assistantMessage(2, emptyList(), stepCount = 0, stopReason = AssistantStopReason.RUNNING)
         val task = C01.LongLoopWorkload("reading", listOf(question("对比"), start), state, reads)
@@ -41,9 +192,6 @@ class ReadingScopeTest : LocalStrategyReplay() {
     }
 
     @Test fun scope() = runTest {
-        val model = C01.defaultModel(providerInputLimit = 500000)
-        val provider = C01.defaultResponsesProvider().copy(models = listOf(model))
-        val params = TextGenerationParams(model, tools = C01.baselineTools())
         val reply = C01.assistantMessage(2, reads.take(150), stepCount = 150)
         for (verb in listOf("检查", "对比", "通读", "跨轮")) {
             val messages = if (verb == "跨轮") listOf(question("对比"), reply, C01.userMessage(3, "比较两个方案的费用"))
@@ -68,7 +216,6 @@ class ReadingScopeTest : LocalStrategyReplay() {
                 }
             }
             val selected = plan.targets.map { it.messageId to it.partIndex }.toSet()
-            val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no handoff") }
             val adopted = manager.applyManual(plan, System.nanoTime())
             assertEquals(selected, adopted.state.trimmed.map { it.messageId to it.partIndex }.toSet())
             val next = manager.prepare(adopted, { throw it }) {
