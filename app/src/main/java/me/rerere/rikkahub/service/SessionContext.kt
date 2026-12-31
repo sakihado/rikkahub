@@ -114,7 +114,6 @@ internal class SessionContext(
     private val route by lazy { turn.target.routeKey() }
     private var preparedScope: ConversationContext? = null
     private var compactionReceipt: String? = null
-    private var stageObserver: (String) -> Unit = {}
 
     fun validateBudget() {
         preparedScope?.let { scope ->
@@ -139,7 +138,6 @@ internal class SessionContext(
         manualParams = turn.chatParams(emptyList()),
         meter = turn.meter,
     ) { source, instructions ->
-        stageObserver("summarizing")
         session.processingStatus.value = compressing
         try {
             generateSummary(
@@ -200,14 +198,10 @@ internal class SessionContext(
         val agent = if (rejected == null) turn.scope.compaction.take(history) else null
         fun sampleScope() = history.sampleScope(route)
         var outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
-        // Persist only the canonical source before the independent side effect. Neither a
-        // blocked main request nor process death can make an uncertain purchase replayable.
         suspend fun reserveHandoff(source: String) {
-            val reserved = history.state.copy(lastUnproductiveSource = source)
-            session.commitContext(history, reserved, reason = ConversationWriteReason.CHECKPOINT) {
-                check(turn.bindingIsCurrent() && reserved.policy.canHandoff)
+            history = session.reserveHandoff(history, source) {
+                check(turn.bindingIsCurrent() && history.state.policy.canHandoff)
             }
-            history = history.copy(state = reserved)
             validate(history)
         }
         suspend fun evaluate() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
@@ -329,21 +323,21 @@ internal class SessionContext(
         check(index >= 0 && replyMessageId.value == id)
         return ContextHistory(chat.messageNodes.take(index + 1).contextMaterials(), chat.contextState, access = turn.scope.binding.access)
     }
+}
 
-    suspend fun compact(keep: Int, instructions: String, onStage: (String) -> Unit = {}) {
-        stageObserver = onStage
-        try {
-            onStage("planning")
-            val history = ContextHistory(session.committed.value, turn.scope.binding.access)
-            val result = manager.compact(history, keep, instructions)
-            onStage("persisting")
-            session.commitContext(history, result.state, clearSuggestions = true) {
-                check(turn.bindingIsCurrent()) { "Conversation environment changed" }
-            }
-        } finally {
-            stageObserver = {}
-        }
-    }
+/** Persist only the attempted source, never the candidate's trims, omissions or summary.
+ * Acknowledgement advances the binding even if generation or the final commit later fails. */
+private suspend fun ConversationSession.reserveHandoff(
+    history: ContextHistory,
+    source: String,
+    validateTarget: (ConversationContext?) -> Unit,
+): ContextHistory {
+    val reserved = history.state.copy(lastUnproductiveSource = source)
+    var confirmed: ConversationContext? = null
+    commitContext(history, reserved, reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = {
+        confirmed = reserved
+    }) { validateTarget(confirmed) }
+    return history.copy(state = reserved)
 }
 
 private fun maintenanceOrigin(requestId: String?) =
@@ -429,7 +423,7 @@ internal suspend fun runTrackedCompaction(
     access: DataAccess = DataAccess(),
     start: Long = System.nanoTime(),
     meter: RequestMeter = AppRequestMeter,
-    summarize: suspend (ContextProjection, String, ContextTrace) -> String,
+    summarize: suspend (ContextProjection, String, ContextTrace, ConversationContext) -> String,
 ) {
     var currentStage = "planning"
     var persisted = false
@@ -445,23 +439,28 @@ internal suspend fun runTrackedCompaction(
     try {
         reportStage("planning")
         val history = approved?.window?.history ?: ContextHistory(session.committed.value, access)
-        val manager = ContextManager(target.setting, trace, target.model, manualParams = params, meter = meter, validate = { source ->
-            source.requireConfirmed(version, target.model, target.requestKey)
-            source.requireCurrent(session.committed.value, fullBranch = true)
-            validateTarget(null)
+        val plan = approved ?: history.planMaintenance(maintenanceOrigin(debugRequestId), MaintenanceIntent.HANDOFF,
+            target.setting, keep, instructions, target.model, range = range, params = params, meter = meter)
+        history.requireConfirmed(version, target.model, target.requestKey)
+        history.requireCurrent(session.committed.value, fullBranch = true)
+        validateTarget(null)
+        val reserved = plan.selection.handoff?.let {
+            session.reserveHandoff(history, checkNotNull(it.source), validateTarget)
+        } ?: history
+        val manager = ContextManager(target.setting, trace, target.model, manualParams = params, meter = meter, validate = {
+            reserved.requireCurrent(session.committed.value, fullBranch = true)
+            validateTarget(reserved.state)
         }) { projection, prompt ->
             reportStage("summarizing")
-            summarize(projection, prompt, trace)
+            summarize(projection, prompt, trace, reserved.state)
         }
-        val compacted = if (approved == null) {
-            manager.compact(history, keep, instructions, maintenanceOrigin(debugRequestId), range)
-        } else manager.applyManual(approved, start)
+        val compacted = manager.applyManual(plan, start)
         reportStage("persisting")
-        session.commitContext(history, compacted.state, clearSuggestions = true, onAcknowledged = {
+        session.commitContext(reserved, compacted.state, clearSuggestions = true, onAcknowledged = {
             persisted = true
             approved?.research?.result(ResearchStage.COMMITTED)
         }) {
-            validateTarget(if (persisted) compacted.state else null)
+            validateTarget(if (persisted) compacted.state else reserved.state)
         }
         diagnostics.record(session.id, "compress", "completed", requestId = debugRequestId)
         diagnostics.progress(debugRequestId, "completed", DebugExecution.COMPLETED, persisted = true)
@@ -771,12 +770,12 @@ internal class ConversationContextController(
                     start = start,
                     meter = turn.meter,
                     validateTarget = session.handoffBinding(turn),
-                ) { source, instructions, trace ->
+                ) { source, instructions, trace, reserved ->
                     requestFactory.generateCompressionSummary(
                         turn,
                         source.render(),
                         buildCompressPrompt(instructions, targetTokens = source.summaryTarget),
-                        trace,
+                        trace, reserved,
                     )
                 }
                 deliver(Result.success(Unit))

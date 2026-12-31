@@ -417,6 +417,26 @@ internal class ContextHistory(
         for (entry in state.checkpoints) for (source in entry.sources()) {
             roots.getOrPut(source) { mutableSetOf() }.add(entry.id)
         }
+        // ConversationContext.excludes hides a supplement with its opening question, not
+        // the rest of the answer. Index only dependencies on actual handoff evidence.
+        fun link(question: Uuid, supplement: Uuid) {
+            val stages = roots[supplement] ?: return
+            roots.getOrPut(question) { mutableSetOf() }.addAll(stages)
+        }
+        if (roots.isNotEmpty()) {
+            if (directory != null) {
+                // Include inactive answers without rendering their transcripts.
+                for (node in directory) for (candidate in node.candidates.orEmpty()) {
+                    val question = candidate.questionId ?: continue
+                    for (step in candidate.originals) if (step is ModelStep) {
+                        for (input in step.supplements) link(question, input)
+                    }
+                }
+            } else for (row in branch) {
+                val site = row.originalSite ?: continue
+                if (site.supplement) link(checkNotNull(site.questionId), row.id)
+            }
+        }
         roots
     }
     private val affectedByRoot = mutableMapOf<Uuid, Set<Uuid>>()

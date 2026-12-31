@@ -294,6 +294,58 @@ class OriginalContextTest {
         assertFalse("只查 Android 16" in wire(hidden) || "investigation complete" in wire(hidden))
     }
 
+    @Test fun excludingPinnedOpeningRetiresHandoffUsingOnlyItsSupplementAndAnswer() = isolated {
+        val before = step()
+        val after = step(input)
+        val tool = call()
+        val end = ModelResponse(after.id, listOf(ResponseBlock.Content(UIMessagePart.Text("findings".repeat(500)))))
+        val first = ModelAttempt(before.id)
+        val second = ModelAttempt(after.id)
+        val raw = chat.append(ExecutionStart(chat.id, before.source, 1, "fixture", id = run),
+            before, first, ModelResponse(before.id, listOf(tool), attemptId = first.id), result(tool, "observed"),
+            input, after, second, end.copy(attemptId = second.id), ExecutionEnd(run, AssistantStopReason.COMPLETED))
+            .addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.User, text("continue"))))
+        val pinned = ContextHistory(raw).command(question.id, ContextAction.PIN_BODY)
+        val manager = ContextManager(a, manualModel = model, meter = AppRequestMeter) { projection, _ ->
+            assertFalse(projection.messages.any { it.id == question.id })
+            assertTrue(projection.messages.any { it.id == input.id })
+            "derived-from-supplement"
+        }
+        val next = manager.compact(pinned, 1, "", range = HandoffRange.Messages(question.id, end.id))
+        val evidence = next.stages.single().evidence.orEmpty().map { it.messageId }
+        assertTrue(input.id in evidence && question.id !in evidence)
+        assertTrue("derived-from-supplement" in wire(next))
+        val saved = repo.insertConversation(raw.copy(contextState = next.state))
+        val history = ContextHistory(saved)
+        val excluded = history.command(question.id, ContextAction.EXCLUDE)
+        val hidden = wire(excluded)
+        assertFalse("derived-from-supplement" in hidden || "android-constraint" in hidden)
+        repo.commitConversation(saved, saved.copy(contextState = excluded.state))
+        val restored = ContextHistory(reopen(saved.id)).command(question.id, ContextAction.INCLUDE)
+        val visible = wire(restored)
+        assertTrue("opening-task" in visible && "android-constraint" in visible)
+        assertFalse("derived-from-supplement" in visible)
+        assertTrue("findings" in visible)
+        assertEquals(setOf(question.id), excluded.state.excludedMessages)
+        assertEquals(1, history.statusFor(question.id)!!.exclusionHandoffs)
+        assertTrue(excluded.state.checkpoints.isEmpty())
+
+        // Even a temporarily deselected answer must not revive its stale summary on return.
+        val alternative = saved.addCandidate(node, HistoryCandidate.answer(question.id))
+        val switched = ContextHistory(alternative)
+        assertTrue(switched.stages.isEmpty())
+        assertEquals(1, switched.statusFor(question.id)!!.exclusionHandoffs)
+        val back = switched.command(question.id, ContextAction.EXCLUDE).command(question.id, ContextAction.INCLUDE)
+        val original = ContextHistory(alternative.copy(contextState = back.state).selectBranch(node, 0))
+        assertTrue(original.stages.isEmpty())
+        assertTrue("android-constraint" in wire(original))
+
+        // Sharing the answer is not itself a dependency on the supplement.
+        val independent = pinned.compacted(0, "answer only", slices = listOf(CoveredSlice(end.id, listOf(0))))
+        assertEquals(0, independent.statusFor(question.id)!!.exclusionHandoffs)
+        assertEquals(independent.stages, independent.command(question.id, ContextAction.EXCLUDE).stages)
+    }
+
     @Test fun exactDecisionAcrossReopen() = isolated {
         val terms = "仅内部测试采用本地缓存；生产禁用，除非用户另行批准。拒绝上传，因为会包含私有资料。" +
             (1..12).joinToString("；") { "项目 $it 保留原始日志且不得自动清理" }

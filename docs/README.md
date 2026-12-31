@@ -50,7 +50,7 @@
 | P2 首个子里程碑（已验收） | [K06A–D 会话独立化](core-decoupling-design.md#k06-会话独立化与-runtime-配置契约)：旧配置兼容、执行解耦、预设应用与文件夹简化 |
 | P2 主会话计量 | [C01 已实施，含修正与基线](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)。接续顺序见[施工地图](core-decoupling-design.md#施工地图)，不从 C01 直跳 C02 |
 | P2 消息与执行历史 | [H01–H05 消息 v2](message-history-design.md#施工地图)：按原件保存历史、接通[执行中补充](message-history-design.md#执行中补充)与各端投影，[一次性导入旧会话](message-history-design.md#旧数据的一次性取舍)。已整体验收，已回到[主会话上下文专项](context-management-design.md#施工地图) |
-| P2 主会话上下文 · `main` | [专项施工地图](context-management-design.md#施工地图) · C07（含 C05.1）与 C07.1E 已验收。C08–C09 返工后已验收，C10 已实施，待[专项整体审阅](context-management-design.md#c10-手动整理与整体收官)，通过后回 K07。 |
+| P2 主会话上下文 · `main` | [专项施工地图](context-management-design.md#施工地图) · C07（含 C05.1）与 C07.1E 已验收。C08–C09 返工后已验收，C10 已实施，[专项整体审阅](context-management-design.md#c10-手动整理与整体收官)后已返工，待定向复审。专项通过后回 K07。 |
 | 并行评测 · `test/context-eval` | [C07.1D 测试分支接手](references/context-strategy-evaluation.md#测试分支接手) · 从 D0 题目和判分复核开始，后续真实对照、历史施工盲测与 T5 不阻塞主线。独立工作树，真实调用和源码外发另行授权；[正确性问题回主线](context-management-design.md#并行约定)。 |
 | P2 会话入口与界面接入 | [K07 收拢入口](core-decoupling-design.md#k07-收敛会话入口与状态所有权) → [K07.1 普通排队持久化与手动恢复](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) → K08–K09 现有界面与跨端接入，不含视觉重写 |
 | P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：K09 验收后、K10 前，已有会话间单层委派、结果交付及自动接续；K14 后复查 |

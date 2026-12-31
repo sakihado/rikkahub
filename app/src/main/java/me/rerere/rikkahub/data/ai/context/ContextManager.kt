@@ -131,6 +131,7 @@ internal class ContextManager(
             estimatedNetTokens = plan.estimatedNetTokens,
             attachments = plan.attachments.size,
             summaryCalls = if (plan.requiresModel) 1 else 0,
+            attemptedSource = plan.selection.handoff?.source,
             manualIntent = plan.intent.name,
             indexed = plan.targets.count { it.compact },
             folded = plan.targets.count { it.foldCall && !it.compact },

@@ -121,7 +121,7 @@ class ChatTurnContext internal constructor(
     internal val summaryPrices = AttemptPrices(rates)
     private val checkBinding = bindingIsCurrent
 
-    /** Dispatch and retries always use the original snapshot. Only a confirmed handoff advances the expected state. */
+    /** Only our acknowledged reservation or final write can advance the confirmed context. */
     internal fun bindingIsCurrent(confirmed: ConversationContext? = null) = checkBinding(confirmed ?: inputSource.contextState)
 
     val conversationId get() = inputSource.id
@@ -323,11 +323,12 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         compressPrompt: String,
         trace: (String, Int) -> Unit = { _, _ -> },
+        reserved: ConversationContext? = null,
     ): String {
         // 组装请求要把全部历史过一遍输入转换器，长对话要算好几秒：不能放在调用方的主线程上，
         // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完；
         // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
-        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt, trace) }
+        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt, trace, reserved) }
         return try {
             work.await()
         } finally {
@@ -339,9 +340,10 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
-        trace: (String, Int) -> Unit = { _, _ -> },
+        trace: (String, Int) -> Unit,
+        reserved: ConversationContext?,
     ): String {
-        val result = turn.dispatchCompression(messages, compressPrompt, trace) {
+        val result = turn.dispatchCompression(messages, compressPrompt, trace, reserved) {
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.inputSource.assistantId, turn.conversationId),
@@ -371,6 +373,7 @@ internal suspend fun ChatTurnContext.dispatchCompression(
     messages: List<UIMessage>,
     prompt: String,
     trace: (String, Int) -> Unit = { _, _ -> },
+    reserved: ConversationContext? = null,
     provider: () -> Provider<ProviderSetting>,
 ): TextGenerationResult {
     // A caller may supply committed parts directly, without a ContextHistory projection.
@@ -382,7 +385,7 @@ internal suspend fun ChatTurnContext.dispatchCompression(
     scope.research?.record { ResearchEvent.Summary(prepared.budget.measurement()) }
     prepared.budget.requireFits()
     fun checkBinding() {
-        check(bindingIsCurrent() && compressionAllowed()) { "Compression authorization changed" }
+        check(bindingIsCurrent(reserved) && compressionAllowed()) { "Compression authorization changed" }
         prepared.budget.requireDispatch(meter.files, strictInputLimit())
     }
     return withRetry(

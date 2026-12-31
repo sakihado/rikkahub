@@ -47,9 +47,9 @@ class MaintenanceSelectionTest {
 
     @Test fun `explicit history goals ignore missing usage and never borrow emergency protection`() = runTest {
         val idle = initial.copy(reportedBase = null, scope = MeasurementScope.IDLE_HISTORY)
-        suspend fun Offers.decide(mode: SelectionMode, size: Int): Selection {
+        suspend fun Offers.decide(mode: SelectionMode, size: Int, previous: String? = null): Selection {
             val resources = ResourceSnapshot(idle, mode, 9000, size, false,
-                lazy { error("no growth forecast") }, false, false, false, false, false, null, directed = true)
+                lazy { error("no growth forecast") }, false, false, false, false, false, previous, directed = true)
             return policy.choose(policy.targets(resources), this)
         }
         val satisfied = Offers(8000, idle)
@@ -60,6 +60,7 @@ class MaintenanceSelectionTest {
         assertEquals(0, satisfied.summaries)
         assertEquals(SelectionOutcome.LOCAL, Offers(5500, idle).decide(SelectionMode.MANUAL, 6000).outcome)
         assertEquals(SelectionOutcome.HANDOFF, Offers(8000, idle).decide(SelectionMode.MANUAL, 6000).outcome)
+        assertEquals(SelectionOutcome.HANDOFF, Offers(8000, idle).decide(SelectionMode.MANUAL, 6000, "source").outcome)
         val trim = Offers(8000, idle)
         assertEquals(SelectionOutcome.LOCAL, trim.decide(SelectionMode.TRIM, 6000).outcome)
         assertEquals(0, trim.summaries)
@@ -85,6 +86,8 @@ class MaintenanceSelectionTest {
         val manual = Offers(8200)
         assertEquals(SelectionOutcome.LOCAL, manual.run(SelectionMode.TRIM).outcome)
         assertEquals(0, manual.summaries)
+        assertEquals(SelectionOutcome.HANDOFF, Offers(8200).run(SelectionMode.HANDOFF, "source").outcome)
+        assertEquals(SelectionOutcome.HANDOFF, Offers(8200).run(SelectionMode.MANUAL, "source").outcome)
         val agent = Offers(8200)
         assertEquals(SelectionOutcome.HANDOFF, agent.run(SelectionMode.AGENT).outcome)
         assertEquals(0, agent.projections)

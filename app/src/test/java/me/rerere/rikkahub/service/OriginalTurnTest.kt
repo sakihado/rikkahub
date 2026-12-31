@@ -15,7 +15,9 @@ import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.rikkahub.data.ai.context.originalWorkload
 import me.rerere.rikkahub.data.ai.context.requireApproval
+import me.rerere.rikkahub.data.ai.context.AgentCompaction
 import me.rerere.rikkahub.data.ai.context.ContextManager
+import me.rerere.rikkahub.data.ai.context.measure
 import me.rerere.rikkahub.data.ai.context.MaintenanceScope
 import me.rerere.rikkahub.data.ai.context.MaintenanceGoal
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
@@ -3568,7 +3570,9 @@ class OriginalTurnTest {
 
     @Test fun `handoff losing its task slot stops after acknowledgement`() = manualHandoff(true, Revoke.OWNER)
 
-    private enum class Revoke { AFTER_GENERATION, DURING_WRITE, OWNER }
+    @Test fun `handoff losing its task slot during reservation never dispatches`() = manualHandoff(true, Revoke.RESERVATION)
+
+    private enum class Revoke { RESERVATION, AFTER_GENERATION, DURING_WRITE, OWNER }
 
     private fun manualHandoff(preview: Boolean, revoke: Revoke? = null) = scenario {
         val sample = ContextBaselineWorkloads.readOnlyInvestigationInterruptedFixture(withWorkingNotes = true)
@@ -3587,8 +3591,15 @@ class OriginalTurnTest {
             current.liveTurn(chat, checkNotNull(source.config), compression = true)
         }
         fun revokeTarget() { current = settings.copy(providers = emptyList()) }
-        if (revoke == Revoke.DURING_WRITE) fault = { revokeTarget() }
-        if (revoke == Revoke.OWNER) fault = { live.setJob(null, cancelPrevious = false) }
+        fault = { value ->
+            if (revoke == Revoke.RESERVATION && value.contextState.lastUnproductiveSource != null) {
+                live.setJob(null, cancelPrevious = false)
+            }
+            if (value.contextState.checkpoints != source.contextState.checkpoints) {
+                if (revoke == Revoke.DURING_WRITE) revokeTarget()
+                if (revoke == Revoke.OWNER) live.setJob(null, cancelPrevious = false)
+            }
+        }
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, keepTurns = 0)
         val plan = if (!preview) null else {
             val (approved, shown) = source.manualPlan(turn.target, options, MaintenanceOrigin.USER,
@@ -3621,8 +3632,10 @@ class OriginalTurnTest {
                     runTrackedCompaction(live, turn.target, 0, "", diagnostics, debugRequestId = id,
                         approved = plan, params = turn.scope.binding.params(), access = turn.scope.binding.access,
                         meter = turn.meter, validateTarget = live.handoffBinding(turn),
-                    ) { projection, instructions, trace ->
-                        val response = turn.dispatchCompression(projection.render(), buildCompressPrompt(instructions), trace) { provider }
+                    ) { projection, instructions, trace, reserved ->
+                        assertNotNull(reserved.lastUnproductiveSource)
+                        assertEquals(source.contextState.copy(lastUnproductiveSource = reserved.lastUnproductiveSource), chat.contextState)
+                        val response = turn.dispatchCompression(projection.render(), buildCompressPrompt(instructions), trace, reserved) { provider }
                         checkNotNull(response.message.compressionSummaryOrNull())
                     }
                 }
@@ -3630,9 +3643,10 @@ class OriginalTurnTest {
             live.setJob(job, activity = SessionActivity.Compressing)
             val execution = job.await()
             val record = checkNotNull(diagnostics.request(id))
-            assertEquals(1, requests.size)
-            val saved = revoke != Revoke.AFTER_GENERATION
+            assertEquals(if (revoke == Revoke.RESERVATION) 0 else 1, requests.size)
+            val saved = revoke != Revoke.RESERVATION && revoke != Revoke.AFTER_GENERATION
             assertEquals(saved, record.persisted)
+            assertEquals(saved, chat.contextState.lastUnproductiveSource == null)
             assertEquals(source.messageNodes, chat.messageNodes)
             assertEquals(source.config, chat.config)
             assertEquals(source.contextState.checkpoints.size + (if (saved) 1 else 0), chat.contextState.checkpoints.size)
@@ -3646,8 +3660,85 @@ class OriginalTurnTest {
             } else {
                 assertTrue(execution.isFailure)
                 assertEquals(DebugExecution.FAILED, record.execution)
-                assertEquals(if (saved) "persisting" else "summarizing", record.stage)
+                assertEquals(when (revoke) {
+                    Revoke.RESERVATION -> "planning"
+                    Revoke.AFTER_GENERATION -> "summarizing"
+                    else -> "persisting"
+                }, record.stage)
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun rejectedManualResultDoesNotBuyTheSameHandoffAfterReopen() = manualRetry(direct = false)
+    @Test fun interruptedDirectHandoffDoesNotBuyTheSameHandoffAfterReopen() = manualRetry(direct = true)
+
+    private fun manualRetry(direct: Boolean) = scenario("old") {
+        val settings = bindSettings(model.copy(contextLength = 128000))
+        live.update { it.bindConfig(settings) }
+        send = { text("证".repeat(24000)) }
+        completed(turn())
+        submit("recent")
+        send = { text("近".repeat(5000)) }
+        completed(turn())
+        submit("next")
+        live.update { it.copy(contextState = ConversationContext(policy = ConversationContextPolicy(triggerTokens = 9000))) }
+        live.flush()
+        val target = checkNotNull(settings.localResources(chat).target)
+        val dir = Files.createTempDirectory("manual-retry").toFile()
+        try {
+            val diagnostics = ChatDiagnostics(backgroundScope) { dir }
+            var calls = 0
+            suspend fun manual(intent: MaintenanceIntent?, result: () -> String) {
+                val approved = intent?.let {
+                    val options = MaintenanceOptions(intent = it, keepTurns = 1)
+                    val (plan, shown) = chat.manualPlan(target, options, MaintenanceOrigin.USER)
+                    assertTrue(shown.requiresModel)
+                    if (it != MaintenanceIntent.HANDOFF) {
+                        val unpaid = runCatching { shown.requireApproval(options, shown.version, false) }
+                        assertEquals("CONFIRM_MODEL", (unpaid.exceptionOrNull() as ContextStateException).errorCode)
+                    }
+                    shown.requireApproval(options, shown.version, true)
+                    plan
+                }
+                runTrackedCompaction(live, target, 1, "", diagnostics, approved = approved) { projection, _, _, _ ->
+                    calls++
+                    assertEquals(listOf("old", "证".repeat(24000)), projection.render().map { it.toText() })
+                    result()
+                }
+            }
+            if (direct) {
+                fault = { throw IOException("reservation failed") }
+                val blocked = runCatching { manual(null) { "must not dispatch" } }
+                assertTrue(blocked.exceptionOrNull() is IOException)
+                assertEquals(0, calls)
+                assertNull(chat.contextState.lastUnproductiveSource)
+                fault = {}
+                val failure = runCatching { manual(null) { throw CancellationException("after dispatch") } }
+                assertTrue(failure.exceptionOrNull() is CancellationException)
+            } else {
+                manual(MaintenanceIntent.FINISHED) { "摘".repeat(25000) }
+                assertEquals("insufficient_gain", chat.contextState.records.single().result)
+            }
+            assertEquals(1, calls)
+            open(database.reopen(chat.id))
+            assertTrue(chat.contextState.checkpoints.isEmpty())
+            val manager = ContextManager(null) { _, _ -> calls++; "unexpected repeat" }
+            val results = listOf(null, AgentCompaction("finish", "new focus")).map { agent ->
+                manager.prepare(ContextHistory(chat), { throw it }, agent = agent) {
+                    val request = StepRequest(it.render().requestHistory(), TextGenerationParams(target.model)).measure(null)
+                    request.copy(budget = request.budget.copy(reportedBase = request.budget.inputTokens))
+                }
+            }
+            assertEquals(1, calls)
+            assertEquals(listOf("same_source", "same_source"), results.map { it.record?.result })
+            assertTrue(results.last().request.messages.any { "no new evidence" in it.toText() })
+            manual(if (direct) MaintenanceIntent.HANDOFF else MaintenanceIntent.FINISHED) { "explicit retry" }
+            assertEquals(2, calls)
+            val saved = database.reopen(chat.id).contextState
+            assertNull(saved.lastUnproductiveSource)
+            assertEquals("explicit retry", saved.checkpoints.single().handoff)
         } finally {
             dir.deleteRecursively()
         }

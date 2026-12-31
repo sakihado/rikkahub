@@ -40,6 +40,7 @@ import me.rerere.rikkahub.data.ai.context.ResearchStage
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenancePlan
 import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.maintenanceVersion
 import me.rerere.rikkahub.data.ai.context.requireApproval
@@ -194,14 +195,16 @@ class CrossSessionCoordinatorTest {
         display.requireApproval(options, display.version, false)
         assertTrue(display.requiresModel)
         assertEquals(1, display.attachments)
+        val reserved = source.contextState.copy(lastUnproductiveSource = checkNotNull(approved.selection.handoff?.source))
         var calls = 0
-        suspend fun execute() = runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
-            approved = approved) { projection, _, _ ->
-            calls++
-            assertFalse(projection.messages.any { image in it.parts })
-            assertEquals(source, session.committed.value)
-            "notes"
-        }
+        suspend fun execute(plan: MaintenancePlan = approved) =
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
+                approved = plan) { projection, _, _, _ ->
+                calls++
+                assertFalse(projection.messages.any { image in it.parts })
+                assertEquals(source.copy(contextState = reserved), session.committed.value)
+                "notes"
+            }
         // A model switch after planning does not modify a single message or context record.
         session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
         val switched = runCatching { execute() }.exceptionOrNull()
@@ -214,26 +217,31 @@ class CrossSessionCoordinatorTest {
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
         val changedDuringSummary = runCatching {
-            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, approved = approved) { _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, approved = approved) { _, _, _, _ ->
                 session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
                 "obsolete handoff"
             }
         }.exceptionOrNull()
         assertEquals("STALE_MAINTENANCE", (changedDuringSummary as ContextStateException).errorCode)
-        assertEquals(source.contextState, session.committed.value.contextState)
+        assertEquals(reserved, session.committed.value.contextState)
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
         // Omitting the image must not subsidize a handoff that saves nothing on its own.
         val noGain = runCatching {
             runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
-                approved = approved) { _, _, _ -> notes }
+                approved = approved) { _, _, _, _ -> notes }
         }.exceptionOrNull()
         assertEquals("INSUFFICIENT_GAIN", (noGain as ContextStateException).errorCode)
-        assertEquals(source.contextState, session.committed.value.contextState)
+        assertEquals(reserved, session.committed.value.contextState)
         assertFalse(ContextHistory(session.committed.value).branch.first().parts.last().isOmitted())
-        execute()
+        val stale = runCatching { execute() }.exceptionOrNull()
+        assertEquals("STALE_MAINTENANCE", (stale as ContextStateException).errorCode)
+        val (retry, preview) = session.committed.value.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG)
+        preview.requireApproval(options, preview.version, false)
+        execute(retry)
         assertEquals(1, calls)
         val saved = checkNotNull(harness.targetStore.persisted)
+        assertNull(saved.contextState.lastUnproductiveSource)
         assertFalse(saved.currentMessages.first().parts.last().isOmitted())
         assertTrue(ContextHistory(saved).branch.first().parts.last().isOmitted())
         assertEquals(1, ContextHistory(saved).stages.size)
@@ -253,7 +261,7 @@ class CrossSessionCoordinatorTest {
         val latest = session.committed.value
         var calls = 0
         val error = runCatching {
-            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, version = approved) { _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, version = approved) { _, _, _, _ ->
                 calls++
                 "unexpected"
             }
@@ -311,7 +319,7 @@ class CrossSessionCoordinatorTest {
                 diagnostics = harness.diagnostics,
                 debugRequestId = proposal.requestId,
                 onRefresh = harness.coordinator::refreshDiagnostics,
-            ) { _, _, trace ->
+            ) { _, _, trace, _ ->
                 observedStages += harness.diagnostics.request(proposal.requestId)?.stage
                 trace("handoff_input", 240)
                 enteredSummarize.complete(Unit)
@@ -379,7 +387,7 @@ class CrossSessionCoordinatorTest {
                     instructions = "",
                     diagnostics = harness.diagnostics,
                     debugRequestId = failProposal.requestId,
-                ) { _, _, _ -> error("unreachable") }
+                ) { _, _, _, _ -> error("unreachable") }
             }.isFailure
         )
         val failedRecord = checkNotNull(harness.diagnostics.request(failProposal.requestId))

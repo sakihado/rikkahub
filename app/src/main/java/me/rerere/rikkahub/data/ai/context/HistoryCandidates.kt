@@ -236,7 +236,7 @@ internal class HistoryCandidates(
         }
         // Changing intent, pressure or focus is not new evidence. Only an explicit user
         // confirmation may retry a previously unproductive handoff of the very same work.
-        val source = if (input.mode == SelectionMode.HANDOFF) null else plan.evidenceSource(history) ?: return null
+        val source = plan.evidenceSource(history) ?: return null
         val changes = plan.slices.flatMap { slice ->
             slice.parts.map { index -> MaterialChange(candidate.effective(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
         }

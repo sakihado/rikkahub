@@ -84,7 +84,6 @@ object WorkloadPolicy : ResourcePolicy {
         val blocked = when {
             paid == null -> "no_safe_range"
             paid.netTokens <= 0 -> "not_worthwhile"
-            paid.source != null && paid.source == input.lastUnproductive -> "same_source"
             else -> null
         }
         return Selection(local, paid.takeIf { blocked == null }, reason, skipped = blocked)
@@ -93,7 +92,8 @@ object WorkloadPolicy : ResourcePolicy {
     override suspend fun choose(limits: SelectionTargets, offers: MaintenanceCandidates): Selection {
         val input = limits.input
         if (input.automatic) return AutomaticSelection(limits, offers).choose()
-        // Manual plans (including their idle previews) do not spend automatic preferences.
+        // Manual offers require a fresh user confirmation to dispatch, including retries.
+        // Suppress a repeat purchase for automatic selection and agent requests, not idle previews.
         if (input.directed) return directed(limits, offers)
         val original = offers.original
         val initial = original.budget
@@ -204,10 +204,6 @@ object WorkloadPolicy : ResourcePolicy {
                 if (paid != null) {
                     if (closed) reason = "closed_phase"
                     attempted = paid.source
-                    if (attempted != null && attempted == input.lastUnproductive) {
-                        skipped = "same_source"
-                        paid = null
-                    }
                 }
             }
         }
