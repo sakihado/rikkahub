@@ -6,20 +6,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
     cat <<'EOF'
-Usage: tools/fast-check.sh [app|ai|resources|web|pre-push] [options]
+Usage: tools/fast-check.sh [app|ai|resources|web|pre-push|context-eval] [options]
        tools/fast-check.sh :module:task [Gradle options]
        tools/fast-check.sh -- :module:task [Gradle options]
 
 Scopes:
-  app        App Kotlin/KSP compilation + core app tests (default).
+  app        App Kotlin/KSP compilation + short smoke tests (default).
   ai         Model, engine, runtime and protocol unit tests; no implicit App compilation.
   resources  App resource linking and required manifest processing; no APK.
   web        Frontend typecheck and SSE tests; no Gradle or auto-fixing lint.
-  pre-push   Kotlin navigation map (Python 3), then Model + engine + runtime + AI + optional
-             workspace tests + App compilation/resources
-             + AndroidTest Kotlin compilation and asset merge + core app tests; no emulator.
+  pre-push   Select local checks from the whole change vs origin/main, including local files.
+             Use FAST_CHECK_BASE=<commit> for another baseline. Not a replacement for CI.
+  context-eval  Offline context strategy matrices; no live API calls.
 
 Options:
+  --wide           Add cross-module, App smoke and device compilation checks to pre-push.
   --tests PATTERN   Replace default app filters, or filter the protocol test task.
                    Quote patterns containing spaces or wildcard characters.
   --with-web       Run frontend typecheck and SSE tests before Gradle.
@@ -33,8 +34,8 @@ tasks; use the explicit task form for custom task lists. --daemon is not allowed
 FAST_CHECK_CPUS=auto  Try cores 4-7 on ARM64 if allowed; otherwise do not pin.
 FAST_CHECK_CPUS=none  Disable affinity; a custom CPU list is also accepted.
 FAST_CHECK_INCLUDE_WORKSPACE=auto
-                      In pre-push: include :workspace:testDebugUnitTest on desktop/x86_64,
-                      skip on arm64/PRoot; set 1 or 0 to override.
+                      In wide checks include workspace on desktop; skip on arm64/PRoot.
+                      Set 1 to add it. Direct workspace edits always select it.
 
 Logs/results are stored under the checkout's Git metadata (not committed).
 No daemon is stopped automatically. Only one invocation per checkout may run.
@@ -50,11 +51,12 @@ die() {
 mode=app
 with_web=false
 plan=false
+wide=false
 gradle_args=()
 
 if (($#)); then
     case "$1" in
-        app|ai|resources|web|pre-push) mode=$1; shift ;;
+        app|ai|resources|web|pre-push|context-eval) mode=$1; shift ;;
         :*) mode=custom ;;
         --) mode=custom; shift; gradle_args=("$@"); set -- ;;
         --help|-h) usage; exit 0 ;;
@@ -67,6 +69,7 @@ while (($#)); do
     case "$1" in
         --with-web) with_web=true; shift ;;
         --plan) plan=true; shift ;;
+        --wide) wide=true; shift ;;
         --help|-h) usage; exit 0 ;;
         --tests)
             (($# >= 2)) || die '--tests requires a pattern.'
@@ -98,6 +101,12 @@ if [[ $mode == web ]]; then
     ((${#gradle_args[@]} == 0)) || die 'The web scope does not accept Gradle arguments.'
     with_web=true
 fi
+if $wide && [[ $mode != pre-push ]]; then
+    die '--wide is only valid for pre-push.'
+fi
+if [[ $mode == context-eval ]] && $has_test_filter; then
+    die 'For individual experiments use app --tests PATTERN.'
+fi
 if [[ $mode == resources ]] && $has_test_filter; then
     die 'Use app or ai for --tests; resources only checks Android resources.'
 fi
@@ -123,30 +132,79 @@ case "$include_workspace" in
 esac
 
 tasks=()
+base=
+checks=()
+run_nav=false
+run_tools=false
+app_tests=false
 case "$mode" in
     ai) tasks=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest) ;;
-    app) tasks=(:app:compileGithubDebugKotlin :app:testGithubDebugUnitTest) ;;
+    app) tasks=(:app:compileGithubDebugKotlin); app_tests=true ;;
     resources) tasks=(:app:processGithubDebugResources) ;;
+    context-eval)
+        tasks=(:app:testGithubDebugUnitTest)
+        for suite in LocalStrategyMatrixTest LocalStrategyScreenTest LocalStrategySupplementTest eval.StrategyTrialTest; do
+            tasks+=(--tests "me.rerere.rikkahub.data.ai.context.$suite")
+        done ;;
     pre-push)
-        tasks=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest)
-        if [[ $include_workspace == 1 ]]; then
-            tasks+=(:workspace:testDebugUnitTest)
+        selection=$(python3 -B tools/pre-push.py) || die 'Could not select checks.'
+        read -ra checks <<< "$selection"
+        base=${checks[0]:-}
+        checks=("${checks[@]:1}")
+        [[ -n $base ]] || die 'Missing pre-push baseline.'
+        $wide && checks+=(wide)
+        $has_test_filter && checks+=(app)
+        [[ $include_workspace == 1 && ${FAST_CHECK_INCLUDE_WORKSPACE:-auto} != auto ]] && checks+=(lib:workspace)
+        selected() { [[ " ${checks[*]} " == *" $1 "* ]]; }
+        if selected wide; then
+            checks+=(nav model engine runtime protocol app resources device)
+            [[ $include_workspace == 1 ]] && checks+=(lib:workspace)
         fi
-        # All device suites share this test APK, even when only production APIs changed.
-        tasks+=(:app:compileGithubDebugKotlin :app:processGithubDebugResources
-                :app:compileGithubDebugAndroidTestKotlin :app:mergeGithubDebugAndroidTestAssets
-                :app:testGithubDebugUnitTest) ;;
+        selected tools && run_tools=true
+        selected nav && ! $run_tools && run_nav=true
+        selected web && with_web=true
+        selected model && tasks+=(:core:model:test)
+        selected engine && tasks+=(:ai:engine:test)
+        selected runtime && tasks+=(:core:runtime:test)
+        selected protocol && tasks+=(:ai:testDebugUnitTest)
+        for scope in "${checks[@]}"; do
+            if [[ $scope == lib:* && $scope != lib:workspace ]]; then
+                tasks+=(":${scope#lib:}:testDebugUnitTest")
+            fi
+        done
+        selected lib:workspace && tasks+=(:workspace:testDebugUnitTest)
+        selected resources && tasks+=(:app:processGithubDebugResources)
+        selected assets && tasks+=(:app:mergeGithubDebugAssets)
+        if selected device; then
+            tasks+=(:app:compileGithubDebugAndroidTestKotlin :app:mergeGithubDebugAndroidTestAssets)
+        fi
+        if selected app; then
+            tasks+=(:app:compileGithubDebugKotlin)
+            app_tests=true
+        elif selected unit-compile; then
+            tasks+=(:app:compileGithubDebugUnitTestKotlin)
+        fi ;;
 esac
 
-# Filters immediately follow the App test task, never the AI test task.
-if [[ $mode == app || $mode == pre-push ]] && ! $has_test_filter; then
-    core_count=0
-    while IFS= read -r pattern || [[ -n $pattern ]]; do
-        [[ -z $pattern || $pattern == \#* ]] && continue
-        tasks+=(--tests "$pattern")
-        core_count=$((core_count + 1))
-    done < tools/app-core-tests.txt
-    ((core_count > 0)) || die 'Core test list is empty; refusing to run unfiltered App tests.'
+# Keep App filters directly after the App test task, never on a library task.
+if $app_tests; then
+    tasks+=(:app:testGithubDebugUnitTest)
+    if ! $has_test_filter; then
+        core_count=0
+        while IFS= read -r pattern || [[ -n $pattern ]]; do
+            [[ -z $pattern || $pattern == \#* ]] && continue
+            [[ $pattern =~ ^[a-zA-Z0-9_.]+Test$ ]] || die "Expected exact smoke test class: $pattern"
+            tasks+=(--tests "$pattern")
+            core_count=$((core_count + 1))
+        done < tools/app-smoke-tests.txt
+        ((core_count > 0)) || die 'Smoke test list is empty; refusing to run unfiltered App tests.'
+    fi
+fi
+run_gradle=false
+if [[ $mode == custom ]] || ((${#tasks[@]})); then
+    run_gradle=true
+elif ((${#gradle_args[@]})); then
+    die 'No Gradle task selected; use --plan to inspect the selection.'
 fi
 
 affinity=()
@@ -167,6 +225,7 @@ fi
 
 # Kotlin-only edits can invalidate the map. Reuse CI's exact check, not the
 # whole Python suite (which itself exercises this wrapper).
+tools_command=(python3 -B -m unittest discover -s tools/tests -p 'test_*.py')
 nav_command=(python3 -B -m unittest tools.tests.test_code_nav.NavigationTest.test_map_resolves_in_this_tree_without_ast_grep)
 gradle_command=("${affinity[@]}" ./gradlew "${tasks[@]}" "${gradle_args[@]}" --no-daemon --console=plain)
 web_command=(pnpm --dir web-ui run typecheck)
@@ -178,11 +237,13 @@ print_command() {
 }
 
 printf '==> fast-check scope: %s\n' "$mode"
-if [[ $mode == pre-push ]] && ! $dry_run; then
-    print_command "${nav_command[@]}"
+if [[ $mode == pre-push ]]; then
+    printf '  whitespace + %s\n' "${checks[*]:-no additional path checks}"
 fi
+$run_nav && ! $dry_run && print_command "${nav_command[@]}"
+$run_tools && ! $dry_run && print_command "${tools_command[@]}"
 $with_web && print_command "${web_command[@]}"
-[[ $mode == web ]] || print_command "${gradle_command[@]}"
+$run_gradle && print_command "${gradle_command[@]}"
 if $plan; then
     printf 'PLAN ONLY: no compilation, tests or source checks were executed.\n'
     exit 0
@@ -209,6 +270,7 @@ step=0
 printf 'Logs: %s\n' "$run_dir"
 
 check_whitespace() {
+    [[ -z $base ]] || git diff --check "$base" HEAD || return $?
     git diff --check && git diff --cached --check
 }
 
@@ -242,14 +304,16 @@ run_step() {
 }
 
 run_step whitespace plain check_whitespace
-if [[ $mode == pre-push ]] && ! $dry_run; then
-    command -v python3 >/dev/null 2>&1 || die 'Python 3 is required to check docs/code-navigation.md.'
+if $run_nav && ! $dry_run; then
     run_step code-navigation plain "${nav_command[@]}"
+fi
+if $run_tools && ! $dry_run; then
+    run_step tools plain "${tools_command[@]}"
 fi
 if $with_web; then
     run_step web-typecheck plain "${web_command[@]}"
 fi
-if [[ $mode != web ]]; then
+if $run_gradle; then
     run_step gradle gradle "${gradle_command[@]}"
 fi
 

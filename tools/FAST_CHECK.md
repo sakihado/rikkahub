@@ -1,34 +1,48 @@
 # 检查与交付速查
 
-从仓库根目录运行 `./tools/fast-check.sh <scope>`。迭代选最小相关范围，交付检查按代码批次算，不按推送次数算。
+## 本地何时跑
 
-| scope | 实际覆盖 |
+**本地用尽量少的等待拦住明显错误，常规回归由远端 `verify`（或打包前同一组检查）负责。** 不按 push 次数重复跑。过去本地与 CI 共用包通配符，新增的 19 个离线策略实验在一次 670 秒的检查中就占了 427 秒。现在接受一部分跨模块、长场景问题到 CI 才发现，不用手机再复制一轮 CI。
+
+1. **只改文档**：审 diff、`git diff --check` 和 `git diff --cached --check` 即可。导航表改动另验导航；`src/` 下随包发布的 Markdown 算代码。纯 CI 配置核对实际改动和语法，不必构建 App。
+2. **单一、影响明确**：迭代时选最小相关范围，例如修复时跑能复现的用例、改 Web 跑 `web`。最终输入上已有针对性验证，推送前只补缺口，不再另跑 `pre-push`。改工具跑相关工具测试；改 wrapper 或导航跑 `python3 -B -m unittest discover -s tools/tests -p 'test_*.py'`，或用下述自动检查覆盖。
+3. **尚未验证或混合改动**：在本批准备交付时跑一次 `./tools/fast-check.sh pre-push`。先用 `--plan` 核对范围也可以。需要检验具体行为就点名测试，不能用编译成功代替。已验证相同树、范围和构建输入可复用；未确认就补测，不把跳过说成通过。
+4. **跨模块 API、分叉合并解冲突、重大重构收官或影响不明**：在集成树用 `pre-push --wide`，补实际受影响的调用方与专项。只做无冲突的分支晋升，原目标是源的祖先、结果树相同且工作树干净时可复用。业务验收仍按下文选择。
+
+### 自动检查选什么
+
+`pre-push` 以本地 `origin/main` 和 HEAD 的共同祖先为基线，合并未推送提交的净变化、暂存、未暂存及未忽略的新文件，不联网、不只看最后一笔。基线缺失会停止；可用 `FAST_CHECK_BASE=<已验证提交>` 指定比较起点。提交前确认实际推送内容和检查的工作树一致。空差异只查空白，不代表验证过 HEAD。
+
+| 累计改动（混合取并集，Gradle 最多启动一次） | 自动选择 |
 | --- | --- |
-| `app`（默认） | GitHub Debug Kotlin/KSP 编译与 [App 核心组](app-core-tests.txt)，不是全部 App 测试 |
-| `ai` | Model、Engine、Runtime、AI 单测，不编译 App |
-| `resources` | App 资源链接与必要的 Manifest 处理，不打包 |
-| `web` | React Router 类型生成、TypeScript 和 SSE 测试，不运行 Gradle |
-| `pre-push` | 先验 Kotlin 导航表，再验 Model、Engine、Runtime、AI、App、资源、AndroidTest Kotlin 编译与测试资产合并；桌面默认含 workspace，ARM64 默认不含 |
+| 普通 Markdown / Kotlin 或导航表 | 普通文档只查空白；`.kt` 或导航表变动加导航检查 |
+| `tools/`、`.github/` / `web-ui/` | 前两者跑工具回归（含导航，不代替工作流语法核对）；前端跑类型与 SSE 检查 |
+| `core/model`、`ai/engine`、`core/runtime`、`ai` 或已知 Android 库源码 | 只跑改动模块单测，含改动的 `workspace`；改公共接口主动加 `--wide` |
+| App 资源、Manifest / assets | 链接资源 / 合并资产，不跑 App 单测 |
+| 仅 App 单测源码或资料 | 编译单测，不猜测要执行哪些类；验证行为直接用 `app --tests` |
+| App 正式代码 | Kotlin/KSP + [本机短回归](app-smoke-tests.txt)，并编译设备测试、合并测试资产 |
+| App AndroidTest、mock、schemas、history-v1 夹具 | 编译设备测试、合并测试资产；不启动模拟器 |
+| 构建规则、未知路径或 `--wide` | 加导航、Model、Engine、Runtime、AI 单测、App 短回归、资源、设备测试编译和资产；桌面加 workspace，ARM64 可用 `FAST_CHECK_INCLUDE_WORKSPACE=1` 补上 |
 
-即使只改 Kotlin，删除或移动符号也会让[代码导航](../docs/code-navigation.md)失效。`pre-push` 在 Web 和 Gradle 前用 Python 3 运行 CI 同一项导航表检查；失败按 `feature`、`entry` 和文件定位，更新到实际入口。它不递归运行整套 wrapper 测试。
+设备组共用测试 APK，正式 API 变动也可能破坏编译，常规 `verify` 不验它。动到共享接口、夹具或打包规则时要覆盖这个缺口，必要时另验合并产物、派对应设备组。路径选择不能推断所有调用方，也不保证能验到原生、Release 或设备行为。
 
-设备组共用测试 APK。即使只改正式代码，一个回调签名变化也可能让三组在运行前一起编译失败。因此在同一次 `pre-push` 中检查设备测试源码和资产生成、合并，不按 `androidTest/` 是否改动来跳过。**不打包、不启动模拟器**，不能证明运行时能读到夹具；改动夹具或打包规则时另核对合并产物并跑对应设备组。
+### 手动范围
 
 ```bash
-./tools/fast-check.sh app --tests '*ConversationSessionTest'
-./tools/fast-check.sh :ai:engine:test --tests '*AgentLoopTest'   # ai --tests 只过滤具体协议模块
+./tools/fast-check.sh app                         # 默认：App 编译和短回归
+./tools/fast-check.sh app --tests '*ReadingScopeTest'  # 替换短回归，按需点名类或方法
+./tools/fast-check.sh ai                          # Model / Engine / Runtime / AI；--tests 只过滤 AI
+./tools/fast-check.sh :ai:engine:test --tests '*AgentLoopTest'
 ./tools/fast-check.sh :ui:testDebugUnitTest --tests '*DataTableLayoutTest'
-./tools/fast-check.sh pre-push                    # 新代码批次交付前，含分叉合并或冲突解决
-./tools/fast-check.sh pre-push --with-web         # 改了 web-ui 则用这条替代上一条
-FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
-./tools/fast-check.sh :speech:test                # 涉及时补跑未覆盖的模块
+./tools/fast-check.sh resources                   # App 资源链接
+./tools/fast-check.sh web                         # 前端类型与 SSE，不运行 Gradle
+./tools/fast-check.sh pre-push --plan             # 看本批选项；--with-web 可强制加 Web
+./tools/fast-check.sh pre-push --wide             # 扩大本地范围，不等于完整 CI
+./tools/fast-check.sh context-eval                # 四个离线策略实验类，不调用在线模型
 ```
 
-`--tests` 会替换默认过滤，不能用来代替交付检查。新增测试确认实际入组；改 wrapper 或[代码导航](../docs/code-navigation.md)跑 `python3 -m unittest discover -s tools/tests -p 'test_*.py'`（和 CI 一致）。`--help` 查参数，`--plan` 和 dry run 不算验证。
-
-- 只调 CI 或只改文档不用 Gradle；文档审 diff 和 `git diff --check`。`src/` 下打包的内容按代码处理。
-- 已验证的相同 Git tree、检查范围和构建输入可复用结果。纯分支晋升仅在原目标为源的祖先、结果树与源相同且工作树干净时免重跑。无法确认就跑检查，不能把跳过说成通过。
-- wrapper 管理本工作树的锁、`--no-daemon` 和日志（`git rev-parse --git-path fast-check-logs`）。跨工作树仍要串行。保留缓存和内存限制，不例行 clean、全仓格式化或本地 Release/AAB/R8；只格式化改动文件。环境相关的进程/设备测试留给对应环境，不撤 CI 检查。
+- 本机短回归只列便宜、稳定的完整类名，避免包通配符把新实验自动带进来。新回归先确认纳入[远端 App 核心组](app-core-tests.txt)或相应模块。策略改动、评测专项按需跑 `context-eval`；需要可核对的 C07.1C 报告时仍用[专项流程](../docs/references/context-strategy-evaluation.md)，不把普通测试当成报告。
+- `--tests` 在 `pre-push` 中显式请求 App 定向测试，替换默认短回归；不会过滤其他模块。`--plan` 和 dry run 不算验证。查看 `--help` 和 `git rev-parse --git-path fast-check-logs`。保留 `--no-daemon`、缓存和内存限制，跨工作树串行；不例行 clean、全仓格式化或本地 Release/AAB/R8，不撤远端宿主或设备检查。
 
 ## CI 和装机
 
@@ -44,7 +58,7 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 ### 业务验收选择
 
-- **普通批次**：先过本地准入，按本批可能破坏的行为选下表对应组，可不派、单选或组合。普通设置、独立 UI 或纯算法调整优先常规 CI 和针对性回归；改设备测试框架要验证受影响的组。先按候选 SHA 和组别查已有运行；匹配的报告核对后复用，仍在跑的记下运行 ID，待结果出来再核对，不重复派发。
+- **普通批次**：按上文完成本批必要检查，按本批可能破坏的行为选下表对应组，可不派、单选或组合。普通设置、独立 UI 或纯算法调整优先常规 CI 和针对性回归；改设备测试框架要验证受影响的组。先按候选 SHA 和组别查已有运行；匹配的报告核对后复用，仍在跑的记下运行 ID，待结果出来再核对，不重复派发。
 - **重大里程碑**：涉及会话执行与历史存储的跨组件重构收官，在同一最终候选 SHA 上核对常规 CI 和 `room`、`smoke`、`originals` 三组结果，另补专项指定场景。中间提交可以待验；指定场景失败、跳过、缺报告都不能算通过。全套不含 `live`，也不是每次 push 或 APK 发布的门槛。
 - **例如 H05**：调旧库迁移样本时先验 `room`；正式替换会话执行和存储路径、准备收官时才必须在同一候选上验三组。设备测试只覆盖列出的场景，不能替代常规 CI；常规 CI 也不证明设备升级成功。
 - **结果分开报**：Actions 中 `verify` 是常规验证，`release` / `both` 含打包，`E2E / …` 是设备验收。失败先看实际停止的步骤，区分构建、业务回归、测试代码或夹具、基础设施；证据不足写待定位。相同 SHA 的同一前置错误合并说明，不把没执行的场景报成业务失败，也不靠自动重试消除失败。
@@ -62,7 +76,7 @@ FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push
 
 `room`、`smoke`、`originals` 的工具预检只跑 `test_e2e.py`，仍安装依赖并随 App 构建内嵌 Web。完整工具回归与 Web 类型/SSE 检查由常规 CI 负责；设备组成功不能抵消常规 CI 失败。
 
-设备组在已推送且干净的分支手动触发，依赖已登录的 `gh`、`jq`、Python 3。`room`、`smoke`、`originals`、`live` 不运行常规 Gradle 单测或发布任务，不代替 `pre-push`。长任务放后台。复核基线、候选版本、实际用例和未验项；测试环境故障与业务失败分开处理。`room` 按类名和方法核对实际 XML，缺项、跳过、重复、失败均不通过，报告见 `build/e2e/room-<运行 ID>-*/`。
+设备组在已推送且干净的分支手动触发，依赖已登录的 `gh`、`jq`、Python 3。`room`、`smoke`、`originals`、`live` 不运行常规 Gradle 单测或发布任务，不代替常规 CI。长任务放后台。复核基线、候选版本、实际用例和未验项；测试环境故障与业务失败分开处理。`room` 按类名和方法核对实际 XML，缺项、跳过、重复、失败均不通过，报告见 `build/e2e/room-<运行 ID>-*/`。
 
 **取回报告不重跑。** `./tools/e2e.sh collect <运行 ID> [完整 SHA]` 默认核对 HEAD；工作树已推进时指定原提交，不取「最近一次」。按受测提交的校验脚本版本选择本地兼容规则，不能凭缺少文件或阶段降级。旧版四请求只按当时记录的用户输入或交错历史验收，不证明断流、502 或错误卡检查通过。未知版本保留报告，改用匹配的可信工作树复核；不要因此重新派发，尤其是 `live`。更新报告契约时同步核对 `tools/e2e.sh` 与工具回归。
 

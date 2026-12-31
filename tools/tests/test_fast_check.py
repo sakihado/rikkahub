@@ -1,5 +1,6 @@
 """Contract tests for quick verification; no actual Gradle, pnpm or API calls."""
 import fcntl
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -45,9 +46,8 @@ class FastCheckTest(unittest.TestCase):
         (self.root / "web-ui").mkdir()
         self.script = self.root / "tools/fast-check.sh"
         shutil.copy2(ROOT / "tools/fast-check.sh", self.script)
-        shutil.copy2(ROOT / "tools/app-core-tests.txt", self.root / "tools/app-core-tests.txt")
         # Use the real navigation contract on a tiny worktree, including uncommitted Kotlin edits.
-        for name in ("code-nav.py", "tests/test_code_nav.py"):
+        for name in ("pre-push.py", "app-smoke-tests.txt", "code-nav.py", "tests/test_code_nav.py"):
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
         (self.root / "docs/code-navigation.md").write_text(
             "| 断点接手 | 继续 | ConversationEdits#commitExecution | EditsTest |\n"
@@ -59,14 +59,19 @@ class FastCheckTest(unittest.TestCase):
                              (self.root / "bin/taskset", MOCK_TASKSET)]:
             path.write_text(source)
             path.chmod(0o755)
-        self.calls_file = self.root / "calls.jsonl"
+        self.calls_file = self.root / ".git/calls.jsonl"
         self.env = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
-                        CALLS_FILE=str(self.calls_file), FAST_CHECK_CPUS="none")
+                        CALLS_FILE=str(self.calls_file), FAST_CHECK_CPUS="none",
+                        FAST_CHECK_INCLUDE_WORKSPACE="auto", FAST_CHECK_BASE="origin/main")
         for key in ["MOCK_GRADLE_RC", "MOCK_PNPM_RC", "MOCK_FAILURE_MARKER", "MOCK_AFFINITY_INVALID"]:
             self.env.pop(key, None)
         self.git("init", "-q")
         (self.root / "tracked.txt").write_text("initial\n")
-        self.git("add", "tracked.txt")
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def commit_all(self):
+        self.git("add", ".")
         self.git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "-qm", "fixture")
 
@@ -89,18 +94,19 @@ class FastCheckTest(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
-    def test_default_app_runs_core_tests_without_ai_or_release(self):
+    def test_default_app_runs_smoke_without_ai_or_release(self):
         self.assert_success(self.run_check())
         args = self.gradle_args()
         self.assertIn(":app:compileGithubDebugKotlin", args)
         self.assertIn(":app:testGithubDebugUnitTest", args)
-        self.assertIn("me.rerere.rikkahub.data.model.Conversation*Test", args)
+        self.assertIn("me.rerere.rikkahub.service.ArchitectureBoundaryTest", args)
         self.assertNotIn(":ai:testDebugUnitTest", args)
         self.assertNotIn("--stop", args)
         self.assertIn("--no-daemon", args)
         self.assertFalse(any("assemble" in x or "spotless" in x or "AndroidTest" in x for x in args))
 
     def test_default_app_and_pre_push_select_whole_session_suites(self):
+        self.write("app/src/main/java/Edit.kt")
         for scope in ("app", "pre-push"):
             with self.subTest(scope=scope):
                 self.assert_success(self.run_check(scope))
@@ -109,6 +115,110 @@ class FastCheckTest(unittest.TestCase):
                 filters = [app[i + 1] for i, arg in enumerate(app) if arg == "--tests"]
                 for suite in ("ConversationSessionTest", "ConversationSessionManagerTest", "ConversationInboxTest"):
                     self.assertIn("me.rerere.rikkahub.service." + suite, filters)
+
+    def write(self, name, text="// test\n"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_local_smoke_stays_small_and_ci_keeps_the_experiments(self):
+        self.assert_success(self.run_check("app"))
+        args = self.gradle_args()
+        smoke = [args[i + 1] for i, arg in enumerate(args) if arg == "--tests"]
+        self.assertLessEqual(len(smoke), 12, "Revisit smoke cost before expanding the local budget")
+        self.assertEqual(len(smoke), len(set(smoke)))
+        self.assert_success(self.run_check("context-eval"))
+        args = self.calls()[-1]["args"]
+        experiments = [args[i + 1] for i, arg in enumerate(args) if arg == "--tests"]
+        self.assertEqual({"LocalStrategyMatrixTest", "LocalStrategyScreenTest", "LocalStrategySupplementTest",
+                          "StrategyTrialTest"}, {x.split(".")[-1] for x in experiments})
+        self.assertTrue(set(smoke).isdisjoint(experiments))
+        ci = (ROOT / "tools/app-core-tests.txt").read_text().splitlines()
+        for suite in smoke + experiments:
+            self.assertTrue(any(fnmatchcase(suite, pattern) for pattern in ci), suite)
+            self.assertTrue((ROOT / "app/src/test/java" / (suite.replace(".", "/") + ".kt")).is_file(), suite)
+
+    def test_wildcard_does_not_silently_expand_local_smoke(self):
+        self.write("tools/app-smoke-tests.txt", "me.rerere.rikkahub.data.ai.context.*Test\n")
+        self.assertEqual(2, self.run_check("app").returncode)
+        self.assertEqual([], self.calls())
+
+    def test_clean_or_docs_only_does_not_run_builds_but_checks_committed_whitespace(self):
+        self.assert_success(self.run_check("pre-push"))
+        self.write("docs/design.md")
+        self.assert_success(self.run_check("pre-push"))
+        self.write("docs/design.md", "bad  \n")
+        self.commit_all()
+        self.assertNotEqual(0, self.run_check("pre-push").returncode)
+        self.assertEqual([], self.calls())
+
+    def test_missing_base_not_treated_as_no_changes(self):
+        self.assertNotEqual(0, self.run_check("pre-push", FAST_CHECK_BASE="missing").returncode)
+        self.assertEqual([], self.calls())
+
+    def test_all_unpushed_commits_index_working_and_untracked_files_combined_once(self):
+        self.write("web-ui/app/first.ts")
+        self.commit_all()
+        self.write("ai/engine/src/main/Engine.kt")
+        self.commit_all()
+        self.write("app/src/main/res/values/strings.xml")
+        self.git("add", "app/src/main")
+        (self.root / "app/src/test/EditsTest.kt").write_text("class EditsTest {}\n")
+        self.write("workspace/src/main/a b.kt")
+        self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0"))
+        self.assertEqual(["pnpm", "gradlew"], [x["kind"] for x in self.calls()])
+        self.assertEqual([":ai:engine:test", ":workspace:testDebugUnitTest", ":app:processGithubDebugResources",
+                          ":app:compileGithubDebugUnitTestKotlin"], self.gradle_args()[:-2])
+
+    def test_web_only_in_committed_range_and_explicit_baseline(self):
+        self.write("web-ui/src/client.ts")
+        self.commit_all()
+        self.assert_success(self.run_check("pre-push"))
+        self.assert_success(self.run_check("pre-push", FAST_CHECK_BASE="HEAD"))
+        self.assertEqual(["pnpm"], [x["kind"] for x in self.calls()])
+
+    def test_tools_only_runs_tool_tests_once_without_gradle(self):
+        self.write("tools/tests/test_code_nav.py", "import unittest\nclass Tiny(unittest.TestCase):\n"
+                   "    def test_runs(self): print('marker')\n")
+        result = self.run_check("pre-push")
+        self.assert_success(result)
+        self.assertEqual(1, result.stdout.count("marker"))
+        self.assertEqual([], self.calls())
+
+    def test_production_app_includes_device_compile_but_not_unrelated_modules(self):
+        self.write("app/src/main/java/New.kt")
+        self.assert_success(self.run_check("pre-push"))
+        args = self.gradle_args()
+        self.assert_device_preflight(args)
+        self.assertTrue(all(t.startswith(":app:") for t in args if t.startswith(":")))
+
+    def test_resource_only_and_packaged_markdown_are_not_docs(self):
+        self.write("app/src/github/AndroidManifest.xml")
+        self.write("app/src/main/assets/skill/SKILL.md")
+        self.assert_success(self.run_check("pre-push"))
+        self.assertEqual([":app:processGithubDebugResources", ":app:mergeGithubDebugAssets"], self.gradle_args()[:-2])
+
+    def test_fixture_and_mock_only_check_device_compile_and_assets(self):
+        self.write("app/src/test/resources/history-v1/fixture.gz")
+        self.write("app/src/mock/java/Fake.kt")
+        self.assert_success(self.run_check("pre-push"))
+        self.assertEqual([":app:compileGithubDebugAndroidTestKotlin", ":app:mergeGithubDebugAndroidTestAssets"],
+                         self.gradle_args()[:-2])
+
+    def test_move_from_source_to_docs_still_checks_old_module(self):
+        self.write("ui/src/test/ui.kt")
+        self.commit_all()
+        self.git("mv", "ui/src/test/ui.kt", "docs/info.md")
+        self.assert_success(self.run_check("pre-push", FAST_CHECK_BASE="HEAD"))
+        self.assertEqual([":ui:testDebugUnitTest"], self.gradle_args()[:-2])
+
+    def test_unknown_inputs_broaden_but_never_opt_in_to_matrices(self):
+        self.write("gradle/libs.versions.toml")
+        self.assert_success(self.run_check("pre-push"))
+        args = self.gradle_args()
+        self.assert_device_preflight(args)
+        self.assertIn(":ai:testDebugUnitTest", args)
+        self.assertFalse(any("Strategy" in arg for arg in args))
 
     def test_ai_scope_does_not_compile_app(self):
         self.assert_success(self.run_check("ai"))
@@ -143,7 +253,7 @@ class FastCheckTest(unittest.TestCase):
         self.assert_success(self.run_check("app"))
 
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
-        self.assert_success(self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="1"))
+        self.assert_success(self.run_check("pre-push", "--wide", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
         for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
@@ -151,7 +261,7 @@ class FastCheckTest(unittest.TestCase):
         self.assert_device_preflight(args)
 
     def test_pre_push_skips_workspace_when_disabled_for_mobile(self):
-        result = self.run_check("pre-push", FAST_CHECK_INCLUDE_WORKSPACE="0")
+        result = self.run_check("pre-push", "--wide", FAST_CHECK_INCLUDE_WORKSPACE="0")
         self.assert_success(result)
         self.assertIn("业务验收选择", result.stdout)
         args = self.gradle_args()
@@ -173,7 +283,7 @@ class FastCheckTest(unittest.TestCase):
         args = self.gradle_args()
         self.assertEqual(pattern, args[args.index("--tests") + 1])
         self.assertEqual(1, args.count("--tests"))
-        self.assertNotIn("me.rerere.rikkahub.data.model.Conversation*Test", args)
+        self.assertNotIn("me.rerere.rikkahub.service.ArchitectureBoundaryTest", args)
 
     def test_equals_filter_replaces_default_filters(self):
         self.assert_success(self.run_check("pre-push", "--tests=*specific test*"))
@@ -201,8 +311,8 @@ class FastCheckTest(unittest.TestCase):
         self.assert_success(self.run_check("--", ":ai:testDebugUnitTest", "--help"))
         self.assertIn("--help", self.gradle_args())
 
-    def test_empty_core_list_fails_closed_but_explicit_filter_is_allowed(self):
-        (self.root / "tools/app-core-tests.txt").write_text("# no filters\n")
+    def test_empty_smoke_list_fails_closed_but_explicit_filter_is_allowed(self):
+        (self.root / "tools/app-smoke-tests.txt").write_text("# no filters\n")
         self.assertEqual(2, self.run_check("app").returncode)
         self.assertEqual([], self.calls())
         self.assert_success(self.run_check("app", "--tests", "*SpecificTest"))
@@ -214,10 +324,12 @@ class FastCheckTest(unittest.TestCase):
         self.assertEqual(["--dir", "web-ui", "run", "typecheck"], self.calls()[0]["args"])
 
     def test_web_precedes_gradle_in_combined_mode(self):
+        self.write("app/src/main/java/Edit.kt")
         self.assert_success(self.run_check("pre-push", "--with-web"))
         self.assertEqual(["pnpm", "gradlew"], [x["kind"] for x in self.calls()])
 
     def test_web_failure_stops_before_gradle(self):
+        self.write("app/src/main/java/Edit.kt")
         result = self.run_check("pre-push", "--with-web", MOCK_PNPM_RC="7")
         self.assertEqual(7, result.returncode)
         self.assertEqual(["pnpm"], [x["kind"] for x in self.calls()])
@@ -281,7 +393,8 @@ sys.exit(23)
         self.assertIn("*a b*", self.gradle_args())
 
     def test_usage_errors_do_not_start_gradle(self):
-        for args in [("unknown",), ("ai", "--daemon"), ("app", "--tests"),
+        for args in [("unknown",), ("app", "--wide"), ("context-eval", "--tests", "*"),
+                     ("ai", "--daemon"), ("app", "--tests"),
                      ("resources", "--tests", "x"), ("web", "--offline"),
                      ("app", ":ai:testDebugUnitTest"), ("--",)]:
             with self.subTest(args=args):

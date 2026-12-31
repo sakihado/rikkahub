@@ -62,4 +62,4 @@
 
 ## 回归检查
 
-按[检查约定](../tools/FAST_CHECK.md)在集成树执行 `FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push`，另跑 `./tools/fast-check.sh :ui:testDebugUnitTest`。保库与文件目标测试已纳入 App 核心组。K12 若移动数据库入口，应复核保护仍接在实际工厂上。宿主文件系统、回调替身和内嵌 SSH 服务不能代替 Android 实机和外部主机验证。
+按[检查约定](../tools/FAST_CHECK.md)在集成树执行 `FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push --wide`，另跑 `./tools/fast-check.sh :ui:testDebugUnitTest`。保库与文件目标测试已纳入 CI 的 App 核心组。K12 若移动数据库入口，应复核保护仍接在实际工厂上。宿主文件系统、回调替身和内嵌 SSH 服务不能代替 Android 实机和外部主机验证。

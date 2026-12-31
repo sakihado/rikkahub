@@ -1,4 +1,4 @@
-# Fast, platform-independent app regressions shared by local checks and CI.
+# Regular CI app regressions, including offline experiments. Local smoke uses app-smoke-tests.txt.
 # Do not add device/root/process-tree-dependent tests here; those belong in CI.
 # Pure conversation records run in :core:model:test; keep integration and fork cases here.
 me.rerere.rikkahub.data.model.Conversation*Test

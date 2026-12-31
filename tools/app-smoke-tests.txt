@@ -1,0 +1,11 @@
+# Local only: short, exact class names. Keep broad coverage in app-core-tests.txt (CI).
+me.rerere.rikkahub.service.ArchitectureBoundaryTest
+me.rerere.rikkahub.service.ConversationSessionTest
+me.rerere.rikkahub.service.ConversationSessionManagerTest
+me.rerere.rikkahub.service.ConversationInboxTest
+me.rerere.rikkahub.service.TurnEngineTest
+me.rerere.rikkahub.data.repository.OriginalHistoryTest
+me.rerere.rikkahub.data.ai.PromptCompilerTest
+me.rerere.rikkahub.data.ai.context.ContextManagerTest
+me.rerere.rikkahub.data.ai.context.SelectionBoundaryTest
+me.rerere.rikkahub.ui.pages.chat.TimelineProjectionTest
