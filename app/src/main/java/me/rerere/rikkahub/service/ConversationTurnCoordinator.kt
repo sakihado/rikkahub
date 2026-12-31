@@ -113,7 +113,7 @@ internal class ConversationTurnCoordinator(
             requireTarget: suspend (Conversation) -> Unit = {},
             runTurn: suspend (ConversationSession, Uuid?, Conversation) -> Unit,
             onDone: suspend () -> Unit = {},
-            onError: (Exception) -> Unit = { throw it },
+            onError: suspend (Exception) -> Unit = { throw it },
         ): Boolean {
             synchronized(session) {
                 if (session.getJob() != null || session.submittingMessage != null) {
@@ -311,9 +311,12 @@ internal class ConversationTurnCoordinator(
     }
 
     // 发送、重新生成和审批失败时报告错误并暂停队列，排队的消息等用户处理完再继续
-    fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
+    suspend fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
         if (error is CancellationException) throw error
         session.inbox.pause()
+        session.executionIdFor(checkNotNull(kotlinx.coroutines.currentCoroutineContext()[Job]))?.let { owner ->
+            session.recordFailure(owner, ExecutionFailure.Operation)
+        }
         addError(error, session.id, context.getString(title), ExecutionFailure.Operation)
     }
 

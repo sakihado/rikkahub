@@ -101,11 +101,11 @@ class ConversationCheckpointPersistenceTest {
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
                 enqueuePersonal(a.copy(id = Uuid.random()))
                 val held = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
-                changeQueued(held, null, null)
+                assertEquals(QueueReceipt.REMOVED, changeQueued(held, null, null))
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
                 enqueuePersonal(a.copy(id = Uuid.random()))
                 val edited = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
-                changeQueued(edited, revised.parts, "debug")
+                assertEquals(QueueReceipt.TRANSIENT, changeQueued(edited, revised.parts, "debug"))
                 assertTrue(inbox.state.value.messages.single().isDelegated)
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
             }
@@ -120,6 +120,61 @@ class ConversationCheckpointPersistenceTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun `stopping A while B is waiting for the session writer preserves B without dispatch`() = runTest {
+        val dir = createTempDirectory().toFile()
+        val chat = Conversation.ofId(Uuid.random())
+        val input = QueuedInput(Uuid.random(), listOf(UIMessagePart.Text("B")), true)
+        try {
+            SqliteFolderHarness(dir, dir.resolve("writer.db")).use { h ->
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val delayed = object : ConversationStore by h.store {
+                    override suspend fun prepareWrite(): (Conversation) -> Conversation {
+                        entered.complete(Unit)
+                        release.await()
+                        return h.store.prepareWrite()
+                    }
+                }
+                val session = ConversationSession(chat.id, chat, backgroundScope, delayed, {})
+                session.initialize(load = { null }, create = { chat })
+                val a = kotlinx.coroutines.Job()
+                session.setJob(a)
+                val running = checkNotNull(session.executionIdFor(a))
+                val writer = launch { session.retainDraft() }
+                entered.await()
+                val sender = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    session.enqueuePersonal(input)
+                }
+                try {
+                    assertFalse(sender.isCompleted)
+                    assertTrue(session.stop(running).contains(a))
+                    assertTrue(session.inbox.state.value.paused)
+                } finally { release.complete(Unit) }
+                writer.join()
+                sender.join()
+                assertEquals(listOf(input), h.conversationRepo.readQueue(chat.id))
+                assertTrue(session.inbox.state.value.paused)
+                assertEquals(null, session.inbox.takeNext())
+                repeat(2) { session.inbox.resume() }
+                val held = (session.inbox.takeNext() as InboxTurn.Message).message
+                assertEquals(input.id, held.id)
+                session.submittingMessage = held
+                session.commitQueuedMessage(held)
+                assertEquals(null, session.inbox.takeNext())
+                assertTrue(h.conversationRepo.readQueue(chat.id).isEmpty())
+                session.stop()
+                val later = input.copy(id = Uuid.random())
+                val paused = session.enqueuePersonal(later) { session.stop() }
+                assertEquals(QueueReceipt.PAUSED, paused)
+                assertEquals(null, session.inbox.takeNext())
+                assertEquals(listOf(later), h.conversationRepo.readQueue(chat.id))
+                session.changeQueued(checkNotNull(session.inbox.beginEdit(later.id)), null, null)
+                assertEquals(QueueReceipt.ACCEPTED, session.enqueuePersonal(input.copy(id = Uuid.random())))
+                assertFalse("a fresh send after an empty stop can start", session.inbox.state.value.paused)
+            }
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun `a stop during enqueue wins and failed indexing cannot put the acknowledged head back`() = runTest {
@@ -147,7 +202,7 @@ class ConversationCheckpointPersistenceTest {
                 session = ConversationSession(chat.id, chat, backgroundScope, delayed, {})
                 session.initialize(load = { null }, create = { chat })
                 session.inbox.pause()
-                session.enqueuePersonal(saved)
+                assertEquals(QueueReceipt.PAUSED, session.enqueuePersonal(saved))
                 assertEquals(null, session.inbox.takeNext())
                 session.inbox.resume()
                 val item = (session.inbox.takeNext() as InboxTurn.Message).message

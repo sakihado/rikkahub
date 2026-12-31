@@ -25,6 +25,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.service.ConversationFacade
+import me.rerere.rikkahub.service.QueueReceipt
 import me.rerere.rikkahub.service.continuation
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.ConflictException
@@ -56,6 +57,23 @@ import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.toListDto
 import me.rerere.rikkahub.web.dto.webOptions
 import kotlin.uuid.Uuid
+
+internal fun QueueReceipt?.webSendStatus(): String = when (this) {
+    QueueReceipt.ACCEPTED -> "accepted"
+    QueueReceipt.PAUSED -> "queued_paused"
+    else -> error("Personal send did not produce a durable receipt")
+}
+
+/** Keep the same enclosing authentication as the other conversation commands. */
+internal fun Route.conversationStopRoute(stop: suspend (Uuid, Uuid) -> Boolean) {
+    post("/{id}/stop") {
+        val id = call.parameters["id"].toUuid("conversation id")
+        // Never resolve a missing/stale target against the current job: it may be the next turn.
+        val target = call.request.queryParameters["target"].toUuid("stop target")
+        if (!stop(id, target)) throw ConflictException("Generation has changed")
+        call.respond(HttpStatusCode.OK, mapOf("status" to "stopped"))
+    }
+}
 
 fun Route.conversationRoutes(
     chatService: ConversationFacade,
@@ -135,8 +153,11 @@ fun Route.conversationRoutes(
             val conversation = chatService.getConversation(uuid)
                 ?: throw NotFoundException("Conversation not found")
 
-            val isGenerating = chatService.observeExecution(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating).copy(replyAction = conversation.continuation(settingsStore.settingsFlow.value.selectedSource(conversation)).name))
+            val execution = chatService.observeExecution(uuid).first()
+            call.respond(conversation.toDto(execution != null).copy(
+                stopTarget = execution?.id?.toString(),
+                replyAction = conversation.continuation(settingsStore.settingsFlow.value.selectedSource(conversation)).name,
+            ))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -238,10 +259,10 @@ fun Route.conversationRoutes(
             if (request.parts.any { it is UIMessagePart.Tool }) throw BadRequestException("Tool calls are not user input")
             val folderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
 
-            chatService.initializeConversation(uuid, request.assistantId?.toUuid("assistant id"), folderId)
-            chatService.perform(uuid, ConversationAction.Send(request.parts))
-
-            call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+            val result = chatService.perform(uuid, ConversationAction.Send(
+                request.parts, assistantId = request.assistantId?.toUuid("assistant id"), projectId = folderId,
+            ))
+            call.respond(HttpStatusCode.Accepted, mapOf("status" to result.queue.webSendStatus()))
         }
 
         post("/{id}/context") {
@@ -369,12 +390,7 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
-        // POST /api/conversations/{id}/stop - Stop generation
-        post("/{id}/stop") {
-            val uuid = call.parameters["id"].toUuid("conversation id")
-            chatService.perform(uuid, ConversationAction.Stop)
-            call.respond(HttpStatusCode.OK, mapOf("status" to "stopped"))
-        }
+        conversationStopRoute(chatService::stopExecution)
 
         // POST /api/conversations/{id}/tool-approval - Handle tool approval
         post("/{id}/tool-approval") {

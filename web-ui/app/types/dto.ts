@@ -273,6 +273,7 @@ export interface ConversationDto {
   createAt: number;
   updateAt: number;
   isGenerating: boolean;
+  stopTarget?: string | null;
 }
 
 interface ConversationRevision {

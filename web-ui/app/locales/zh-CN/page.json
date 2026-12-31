@@ -1,5 +1,6 @@
 {
   "conversations": {
+    "queued_paused": "消息已保存到暂停的队列，尚未发送。请在设备聊天页手动恢复队列。",
     "meta": {
       "title": "RikkaHub Web",
       "description": "RikkaHub 网页客户端"

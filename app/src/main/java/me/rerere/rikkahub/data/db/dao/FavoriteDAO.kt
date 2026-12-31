@@ -41,6 +41,9 @@ interface FavoriteDAO {
     @Query("DELETE FROM favorites WHERE ref_key = :refKey")
     suspend fun deleteByRefKey(refKey: String): Int
 
+    @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE conversation_id = :conversationId AND id = :nodeId)")
+    suspend fun ownsNode(conversationId: String, nodeId: String): Boolean
+
     @Query("DELETE FROM favorites WHERE id = :id")
     suspend fun deleteById(id: String): Int
 }

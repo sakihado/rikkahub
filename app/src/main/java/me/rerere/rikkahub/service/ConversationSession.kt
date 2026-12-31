@@ -400,6 +400,7 @@ class ConversationSession(
     @Synchronized
     internal fun resetReplyId(resumeId: Uuid? = null) {
         check(activeReply == null) { "Another reply is still active" }
+        _generationFailure.value = null
         _replyMessageId.value = resumeId
     }
 
@@ -648,33 +649,45 @@ class ConversationSession(
 
     /** Only explicitly submitted personal input enters this lane. Waiters, authorizations and
      * running turns remain transient. The writer serializes accepted order with history/deletion. */
-    internal suspend fun enqueuePersonal(input: QueuedInput, expected: Int = incarnation) = writeMutex.withLock {
-        check(expected == incarnation && isInitialized && !deleted)
-        require(input.parts.isNotEmpty())
-        if (!existsInDatabase) flushLocked(ConversationWriteReason.USER_EDIT, {}, retainDraft = true)
-        // Explicit send may start a fresh, otherwise empty stopped chat. Never unpause
-        // restored work, nor override a second Stop during the SQL write.
+    internal suspend fun enqueuePersonal(
+        input: QueuedInput,
+        expected: Int = incarnation,
+        initialize: suspend () -> Unit = {},
+    ): QueueReceipt {
+        // Only the pause observed at submission may be lifted. Loading, waiting for another
+        // writer and creating a draft are just as interruptible by Stop as the INSERT itself.
         val resume = synchronized(this) { if (submittingMessage == null) inbox.emptyPause() else null }
-        withContext(NonCancellable) {
-            store.changeQueue(id, null, input)
-            inbox.accepted(input, resume)
+        require(input.parts.isNotEmpty())
+        initialize()
+        return withContext(NonCancellable) {
+            writeMutex.withLock {
+                check(expected == incarnation && isInitialized && !deleted)
+                if (!existsInDatabase) flushLocked(ConversationWriteReason.USER_EDIT, {}, retainDraft = true)
+                store.changeQueue(id, null, input)
+                inbox.accepted(input, resume)
+            }
         }
     }
 
     internal suspend fun changeQueued(
         held: QueuedMessage, replacement: List<UIMessagePart>?, editor: String?, expected: Int = incarnation,
-    ): QueuedMessage = writeMutex.withLock {
+    ): QueueReceipt = writeMutex.withLock {
         check(expected == incarnation && !deleted)
         check(inbox.state.value.messages.single { it.id == held.id } == held.copy(isEditing = true))
         withContext(NonCancellable) {
-            held.durable()?.let { previous ->
+            val receipt = held.durable()?.let { previous ->
                 // A delegated replacement is authorized only in this process. Withdraw the
                 // personal row in the same barrier; never restore remote text as personal.
                 val next = if (replacement == null || editor != null) null else previous.copy(parts = replacement)
                 store.changeQueue(id, previous, next)
-            }
+                when {
+                    replacement == null -> QueueReceipt.REMOVED
+                    next == null -> QueueReceipt.TRANSIENT
+                    else -> QueueReceipt.ACCEPTED
+                }
+            } ?: QueueReceipt.TRANSIENT
             if (replacement == null) inbox.remove(held.id) else inbox.finishEdit(held.id, replacement, editor)
-            held
+            receipt
         }
     }
 
@@ -959,22 +972,29 @@ class ConversationSession(
         }
     }
 
-    /** Favorite rows own the flag. Serialize with removal of the referenced node, and publish
-     * only the flag, never the card/stream snapshot that prompted the tap. */
+    /** Serialize a favorite with node removal and the initial database read. A cold session
+     * needs no history load (and must not start interruption recovery just for a swipe).
+     * A null result is a stale list command, not a request to clear the flag. */
     internal suspend fun changeFavorite(
         nodeId: Uuid,
         expectedIncarnation: Int = incarnation,
-        persist: suspend (NodeFavoriteTarget) -> Boolean,
-    ) = writeMutex.withLock {
-        if (incarnation != expectedIncarnation) return@withLock
-        val chat = committed.value
-        val node = chat.messageNodes.singleOrNull { it.id == nodeId } ?: return@withLock
-        withContext(NonCancellable) {
-            val favorite = persist(NodeFavoriteTarget(id, chat.title, nodeId, node))
-            synchronized(this@ConversationSession) {
-                val latest = committed.value
-                val updated = publishCommitted(latest.withNodeFavorite(nodeId, favorite), clearPreview = false)
-                if (lastWritten === latest && latest !== updated) acknowledge(updated)
+        persist: suspend (NodeFavoriteTarget?) -> Boolean?,
+    ): Boolean = initializationMutex.withLock {
+        writeMutex.withLock write@{
+            if (incarnation != expectedIncarnation || deleted) return@write false
+            val chat = committed.value
+            val target = if (isInitialized) {
+                val node = chat.messageNodes.singleOrNull { it.id == nodeId } ?: return@write false
+                NodeFavoriteTarget(id, chat.title, nodeId, node)
+            } else null
+            withContext(NonCancellable) {
+                val favorite = persist(target) ?: return@withContext false
+                if (target != null) synchronized(this@ConversationSession) {
+                    val latest = committed.value
+                    val updated = publishCommitted(latest.withNodeFavorite(nodeId, favorite), clearPreview = false)
+                    if (lastWritten === latest && latest !== updated) acknowledge(updated)
+                }
+                true
             }
         }
     }
@@ -1066,7 +1086,7 @@ class ConversationSession(
         }
         processingStatus.value = null
         _replyMessageId.value = null
-        generationStartedAt.value = null
+        _generationFailure.value = null
     }
 
     // 失败和取消也必须保存已收到的内容，且保存完成前不能释放生成任务。
@@ -1098,8 +1118,14 @@ class ConversationSession(
     private val _replyMessageId = MutableStateFlow<Uuid?>(null)
     val replyMessageId: StateFlow<Uuid?> = _replyMessageId.asStateFlow()
 
-    // 最近一次生成任务开始的时间，用来认出这一轮报的错。在任务启动前同步记下，任务里报的错不会早于它
-    val generationStartedAt = MutableStateFlow<Long?>(null)
+    // Slot-owned result, not inferred from wall-clock timestamps or dismissible UI cards.
+    private val _generationFailure = MutableStateFlow<ExecutionFailure?>(null)
+    internal val generationFailure = _generationFailure.asStateFlow()
+
+    @Synchronized
+    internal fun recordFailure(owner: Uuid?, failure: ExecutionFailure) {
+        if (owner == jobToken) _generationFailure.value = failure
+    }
 
     // 生成任务（内聚在 session 中）
     @Volatile private var currentJob: Job? = null
@@ -1157,7 +1183,7 @@ class ConversationSession(
     @Synchronized
     fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
         val previous = currentJob
-        if (job != null) generationStartedAt.value = System.currentTimeMillis()
+        if (job != null) _generationFailure.value = null
         currentJob = job
         if (job != null) activeJobs.add(job)
         _execution.value = job?.let { RunningExecution(Uuid.random(), activity) }

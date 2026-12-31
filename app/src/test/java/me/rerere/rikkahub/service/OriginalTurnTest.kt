@@ -582,6 +582,7 @@ class OriginalTurnTest {
         }
         completed(turn())
         runCurrent()
+        assertNull(live.generationFailure.value)
         val saved = reopen()
         assertFalse(saved.originals.toString().contains("discard"))
         assertEquals("keep", chat.currentMessages.last().toText())
@@ -593,6 +594,7 @@ class OriginalTurnTest {
         stream = { throw HttpException("private body", "context_length_exceeded", 502) }
         retry = RetryPolicy.NETWORK
         assertTrue(turn() is TurnOutcome.Failed)
+        assertTrue(live.generationFailure.value is TurnFailure)
         val saved = reopen()
         val failed = saved.originals.filterIsInstance<AttemptFailure>().single()
         assertEquals(502, failed.httpStatus)

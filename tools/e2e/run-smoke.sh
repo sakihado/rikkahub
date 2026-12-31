@@ -24,7 +24,7 @@ collect() {
     adb logcat -d -t 250 -s ChatSmoke:I MockOpenAI:W AndroidRuntime:E > "$out/logcat.txt"
     local files
     files=$(adb shell run-as "$app" ls -1 files/smoke | tr -d '\r')
-    for file in steps.txt requests.jsonl {paused,chat,restart,disconnect,gateway,reopen,supplement,verify,failure}.{png,xml}; do
+    for file in steps.txt requests.jsonl {launcher,paused,chat,restart,disconnect,gateway,reopen,supplement,verify,failure}.{png,xml}; do
         grep -Fxq "$file" <<< "$files" || continue
         if adb exec-out run-as "$app" cat "files/smoke/$file" > "$out/$file" && [[ -s $out/$file ]]; then
             continue
@@ -63,7 +63,7 @@ for phase in "${phases[@]}"; do
         adb shell am force-stop "$app"
         [[ -z $(adb shell pidof "$app") ]]
     fi
-    timeout 240 adb shell am instrument -w -r -e smokePhase "$phase" \
+    timeout 240 adb shell am instrument -w -r -e smokePhase "$phase" -e hostedMockAvd 1 \
         -e class me.rerere.rikkahub.e2e.ChatSmokeTest "$runner" \
         | tee "$out/$phase.txt"
     # am instrument can exit zero on a failed or skipped test.

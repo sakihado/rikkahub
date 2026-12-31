@@ -11,6 +11,9 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.commitExecution
 import me.rerere.rikkahub.service.InboxState
+import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.TurnFailure
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -24,7 +27,7 @@ class FloatingChatUiStateTest {
             generating = generating,
             processingStatus = null,
             queue = InboxState(),
-            error = null,
+            failure = null,
         )
 
     private fun pendingToolReply() = UIMessage(
@@ -51,6 +54,27 @@ class FloatingChatUiStateTest {
                 UIMessage.assistant("tail answer").toMessageNode(),
             )
         )
+    }
+
+    @Test
+    fun `a warning or recovered retry must not replace a completed reply or an approval`() {
+        val answer = UIMessage.assistant("ok")
+        val chat = regenerated(answer)
+        val warning = ChatError(IllegalStateException("tools unavailable"), conversationId = chat.id)
+        val done = buildFloatingChatUiState(chat, answer.id, false, null, InboxState(), warning.failure)
+        assertTrue(done.hasReply)
+        assertFalse(done.failed)
+        assertFalse(buildFloatingChatUiState(chat, answer.id, true, "retrying", InboxState(), warning.failure).failed)
+        val failed = ChatError(IllegalStateException("terminal"), conversationId = chat.id,
+            failure = TurnFailure("turn", "model", answer.id, false))
+        assertTrue(buildFloatingChatUiState(chat, answer.id, false, null, InboxState(), failed.failure).failed)
+        val tool = pendingToolReply().copy(stopReason = AssistantStopReason.AWAITING_APPROVAL, committedPartCount = 1)
+        val history = regenerated(tool)
+        val waiting = history.commitExecution(history.messageNodes[1].id, tool)
+        val approval = buildFloatingChatUiState(waiting, tool.id, false, null, InboxState(), warning.failure)
+        assertFalse(approval.failed)
+        assertEquals(1, approval.pendingTools.size)
+        assertFalse(approval.copy(failure = failed.failure).failed)
     }
 
     @Test

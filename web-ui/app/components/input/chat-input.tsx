@@ -717,7 +717,7 @@ function ChatInputInner({
                 className="max-w-[120px] sm:max-w-56"
                 conversation={conversation}
               />
-              <ReasoningPickerButton disabled={!canConfigureTools} conversation={conversation} />
+              <ReasoningPickerButton disabled={!canSwitchModel} conversation={conversation} />
               <Button
                 aria-label={canStop ? "停止生成" : "发送消息"}
                 title={sendHint}

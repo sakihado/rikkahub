@@ -78,6 +78,9 @@ import me.rerere.rikkahub.web.dto.toWebSettings
 import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.web.routes.EventPayload
 import me.rerere.rikkahub.web.routes.conversationEvents
+import me.rerere.rikkahub.web.routes.conversationStopRoute
+import me.rerere.rikkahub.web.routes.webSendStatus
+import me.rerere.rikkahub.service.QueueReceipt
 import me.rerere.rikkahub.web.routes.conversationStreamRoute
 import me.rerere.rikkahub.web.routes.streamHints
 import org.junit.Assert.assertEquals
@@ -426,6 +429,44 @@ class ConversationStreamTest {
     }
 
     @Test
+    fun `replacing A with B without an idle frame refreshes the browser stop target`() = runTest {
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch { manager.stream().conversationEvents().toList(frames) }
+        runCurrent()
+        val session = checkNotNull(manager.get(source.id))
+        val first = Job()
+        session.setJob(first)
+        runCurrent()
+        val old = frames.last().decode<ConversationSnapshotEvent>().conversation.stopTarget
+        assertEquals(session.jobToken.toString(), old)
+        val second = Job()
+        session.setJob(second)
+        runCurrent()
+        assertEquals(3, frames.size)
+        val replacement = frames.last().decode<ConversationSnapshotEvent>()
+        assertEquals(0L, replacement.commitSeq)
+        assertEquals(session.jobToken.toString(), replacement.conversation.stopTarget)
+        session.inbox.enqueue(listOf(UIMessagePart.Text("waiting")))
+        assertTrue(first.isCancelled)
+        assertTrue(second.isActive)
+        assertFalse(session.inbox.state.value.paused)
+        session.update { it.copy(title = "rename") }
+        session.flush()
+        runCurrent()
+        val delta = frames.last().decode<NodeCommitEvent>().delta
+        assertEquals(replacement.conversation.stopTarget, delta.stopTarget)
+        session.stop(Uuid.parse(checkNotNull(delta.stopTarget)))
+        runCurrent()
+        assertTrue(second.isCancelled)
+        assertTrue(session.inbox.state.value.paused)
+        assertNull(frames.last().decode<ConversationSnapshotEvent>().conversation.stopTarget)
+        assertEquals("queued_paused", QueueReceipt.PAUSED.webSendStatus())
+        assertTrue(runCatching { QueueReceipt.TRANSIENT.webSendStatus() }.isFailure)
+        reader.cancelAndJoin()
+    }
+
+    @Test
     fun `job transitions and scoped failures do not invent commits or expose exceptions`() = runTest {
         val manager = manager(backgroundScope)
         val frames = mutableListOf<EventPayload>()
@@ -462,6 +503,57 @@ class ConversationStreamTest {
             assertEquals(0L, frame.decode<ConversationSnapshotEvent>().commitSeq)
         }
         reader.cancelAndJoin()
+    }
+
+    @Test(timeout = 30000)
+    fun `Ktor stop rejects a stale browser without cancelling the successor or pausing its queue`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = manager(scope)
+        val session = manager.acquire(source.id)
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            installWebResponses()
+            routing {
+                route("/api/conversations") {
+                    conversationStopRoute { id, target -> manager.get(id)?.stop(target)?.isNotEmpty() == true }
+                }
+            }
+        }
+        try {
+            server.start(wait = false)
+            val port = server.engine.resolvedConnectors().single().port
+            fun stop(target: String?, id: Uuid = source.id): Int {
+                val query = target?.let { "?target=$it" }.orEmpty()
+                val url = "http://127.0.0.1:$port/api/conversations/$id/stop$query"
+                val http = URI(url).toURL().openConnection() as HttpURLConnection
+                http.requestMethod = "POST"
+                http.connectTimeout = 5000
+                http.readTimeout = 5000
+                return try { http.responseCode } finally { http.disconnect() }
+            }
+            session.setJob(Job())
+            val stale = session.jobToken.toString()
+            val current = Job()
+            session.setJob(current)
+            val target = session.jobToken.toString()
+            session.inbox.enqueue(listOf(UIMessagePart.Text("pending")))
+            assertEquals(400, stop(null))
+            assertEquals(400, stop("invalid"))
+            assertEquals(409, stop(stale))
+            assertEquals(409, stop(target, Uuid.random()))
+            assertTrue(current.isActive)
+            assertFalse(session.inbox.state.value.paused)
+            assertEquals(200, stop(target))
+            assertTrue(current.isCancelled)
+            assertTrue(session.inbox.state.value.paused)
+            session.inbox.resume()
+            assertEquals(409, stop(target))
+            assertFalse(session.inbox.state.value.paused)
+        } finally {
+            manager.release(source.id)
+            manager.cleanup()
+            server.stop(0, 1000)
+            scope.coroutineContext.job.cancelAndJoin()
+        }
     }
 
     @Test(timeout = 30000)

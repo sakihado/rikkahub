@@ -78,7 +78,7 @@ internal class ChatService(
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val translationHandler: TranslationHandler,
     private val metaGenerator: ConversationMetaGenerator,
-    private val favorites: FavoriteRepository,
+    favorites: FavoriteRepository,
     filesManager: FilesManager,
     private val projectRepository: ProjectRepository,
     private val backgroundShellManager: BackgroundShellManager,
@@ -116,6 +116,8 @@ internal class ChatService(
         onGenerationFinished = ::onSessionGenerationFinished,
         onSessionRemoved = { id -> postTurnCoordinator.onSessionRemoved(id) },
     )
+
+    internal val nodeFavorites = ConversationFavorites(sessionManager, favorites)
 
     private val _errors = MutableStateFlow<List<ChatError>>(emptyList())
     override val errors: StateFlow<List<ChatError>> = _errors.asStateFlow()
@@ -345,7 +347,7 @@ internal class ChatService(
                 _generationDoneFlow.emit(observerId)
             }
 
-            override fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
+            override suspend fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
                 turnCoordinator.reportFailure(session, error, R.string.error_title_tool_approval)
             }
 
@@ -410,8 +412,8 @@ internal class ChatService(
     override fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?> =
         sessionManager.getReplyMessageIdFlow(conversationId)
 
-    override fun getGenerationStartedAtFlow(conversationId: Uuid): StateFlow<Long?> =
-        sessionManager.getGenerationStartedAtFlow(conversationId)
+    override fun getGenerationFailureFlow(conversationId: Uuid): StateFlow<ExecutionFailure?> =
+        sessionManager.getGenerationFailureFlow(conversationId)
 
     override suspend fun historyEstimate(id: Uuid) = withContext(Dispatchers.IO) {
         withLoadedSession(id) { session ->
@@ -470,20 +472,15 @@ internal class ChatService(
         withLoadedSession(conversationId, newConversationAssistantId = assistantId, projectId = projectId) {}
     }
 
-    private suspend fun ensureInitialized(session: ConversationSession) {
-        session.initialize(
-            load = { conversationStore.loadConversation(session.id) },
-            create = { conversationStore.newConversation(session.id) },
-        )
-    }
+    private suspend fun ensureInitialized(session: ConversationSession) = initializeSession(session)
 
-    private suspend fun <T> withLoadedSession(
-        conversationId: Uuid,
+    private suspend fun initializeSession(
+        session: ConversationSession,
         createIfMissing: Boolean = true,
         newConversationAssistantId: Uuid? = null,
         projectId: Uuid? = null,
-        block: suspend (ConversationSession) -> T,
-    ): T = sessionManager.withSession(conversationId) { session ->
+    ) {
+        val conversationId = session.id
         session.initialize(
             load = { conversationStore.loadConversation(conversationId) },
             create = {
@@ -499,6 +496,16 @@ internal class ChatService(
                 draft
             },
         )
+    }
+
+    private suspend fun <T> withLoadedSession(
+        conversationId: Uuid,
+        createIfMissing: Boolean = true,
+        newConversationAssistantId: Uuid? = null,
+        projectId: Uuid? = null,
+        block: suspend (ConversationSession) -> T,
+    ): T = sessionManager.withSession(conversationId) { session ->
+        initializeSession(session, createIfMissing, newConversationAssistantId, projectId)
         block(session).also { if (!session.isGenerating) refreshDiagnostics(session) }
     }
 
@@ -539,19 +546,18 @@ internal class ChatService(
             }
             is ConversationAction.Send -> {
                 if (requestId != null) submit(id, action, requestId)
-                else sessionManager.withSession(id) { session ->
-                    val expected = session.incarnation
+                else return sessionManager.withSession(id) { session ->
                     require(!action.parts.isEmptyInputMessage())
                     val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
-                    ensureInitialized(session)
-                    withContext(kotlinx.coroutines.NonCancellable) {
-                        session.enqueuePersonal(input, expected)
-                        dispatchInbox(id)
+                    val receipt = session.enqueuePersonal(input) {
+                        initializeSession(session, newConversationAssistantId = action.assistantId, projectId = action.projectId)
                     }
+                    dispatchInbox(id)
+                    ActionResult(queue = receipt)
                 }
             }
-            is ConversationAction.EditQueued -> changeQueue(id, action.itemId, action.parts, requestId)
-            is ConversationAction.RemoveQueued -> changeQueue(id, action.itemId, null, requestId)
+            is ConversationAction.EditQueued -> return changeQueue(id, action.itemId, action.parts, requestId)
+            is ConversationAction.RemoveQueued -> return changeQueue(id, action.itemId, null, requestId)
             is ConversationAction.Immediate -> submit(id, action, requestId)
             ConversationAction.Stop -> stop(id, expected = null)
             is ConversationAction.Supplement -> {
@@ -646,7 +652,7 @@ internal class ChatService(
     override fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState> =
         sessionManager.getInboxFlow(conversationId)
 
-    private suspend fun changeQueue(id: Uuid, itemId: Uuid, parts: List<UIMessagePart>?, editor: String?) {
+    private suspend fun changeQueue(id: Uuid, itemId: Uuid, parts: List<UIMessagePart>?, editor: String?): ActionResult {
         val session = checkNotNull(sessionManager.get(id))
         val inbox = session.inbox
         require(parts?.isEmptyInputMessage() != true)
@@ -658,8 +664,8 @@ internal class ChatService(
                 else -> (item as QueuedMessage).also { check(it.isEditing) }
             }
         }
-        if (held != null) {
-            try {
+        val receipt = if (held == null) QueueReceipt.TRANSIENT else {
+            val changed = try {
                 session.changeQueued(held, parts?.toList(), editor)
             } catch (e: Throwable) {
                 if (parts == null || editor != null) inbox.finishEdit(itemId)
@@ -667,8 +673,10 @@ internal class ChatService(
             }
             if (parts == null) diagnostics.progress(held.debugRequestId, "withdrawn", DebugExecution.CANCELLED)
             cleanupQueuedAttachments(held)
+            changed
         }
         dispatchInbox(id)
+        return ActionResult(queue = receipt)
     }
 
     override fun beginEditQueuedMessage(conversationId: Uuid, messageId: Uuid): QueuedMessage? =
@@ -894,21 +902,16 @@ internal class ChatService(
         }
     }
 
-    override suspend fun toggleNodeFavorite(conversationId: Uuid, nodeId: Uuid) {
-        val session = sessionManager.get(conversationId)?.takeIf { it.isInitialized } ?: return
-        session.changeFavorite(nodeId) { target ->
-            val remove = favorites.isNodeFavorited(conversationId, nodeId)
-            if (remove) favorites.removeNodeFavorite(conversationId, nodeId) else favorites.addNodeFavorite(target)
-            !remove
-        }
-    }
+    override suspend fun toggleNodeFavorite(conversationId: Uuid, nodeId: Uuid) =
+        nodeFavorites.toggle(conversationId, nodeId)
 
     override suspend fun stopExecution(conversationId: Uuid, executionId: Uuid) = stop(conversationId, executionId)
 
-    private suspend fun stop(id: Uuid, expected: Uuid?) {
-        val session = sessionManager.get(id) ?: return
+    private suspend fun stop(id: Uuid, expected: Uuid?): Boolean {
+        val session = sessionManager.get(id) ?: return false
         val jobs = session.stop(expected)
         if (jobs.isEmpty() && expected == null) refreshDiagnostics(session)
         jobs.forEach { it.join() }
+        return jobs.isNotEmpty()
     }
 }

@@ -58,7 +58,7 @@ import me.rerere.rikkahub.data.model.generationPhase
 import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.visibleMarks
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
-import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.ExecutionFailure
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.service.ConversationFacade
@@ -139,10 +139,7 @@ class ChatFloatingWindows(
     }
 
     private fun chatState(id: Uuid): Flow<FloatingChatUiState> {
-        // 只显示这一轮的错误。开始时间要用启动任务时记下的，等这里观察到任务再取会晚于快速失败时报的错
-        val error = combine(chatService.errors, chatService.getGenerationStartedAtFlow(id)) { errors, since ->
-            since?.let { errors.lastOrNull { it.conversationId == id && it.timestamp >= since } }
-        }
+        val failure = chatService.getGenerationFailureFlow(id)
         val conversation = combine(chatService.observeDisplay(id), chatService.getReplyMessageIdFlow(id), ::Pair)
         // The preview ticks independently; changing a token must not resolve the model again.
         val entry = combine(chatService.observeCommitted(id), settingsStore.settingsFlow) { chat, settings ->
@@ -153,11 +150,11 @@ class ChatFloatingWindows(
             chatService.observeExecution(id),
             chatService.getProcessingStatusFlow(id),
             chatService.getInboxFlow(id),
-            combine(error, entry, ::Pair),
-        ) { (conversation, replyMessageId), execution, processingStatus, queue, (error, action) ->
+            combine(failure, entry, ::Pair),
+        ) { (conversation, replyMessageId), execution, processingStatus, queue, (failure, action) ->
             val generating = execution != null
             buildFloatingChatUiState(
-                conversation.committed, replyMessageId, generating, processingStatus, queue, error,
+                conversation.committed, replyMessageId, generating, processingStatus, queue, failure,
                 preview = conversation.preview?.message,
                 reviewInChat = !generating && action != ReplyContinuation.NONE && action != ReplyContinuation.APPROVAL,
             ).copy(executionId = execution?.id)
@@ -296,7 +293,7 @@ internal fun buildFloatingChatUiState(
     generating: Boolean,
     processingStatus: String?,
     queue: InboxState,
-    error: ChatError?,
+    failure: ExecutionFailure?,
     preview: UIMessage? = null,
     reviewInChat: Boolean = false,
 ): FloatingChatUiState {
@@ -328,6 +325,6 @@ internal fun buildFloatingChatUiState(
         pendingTools = conversation.pendingToolCalls,
         queuedCount = queue.items.size,
         queuePaused = queue.paused,
-        error = error,
+        failure = failure,
     )
 }

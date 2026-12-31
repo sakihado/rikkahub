@@ -69,13 +69,13 @@ interface ConversationFacade {
     ): Deferred<Boolean>
 
     /** A stale stop must not even pause the next execution’s inbox. Stop in perform is session-wide. */
-    suspend fun stopExecution(conversationId: Uuid, executionId: Uuid)
+    suspend fun stopExecution(conversationId: Uuid, executionId: Uuid): Boolean
 
     fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState>
     fun observeExecution(conversationId: Uuid): Flow<RunningExecution?>
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?>
     fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?>
-    fun getGenerationStartedAtFlow(conversationId: Uuid): StateFlow<Long?>
+    fun getGenerationFailureFlow(conversationId: Uuid): StateFlow<ExecutionFailure?>
     fun observeRunningIds(): Flow<Set<Uuid>>
 
     suspend fun generateTitle(conversationId: Uuid, force: Boolean = false)

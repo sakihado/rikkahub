@@ -219,6 +219,7 @@ val appModule = module {
         )
     }
     single<ConversationFacade> { get<ChatService>() }
+    single { get<ChatService>().nodeFavorites }
     single<me.rerere.rikkahub.service.ChatControls> { get<ChatService>() }
 
     single {

@@ -1,5 +1,6 @@
 {
   "conversations": {
+    "queued_paused": "Saved to the paused queue. Resume the queue in the app to send this message.",
     "meta": {
       "title": "RikkaHub Web",
       "description": "RikkaHub web client"

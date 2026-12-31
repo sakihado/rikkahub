@@ -181,6 +181,8 @@ data class ConversationDto(
     val createAt: Long,
     val updateAt: Long,
     val isGenerating: Boolean = false,
+    // Ephemeral compare target for the authenticated stop route, never a grant or history ID.
+    val stopTarget: String? = null,
     val replyAction: String? = null,
     val replyMessageId: String? = null,
     val contextPolicy: ConversationContextPolicy = ConversationContextPolicy(),

@@ -14,6 +14,9 @@ class FavoriteRepository(
 
     fun listByType(type: FavoriteType): Flow<List<FavoriteEntity>> = dao.listByType(type.value)
 
+    internal suspend fun ownsNode(conversationId: Uuid, nodeId: Uuid) =
+        dao.ownsNode(conversationId.toString(), nodeId.toString())
+
     suspend fun getByRefKey(refKey: String): FavoriteEntity? = dao.getByRefKey(refKey)
 
     suspend fun existsByRefKey(refKey: String): Boolean = dao.existsByRefKey(refKey)

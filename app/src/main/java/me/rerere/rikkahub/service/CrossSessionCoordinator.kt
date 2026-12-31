@@ -77,7 +77,7 @@ internal interface CrossSessionHost {
     fun launchObserverJob(observerId: Uuid, block: suspend () -> Unit): Job
     suspend fun continueObserverTurn(session: ConversationSession, claim: ReplyClaim)
     suspend fun emitObserverTurnDone(observerId: Uuid)
-    fun reportObserverApprovalFailure(session: ConversationSession, error: Exception)
+    suspend fun reportObserverApprovalFailure(session: ConversationSession, error: Exception)
 
     fun stopTargetJobs(target: ConversationSession): List<Job>
     fun submitTargetAction(id: Uuid, action: ConversationAction.Immediate, requestId: String)
@@ -563,12 +563,17 @@ internal class CrossSessionCoordinator(
                             diagnostics.record(id, "dump_request", "completed", requestId = request)
                         }
 
+                        is ConversationAction.EditQueued, is ConversationAction.RemoveQueued -> {
+                            val change = checkNotNull(result.queue)
+                            diagnostics.progress(request, "completed", DebugExecution.COMPLETED, persisted = change.persisted)
+                        }
+
                         else -> diagnostics.progress(
                             request,
                             "completed",
                             DebugExecution.COMPLETED,
                             result = result.debugResult(),
-                            persisted = action !is ConversationAction.Immediate &&
+                            persisted = action != ConversationAction.ResumeQueue &&
                                 action != ConversationAction.Stop && action !is ConversationAction.Fork &&
                                 (action as? ConversationAction.Context)?.command?.action != ContextAction.PREVIEW,
                         )

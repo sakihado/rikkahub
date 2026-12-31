@@ -7,13 +7,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
 import me.rerere.rikkahub.data.repository.NodeFavoriteAdapter
-import me.rerere.rikkahub.data.model.FavoriteType
-import me.rerere.rikkahub.data.repository.FavoriteRepository
+import me.rerere.rikkahub.service.ConversationFavorites
 import kotlin.uuid.Uuid
 
 data class NodeFavoriteListItem(
     val id: String,
-    val refKey: String,
+    internal val row: FavoriteEntity,
     val conversationId: Uuid,
     val nodeId: Uuid,
     val conversationTitle: String,
@@ -21,11 +20,10 @@ data class NodeFavoriteListItem(
     val createdAt: Long,
 )
 
-class FavoriteVM(
-    private val favoriteRepository: FavoriteRepository,
+class FavoriteVM internal constructor(
+    private val favorites: ConversationFavorites,
 ) : ViewModel() {
-    val nodeFavorites = favoriteRepository
-        .listByType(FavoriteType.NODE)
+    val nodeFavorites = favorites.list()
         .map { favorites ->
             favorites.mapNotNull { entity ->
                 val ref = NodeFavoriteAdapter.decodeRef(entity) ?: return@mapNotNull null
@@ -33,7 +31,7 @@ class FavoriteVM(
 
                 NodeFavoriteListItem(
                     id = entity.id,
-                    refKey = entity.refKey,
+                    row = entity,
                     conversationId = ref.conversationId,
                     nodeId = ref.nodeId,
                     conversationTitle = meta?.title.orEmpty(),
@@ -44,15 +42,7 @@ class FavoriteVM(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    suspend fun removeFavorite(refKey: String) {
-        favoriteRepository.deleteByRefKey(refKey)
-    }
+    suspend fun removeFavorite(item: NodeFavoriteListItem) = favorites.setListed(item.row, restore = false)
 
-    suspend fun getEntityByRefKey(refKey: String): FavoriteEntity? {
-        return favoriteRepository.getByRefKey(refKey)
-    }
-
-    suspend fun restoreFavorite(entity: FavoriteEntity) {
-        favoriteRepository.upsert(entity)
-    }
+    suspend fun restoreFavorite(item: NodeFavoriteListItem) = favorites.setListed(item.row, restore = true)
 }

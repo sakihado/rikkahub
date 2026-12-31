@@ -121,8 +121,8 @@ class ConversationSessionManager(
     fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?> =
         getOrCreate(conversationId).replyMessageId
 
-    fun getGenerationStartedAtFlow(conversationId: Uuid): StateFlow<Long?> =
-        getOrCreate(conversationId).generationStartedAt
+    fun getGenerationFailureFlow(conversationId: Uuid): StateFlow<ExecutionFailure?> =
+        getOrCreate(conversationId).generationFailure
 
     fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState> =
         getOrCreate(conversationId).inbox.state

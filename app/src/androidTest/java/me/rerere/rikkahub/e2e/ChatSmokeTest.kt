@@ -93,8 +93,24 @@ class ChatSmokeTest {
         device.dumpWindowHierarchy(File(evidence, "$name.xml"))
     }
 
-    private fun node(selector: BySelector, timeout: Long = 20_000) = checkNotNull(device.wait(Until.findObject(selector), timeout)) {
-        "Missing UI: $selector"
+    private fun node(selector: BySelector, timeout: Long = 20_000): androidx.test.uiautomator.UiObject2 {
+        device.wait(Until.findObject(selector), timeout)?.let { return it }
+        // The hosted launcher can block the model OR a later reply. "Wait" let the same
+        // ANR immediately reclaim focus in run 53025216500. Only close that launcher on the
+        // disposable AVD. Preserve evidence and repeat only the read, never the prior action.
+        val hosted = InstrumentationRegistry.getArguments().getString("hostedMockAvd") == "1"
+        check(phase != "live" && hosted) { "Missing UI: $selector" }
+        val panel = By.pkg("android").res("android:id/parentPanel").hasDescendant(
+            By.res("android:id/alertTitle").text("Pixel Launcher isn't responding"),
+        )
+        val close = device.findObject(panel)?.findObject(
+            By.res("android:id/aerr_close").text("Close app").enabled(true).clickable(true),
+        ) ?: error("Missing UI: $selector")
+        snapshot("launcher")
+        step("Pixel Launcher ANR: dismiss launcher on hosted AVD; repeat UI lookup only")
+        close.click()
+        check(device.wait(Until.gone(panel), 5_000)) { "Pixel Launcher ANR still blocking chat" }
+        return checkNotNull(device.wait(Until.findObject(selector), timeout)) { "Missing UI after launcher ANR: $selector" }
     }
 
     // The clickable Box owns the test tag; its Icon describes the current action.
@@ -193,26 +209,8 @@ class ChatSmokeTest {
         context.writeBooleanPreference("create_new_conversation_on_start", false)
     }
 
-    private fun awaitMockChat() {
-        val model = By.textContains("SmokeModel")
-        if (device.wait(Until.findObject(model), 20_000) != null) return
-
-        // On a cold API 35 AVD the launcher's ANR can own the accessibility window even
-        // though the chat has rendered. Handle only that panel, once, before any input.
-        val panel = By.pkg("android").res("android:id/parentPanel").hasDescendant(
-            By.res("android:id/alertTitle").text("Pixel Launcher isn't responding"),
-        )
-        val wait = device.findObject(panel)?.findObject(
-            By.res("android:id/aerr_wait").text("Wait").enabled(true).clickable(true),
-        ) ?: error("Missing UI: $model")
-        step("Pixel Launcher ANR before first input: wait once")
-        wait.click()
-        check(device.wait(Until.gone(panel), 5_000)) { "Pixel Launcher ANR still blocking chat" }
-        node(model)
-    }
-
     private fun chat() {
-        awaitMockChat()
+        node(By.textContains("SmokeModel"))
         send("First101")
         node(By.textContains("ReplyFirst101"))
         node(By.res("chat_send_button").enabled(false))

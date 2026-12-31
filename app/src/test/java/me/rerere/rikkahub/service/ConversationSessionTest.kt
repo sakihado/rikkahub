@@ -54,7 +54,7 @@ class ConversationSessionTest {
         assertTrue(runCatching { session.changeFavorite(node.id) { error("write failed") } }.isFailure)
         assertFalse(session.committed.value.messageNodes.single().isFavorite)
         session.changeFavorite(node.id) { target ->
-            assertEquals(node, target.node)
+            assertEquals(node, checkNotNull(target).node)
             session.update { it.copy(title = "concurrent") }
             true
         }
@@ -62,6 +62,63 @@ class ConversationSessionTest {
         assertEquals("concurrent", session.committed.value.title)
         assertEquals(chat.title, session.revisions.value.conversation.title)
         assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
+    fun `swipe and undo update the live flag without restoring a deleted node or overwriting a new favorite`() = runTest {
+        val node = me.rerere.rikkahub.data.model.MessageNode(messages = listOf(UIMessage.user("saved")))
+        val chat = Conversation.ofId(Uuid.random()).copy(messageNodes = listOf(node))
+        val store = FakeConversationStore(chat)
+        val manager = ConversationSessionManager(backgroundScope, store, { Conversation.ofId(it) }, { _, _ -> })
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            FolderMembershipConsistencyTest.SqliteFolderHarness(dir).use { h ->
+                var row: me.rerere.rikkahub.data.db.entity.FavoriteEntity? = null
+                var exists = true
+                val dao = object : me.rerere.rikkahub.data.db.dao.FavoriteDAO by h.favoriteDao {
+                    override suspend fun upsert(favorite: me.rerere.rikkahub.data.db.entity.FavoriteEntity) { row = favorite }
+                    override suspend fun ownsNode(conversationId: String, nodeId: String) = exists
+                    override suspend fun getByRefKey(refKey: String) = row?.takeIf { it.refKey == refKey }
+                    override suspend fun existsByRefKey(refKey: String) = getByRefKey(refKey) != null
+                    override suspend fun deleteByRefKey(refKey: String): Int {
+                        if (!existsByRefKey(refKey)) return 0
+                        row = null
+                        return 1
+                    }
+                }
+                val actions = ConversationFavorites(manager, me.rerere.rikkahub.data.repository.FavoriteRepository(dao))
+                val session = manager.acquire(chat.id)
+                session.initialize(load = { chat })
+                fun marked() = session.committed.value.messageNodes.single().isFavorite
+                actions.toggle(chat.id, node.id)
+                val first = checkNotNull(row)
+                assertTrue(marked())
+                assertTrue(actions.setListed(first, restore = false))
+                assertFalse(marked())
+                assertTrue(actions.setListed(first, restore = true))
+                assertTrue(marked())
+                assertEquals(first, row)
+                assertTrue(actions.setListed(first, restore = false))
+                actions.toggle(chat.id, node.id)
+                val newer = checkNotNull(row).copy(updatedAt = first.updatedAt + 1)
+                row = newer
+                assertFalse(actions.setListed(first, restore = false))
+                assertFalse(actions.setListed(first, restore = true))
+                assertEquals(newer, row)
+                assertTrue(marked())
+                manager.release(chat.id)
+                manager.removeIfIdle(session)
+                assertTrue(actions.setListed(newer, restore = false))
+                exists = false
+                assertFalse(actions.setListed(newer, restore = true))
+                assertNull(row)
+                assertFalse(manager.get(chat.id)!!.isInitialized)
+                assertTrue(store.writes.isEmpty())
+            }
+        } finally {
+            manager.cleanup()
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -962,16 +1019,24 @@ class ConversationSessionTest {
     }
 
     @Test
-    fun `generation start time is recorded before the job runs`() {
+    fun `slot clears failure before starting and late reports cannot overwrite a successor`() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val id = Uuid.random()
         val session = ConversationSession(id, Conversation.ofId(id), scope, FakeConversationStore(), {})
         try {
-            var seenByJob: Long? = null
-            // 立刻失败的任务报错时，开始时间必须已经记下，否则这次的错误会被当成上一轮的
-            session.setJob(scope.launch(start = CoroutineStart.LAZY) { seenByJob = session.generationStartedAt.value })
-            assertNotNull(seenByJob)
-            assertTrue(seenByJob!! <= System.currentTimeMillis())
+            var old: Uuid? = null
+            session.setJob(scope.launch(start = CoroutineStart.LAZY) {
+                old = session.jobToken
+                session.recordFailure(old, ExecutionFailure.Operation)
+            })
+            assertNotNull(old)
+            assertEquals(ExecutionFailure.Operation, session.generationFailure.value)
+            var atStart: ExecutionFailure? = ExecutionFailure.Operation
+            session.setJob(scope.launch(start = CoroutineStart.LAZY) {
+                session.recordFailure(old, ExecutionFailure.Operation)
+                atStart = session.generationFailure.value
+            })
+            assertNull(atStart)
         } finally {
             session.cleanup()
             scope.cancel()

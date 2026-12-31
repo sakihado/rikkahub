@@ -14,6 +14,13 @@ export interface ConversationState {
   preview: MessagePreviewEventDto | null;
 }
 
+/** Freeze the stop path in the same render as the button. A reconnect may already show
+ * another execution when the old click is delivered. Never fall back to a bare chat ID. */
+export function observedStopPath(id: string | null, shown: ConversationDto | null): string | null {
+  if (!id || shown?.id !== id || !shown.isGenerating || !shown.stopTarget) return null;
+  return `conversations/${id}/stop?target=${encodeURIComponent(shown.stopTarget)}`;
+}
+
 function validNode(node: MessageNodeDto) {
   const selected = node.messages[node.selectIndex];
   return !!selected && (!node.contextStatus || node.contextStatus.messageId === selected.id);

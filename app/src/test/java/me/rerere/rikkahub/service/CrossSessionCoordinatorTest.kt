@@ -154,6 +154,29 @@ class CrossSessionCoordinatorTest {
     }
 
     @Test
+    fun `approved edit of a transient queue item cannot claim a durable write`() = runTest {
+        val h = TestHarness(backgroundScope).apply { initialize() }
+        val target = h.coordinator.authorizeDiagnostics(h.observerId, h.targetId)!!
+        val inbox = h.targetSession.inbox
+        inbox.enqueue(listOf(UIMessagePart.Text("before")), debugRequestId = "prior")
+        val item = inbox.state.value.messages.single()
+        val prepared = h.propose("replace", """{"target":"$target","action":"edit_queued","itemId":"${item.id}","text":"new"}""")
+        val request = prepared.metadata!!.getValue("debug_request_id").jsonPrimitive.content
+        h.coordinator.resolveDebugSend(h.observerSession, DebugCardDecision(prepared.approvalId, request, true), automatic = false)
+        val receipt = checkNotNull(h.diagnostics.request(request))
+        assertEquals(DebugExecution.COMPLETED, receipt.execution)
+        assertEquals(request, inbox.state.value.messages.single().editedBy)
+        assertFalse(receipt.persisted)
+        val remove = h.propose("withdraw", """{"target":"$target","action":"remove_queued","itemId":"${item.id}"}""")
+        val removeId = remove.metadata!!.getValue("debug_request_id").jsonPrimitive.content
+        h.coordinator.resolveDebugSend(h.observerSession, DebugCardDecision(remove.approvalId, removeId, true), automatic = false)
+        assertTrue(inbox.state.value.messages.isEmpty())
+        val withdrawn = checkNotNull(h.diagnostics.request(removeId))
+        assertEquals(DebugExecution.COMPLETED, withdrawn.execution)
+        assertFalse(withdrawn.persisted)
+    }
+
+    @Test
     fun `switching the observer branch during CONSUMED prevents dispatch even if switched back`() = runTest {
         val h = TestHarness(backgroundScope).apply { initialize() }
         val target = h.coordinator.authorizeDiagnostics(h.observerId, h.targetId)!!
@@ -828,7 +851,7 @@ class CrossSessionCoordinatorTest {
 
                 override suspend fun continueObserverTurn(session: ConversationSession, claim: ReplyClaim) {}
                 override suspend fun emitObserverTurnDone(observerId: Uuid) {}
-                override fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
+                override suspend fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
                     throw error
                 }
 
@@ -844,6 +867,11 @@ class CrossSessionCoordinatorTest {
                 ): ActionResult {
                     onBeforeTargetPerform()
                     targetActionsPerformed += action
+                    if (action is ConversationAction.EditQueued || action is ConversationAction.RemoveQueued) {
+                        val item = targetSession.inbox.state.value.messages.single()
+                        return ActionResult(queue = targetSession.changeQueued(item,
+                            (action as? ConversationAction.EditQueued)?.parts, requestId))
+                    }
                     if (action is ConversationAction.SetTitle) {
                         targetSession.update { it.copy(title = action.title) }
                         targetSession.flush()

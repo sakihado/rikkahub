@@ -489,6 +489,13 @@ class FolderMembershipConsistencyTest {
         }
 
         val favoriteDao = object : FavoriteDAO {
+            override suspend fun ownsNode(conversationId: String, nodeId: String): Boolean = runSql {
+                connection.prepareStatement("SELECT 1 FROM message_node WHERE conversation_id = ? AND id = ?").use {
+                    it.setString(1, conversationId)
+                    it.setString(2, nodeId)
+                    it.executeQuery().use { rows -> rows.next() }
+                }
+            }
             override suspend fun upsert(favorite: FavoriteEntity) {}
             override fun listAll(): Flow<List<FavoriteEntity>> = error("unused")
             override fun listByType(type: String): Flow<List<FavoriteEntity>> = error("unused")

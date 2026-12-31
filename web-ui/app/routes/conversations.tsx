@@ -32,6 +32,7 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import {
   displayNodes,
+  observedStopPath,
   subscribeConversation,
   type ConversationState,
 } from "~/services/conversation-stream";
@@ -402,8 +403,11 @@ function useDraftInputController({
     sending.current.add(draftKey);
     try {
       // The draft SSE handshake has already resolved the role/project. Never resend current filters.
-      await api.post(`conversations/${draftKey}/messages`, { parts });
+      const { status } = await api.post<{ status: "accepted" | "queued_paused" }>(
+        `conversations/${draftKey}/messages`, { parts },
+      );
       store.clearDraft(draftKey, sent);
+      if (status === "queued_paused") toast.info(i18n.t("page:conversations.queued_paused"));
       if (!activeId) {
         setHomeDraftId((id) => id === draftKey ? createHomeDraftId() : id);
         if (currentKey.current === draftKey) navigate(`/c/${draftKey}`);
@@ -910,10 +914,10 @@ function ConversationsPageInner() {
     }
   }, [closePanel, navigate, resetDetail, routeId]);
 
+  const stopPath = observedStopPath(activeId, detail);
   const handleStop = React.useCallback(async () => {
-    if (!activeId) return;
-    await api.post<{ status: string }>(`conversations/${activeId}/stop`);
-  }, [activeId]);
+    if (stopPath) await api.post<{ status: string }>(stopPath);
+  }, [stopPath]);
 
   const hasWorkbenchPanel = Boolean(panel);
   const workbenchPanelRef = React.useRef<PanelImperativeHandle | null>(null);
@@ -987,7 +991,7 @@ function ConversationsPageInner() {
           shouldDeleteFileOnRemove={shouldDeleteAttachmentFileOnRemove}
           onRemovePart={handleRemoveInputPart}
           onSend={handleSend}
-          onStop={activeId ? handleStop : undefined}
+          onStop={stopPath ? handleStop : undefined}
           onExportConversation={
             detail && detail.messages.length > 0
               ? (includeReasoning: boolean) => {

@@ -97,15 +97,14 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
                     onClick = { navigateToChatPage(navController, item.conversationId, nodeId = item.nodeId) },
                     onDelete = {
                         scope.launch {
-                            val entity = vm.getEntityByRefKey(item.refKey) ?: return@launch
-                            vm.removeFavorite(item.refKey)
+                            if (!vm.removeFavorite(item)) return@launch
                             val result = snackbarHostState.showSnackbar(
                                 message = favoriteRemovedText,
                                 actionLabel = undoText,
                                 withDismissAction = true,
                             )
                             if (result == SnackbarResult.ActionPerformed) {
-                                vm.restoreFavorite(entity)
+                                vm.restoreFavorite(item)
                             }
                         }
                     },

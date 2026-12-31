@@ -38,7 +38,7 @@ export function useCurrentModel(conversation?: ConversationDto | null): UseCurre
 }
 
 export function conversationOptionsKey(chat: ConversationDto | null) {
-  return ["conversation-options", chat?.id, chat?.assistantId, chat?.config] as const;
+  return ["conversation-options", chat?.id, chat?.assistantId, chat?.config, chat?.stopTarget ?? null] as const;
 }
 
 export function refreshConversationOptions(client: QueryClient, chat: ConversationDto) {

@@ -57,6 +57,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
             assertEquals("UPDATE", it.getString(0))
             assertEquals(b.id.toString(), it.getString(1))
         }
+        assertTrue(database.favoriteDao().ownsNode(id, a.id.toString()))
         val shorter = renamed.copy(messageNodes = renamed.messageNodes.drop(1))
         assertEquals(setOf(a.id), repository.commitConversation(renamed, shorter).removedNodeIds)
         val loaded = checkNotNull(repository.getConversationById(original.id))
@@ -64,6 +65,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         assertEquals(shorter.title, loaded.title)
         assertEquals(0, database.messageNodeDao().getNodesOfConversation(id).single().nodeIndex)
         assertEquals(null, database.favoriteDao().getByRefKey(ref))
+        assertTrue(!database.favoriteDao().ownsNode(id, a.id.toString()))
     }
 
     @Test

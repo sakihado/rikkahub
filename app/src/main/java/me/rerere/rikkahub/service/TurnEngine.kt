@@ -198,6 +198,7 @@ internal class TurnEngine {
         callbacks: TurnCallbacks = NoOpTurnCallbacks,
         prepare: suspend (conversation: Conversation) -> PreparedTurn,
     ): TurnOutcome {
+        val owner = session.jobToken
         var stage = "context"
         var generatedReplyId: Uuid? = null
         var active: ReplyTurn? = null
@@ -381,6 +382,7 @@ internal class TurnEngine {
                 null
             }
             val failed = TurnOutcome.Failed(e, stage, resumeId, savedInFinally)
+            session.recordFailure(owner, failed.terminal(turnId))
             callbacks.onOutcome(turnId, failed, generatedReplyId)
             return failed
         }

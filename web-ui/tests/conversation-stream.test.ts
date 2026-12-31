@@ -9,6 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { sse, type SSECallbacks } from "../app/services/api";
 import {
   displayNodes,
+  observedStopPath,
   reduceConversation,
   subscribeConversation,
   type ConversationState,
@@ -123,6 +124,23 @@ function apply(base: ConversationState | null, event: ConversationStreamEvent) {
   assert.ok(result);
   return result;
 }
+
+test("stop targets follow snapshots and commits, never a new chat or a stale handler", () => {
+  const render = (state: ConversationState) => observedStopPath(initial.id, state.conversation);
+  const a = apply(null, { ...snapshot, conversation: { ...initial, stopTarget: "A" } });
+  const delayed = render(a);
+  const b = apply(a, { ...snapshot, conversation: { ...initial, stopTarget: "B" } });
+  assert.equal(render(b), "conversations/chat/stop?target=B");
+  assert.notDeepEqual(conversationOptionsKey(a.conversation), conversationOptionsKey(b.conversation));
+  assert.deepEqual(conversationOptionsKey(b.conversation), conversationOptionsKey(apply(b, preview).conversation));
+  assert.equal(delayed, "conversations/chat/stop?target=A");
+  assert.equal(render(apply(b, preview)), render(b));
+  assert.equal(render(apply(b, { ...rename, delta: { ...rename.delta, stopTarget: "C" } })),
+    "conversations/chat/stop?target=C");
+  assert.equal(observedStopPath("other", a.conversation), null);
+  assert.equal(observedStopPath(initial.id, initial), null);
+  assert.equal(observedStopPath(initial.id, { ...a.conversation, isGenerating: false }), null);
+});
 
 test("continuous header, checkpoint, terminal and removal commits equal full snapshots", () => {
   const base = apply(null, snapshot);

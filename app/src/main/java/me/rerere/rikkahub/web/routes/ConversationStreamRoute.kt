@@ -79,11 +79,12 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
     snapshot: (Conversation, Boolean) -> ConversationDto = { conversation, generating -> conversation.toDto(generating) },
 ): Flow<EventPayload> = flow {
     var previous: ConversationRevision? = null
-    var generating = false
+    var priorTarget: String? = null
     var prior = StreamHints()
     var priorRunning: PublicReasoning? = null
     var shown: TurnPreview? = null
     collect { state ->
+        val stopTarget = state.execution?.id?.toString()
         val base = previous
         val current = state.revision
         // Settings wake the existing writer. Never resolve the endpoint on a token tick or
@@ -97,15 +98,15 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         val commit = if (base != null && current !== base) state.commitSince(base, keep) else null
         when {
             commit != null -> {
-                val delta = commit.delta.copy(replyAction = nextAction)
+                val delta = commit.delta.copy(replyAction = nextAction, stopTarget = stopTarget)
                 emit(EventPayload(commit.type, JsonInstant.encodeToString(commit.copy(delta = delta))))
                 if (!keep) shown = null
             }
-            current !== base || generating != state.isGenerating || state.failed -> {
+            current !== base || priorTarget != stopTarget || state.failed -> {
                 // A job-only transition does not invent a commit. Never serialize raw exceptions.
                 val event = ConversationSnapshotEvent(
                     current.incarnation, current.commitSeq, snapshot(current.conversation, state.isGenerating)
-                        .copy(replyAction = nextAction),
+                        .copy(replyAction = nextAction, stopTarget = stopTarget),
                     preview?.toEvent(current), state.failed,
                 )
                 emit(EventPayload(event.type, JsonInstant.encodeToString(event)))
@@ -129,7 +130,7 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         priorRunning = running
         prior = next
         previous = current
-        generating = state.isGenerating
+        priorTarget = stopTarget
         if (state.previewTick && preview != null && preview !== shown) {
             val event = preview.toEvent(current)
             emit(EventPayload(event.type, JsonInstant.encodeToString(event)))

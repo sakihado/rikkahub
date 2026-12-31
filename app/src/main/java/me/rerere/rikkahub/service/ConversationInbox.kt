@@ -146,12 +146,13 @@ class ConversationInbox {
     internal fun emptyPause(): Long? = stopNumber.takeIf { state.value.paused && state.value.messages.isEmpty() }
 
     @Synchronized
-    internal fun accepted(input: QueuedInput, resume: Long?) {
+    internal fun accepted(input: QueuedInput, resume: Long?): QueueReceipt {
         val current = state.value
         mutableState.value = current.copy(
             items = current.items + QueuedMessage(input.id, input.parts, input.answer, savedPersonal = true),
             paused = current.paused && (resume == null || resume != emptyPause()),
         )
+        return if (state.value.paused) QueueReceipt.PAUSED else QueueReceipt.ACCEPTED
     }
 
     @Synchronized

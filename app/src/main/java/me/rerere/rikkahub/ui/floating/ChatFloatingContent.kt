@@ -85,7 +85,7 @@ import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.phoneUseActionOf
 import me.rerere.rikkahub.data.model.GenerationPhase
 import me.rerere.rikkahub.data.model.ReplyMark
-import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.ExecutionFailure
 import me.rerere.rikkahub.service.debugExecutionTools
 import me.rerere.rikkahub.ui.components.ui.drawAppLogo
 import me.rerere.rikkahub.ui.components.ui.logoMorphShape
@@ -119,13 +119,12 @@ data class FloatingChatUiState(
     val pendingTools: List<UIMessagePart.Tool>,
     val queuedCount: Int,
     val queuePaused: Boolean,
-    /** 这一轮出现的错误 */
-    val error: ChatError?,
+    val failure: ExecutionFailure?,
     val previewMark: ReplyMark? = null,
     val reviewInChat: Boolean = false,
     val executionId: Uuid? = null,
 ) {
-    val failed: Boolean get() = !generating && error != null
+    val failed: Boolean get() = !generating && pendingTools.isEmpty() && failure != null
 }
 
 /** 收起时的小图标：应用 logo，生成中轮廓不停变形，结束后在角上标出结果 */
@@ -173,7 +172,7 @@ fun ChatFloatingBubble(state: FloatingChatUiState, onClick: () -> Unit) {
         )
         when {
             state.generating -> {}
-            state.error != null -> StatusBadge(HugeIcons.Alert01, colors.error, colors.onError)
+            state.failed -> StatusBadge(HugeIcons.Alert01, colors.error, colors.onError)
             state.pendingTools.isNotEmpty() -> StatusBadge(HugeIcons.Wrench01, colors.error, colors.onError)
             state.hasReply -> StatusBadge(HugeIcons.Tick01, colors.primary, colors.onPrimary)
         }
@@ -506,7 +505,7 @@ private fun ReplyBar(
 }
 
 private fun FloatingChatUiState.statusIcon(): ImageVector = when {
-    error != null -> HugeIcons.Alert01
+    failed -> HugeIcons.Alert01
     pendingTools.isNotEmpty() -> HugeIcons.Wrench01
     hasReply -> HugeIcons.Tick01
     else -> HugeIcons.Sparkles
@@ -516,7 +515,7 @@ private fun FloatingChatUiState.statusIcon(): ImageVector = when {
 private fun FloatingChatUiState.statusText(): String {
     if (!generating) {
         return when {
-            error != null -> error.title ?: error.detail ?: stringResource(R.string.floating_chat_status_failed)
+            failed -> stringResource(R.string.floating_chat_status_failed)
             pendingTools.any { it.toolName == ASK_USER_TOOL_NAME } -> stringResource(R.string.floating_chat_status_awaiting_answer)
             pendingTools.isNotEmpty() -> stringResource(R.string.floating_chat_status_awaiting_approval)
             hasReply -> stringResource(R.string.floating_chat_status_done)

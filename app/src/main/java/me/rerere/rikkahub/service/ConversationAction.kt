@@ -27,7 +27,11 @@ sealed interface ConversationAction {
     // An ordinary Send requires perform(): a receipt must wait for the durable write.
     sealed interface Immediate : ConversationAction
     sealed interface Control : Immediate
-    data class Send(val parts: List<UIMessagePart>, val answer: Boolean = true) : Immediate
+    data class Send(
+        val parts: List<UIMessagePart>, val answer: Boolean = true,
+        // Creation defaults are consumed only for a missing conversation, never on dequeue.
+        val assistantId: Uuid? = null, val projectId: Uuid? = null,
+    ) : Immediate
     data class Supplement(
         val target: SupplementTarget,
         val parts: List<UIMessagePart>?,
@@ -127,6 +131,12 @@ sealed interface ConversationAction {
 internal val ConversationAction.requiresManualSingleApproval: Boolean
     get() = this is ConversationAction.DumpRequest
 
+/** What was committed for the requested queue operation, not whether it started a job.
+ * Removing a personal row to accept a delegated edit does NOT persist the replacement. */
+enum class QueueReceipt(val persisted: Boolean) {
+    ACCEPTED(true), PAUSED(true), REMOVED(true), TRANSIENT(false),
+}
+
 data class ActionResult(
     val context: ContextResponse? = null,
     val maintenance: MaintenancePreview? = null,
@@ -135,4 +145,5 @@ data class ActionResult(
     val preset: PresetPreview? = null,
     val options: ConversationOptions? = null,
     val execution: RunningExecution? = null,
+    val queue: QueueReceipt? = null,
 )
