@@ -61,7 +61,7 @@ class BlindChannel {
                     val arm = if (index == first) Strategy.F else Strategy.EDGE
                     val steps = blindTrial(profile, arm, source, directory, index, control,
                         exchange = { body -> exchange(index, body) })
-                    if (index == first) control = steps
+                    if (index == first && steps.isNotEmpty()) control = steps
                 }
             }
             out.writeByte(255)

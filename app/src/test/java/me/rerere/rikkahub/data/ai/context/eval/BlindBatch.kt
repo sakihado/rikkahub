@@ -30,7 +30,8 @@ internal suspend fun TestScope.blindTrial(
 ): List<Sent> {
     require(index in 1..4 && profile == if (index <= 2) Profile.DEEPSEEK else Profile.ASTRA)
     require((fixture == null) != (exchange == null) && (arm == Strategy.F) == (index % 2 == 1))
-    require(arm == Strategy.F && control == null || arm == Strategy.EDGE && control != null)
+    require(arm == Strategy.EDGE || control == null)
+    val unpaired = arm == Strategy.EDGE && control == null
     val start = System.nanoTime()
     val out = directory.resolve("trial$index")
     check(out.mkdir())
@@ -44,7 +45,26 @@ internal suspend fun TestScope.blindTrial(
             if (fixture != null) trial.endpoint.reply = fixture
             trial.start()
             for (prompt in stages) {
-                check(trial.turn(prompt).isNotBlank())
+                val answer = try {
+                    trial.turn(prompt)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException || exchange == null) throw error
+                    // Only a fully metered, rejected local call group can end just this trial.
+                    // Keep the last reserve outstanding: never turn a rejection into adoption.
+                    val check = trial.endpoint.failedCheck
+                    val reason = when (check) {
+                        ExitCheck.REPEAT_PERIOD_1, ExitCheck.REPEAT_PERIOD_2, ExitCheck.REPEAT_PERIOD_3,
+                        ExitCheck.DUPLICATE_CALLS, ExitCheck.GROUP_SIZE, ExitCheck.TOOL_ARGUMENTS,
+                        ExitCheck.CALL_IDS -> check.name
+                        null -> if (funds.stopped && funds.attempts == 160 && funds.pending == 0L) "STEP_LIMIT" else throw error
+                        else -> throw error
+                    }
+                    val adopted = trial.endpoint.steps.count { it.parsed > 0 }
+                    if (adopted != funds.attempts - (if (funds.pending != 0L) 1 else 0)) throw error
+                    out.resolve("model-stop").writeText(reason)
+                    return@use emptyList()
+                }
+                check(answer.isNotBlank())
                 check(trial.endpoint.steps.last().calls.isEmpty())
             }
             trial.finish()
@@ -54,7 +74,13 @@ internal suspend fun TestScope.blindTrial(
                 (System.nanoTime() - start) / 1_000_000, 0L, index, if (control == null) index else index - 1,
                 Strategy.F, WATERMARK, profile = profile)
             out.resolve("changes.json").writeText(source.changes(trial.desk).toString())
-            out.resolve("report.json").writeText(data.toString())
+            val result = if (unpaired) JsonObject(data + mapOf(
+                "attribution" to JsonPrimitive("missing_control"), "extraSteps" to JsonNull,
+                "steps" to JsonArray(data.getValue("steps").jsonArray.map { step ->
+                    JsonObject(step.jsonObject.filterKeys { it !in setOf("sameTrajectory", "sameOrigin", "choiceDiff", "wireDiff", "actionDiff") })
+                })
+            )) else data
+            out.resolve("report.json").writeText(result.toString())
             trial.record(Phase.REPORTED)
             steps
         }

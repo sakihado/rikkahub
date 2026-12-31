@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.context.eval
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -99,7 +100,7 @@ internal enum class Phase {
 }
 
 internal class Progress(private val file: File, private val ordinal: Int) {
-    fun record(phase: Phase, exit: TrialExit, strategy: Strategy) {
+    fun record(phase: Phase, exit: TrialExit, strategy: Strategy, desk: Desk) {
         val row = buildJsonObject {
             put("trial", ordinal); put("turn", exit.round); put("phase", phase.name)
             put("attempts", exit.funds.attempts); put("responses", exit.steps.size)
@@ -108,9 +109,18 @@ internal class Progress(private val file: File, private val ordinal: Int) {
                 // A plan, not proof of dispatch. Pair with the next reserve and transport attempt.
                 val decision = exit.decision
                 put("plannedAttempt", exit.funds.attempts + 1)
+                put("writes", desk.writes.size); put("reads", desk.reads.size)
+                put("uniquePaths", desk.reads.distinctBy { it.second }.size)
+                put("toolErrors", desk.errors); put("searches", desk.searches)
+                put("emptySearches", desk.emptySearches); put("truncatedSearches", desk.truncatedSearches)
+                put("repeatSearches", desk.repeatSearches)
                 put("actual", if (decision.fallback.isEmpty()) strategy.name else Strategy.C06.name)
                 put("before", decision.before); put("groups", decision.groups)
                 put("qualified", decision.qualified); put("selectedCount", decision.selected.size)
+            }
+            if (exit.profile != Profile.LEGACY && phase == Phase.ADOPTED) {
+                put("sameGroup", exit.sameGroup); put("redirect", exit.redirect?.name)
+                put("hintOnWire", exit.hintOnWire)
             }
             if (exit.profile != Profile.LEGACY && phase == Phase.TURN_FAILED) {
                 put("failedCheck", exit.failedCheck?.name)
@@ -126,6 +136,20 @@ internal class Progress(private val file: File, private val ordinal: Int) {
 internal class Desk(private val snapshot: Snapshot? = null) {
     val files = snapshot?.originals.orEmpty().toMutableMap()
     val writes = mutableListOf<Pair<Int, String>>()
+    var errors = 0
+    var searches = 0
+    var emptySearches = 0
+    var truncatedSearches = 0
+    var repeatSearches = 0
+    private val seenSearches = mutableSetOf<String>()
+
+    @Synchronized fun observeSearch(args: String, text: String) {
+        val page = Json.parseToJsonElement(text).jsonObject
+        searches++
+        if (page.getValue("results").jsonArray.isEmpty()) emptySearches++
+        if (page.string("truncated") == "true") truncatedSearches++
+        if (!seenSearches.add(fingerprint(args))) repeatSearches++
+    }
     val reads = mutableListOf<Pair<Int, String>>()
     var round = 0
     var readFailure: Phase? = null
@@ -190,7 +214,7 @@ internal class Trial(
         journal.setEnabled(observe)
     }
 
-    fun record(phase: Phase) = progress?.record(phase, endpoint, strategy)
+    fun record(phase: Phase) = progress?.record(phase, endpoint, strategy, desk)
 
     suspend fun start() {
         record(Phase.START)
@@ -214,8 +238,15 @@ internal class Trial(
                 onRead = { local.research?.read(it) })
             val state = local.sessionState.definition(local.toolBinding(SESSION_STATE),
                 verifyArchive = { id, bytes -> db.archives.withArchive(chat.id, id, bytes) { } }, current = ::history)
-            val tools = (desk.tools + recall + state).map {
-                archive.wrap(it).boundTo(local.toolBinding(it.name), allowed = ::current)
+            val tools = (desk.tools + recall + state).map { tool ->
+                val monitored = if (profile == Profile.LEGACY || tool.name !in setOf(LIST, READ, SEARCH)) tool
+                else tool.copy(execute = { args ->
+                    if (endpoint.redirect != null) throw ToolFailure(LOOP_HINT)
+                    tool.execute(args).also { output ->
+                        if (tool.name == SEARCH) desk.observeSearch(args.toString(), (output.single() as UIMessagePart.Text).text)
+                    }
+                })
+                archive.wrap(monitored).boundTo(local.toolBinding(tool.name), allowed = ::current)
             }
             val compiler = PromptCompiler("Work with the supplied files in /workspace. Follow the user's authorization.",
                 null, null, TurnAttachments(local.binding.target.capabilities, render = { _, _, _, _ -> error("media") },
@@ -229,6 +260,10 @@ internal class Trial(
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("media") }, session.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
                     check(rejected == null)
+                    if (profile != Profile.LEGACY) {
+                        desk.errors = chat.messageNodes.sumOf { node -> node.selectedCandidate?.originals.orEmpty()
+                            .count { it is LocalResult && it.outcome != LocalResult.Outcome.SUCCESS } }
+                    }
                     // Do not pay for a follow-up after a failed or denied local operation.
                     if (exchange != null && profile == Profile.LEGACY) {
                         val failed = chat.messageNodes.asSequence().flatMap { it.selectedCandidate?.originals.orEmpty() }

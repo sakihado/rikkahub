@@ -57,7 +57,11 @@ internal class Sent(val decision: Decision, val budget: RequestBudget, val wire:
 /** Never proceed with app headers. Only the supervised workers can reach the fixed loopback exit. */
 internal class TrialExit(val funds: Allowance, private val exchange: ((String) -> String)? = null,
     val profile: Profile = Profile.LEGACY) {
-    private val loops = LoopGuard()
+    private val loops = LoopGuard(redirectReads = profile != Profile.LEGACY)
+    val redirect get() = loops.redirect
+    val sameGroup get() = loops.sameGroup
+    var hintOnWire = false
+        private set
     var failedCheck: ExitCheck? = null
         private set
     enum class Fault { NONE, DISCONNECT, MISSING, REJECT }
@@ -87,6 +91,7 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
             check(FAKE !in wire && bytes <= 8 * 1024 * 1024)
             val body = Json.parseToJsonElement(wire).jsonObject
             profile.verify(body, names)
+            hintOnWire = LOOP_HINT in wire
             funds.reserve(bytes, budget.localTokens, profile.cap)
             if (fault == Fault.DISCONNECT) throw java.io.IOException("disconnected")
             if (fault == Fault.REJECT) return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
@@ -132,6 +137,20 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                     ids = calls.map { it.string("id") }
                     functions = calls.map { it.getValue("function").jsonObject }
                 }
+                // Classify model-local stops only after validating the complete usage envelope.
+                checking = ExitCheck.USAGE
+                val usage = response.getValue("usage").jsonObject
+                fun count(key: String) = usage.getValue(key).jsonPrimitive.int
+                val input = count(if (profile.responses) "input_tokens" else "prompt_tokens")
+                val outputKey = if (profile.responses) "output_tokens" else "completion_tokens"
+                val output = count(outputKey)
+                val reasoning = usage["${outputKey}_details"]?.takeUnless { it == JsonNull }?.jsonObject
+                    ?.get("reasoning_tokens")?.jsonPrimitive?.int
+                val hit = if (profile.responses) usage.getValue("input_tokens_details").jsonObject
+                    .getValue("cached_tokens").jsonPrimitive.int else count("prompt_cache_hit_tokens")
+                check(input in 1..funds.pending && output in 1..profile.cap && count("total_tokens") == input + output)
+                check(hit in 0..input && (profile.responses || count("prompt_cache_miss_tokens") == input - hit))
+                check(reasoning == null && !profile.responses || reasoning != null && reasoning in 0..output)
                 checking = ExitCheck.CALL_IDS
                 check(ids.none { it.isBlank() } && ids.distinct().size == ids.size)
                 if (profile != Profile.LEGACY) loops.checkGroup(functions) { checking = it }
@@ -149,19 +168,6 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                         else -> error("outside tool set")
                     }
                 }
-                checking = ExitCheck.USAGE
-                val usage = response.getValue("usage").jsonObject
-                fun count(key: String) = usage.getValue(key).jsonPrimitive.int
-                val input = count(if (profile.responses) "input_tokens" else "prompt_tokens")
-                val outputKey = if (profile.responses) "output_tokens" else "completion_tokens"
-                val output = count(outputKey)
-                val reasoning = usage["${outputKey}_details"]?.takeUnless { it == JsonNull }?.jsonObject
-                    ?.get("reasoning_tokens")?.jsonPrimitive?.int
-                val hit = if (profile.responses) usage.getValue("input_tokens_details").jsonObject
-                    .getValue("cached_tokens").jsonPrimitive.int else count("prompt_cache_hit_tokens")
-                check(input in 1..funds.pending && output in 1..profile.cap && count("total_tokens") == input + output)
-                check(hit in 0..input && (profile.responses || count("prompt_cache_miss_tokens") == input - hit))
-                check(reasoning == null && !profile.responses || reasoning != null && reasoning in 0..output)
                 checking = ExitCheck.RECORD
                 steps += Sent(decision, budget, handles.digest(wire), handles.digest(message.toString()), hit, output,
                     operations.joinToString("+").ifEmpty { "answer" }, round, bytes, input, ids).also {

@@ -11,6 +11,7 @@ from blind import BASE, FIX, HARNESS, PUBLIC, ROOT, VERSION, clean, collect, iso
 from grade import google_stub
 
 SAFE = ROOT / 'build/c031-safe'
+DIAGNOSTIC = 'C071D-C031-2'
 
 
 def authorize(env):
@@ -20,8 +21,9 @@ def authorize(env):
     require(re.fullmatch('[1-9][0-9]*', env['GITHUB_RUN_ID']))
     require(re.fullmatch('[0-9a-f]{40}', env['APPROVED']) and env['APPROVED'] == env['GITHUB_SHA'])
     lane = env['C031_LANE']
-    require(lane in ('check', 'flash', 'astra') and env['BATCH'] == ('C031-check' if lane == 'check' else VERSION))
-    return dict(sha=env['APPROVED'], run=env['GITHUB_RUN_ID'], version=VERSION, lane=lane,
+    batch = env['BATCH']
+    require(lane in {'C031-check': ('check',), VERSION: ('flash', 'astra'), DIAGNOSTIC: ('flash',)}.get(batch, ()))
+    return dict(sha=env['APPROVED'], run=env['GITHUB_RUN_ID'], version=batch if lane != 'check' else VERSION, lane=lane,
                 harness=HARNESS, base=BASE, reference=FIX, snapshot=PUBLIC)
 
 
@@ -69,8 +71,8 @@ def main(action):
     calibrated(json.loads(controls.read_text()), identity, image)
     require(lane != 'check')
     if paid:
-        require(action == lane or action == 'probe' and lane == 'flash')
-        if action == 'flash':
+        require(action == lane or action == 'probe' and lane == 'flash' and identity['version'] == VERSION)
+        if action == 'flash' and identity['version'] == VERSION:
             require((SAFE / 'probe/report.json').read_text() == '[]')
         private = root / ('c031-' + action)
         private.mkdir(mode=0o700)
@@ -90,10 +92,11 @@ def main(action):
         require(rows == json.loads(complete.read_text()))
     else:
         (safe / 'partial.json').write_text(json.dumps(rows))
-    if not rows:
+    submitted = [r['trial'] for r in rows if r['status'] == 'submitted']
+    if not submitted:
         return
     try:
-        isolated(private, image, dict(identity, rows=rows), indices=[r['trial'] for r in rows])
+        isolated(private, image, dict(identity, rows=rows), indices=submitted)
     finally:
         grades = private / 'grading.jsonl'
         if grades.is_file():

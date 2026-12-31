@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       batch:
-        description: C071D0-96 (main only), C031-check (offline), C071D-C031-1 (paid probe + four trials, test/context-eval only)
+        description: C071D0-96 (main only), C031-check (offline), C071D-C031-1 (paid probe + four trials), C071D-C031-2 (paid Flash F + EDGE diagnosis only)
         required: true
         type: string
 permissions:
@@ -79,7 +79,7 @@ jobs:
     if: >-
       github.repository == 'sakihado/rikkahub' && github.actor == 'sakihado' &&
       github.ref == 'refs/heads/test/context-eval' && github.run_attempt == 1 &&
-      inputs.approved == github.sha && (inputs.batch == 'C031-check' || inputs.batch == 'C071D-C031-1')
+      inputs.approved == github.sha && (inputs.batch == 'C031-check' || inputs.batch == 'C071D-C031-1' || inputs.batch == 'C071D-C031-2')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -108,7 +108,7 @@ jobs:
         run: python3 -IB tools/context-c031/channel.py probe
       - name: Flash F then EDGE, one isolated desk per trial
         id: pair
-        if: inputs.batch == 'C071D-C031-1' && github.run_attempt == 1
+        if: (inputs.batch == 'C071D-C031-1' || inputs.batch == 'C071D-C031-2') && github.run_attempt == 1
         timeout-minutes: 260
         env:
           C031_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
@@ -116,7 +116,7 @@ jobs:
       - &grade
         name: Grade submitted work offline without secrets
         if: >-
-          !cancelled() && inputs.batch == 'C071D-C031-1' && github.run_attempt == 1 &&
+          !cancelled() && (inputs.batch == 'C071D-C031-1' || inputs.batch == 'C071D-C031-2') && github.run_attempt == 1 &&
           (steps.pair.outcome == 'success' || steps.pair.outcome == 'failure')
         run: python3 -IB tools/context-c031/channel.py grade
       - &collect

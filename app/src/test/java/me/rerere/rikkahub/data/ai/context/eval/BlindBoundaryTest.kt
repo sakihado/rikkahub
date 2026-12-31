@@ -65,7 +65,7 @@ class BlindBoundaryTest {
     /** Same final three accepted search groups, three different fourth responses, one changed-query control. */
     @Test fun rejectedGroupDoesNotMasqueradeAsLastParsedGroup() = runTest {
         val profile = Profile.DEEPSEEK
-        for (failure in listOf(ExitCheck.REPEAT_PERIOD_1, ExitCheck.CALL_IDS, ExitCheck.TOOL_ARGUMENTS, null)) {
+        for (failure in listOf(ExitCheck.CALL_IDS, ExitCheck.TOOL_ARGUMENTS, null)) {
             HistoryDatabase().use { db ->
                 db.create()
                 val log = folder.newFile()
@@ -107,6 +107,44 @@ class BlindBoundaryTest {
                     .none { it in log.readText() })
             }
         }
+    }
+
+    @Test fun identicalReadsAreSkippedOnceAndTheModelCanChangeCourse() = runTest {
+        for (stuck in listOf(false, true)) HistoryDatabase().use { db ->
+            db.create()
+            val log = folder.newFile()
+            val profile = Profile.DEEPSEEK
+            val trial = Trial(this, db, folder.newFolder(), Strategy.F, 64000, profile = profile, snapshot = source,
+                funds = profile.allowance(), progress = Progress(log, 1))
+            var n = 0
+            trial.endpoint.reply = { messages ->
+                n++
+                if (n == 5) check(LOOP_HINT in messages.toString())
+                check(n <= 6)
+                if (n == 6) answer("done") else together((1..3).map { i ->
+                    val query = if (n == 5 && !stuck && i == 1) "one" else "private-$i"
+                    call("id-$n-$i", SEARCH, obj("query" to query))
+                })
+            }
+            trial.start()
+            val result = runCatching { trial.turn("Find terms") }
+            val events = log.readLines().map { Json.parseToJsonElement(it).jsonObject }
+            val adopted = events.filter { it.string("phase") == "ADOPTED" }
+            check(adopted[3].string("redirect") == "REPEAT_PERIOD_1" && adopted[3].string("sameGroup") == "true")
+            val after = events.single { it.string("plannedAttempt") == "5" }
+            check(after.string("searches") == "9" && after.string("emptySearches") == "9" && after.string("repeatSearches") == "6")
+            check(after.string("toolErrors") == "3" && "private" !in log.readText())
+            if (stuck) {
+                check(result.isFailure && n == 5 && trial.endpoint.failedCheck == ExitCheck.REPEAT_PERIOD_1)
+            } else {
+                check(result.getOrThrow() == "done" && n == 6 && adopted[4].string("hintOnWire") == "true")
+                trial.finish()
+            }
+        }
+        val guard = LoopGuard(redirectReads = true)
+        val write = obj("name" to EDIT, "arguments" to "{}")
+        repeat(3) { guard.checkGroup(listOf(write)) }
+        check(runCatching { guard.checkGroup(listOf(write)) }.isFailure && guard.redirect == null)
     }
 
     @Test fun noImplicitModelMapping() {

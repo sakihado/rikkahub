@@ -64,10 +64,11 @@ def assemble(folder, data, public):
     return cases
 
 
-def check_row(folder, index):
+def check_row(folder, index, *, unpaired=False):
     row = json.loads((folder / 'report.json').read_bytes())
     require((row['model'], row['arm']) == PLAN[index - 1] and row['trial'] == index and row['task'] == 'C031')
-    require(row['snapshot'] == PUBLIC and row['status'] == 'submitted' and row['againstTrial'] == index - (index - 1) % 2)
+    require(row['snapshot'] == PUBLIC and row['status'] == 'submitted' and row['againstTrial'] == (index if unpaired else index - (index - 1) % 2))
+    require((row['attribution'] == 'missing_control') == unpaired)
     require(row['target'] == 64000 and row['keep'] == 0 and row['targetPercent'] == 75 and row['outputCap'] == 32768)
     require((row['protocol'], row['effort']) == (('chat_completions', 'off') if index <= 2 else ('responses', 'xhigh')))
     steps = row['steps']

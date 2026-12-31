@@ -136,6 +136,32 @@ def serve(client, nonce, lane, log, send):
             client.sendall(len(raw).to_bytes(4, 'big') + raw)
 
 
+def stopped_row(folder, index, events):
+    reason = (folder / 'model-stop').read_text()
+    require(reason in {'REPEAT_PERIOD_1', 'REPEAT_PERIOD_2', 'REPEAT_PERIOD_3', 'DUPLICATE_CALLS',
+                       'GROUP_SIZE', 'TOOL_ARGUMENTS', 'CALL_IDS', 'STEP_LIMIT'})
+    last = json.loads((folder / 'progress.jsonl').read_text().splitlines()[-1])
+    pending = reason != 'STEP_LIMIT'
+    count = last['attempts']
+    require(last['phase'] == 'TURN_FAILED' and last['trial'] == index and last['pending'] is pending)
+    require(last['failedCheck'] == (reason if pending else None) and last['adopted'] == count - int(pending))
+    require(1 <= count <= 160 and (pending or count == 160) and len(events) == 2 * count)
+    receipts, usage = [], []
+    for n in range(1, count + 1):
+        a, b = events[(n - 1) * 2:n * 2]
+        require(a['trial'] == b['trial'] == index and a['attempt'] == b['received'] == n and b['completed'])
+        require(b['model'] == events[1]['model'] and b['input'] + b['output'] == b['total'])
+        receipts.append(f'reserve {n} 1000000 32768')
+        if n <= last['adopted']:
+            receipts.append(f"settle {n} {b['input']} {b['output']}")
+        usage.append(b)
+    require((folder / 'receipts').read_text().splitlines() == receipts)
+    return dict(trial=index, model=PLAN[index-1][0], arm=PLAN[index-1][1], status='model_stopped', reason=reason,
+                attempts=count, adopted=last['adopted'], pending=pending, turn=last['turn'], attribution='incomplete',
+                input=sum(b['input'] for b in usage), output=sum(b['output'] for b in usage), hits=sum(b['hit'] for b in usage),
+                reasoning=sum(b['reasoning'] for b in usage) if all(b['reasoning'] is not None for b in usage) else None)
+
+
 def reconcile(private, safe, lane, *, partial=False):
     log = (safe / 'attempts.jsonl').read_text().splitlines()
     events = [json.loads(line) for line in log]
@@ -152,9 +178,15 @@ def reconcile(private, safe, lane, *, partial=False):
     j = 0
     for index in INDICES[lane]:
         folder = private / f'trial{index}'
+        if (folder / 'model-stop').is_file():
+            require(not (folder / 'report.json').exists())
+            end = next((k for k in range(j, len(events)) if events[k]['trial'] != index), len(events))
+            rows.append(stopped_row(folder, index, events[j:end]))
+            j = end
+            continue
         if partial and not (folder / 'report.json').is_file():
             break
-        row = check_row(folder, index)
+        row = check_row(folder, index, unpaired=bool(rows and rows[0]['status'] == 'model_stopped'))
         charges = []
         for n, step in enumerate(row['steps'], 1):
             a, b = events[j:j + 2]

@@ -64,6 +64,38 @@ def rehearse(lanes):
             print(lane, 'offline posts:', len(sent), 'rows:', len(rows), flush=True)
 
 
+def stalled_control():
+    # One fully metered but unadopted response ends F, then EDGE starts clean in the same worker.
+    with tempfile.TemporaryDirectory(dir=blind.ROOT / 'build') as tmp:
+        private = Path(tmp) / 'flash'
+        safe = Path(tmp) / 'safe'
+        raw = blind.snapshot(private)
+        (private / 'snapshot.json').write_bytes(raw)
+        posts = []
+
+        def stuck(wire, timeout):
+            posts.append(len(wire))
+            n = len(posts)
+            item = simulate('flash', n)
+            if n <= 5:
+                calls = [dict(type='function', id=f'local-{n}-{i}', function=dict(name='workspace_search',
+                         arguments=json.dumps(dict(query=f'private-test-{i}')))) for i in range(3)]
+                item['choices'] = [dict(index=0, finish_reason='tool_calls',
+                                        message=dict(role='assistant', content=None, tool_calls=calls))]
+            if n == 5:
+                blind.require(b'Repeated read-only group skipped' in wire)
+            if n > 5:
+                blind.require(b'private-test-' not in wire and b'Repeated read-only group skipped' not in wire)
+            return 200, json.dumps(item).encode()
+
+        stopped, completed = transport.run(private, safe, 'flash', stuck)
+        blind.require(len(posts) == 8 and stopped['reason'] == 'REPEAT_PERIOD_1' and stopped['adopted'] == 4)
+        blind.require(stopped['input'] == 18000 and stopped['pending'] and not (private/'trial1/changes.json').exists())
+        blind.require(completed['status'] == 'submitted' and completed['attribution'] == 'missing_control')
+        blind.require(not any(b'private-test-' in p.read_bytes() for p in safe.iterdir()))
+        print('loop guard: 4 adopted, 1 rejected, next trial submitted unpaired', flush=True)
+
+
 def request():
     return dict(model='gpt-6.3-astra', stream=False, store=False, max_output_tokens=32768, reasoning={'effort': 'xhigh'},
                 input=[dict(role='user', content='Do not call tools. Reply with just OK.')],
@@ -75,6 +107,13 @@ class TransportTest(unittest.TestCase):
                GITHUB_ACTOR='sakihado', GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='workflow_dispatch',
                GITHUB_RUN_ID='712345', APPROVED='a' * 40, GITHUB_SHA='a' * 40,
                BATCH='C071D-C031-1', C031_LANE='flash')
+
+    def test_diagnostic_is_flash_only(self):
+        env = dict(self.env, BATCH='C071D-C031-2')
+        self.assertEqual(channel.authorize(env)['version'], 'C071D-C031-2')
+        for lane in ('probe', 'astra', 'check'):
+            with self.assertRaises(ValueError):
+                channel.authorize(dict(env, C031_LANE=lane))
 
     def test_gates(self):
         for lane in ('flash', 'astra'):
@@ -173,3 +212,4 @@ class TransportTest(unittest.TestCase):
 
 if __name__ == '__main__':
     rehearse(('probe', 'flash', 'astra'))
+    stalled_control()

@@ -36,23 +36,34 @@
 - **串行 4 次**：Flash × F、Flash × EDGE、Astra × F、Astra × EDGE。正式 `deepseek-flash` Chat Completions（`https://api.deepseek.com/chat/completions`，关闭思考，温度 0）；`https://aihub.dog/v1/responses` 的 `gpt-6.3-astra`（探测回报同名 ID，`xhigh`、`store=false`），均非流式，仅本地整理、未知价、自适应近期保护、64,000 水位、75% 偏好。水位不是发送上限。每试次最多 160 次尝试、2 小时派发窗口，每步输出 32,768、请求 8 MiB、响应 4 MiB、最多 64 个调用；同组 8 个重复或周期 1–3 的同组连续 4 轮停止。单次 1,000,000 输入是安全占位，仍须核实网关窗口与参数。无累计 token 预算；拒绝、异常报文、截断、缺关键用量或结算失败不重发。额度由维护者控制。
 - **授权停点**：本次维护者许可涵盖测试分支派发入口、无密钥预演、一次不含历史源码的 Astra 映射核对、上述固定材料及四次真实试次。实跑前核对入口最终完整 SHA、出口及隔离预演。后续不能引用这份说明取得付费授权；不扩大材料，不追加试次，不放宽旧 D0、`live` 或主线合入条件。
 
+### C03.1 Flash 中断诊断 `C071D-C031-2`
+
+为查清[首次实跑的中断](#c031-首次实跑首轮中断)，新批次只从同一快照依次运行 Flash × F、Flash × EDGE。相同三轮、工具、模型和策略偏好；不跑 Astra 探测或施工，不恢复旧会话，不为补齐成绩重发。每试次独立的 160 步、2 小时派发保护仍在，不按累计 Token 停止。先在同一 SHA 以假上游和历史容器校准，再开启 Flash 出口。任务仍使用 `C031`，以 `identity.json` 的批号区分实验版本；不能把新旧成绩拼成一对。
+
+- **给重复调查一次纠正机会。** [重复保护](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindExit.kt)按工具名和参数比较组，忽略调用 ID 与组内顺序。周期 1–3 连续出现 4 次时，如果当前组全是文件读取、列目录或搜索，保留真实模型调用，跳过该组执行，在每个调用位置回送明确的失败回执，说明未产生新结果。不给后续需求、文件提示或答案，不伪造执行成功。下一步仍在循环就停本试次；每试次最多提示 4 组。其他组和单组内大量重复不放行。提示是实验干预，标记首次发生的步骤；之后不能忽略这一差异归因给策略。旧受测 SHA 的中断原因仍未知。
+- **中断不污染独立试次。** 已完整验证报文和用量、但调用组被周期、组大小、重复、参数或 ID 校验拒绝时，记录 `model_stopped`；该次渠道回报计入消耗，保留未采纳预占。步数保护耗尽单列 `STEP_LIMIT`。不判半份交卷，不复用其文件和会话。若 F 未交卷，EDGE 正常提交后独立验收，标 `missing_control`，不构造策略差值。身份、路由、传输、协议、非工具组的校验或计量异常仍停批。完整交卷才进无密钥容器。工作流成功不等于模型成功。
+- **读探针。** `ADOPTED` 的 `sameGroup`、`redirect`、`hintOnWire` 分别是同上一组、当前组提示原因、该次请求是否含提示文本。`PREPARED` 中读文件次数和不同路径数是尝试数，`searches/emptySearches/truncatedSearches/repeatSearches` 只统计已返回的搜索，重复按同试次相同参数计，`writes` 为实际写入次数，`toolErrors` 包括跳过组的失败回执。均为截至本次准备时的累计值，可用相邻步差定位空搜、截断、重复及写入。原始参数、路径、提示外的回执正文不落公开报告。`report.json` 内 `submitted` 才配对判分；`model_stopped` 查 `reason/adopted/pending`，并对照 `progress.jsonl` 和 `attempts.jsonl`。
+
 ### C03.1 派发与收件
 
 沿用已在默认分支登记的 [工作流名](../../.github/workflows/context-flash.yml)，运行的是 `test/context-eval` 的副本。[通道](../../tools/context-c031/channel.py)与工作流独立检查仓库、所有者、`workflow_dispatch`、精确分支、首次执行、批号和完整 SHA。`C031-check` 只做离线预演，不绑定测试 Secret。`C071D-C031-1` 是**一次**付费派发，须在另行许可后使用；不能重跑、补发或复用其他版本的收件。
 
 1. 一次性 Linux 主机无凭据编译和模拟四臂，假上游另验[实际回环入口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindChannel.kt)。用本机生成的无密钥镜像，在三个独立容器中分别验证修前、修后、模拟负例。失败即停。
-2. 付费入口先只向 `aihub.dog` 发一次正式 Responses 编码的空工作区探测，要求返回 OK。工具定义与试次相同，探测不提供任何源码、后续请求或工具输出。不接受意外模型 ID、截断、缺报或不完整工具链。通过只说明所报 ID 和请求兼容性，不背书实际底层部署或最大窗口。
-3. 第一台机器跑 Flash F、EDGE 及交卷验收。下一台机器必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
+2. 仅四臂批次 `C071D-C031-1` 先向 `aihub.dog` 发一次正式 Responses 编码的空工作区探测，要求返回 OK。工具定义与试次相同，探测不提供任何源码、后续请求或工具输出。不接受意外模型 ID、截断、缺报或不完整工具链。通过只说明所报 ID 和请求兼容性，不背书实际底层部署或最大窗口。
+3. 第一台机器跑 Flash F、EDGE 及交卷验收。诊断批次至此结束。仅四臂批次还有下一台机器，必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
 4. 只取 `c031-{check|flash|astra}-RUN_ID-FULL_SHA` 脱敏产物；`identity.json` 核对运行和版本，`controls.json` 核对同机校准。`probe/` 是单独的映射请求，不算施工。`flash/`、`astra/` 下先按 `attempts.jsonl` 对照逐试次 `receipts`、`progress.jsonl`，再按 `report.json` 的 `trial/changeDigest` 与 `grading.jsonl` 的 `trial/binding.input` 配对。`partial.json` 仅代表中断时已完成的部分。不要公开历史资料、交卷、原始报文、XML 或私有日志。带币种的逐步 `usage.cost` 齐全才列渠道报告金额，实际扣费仍需渠道账单复核。
 
 ```sh
 # 只读收件；填写已派发的完整 SHA 和 run ID，不派发、不重试
 repo=sakihado/rikkahub
 gh run view "$id" -R "$repo" --json headBranch,headSha,status,conclusion,url
-for lane in flash astra; do
+batch=C071D-C031-2  # 旧四臂批次为 C071D-C031-1
+lanes=flash
+if test "$batch" = C071D-C031-1; then lanes='flash astra'; fi
+for lane in $lanes; do
   dir="build/context-received/$id/$lane"
   gh run download "$id" -R "$repo" -n "c031-$lane-$id-$sha" -D "$dir" || break
-  jq -e --arg id "$id" --arg sha "$sha" --arg lane "$lane" '.run==$id and .sha==$sha and .lane==$lane and .version=="C071D-C031-1"' "$dir/identity.json" || break
+  jq -e --arg id "$id" --arg sha "$sha" --arg lane "$lane" --arg batch "$batch" '.run==$id and .sha==$sha and .lane==$lane and .version==$batch' "$dir/identity.json" || break
 done
 ```
 

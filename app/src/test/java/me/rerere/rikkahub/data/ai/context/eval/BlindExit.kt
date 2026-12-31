@@ -52,9 +52,19 @@ internal enum class ExitCheck {
 }
 
 /** Reject runaway tool turns before execution. IDs and surrounding text do not reset a loop. */
-internal class LoopGuard {
+internal const val LOOP_HINT = "Repeated read-only group skipped. No new results. Change the query or approach, use existing evidence, or explain what is missing."
+
+internal class LoopGuard(private val redirectReads: Boolean = false) {
+    var redirect: ExitCheck? = null
+        private set
+    var sameGroup = false
+        private set
+    private var notices = 0
     private val recent = ArrayDeque<String>()
     fun checkGroup(functions: List<JsonObject>, checking: (ExitCheck) -> Unit = {}) {
+        val previous = redirect
+        redirect = null
+        sameGroup = false
         if (functions.isEmpty()) {
             recent.clear()
             return
@@ -68,15 +78,24 @@ internal class LoopGuard {
         }
         checking(ExitCheck.DUPLICATE_CALLS)
         check(keys.groupingBy { it }.eachCount().values.none { it >= 8 })
-        recent.addLast(fingerprint(keys.sorted().joinToString()))
+        val signature = fingerprint(keys.sorted().joinToString())
+        sameGroup = signature == recent.lastOrNull()
+        recent.addLast(signature)
         if (recent.size > 12) recent.removeFirst()
         for (period in 1..3) if (recent.size >= 4 * period) {
-            checking(when (period) {
+            if (recent.takeLast(4 * period).chunked(period).distinct().size != 1) continue
+            val reason = when (period) {
                 1 -> ExitCheck.REPEAT_PERIOD_1
                 2 -> ExitCheck.REPEAT_PERIOD_2
                 else -> ExitCheck.REPEAT_PERIOD_3
-            })
-            check(recent.takeLast(4 * period).chunked(period).distinct().size != 1)
+            }
+            checking(reason)
+            // One negative tool receipt group per episode. Never re-execute a repeated effect.
+            check(redirectReads && previous == null && notices < 4 &&
+                functions.all { it.string("name") in setOf(READ, LIST, SEARCH) })
+            redirect = reason
+            notices++
+            return
         }
     }
 }
