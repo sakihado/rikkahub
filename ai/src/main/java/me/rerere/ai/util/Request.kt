@@ -12,6 +12,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.activeClientCompat
+import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.provider.effectiveHeaders
 import me.rerere.ai.provider.providers.chatgpt.CODEX_CAPABILITIES
 import me.rerere.ai.provider.providers.claude.messagesReservedFields
@@ -102,16 +103,16 @@ private val generationEnvelope = setOf(
 
 /** Project only the overrides, using the encoder's own constraints and ordered recursive
  * merge. No history, tools or attachments need to be encoded to measure this fragment. */
-internal fun ProviderSetting?.generationOverrides(params: TextGenerationParams): JsonObject {
-    val reserved = when (this) {
-        is ProviderSetting.OpenAI -> responseCapabilities().reserved
-        is ProviderSetting.ChatGPT -> CODEX_CAPABILITIES.reserved
-        is ProviderSetting.Grok -> GROK_CAPABILITIES.reserved
-        is ProviderSetting.Claude -> messagesReservedFields
-        is ProviderSetting.Google -> googleReservedFields
-        null -> emptySet()
-    }
-    return JsonObject(emptyMap()).withGenerationOptions(params, reserved)
+internal fun ProviderSetting?.generationOverrides(params: TextGenerationParams): JsonObject =
+    JsonObject(emptyMap()).withGenerationOptions(params, generationReserved())
+
+internal fun ProviderSetting?.generationReserved(): Set<String> = when (this) {
+    is ProviderSetting.OpenAI -> if (usesResponsesApi()) responseCapabilities().reserved else emptySet()
+    is ProviderSetting.ChatGPT -> CODEX_CAPABILITIES.reserved
+    is ProviderSetting.Grok -> GROK_CAPABILITIES.reserved
+    is ProviderSetting.Claude -> messagesReservedFields
+    is ProviderSetting.Google -> googleReservedFields
+    null -> emptySet()
 }
 
 internal fun JsonObject.withGenerationOptions(params: TextGenerationParams, reserved: Set<String> = emptySet()): JsonObject =

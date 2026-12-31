@@ -14,7 +14,6 @@ import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -27,7 +26,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.AssistantStopReason
-import me.rerere.ai.util.HttpException
+import me.rerere.rikkahub.service.FailureOrigin
 import me.rerere.baselineprofile.MockOpenAIServer
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
@@ -360,15 +359,17 @@ class ChatSmokeTest {
         node(By.text("${context.getString(origin)} · ${context.getString(R.string.error_title_generation)}"))
         snapshot(checkNotNull(phase))
         node(By.res("chat_send_button").enabled(false))
-        val error = seenErrors.single().error
+        val card = seenErrors.single()
+        checkNotNull(card.terminal)
+        val error = card.facts
         if (reset) {
-            check(error is IOException)
+            assertEquals(FailureOrigin.NETWORK, error.origin)
             node(By.textContains("Broken505"))
             node(By.text(context.getString(R.string.agent_draft)))
         } else {
-            check(error is HttpException)
-            assertEquals(502, error.rawHttpStatus)
-            assertEquals("context_length_exceeded", error.code)
+            assertEquals(FailureOrigin.SERVER, error.origin)
+            assertEquals(502, error.httpStatus)
+            assertEquals("context_length_exceeded", error.serviceCode)
         }
         synchronized(this) { assertEquals(1, requestCount) }
         verifyHistory(if (reset) interrupted else rejected)

@@ -423,33 +423,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 })
             }
 
-            // 处理 thinking
-            // Anthropic 新 API: adaptive 模式 + output_config.effort 控制强度
-            // 旧的 type=enabled + budget_tokens 在 Opus 4.7+ 上已不支持
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                when (params.reasoningLevel) {
-                    ReasoningLevel.OFF -> {
-                        put("thinking", buildJsonObject { put("type", "disabled") })
-                    }
-
-                    ReasoningLevel.AUTO -> {
-                        put("thinking", buildJsonObject {
-                            put("type", "adaptive")
-                            put("display", "summarized")
-                        })
-                    }
-
-                    else -> {
-                        put("thinking", buildJsonObject {
-                            put("type", "adaptive")
-                            put("display", "summarized")
-                        })
-                        put("output_config", buildJsonObject {
-                            put("effort", params.reasoningLevel.effort)
-                        })
-                    }
-                }
-            }
+            claudeReasoning(params).forEach { (key, value) -> put(key, value) }
 
             // 处理工具
             val useFunctionTools = params.functionTools.isNotEmpty()
@@ -920,4 +894,34 @@ internal fun String?.isClaudeServerToolUseType(): Boolean =
 internal fun JsonElement?.isClaudeServerToolError(): Boolean {
     val content = this as? JsonObject ?: return false
     return content["type"]?.jsonPrimitive?.contentOrNull?.endsWith("_error") == true
+}
+
+internal fun claudeReasoning(params: TextGenerationParams): JsonObject = buildJsonObject {
+    // 处理 thinking
+    // Anthropic 新 API: adaptive 模式 + output_config.effort 控制强度
+    // 旧的 type=enabled + budget_tokens 在 Opus 4.7+ 上已不支持
+    if (params.model.abilities.contains(ModelAbility.REASONING)) {
+        when (params.reasoningLevel) {
+            ReasoningLevel.OFF -> {
+                put("thinking", buildJsonObject { put("type", "disabled") })
+            }
+
+            ReasoningLevel.AUTO -> {
+                put("thinking", buildJsonObject {
+                    put("type", "adaptive")
+                    put("display", "summarized")
+                })
+            }
+
+            else -> {
+                put("thinking", buildJsonObject {
+                    put("type", "adaptive")
+                    put("display", "summarized")
+                })
+                put("output_config", buildJsonObject {
+                    put("effort", params.reasoningLevel.effort)
+                })
+            }
+        }
+    }
 }

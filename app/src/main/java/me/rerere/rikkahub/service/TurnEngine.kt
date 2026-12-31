@@ -74,7 +74,10 @@ sealed interface TurnOutcome {
         val error: Throwable,
         val stage: String,
         val resumeMessageId: Uuid? = null,
-    ) : TurnOutcome
+        val generationSaved: Boolean = false,
+    ) : TurnOutcome {
+        fun terminal(turnId: String) = TurnFailure(turnId, stage, resumeMessageId, generationSaved)
+    }
 }
 
 internal fun AgentFinishReason.toTurnOutcome(): TurnOutcome.Settled = when (this) {
@@ -100,6 +103,7 @@ internal class PreparedTurn(
     val backend: TurnBackend,
     val senderName: String = "",
     val resumeTarget: ResumeTarget? = null,
+    val reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
     val onDurableStep: suspend (UIMessage) -> Unit = {},
     val onCompleted: suspend (Conversation) -> Unit = {},
 )
@@ -251,7 +255,8 @@ internal class TurnEngine {
                     var answeredAutomatically = false
                     val original = if (conversation.config?.acp == null) {
                         val site = session.reserveOriginal(reply, target.continuedMessageId,
-                            checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null)
+                            checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null,
+                            prepared.reasoning)
                         session.flush(ConversationWriteReason.CHECKPOINT, { session.currentOriginal(reply) })
                         object : AgentExecution {
                             override val start = site.run
@@ -375,7 +380,7 @@ internal class TurnEngine {
             } else {
                 null
             }
-            val failed = TurnOutcome.Failed(e, stage, resumeId)
+            val failed = TurnOutcome.Failed(e, stage, resumeId, savedInFinally)
             callbacks.onOutcome(turnId, failed, generatedReplyId)
             return failed
         }

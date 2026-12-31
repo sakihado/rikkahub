@@ -362,6 +362,20 @@ private fun Conversation.manualResearch(journal: ContextJournal?): ContextResear
     return null
 }
 
+/** Snapshot already authorized by the caller; do not reopen a possibly different session. */
+internal suspend fun Conversation.previewMaintenance(
+    resources: me.rerere.rikkahub.data.ai.LocalResources,
+    options: MaintenanceOptions,
+    origin: MaintenanceOrigin,
+    meter: RequestMeter,
+    journal: ContextJournal?,
+    samples: MainInputWindow?,
+    offset: Int = 0,
+    limit: Int = Int.MAX_VALUE,
+    information: InformationPolicy = InformationPolicy.AGENT,
+) = manualPlan(resources.target, options, origin, offset, limit, resources.access, meter,
+    information, journal, samples = samples).second
+
 /** The read-only debug view and the two clients use the same snapshot and the same projection. */
 internal suspend fun Conversation.manualPlan(
     target: LocalExecutionTarget?,
@@ -577,11 +591,8 @@ internal class ConversationContextController(
         withContext(Dispatchers.Default) {
             val chat = session.committed.value
             val settings = settingsStore.awaitLoaded()
-            chat.manualPlan(
-                settings.localTarget(chat), options, MaintenanceOrigin.USER,
-                access = settings.dataAccess(chat), meter = meter, journal = diagnostics.contextJournal,
-                samples = session.mainInputs,
-            ).second
+            chat.previewMaintenance(settings.compressionInputs(chat).resources, options, MaintenanceOrigin.USER,
+                meter, diagnostics.contextJournal, session.mainInputs)
         }
 
     suspend fun maintain(

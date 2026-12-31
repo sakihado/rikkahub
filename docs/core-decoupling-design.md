@@ -13,8 +13,8 @@
 | P2 会话独立化（K06 已整体验收） | [K06A](#k06a-固定会话配置基线与旧数据兼容) → [K06B](#k06b-让实际执行脱离原预设与完整-settings) → [K06C](#k06c-应用预设与会话提示词编辑) → [K06D](#k06d-空间回归文件夹) | 会话持有配置，执行不依赖原预设；应用预设与文件夹归类各自独立。 |
 | P2 [主会话计量](context-management-design.md#施工地图) | C01 已实施 | **C01**：核对[计量修正和离线基线](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)。独立验收通过后先转 H01，不直跳 C02。 |
 | P2 [消息 v2 专项](message-history-design.md#施工地图) | H01–H05 已整体验收，维护者确认真机升级成功、历史检查正常 | **H02** 审执行、[执行中补充](message-history-design.md#执行中补充)、提交与恢复；**H03** 单独核对原件投影、回读与 C01 对照；**H04** 审补充入口、各投影及旧写路径退出，**H05** 验收旧数据导入与整体行为。通过后回 C02。 |
-| P2 [主会话上下文专项](context-management-design.md#施工地图) | C02–C07（含 C05.1）与 [C07.1E 阶段性生产策略](context-management-design.md#c071e-收敛策略并合并复审)已验收。C08、C09 定向返工后已验收，C10 已实施，专项整体审阅后已返工，待定向复审。[C07.1D 真实评测](references/context-strategy-evaluation.md#测试分支接手)在 `test/context-eval` 并行，不是主线前置。 | **[C10](context-management-design.md#c10-手动整理与整体收官)** 整体审阅通过后回 K07。 |
-| P2 业务入口 | K07 → [K07.1 普通排队持久化](#k071-普通排队输入的可靠保存与恢复) → K08 → K09 | **K09**：Android、Web、诊断按各自权限消费同一业务规则 |
+| P2 [主会话上下文专项](context-management-design.md#施工地图) | C01–C10（含 C05.1、[C07.1E 阶段性生产策略](context-management-design.md#c071e-收敛策略并合并复审)）已整体验收。[C07.1D 真实评测](references/context-strategy-evaluation.md#测试分支接手)在 `test/context-eval` 并行，不是主线前置。 | **[C10](context-management-design.md#c10-手动整理与整体收官)** 整体验收通过，回 K07。 |
+| P2 业务入口 | [K07](#k07-收敛会话入口与状态所有权) 已实施，待审阅（基线 `700295bf`） → [K07.1 普通排队持久化](#k071-普通排队输入的可靠保存与恢复) → K08 → K09 | **K09**：Android、Web、诊断按各自权限消费同一业务规则 |
 | P2 [会话协作专项](session-collaboration-design.md#施工地图) | D01–D05 | **K09 验收后、K10 前**。**D02** 审授权与提交，**D04** 审回报、撤权和竞态，**D05** 整体验收后回 K10。 |
 | P3 存储 | K10–K13 | **K13**：会话决定、存储落盘；设置来源可以替换 |
 | P4 逐轮执行 | K14–K17 | **K17**：一个会话经正常入口模拟客户端循环 → 原生智能体 → 客户端循环 |
@@ -270,7 +270,7 @@ ACP 是特殊供应商的原生能力适配，不是第二套会话系统。只�
 
 从 `AppModule` 反查宿主特权装配：Shizuku、Sui、Root 的探测与系统授权、渠道限制、`HostBridgeDaemon` 生命周期和 `HostShellExecutor` 接线归 Android 宿主。保留会话选择和授权语义，不为去除平台实现依赖而改写旧配置。以不提供宿主特权的实现替换后，内核不依赖具体后端仍能判定能力不可用，普通聊天与非特权工作区操作不受牵连。
 
-**验收**：沿 `ChatGenerationForegroundService.onTimeout` → `ChatService.stopGeneration` 核对 K07 的停止归属。宿主能结束自身服务；如需停止执行，将对应身份交给 Runtime 核对，不只按会话 ID 清空任务。模拟 A 释放后同会话 B 已开始才收到 A 的超时，B 和新队列不受影响；仍匹配的超时按原策略处理。切离聊天页不误停后台生成，停止只影响对应任务，后处理只执行一次。看 `ConversationSessionManagerTest`、`PostTurnCoordinatorTest`、`ChatFloatingTrackerTest`。
+**验收**：沿 `ChatGenerationForegroundService.onTimeout` → `ChatService.stopExecution` 核对 K07 的停止归属。宿主能结束自身服务；如需停止执行，将对应身份交给 Runtime 核对，不只按会话 ID 清空任务。模拟 A 释放后同会话 B 已开始才收到 A 的超时，B 和新队列不受影响；仍匹配的超时按原策略处理。切离聊天页不误停后台生成，停止只影响对应任务，后处理只执行一次。看 `ConversationSessionManagerTest`、`PostTurnCoordinatorTest`、`ChatFloatingTrackerTest`。
 
 ## K20 迁入 Runtime 本体与独立回归
 

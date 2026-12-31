@@ -155,153 +155,7 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                val level = params.reasoningLevel
-                when (host) {
-                    "openrouter.ai" -> {
-                        // https://openrouter.ai/docs/use-cases/reasoning-tokens
-                        put("reasoning", buildJsonObject {
-                            when (level) {
-                                ReasoningLevel.OFF -> put("effort", "none")
-                                ReasoningLevel.AUTO -> put("enabled", true)
-                                else -> put("effort", level.effort)
-                            }
-                        })
-                    }
-
-                    "dashscope.aliyuncs.com" -> {
-                        // 阿里云百炼
-                        // https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
-                        if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", level.effort)
-                        }
-                    }
-
-                    "ark.cn-beijing.volces.com" -> {
-                        // 豆包 (火山)
-                        put("thinking", buildJsonObject {
-                            put("type", if (!level.isEnabled) "disabled" else "enabled")
-                        })
-                    }
-
-                    "api.mistral.ai" -> {
-                        // Mistral 不支持
-                    }
-
-                    "chat.intern-ai.org.cn" -> {
-                        // 书生
-                        // https://internlm.intern-ai.org.cn/api/document?lang=zh
-                        put("thinking_mode", level.isEnabled)
-                    }
-
-                    "api.siliconflow.cn" -> {
-                        // https://docs.siliconflow.cn/cn/userguide/capabilities/reasoning#3-1-api-%E5%8F%82%E6%95%B0
-                        val modelId = params.model.modelId
-                        val siliconflowThinkingModels = setOf(
-                            "Pro/moonshotai/Kimi-K2.5",
-                            "Pro/zai-org/GLM-5",
-                            "Pro/zai-org/GLM-5.1",
-                            "Pro/zai-org/GLM-4.7",
-                            "deepseek-ai/DeepSeek-V3.2",
-                            "Pro/deepseek-ai/DeepSeek-V3.2",
-                            "Qwen/Qwen3.5-397B-A17B",
-                            "Qwen/Qwen3.5-122B-A10B",
-                            "Qwen/Qwen3.5-35B-A3B",
-                            "Qwen/Qwen3.5-27B",
-                            "Qwen/Qwen3.5-9B",
-                            "Qwen/Qwen3.5-4B",
-                            "zai-org/GLM-4.6",
-                            "Qwen/Qwen3-8B",
-                            "Qwen/Qwen3-14B",
-                            "Qwen/Qwen3-32B",
-                            "Qwen/Qwen3-30B-A3B",
-                            "tencent/Hunyuan-A13B-Instruct",
-                            "zai-org/GLM-4.5V",
-                            "deepseek-ai/DeepSeek-V3.1-Terminus",
-                            "Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
-                            "deepseek-ai/DeepSeek-V4-Flash",
-                            "Pro/deepseek-ai/DeepSeek-V4-Flash",
-                            "deepseek-ai/DeepSeek-V4-Pro",
-                            "Pro/deepseek-ai/DeepSeek-V4-Pro",
-                        )
-                        if (modelId in siliconflowThinkingModels) {
-                            put("enable_thinking", level.isEnabled)
-                        }
-                    }
-
-                    "aiping.cn" -> {
-                        put("enable_thinking", level.isEnabled)
-                    }
-
-                    "open.bigmodel.cn" -> {
-                        put("thinking", buildJsonObject {
-                            put("type", if (!level.isEnabled) "disabled" else "enabled")
-                        })
-                    }
-
-                    "api.xiaomimimo.com", "token-plan-cn.xiaomimimo.com" -> {
-                        // 小米 MiMo
-                        // https://mimo.mi.com/docs/zh-CN/api/chat/openai-api
-                        put("thinking", buildJsonObject {
-                            put("type", if (!level.isEnabled) "disabled" else "enabled")
-                        })
-                    }
-
-                    "api.moonshot.cn" -> {
-                        put("thinking", buildJsonObject {
-                            put("type", if (!level.isEnabled) "disabled" else "enabled")
-                            // K2.6 的 thinking.keep 默认为 null（忽略历史思考），思考开启时
-                            // 需显式传 "all" 才是保留式思考；文档推荐与 enabled 搭配（#1586）
-                            if (level.isEnabled && ModelRegistry.KIMI_K2_6.match(params.model.modelId)) {
-                                put("keep", "all")
-                            }
-                        })
-                    }
-
-                    "api.deepseek.com" -> {
-                        put("thinking", buildJsonObject {
-                            put("type", if (!level.isEnabled) "disabled" else "enabled")
-                        })
-                        if (level.isEnabled && level != ReasoningLevel.AUTO) {
-                            val effort = when (level) {
-                                ReasoningLevel.MEDIUM, ReasoningLevel.HIGH -> "high"
-                                ReasoningLevel.MAX -> "max"
-                                else -> level.effort
-                            }
-                            put("reasoning_effort", effort)
-                        }
-                    }
-
-                    "integrate.api.nvidia.com" -> {
-                        if ("deepseek-v4" in params.model.modelId.lowercase()) {
-                            if (level != ReasoningLevel.AUTO) {
-                                val effort = when (level) {
-                                    ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "max"
-                                    ReasoningLevel.OFF -> "none"
-                                    else -> "high"
-                                }
-                                put("reasoning_effort", effort)
-                            }
-                        } else {
-                            if (level != ReasoningLevel.AUTO) {
-                                put("reasoning_effort", if (level.effort == "none") "low" else level.effort)
-                            }
-                        }
-                    }
-
-                    "opencode.ai" -> {
-                        if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", level.effort)
-                        }
-                    }
-
-                    else -> {
-                        if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", level.effort)
-                        }
-                    }
-                }
-            }
+            chatReasoning(params, host).forEach { (key, value) -> put(key, value) }
 
             if (params.functionTools.isNotEmpty()) {
                 putJsonArray("tools") {
@@ -762,3 +616,153 @@ internal enum class ReasoningReplayFormat {
 }
 
 internal fun JsonObject.refused() = !(this["refusal"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.isNullOrBlank()
+
+internal fun chatReasoning(params: TextGenerationParams, host: String): JsonObject = buildJsonObject {
+    if (params.model.abilities.contains(ModelAbility.REASONING)) {
+        val level = params.reasoningLevel
+        when (host) {
+            "openrouter.ai" -> {
+                // https://openrouter.ai/docs/use-cases/reasoning-tokens
+                put("reasoning", buildJsonObject {
+                    when (level) {
+                        ReasoningLevel.OFF -> put("effort", "none")
+                        ReasoningLevel.AUTO -> put("enabled", true)
+                        else -> put("effort", level.effort)
+                    }
+                })
+            }
+
+            "dashscope.aliyuncs.com" -> {
+                // 阿里云百炼
+                // https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
+                if (level != ReasoningLevel.AUTO) {
+                    put("reasoning_effort", level.effort)
+                }
+            }
+
+            "ark.cn-beijing.volces.com" -> {
+                // 豆包 (火山)
+                put("thinking", buildJsonObject {
+                    put("type", if (!level.isEnabled) "disabled" else "enabled")
+                })
+            }
+
+            "api.mistral.ai" -> {
+                // Mistral 不支持
+            }
+
+            "chat.intern-ai.org.cn" -> {
+                // 书生
+                // https://internlm.intern-ai.org.cn/api/document?lang=zh
+                put("thinking_mode", level.isEnabled)
+            }
+
+            "api.siliconflow.cn" -> {
+                // https://docs.siliconflow.cn/cn/userguide/capabilities/reasoning#3-1-api-%E5%8F%82%E6%95%B0
+                val modelId = params.model.modelId
+                val siliconflowThinkingModels = setOf(
+                    "Pro/moonshotai/Kimi-K2.5",
+                    "Pro/zai-org/GLM-5",
+                    "Pro/zai-org/GLM-5.1",
+                    "Pro/zai-org/GLM-4.7",
+                    "deepseek-ai/DeepSeek-V3.2",
+                    "Pro/deepseek-ai/DeepSeek-V3.2",
+                    "Qwen/Qwen3.5-397B-A17B",
+                    "Qwen/Qwen3.5-122B-A10B",
+                    "Qwen/Qwen3.5-35B-A3B",
+                    "Qwen/Qwen3.5-27B",
+                    "Qwen/Qwen3.5-9B",
+                    "Qwen/Qwen3.5-4B",
+                    "zai-org/GLM-4.6",
+                    "Qwen/Qwen3-8B",
+                    "Qwen/Qwen3-14B",
+                    "Qwen/Qwen3-32B",
+                    "Qwen/Qwen3-30B-A3B",
+                    "tencent/Hunyuan-A13B-Instruct",
+                    "zai-org/GLM-4.5V",
+                    "deepseek-ai/DeepSeek-V3.1-Terminus",
+                    "Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
+                    "deepseek-ai/DeepSeek-V4-Flash",
+                    "Pro/deepseek-ai/DeepSeek-V4-Flash",
+                    "deepseek-ai/DeepSeek-V4-Pro",
+                    "Pro/deepseek-ai/DeepSeek-V4-Pro",
+                )
+                if (modelId in siliconflowThinkingModels) {
+                    put("enable_thinking", level.isEnabled)
+                }
+            }
+
+            "aiping.cn" -> {
+                put("enable_thinking", level.isEnabled)
+            }
+
+            "open.bigmodel.cn" -> {
+                put("thinking", buildJsonObject {
+                    put("type", if (!level.isEnabled) "disabled" else "enabled")
+                })
+            }
+
+            "api.xiaomimimo.com", "token-plan-cn.xiaomimimo.com" -> {
+                // 小米 MiMo
+                // https://mimo.mi.com/docs/zh-CN/api/chat/openai-api
+                put("thinking", buildJsonObject {
+                    put("type", if (!level.isEnabled) "disabled" else "enabled")
+                })
+            }
+
+            "api.moonshot.cn" -> {
+                put("thinking", buildJsonObject {
+                    put("type", if (!level.isEnabled) "disabled" else "enabled")
+                    // K2.6 的 thinking.keep 默认为 null（忽略历史思考），思考开启时
+                    // 需显式传 "all" 才是保留式思考；文档推荐与 enabled 搭配（#1586）
+                    if (level.isEnabled && ModelRegistry.KIMI_K2_6.match(params.model.modelId)) {
+                        put("keep", "all")
+                    }
+                })
+            }
+
+            "api.deepseek.com" -> {
+                put("thinking", buildJsonObject {
+                    put("type", if (!level.isEnabled) "disabled" else "enabled")
+                })
+                if (level.isEnabled && level != ReasoningLevel.AUTO) {
+                    val effort = when (level) {
+                        ReasoningLevel.MEDIUM, ReasoningLevel.HIGH -> "high"
+                        ReasoningLevel.MAX -> "max"
+                        else -> level.effort
+                    }
+                    put("reasoning_effort", effort)
+                }
+            }
+
+            "integrate.api.nvidia.com" -> {
+                if ("deepseek-v4" in params.model.modelId.lowercase()) {
+                    if (level != ReasoningLevel.AUTO) {
+                        val effort = when (level) {
+                            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "max"
+                            ReasoningLevel.OFF -> "none"
+                            else -> "high"
+                        }
+                        put("reasoning_effort", effort)
+                    }
+                } else {
+                    if (level != ReasoningLevel.AUTO) {
+                        put("reasoning_effort", if (level.effort == "none") "low" else level.effort)
+                    }
+                }
+            }
+
+            "opencode.ai" -> {
+                if (level != ReasoningLevel.AUTO) {
+                    put("reasoning_effort", level.effort)
+                }
+            }
+
+            else -> {
+                if (level != ReasoningLevel.AUTO) {
+                    put("reasoning_effort", level.effort)
+                }
+            }
+        }
+    }
+}

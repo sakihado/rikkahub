@@ -162,15 +162,7 @@ class ResponseAPI(
 
             // reasoning
             val reasoningModel = params.model.abilities.contains(ModelAbility.REASONING)
-            if (reasoningModel) {
-                val reasoning = buildJsonObject {
-                    if (capabilities.supportsReasoningSummary) {
-                        put("summary", "auto")
-                    }
-                    capabilities.reasoningEffort(params.reasoningLevel, params.model.modelId)?.let { put("effort", it) }
-                }
-                if (reasoning.isNotEmpty()) put("reasoning", reasoning)
-            }
+            responsesReasoning(params, capabilities).forEach { (key, value) -> put(key, value) }
             if (capabilities.supportEncryptedContent &&
                 (reasoningModel || capabilities.alwaysIncludeEncryptedContent)) {
                 put("include", buildJsonArray {
@@ -752,4 +744,16 @@ internal fun JsonObject?.responseFinish(unfinishedCall: String?, event: String? 
         return details?.get("reason")?.jsonPrimitive?.contentOrNull?.let { "incomplete:$it" } ?: "incomplete"
     }
     return if (status == null || status == "completed") unfinishedMessage ?: unfinishedCall ?: status else status
+}
+
+internal fun responsesReasoning(params: TextGenerationParams, capabilities: ResponseProviderCapabilities): JsonObject = buildJsonObject {
+    if (params.model.abilities.contains(ModelAbility.REASONING)) {
+        val reasoning = buildJsonObject {
+            if (capabilities.supportsReasoningSummary) {
+                put("summary", "auto")
+            }
+            capabilities.reasoningEffort(params.reasoningLevel, params.model.modelId)?.let { put("effort", it) }
+        }
+        if (reasoning.isNotEmpty()) put("reasoning", reasoning)
+    }
 }

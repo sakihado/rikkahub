@@ -15,6 +15,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.readEfforts
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
@@ -102,7 +103,7 @@ class GrokProvider(
         val cli = cliRequest.await()
         val api = apiRequest.await()
         if (cli.isFailure && api.isFailure) throw cli.exceptionOrNull()!!
-        parseGrokModels(cliCatalog = cli.getOrNull(), apiCatalog = api.getOrNull())
+        parseGrokModels(cliCatalog = cli.getOrNull(), apiCatalog = api.getOrNull(), owner = providerSetting.id)
     }
 
     override suspend fun getQuota(providerSetting: ProviderSetting.Grok): ProviderQuota {
@@ -162,7 +163,7 @@ class GrokProvider(
  * 目录里声明了推理档位的模型才算推理模型，只有它们会带上 `reasoning.effort`；
  * 其余模型（包括自带推理但不接受档位的）都按普通模型请求。
  */
-internal fun parseGrokModels(cliCatalog: JsonObject?, apiCatalog: JsonObject?): List<Model> {
+internal fun parseGrokModels(cliCatalog: JsonObject?, apiCatalog: JsonObject?, owner: kotlin.uuid.Uuid? = null): List<Model> {
     val models = linkedMapOf<String, Model>()
     listOfNotNull(cliCatalog, apiCatalog).forEach { catalog ->
         (catalog["data"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().forEach { row ->
@@ -171,9 +172,18 @@ internal fun parseGrokModels(cliCatalog: JsonObject?, apiCatalog: JsonObject?): 
             val id = row.string("model") ?: row.string("modelId") ?: row.string("id")
                 ?: meta?.string("model") ?: meta?.string("modelId") ?: return@forEach
             val hidden = (row["hidden"] ?: meta?.get("hidden"))?.jsonPrimitiveOrNull?.booleanOrNull == true
-            if (hidden || NON_CHAT_MODEL.containsMatchIn(id) || id in models) return@forEach
+            if (hidden || NON_CHAT_MODEL.containsMatchIn(id)) return@forEach
             val efforts = (row["reasoningEfforts"] ?: row["reasoning_efforts"] ?: meta?.get("reasoningEfforts"))
                 as? JsonArray
+            val levels = efforts.readEfforts(id, owner)
+            val known = models[id]
+            if (known != null) {
+                if (known.reasoningCatalog == null && levels != null) {
+                    models[id] = known.copy(reasoningCatalog = levels, abilities = if (levels.efforts.isEmpty())
+                        known.abilities else (known.abilities + ModelAbility.REASONING).distinct())
+                }
+                return@forEach
+            }
             val contextWindow = listOf(
                 row["contextWindow"],
                 row["context_window"],
@@ -185,6 +195,7 @@ internal fun parseGrokModels(cliCatalog: JsonObject?, apiCatalog: JsonObject?): 
                 displayName = row.string("name") ?: row.string("displayName") ?: row.string("display_name")
                     ?: meta?.string("displayName") ?: id,
                 inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+                reasoningCatalog = levels,
                 abilities = if (efforts.isNullOrEmpty()) {
                     listOf(ModelAbility.TOOL)
                 } else {

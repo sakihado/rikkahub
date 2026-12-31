@@ -40,12 +40,9 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
-import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.localFileUrls
-import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatDraftManager
@@ -53,10 +50,9 @@ import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.service.DebugGrantOptions
 import me.rerere.rikkahub.service.DebugGrantTarget
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.ChatControls
 import me.rerere.rikkahub.service.acp.AcpPermission
 import me.rerere.rikkahub.service.DraftKey
-import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.utils.base64Decode
@@ -76,17 +72,16 @@ data class ChatVMArgs(
     val initFiles: List<Uri> = emptyList(),
 )
 
-class ChatVM(
+class ChatVM internal constructor(
     args: ChatVMArgs,
     private val context: Application,
     private val settingsStore: SettingsStore,
-    private val chatService: ChatService,
+    private val chatService: ChatControls,
     private val chatDraftManager: ChatDraftManager,
     private val analytics: FirebaseAnalytics,
     private val filesManager: FilesManager,
-    private val favoriteRepository: FavoriteRepository,
+    val mcpManager: me.rerere.rikkahub.data.ai.mcp.McpManager,
     private val backgroundShellManager: BackgroundShellManager,
-    private val conversationRepository: ConversationRepository,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(args.id)
     private val assistantId = args.assistantId?.let(Uuid::parse)
@@ -130,16 +125,8 @@ class ChatVM(
         chatService.enqueueVoiceMessage(_conversationId, it)
     }
 
-    // 异步任务 (从ChatService获取，响应式)
-    val conversationJob: StateFlow<Job?> =
-        chatService
-            .getGenerationJobStateFlow(_conversationId)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    val sessionActivity: StateFlow<SessionActivity?> =
-        chatService
-            .getActivityFlow(_conversationId)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val execution = chatService.observeExecution(_conversationId)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val processingStatus: StateFlow<String?> =
         chatService
@@ -311,9 +298,6 @@ class ChatVM(
     // 生成完成
     val generationDoneFlow: SharedFlow<Uuid> = chatService.generationDoneFlow
 
-    // MCP管理器
-    val mcpManager = chatService.mcpManager
-
     suspend fun options() = checkNotNull(chatService.perform(_conversationId, ConversationAction.Options).options)
 
     fun choose(choice: Choice) = preset(choice) {}
@@ -381,6 +365,8 @@ class ChatVM(
             }
         }
     }
+
+    internal suspend fun historyEstimate() = chatService.historyEstimate(_conversationId)
 
     suspend fun previewMaintenance(options: MaintenanceOptions) =
         checkNotNull(chatService.perform(_conversationId, ConversationAction.PreviewMaintenance(options)).maintenance)
@@ -473,9 +459,7 @@ class ChatVM(
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
 
-    internal val debugLeases = chatService.debugLeases.map { all ->
-        all.filterKeys { it.first == _conversationId }.mapKeys { it.key.second }
-    }
+    internal val debugLeases = chatService.observeDebugLeases(_conversationId)
 
     internal suspend fun prepareDebugGrant(id: Uuid) = chatService.prepareDebugGrant(_conversationId, id)
 
@@ -492,7 +476,7 @@ class ChatVM(
         chatService.handleDebugSendCardShown(_conversationId, toolCallId)
     }
 
-    suspend fun loadDiagnosticCandidates() = conversationRepository.diagnosticCandidates(_conversationId)
+    suspend fun loadDiagnosticCandidates() = chatService.diagnosticCandidates(_conversationId)
 
     fun diagnosticTargets() = chatService.diagnosticTargets(_conversationId).associate { it.conversationId to it.shortId }
 
@@ -502,10 +486,12 @@ class ChatVM(
         chatService.revokeDiagnostics(_conversationId, targetId)
     }
 
-    fun stopGeneration() {
-        viewModelScope.launch {
-            chatService.perform(_conversationId, ConversationAction.Stop)
-        }
+    fun stopGeneration(executionId: Uuid) {
+        viewModelScope.launch { chatService.stopExecution(_conversationId, executionId) }
+    }
+
+    internal fun stopPermission(request: AcpPermission) {
+        viewModelScope.launch { chatService.stopPermission(_conversationId, request) }
     }
 
     fun updateTitle(title: String) {
@@ -574,21 +560,13 @@ class ChatVM(
 
     fun toggleMessageFavorite(node: MessageNode) {
         viewModelScope.launch {
-            val currentlyFavorited = favoriteRepository.isNodeFavorited(_conversationId, node.id)
-            if (currentlyFavorited) {
-                favoriteRepository.removeNodeFavorite(_conversationId, node.id)
-            } else {
-                favoriteRepository.addNodeFavorite(
-                    NodeFavoriteTarget(
-                        conversationId = _conversationId,
-                        conversationTitle = conversation.value.title,
-                        nodeId = node.id,
-                        node = node
-                    )
-                )
+            try {
+                chatService.toggleNodeFavorite(_conversationId, node.id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chatService.addError(e, _conversationId, title = context.getString(R.string.error_title_operation))
             }
-
-            chatService.setNodeFavorite(_conversationId, node.id, favorite = !currentlyFavorited)
         }
     }
 

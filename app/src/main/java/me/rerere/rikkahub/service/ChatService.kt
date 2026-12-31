@@ -18,6 +18,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.ai.historyEstimate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,7 +49,7 @@ import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
-import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -66,7 +69,7 @@ import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 
-class ChatService(
+internal class ChatService(
     private val context: Application,
     private val appScope: AppScope,
     private val appEventBus: AppEventBus,
@@ -76,7 +79,7 @@ class ChatService(
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val translationHandler: TranslationHandler,
     private val metaGenerator: ConversationMetaGenerator,
-    val mcpManager: McpManager,
+    private val favorites: FavoriteRepository,
     filesManager: FilesManager,
     private val projectRepository: ProjectRepository,
     private val backgroundShellManager: BackgroundShellManager,
@@ -86,7 +89,7 @@ class ChatService(
     private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
     private val workspaceRepository: WorkspaceRepository? = null,
-) : ConversationFacade {
+) : ChatControls {
 
     private val conversationStore: DatabaseConversationStore = DatabaseConversationStore(
         context = context,
@@ -123,12 +126,9 @@ class ChatService(
         conversationId: Uuid?,
         title: String?,
         solution: ChatErrorSolution?,
-        resumeMessageId: Uuid?,
     ) {
         if (error is CancellationException) return
-        _errors.update {
-            it + ChatError(title = title, error = error, conversationId = conversationId, solution = solution, resumeMessageId = resumeMessageId)
-        }
+        _errors.update { it + ChatError(error, title, conversationId, solution) }
     }
 
     override fun dismissError(id: Uuid) {
@@ -205,11 +205,11 @@ class ChatService(
             launchGenerationJob(conversationId = id, keepAliveInBackground = keepAlive, block = block)
         },
         emitGenerationDone = { id -> _generationDoneFlow.emit(id) },
-        addError = { error, convId, title, resumeId ->
-            addError(error = error, conversationId = convId, title = title, resumeMessageId = resumeId)
+        addError = { error, convId, title, failure ->
+            if (error !is CancellationException) _errors.update { it + ChatError(error, title, convId, failure = failure) }
         },
         clearResumeErrors = { convId, msgId ->
-            _errors.update { errors -> errors.filterNot { it.conversationId == convId && it.resumeMessageId == msgId } }
+            _errors.update { errors -> errors.filterNot { it.conversationId == convId && it.terminal?.candidate == msgId } }
         },
     )
 
@@ -261,13 +261,13 @@ class ChatService(
     override fun observeDisplay(conversationId: Uuid): Flow<ConversationDisplay> =
         sessionManager.observeDisplay(conversationId)
 
-    internal fun observeSubagentTask(conversationId: Uuid, parentId: Uuid, partIndex: Int) =
+    override fun observeSubagentTask(conversationId: Uuid, parentId: Uuid, partIndex: Int) =
         sessionManager.observeSubagentTask(conversationId, parentId, partIndex)
 
-    internal fun stopSubagent(conversationId: Uuid, parentId: Uuid, runId: Uuid) =
+    override fun stopSubagent(conversationId: Uuid, parentId: Uuid, runId: Uuid) =
         sessionManager.stopSubagent(conversationId, parentId, runId)
 
-    internal suspend fun previewSubagentSource(conversationId: Uuid, selection: SourceSelection): List<SourceLine>? {
+    override suspend fun previewSubagentSource(conversationId: Uuid, selection: SourceSelection): List<SourceLine>? {
         val repository = workspaceRepository ?: return null
         val session = sessionManager.get(conversationId) ?: return null
         return selection.readPreview(
@@ -350,7 +350,7 @@ class ChatService(
                 turnCoordinator.reportFailure(session, error, R.string.error_title_tool_approval)
             }
 
-            override fun stopTargetJobs(target: ConversationSession): List<Job> = stopJobs(target)
+            override fun stopTargetJobs(target: ConversationSession): List<Job> = target.stop()
 
             override fun submitTargetAction(id: Uuid, action: ConversationAction.Immediate, requestId: String) =
                 submit(id, action, requestId)
@@ -363,45 +363,49 @@ class ChatService(
         },
     )
 
-    internal val debugLeases get() = crossSessionCoordinator.debugLeases
+    override fun observeDebugLeases(observer: Uuid) = crossSessionCoordinator.debugLeases.map { all ->
+        all.filterKeys { it.first == observer }.mapKeys { it.key.second }
+    }
 
-    suspend fun authorizeDiagnostics(observerId: Uuid, targetId: Uuid): String? =
+    override suspend fun diagnosticCandidates(observer: Uuid) = conversationRepo.diagnosticCandidates(observer)
+
+    override suspend fun authorizeDiagnostics(observerId: Uuid, targetId: Uuid): String? =
         crossSessionCoordinator.authorizeDiagnostics(observerId, targetId)
 
     internal suspend fun readDebug(observer: Uuid, args: JsonObject): String =
         crossSessionCoordinator.readDebug(observer, args)
 
-    internal suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? =
+    override suspend fun prepareDebugGrant(observer: Uuid, target: Uuid): DebugGrantTarget? =
         crossSessionCoordinator.prepareDebugGrant(observer, target)
 
-    internal suspend fun startContinuous(
+    override suspend fun startContinuous(
         observer: Uuid,
         confirmed: DebugGrantTarget,
         options: DebugGrantOptions,
     ): Boolean = crossSessionCoordinator.startContinuous(observer, confirmed, options)
 
-    internal fun stopContinuous(observer: Uuid, target: Uuid) =
+    override fun stopContinuous(observer: Uuid, target: Uuid) =
         crossSessionCoordinator.stopContinuous(observer, target)
 
-    fun revokeDiagnostics(observerId: Uuid, targetId: Uuid) =
+    override fun revokeDiagnostics(observerId: Uuid, targetId: Uuid) =
         crossSessionCoordinator.revokeDiagnostics(observerId, targetId)
 
     fun isDiagnosticsAuthorized(observerId: Uuid, targetId: Uuid): Boolean =
         crossSessionCoordinator.isDiagnosticsAuthorized(observerId, targetId)
 
-    fun diagnosticTargets(observerId: Uuid): List<DebugTargetSnapshot> =
+    override fun diagnosticTargets(observerId: Uuid): List<DebugTargetSnapshot> =
         crossSessionCoordinator.diagnosticTargets(observerId)
 
     private fun refreshDiagnostics(session: ConversationSession, phase: String? = null) =
         crossSessionCoordinator.refreshDiagnostics(session, phase)
 
-    override fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> =
-        sessionManager.getGenerationJobStateFlow(conversationId)
+    override fun observeExecution(conversationId: Uuid): Flow<RunningExecution?> =
+        sessionManager.observeExecution(conversationId)
 
     override fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> =
         sessionManager.getProcessingStatusFlow(conversationId)
 
-    internal fun getLiveSupplementStepFlow(conversationId: Uuid): StateFlow<LiveSupplementStep?> =
+    override fun getLiveSupplementStepFlow(conversationId: Uuid): StateFlow<LiveSupplementStep?> =
         sessionManager.getLiveSupplementStepFlow(conversationId)
 
     override fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?> =
@@ -410,14 +414,16 @@ class ChatService(
     override fun getGenerationStartedAtFlow(conversationId: Uuid): StateFlow<Long?> =
         sessionManager.getGenerationStartedAtFlow(conversationId)
 
-    override fun getConversationJobs(): Flow<Map<Uuid, Job?>> = sessionManager.getConversationJobs()
+    override suspend fun historyEstimate(id: Uuid) = withContext(Dispatchers.IO) {
+        withLoadedSession(id) { session ->
+            session.committed.value.historyEstimate(settingsStore.awaitLoaded(), requestFactory.requestMeter)
+        }
+    }
 
-    /** 任务槽里的任务在做什么，槽空着时是 null */
-    override fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
-        sessionManager.getActivityFlow(conversationId)
+    override fun observeRunningIds() = sessionManager.observeRunningIds()
 
     /** Take a session reference before the page releases its own. Never recreate a deleted draft. */
-    internal fun retainDraft(id: Uuid) {
+    override fun retainDraft(id: Uuid) {
         val session = sessionManager.get(id)?.takeIf { it.isInitialized && !it.existsInDatabase } ?: return
         val incarnation = session.incarnation
         appScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -443,7 +449,8 @@ class ChatService(
         if (!keepAliveInBackground) return appScope.launch(start = CoroutineStart.LAZY) { block() }
 
         return appScope.launch(start = CoroutineStart.LAZY) {
-            val generationId = Uuid.random()
+            val generationId = sessionManager.get(conversationId)?.executionIdFor(checkNotNull(coroutineContext[Job]))
+                ?: return@launch block()
             val foregroundStarted = ChatGenerationForegroundService.acquire(
                 context = context,
                 generationId = generationId,
@@ -534,7 +541,7 @@ class ChatService(
                 }
             }
             is ConversationAction.Immediate -> submit(id, action, requestId)
-            ConversationAction.Stop -> stopGeneration(id)
+            ConversationAction.Stop -> stop(id, expected = null)
             is ConversationAction.Supplement -> {
                 require(requestId == null && action.target.run.conversationId == id)
                 checkNotNull(turnCoordinator.supplement(action)) {
@@ -715,19 +722,24 @@ class ChatService(
 
 
 
-    fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) =
+    override fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) =
         crossSessionCoordinator.handleCardShown(observerId, toolCallId)
 
-    fun handleDebugSendApproval(observerId: Uuid, decision: DebugCardDecision) =
+    override fun handleDebugSendApproval(observerId: Uuid, decision: DebugCardDecision) =
         crossSessionCoordinator.handleApproval(observerId, decision)
 
-    internal fun observeAcpPermission(id: Uuid) = sessionManager.getOrCreate(id).acpPermission
+    override fun observeAcpPermission(id: Uuid) = sessionManager.getOrCreate(id).acpPermission
 
-    internal fun selectAcpPermission(id: Uuid, request: AcpPermission, option: AcpPermission.Option) =
+    override fun selectAcpPermission(id: Uuid, request: AcpPermission, option: AcpPermission.Option) =
         sessionManager.get(id)?.selectPermission(request, option) == true
 
+    override suspend fun stopPermission(id: Uuid, request: AcpPermission) {
+        val session = sessionManager.get(id) ?: return
+        session.stopPermission(request).forEach { it.join() }
+    }
+
     /** Only the local Android UI arms or disarms this backend. Never modify assistant defaults. */
-    internal suspend fun configureAcp(id: Uuid, enable: Boolean, expectedWorkspace: Uuid?) {
+    override suspend fun configureAcp(id: Uuid, enable: Boolean, expectedWorkspace: Uuid?) {
         withLoadedSession(id) { session ->
             val settings = settingsStore.awaitLoaded()
             val source = session.committed.value.bindConfig(settings)
@@ -858,21 +870,21 @@ class ChatService(
         }
     }
 
-    override suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean) =
-        metadataController.setNodeFavorite(conversationId, nodeId, favorite)
-
-    private fun stopJobs(session: ConversationSession): List<Job> = synchronized(session) {
-        session.inbox.pause()
-        session.cancelJobs()
+    override suspend fun toggleNodeFavorite(conversationId: Uuid, nodeId: Uuid) {
+        val session = sessionManager.get(conversationId)?.takeIf { it.isInitialized } ?: return
+        session.changeFavorite(nodeId) { target ->
+            val remove = favorites.isNodeFavorited(conversationId, nodeId)
+            if (remove) favorites.removeNodeFavorite(conversationId, nodeId) else favorites.addNodeFavorite(target)
+            !remove
+        }
     }
 
-    override suspend fun stopGeneration(conversationId: Uuid) {
-        val session = sessionManager.get(conversationId) ?: return
-        val jobs = stopJobs(session)
-        if (jobs.isEmpty()) {
-            refreshDiagnostics(session)
-            return
-        }
+    override suspend fun stopExecution(conversationId: Uuid, executionId: Uuid) = stop(conversationId, executionId)
+
+    private suspend fun stop(id: Uuid, expected: Uuid?) {
+        val session = sessionManager.get(id) ?: return
+        val jobs = session.stop(expected)
+        if (jobs.isEmpty() && expected == null) refreshDiagnostics(session)
         jobs.forEach { it.join() }
     }
 }

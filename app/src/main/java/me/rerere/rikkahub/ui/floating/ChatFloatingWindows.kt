@@ -150,16 +150,17 @@ class ChatFloatingWindows(
         }.distinctUntilChanged()
         return combine(
             conversation,
-            chatService.getGenerationJobStateFlow(id).map { it != null },
+            chatService.observeExecution(id),
             chatService.getProcessingStatusFlow(id),
             chatService.getInboxFlow(id),
             combine(error, entry, ::Pair),
-        ) { (conversation, replyMessageId), generating, processingStatus, queue, (error, action) ->
+        ) { (conversation, replyMessageId), execution, processingStatus, queue, (error, action) ->
+            val generating = execution != null
             buildFloatingChatUiState(
                 conversation.committed, replyMessageId, generating, processingStatus, queue, error,
                 preview = conversation.preview?.message,
                 reviewInChat = !generating && action != ReplyContinuation.NONE && action != ReplyContinuation.APPROVAL,
-            )
+            ).copy(executionId = execution?.id)
         }.flowOn(Dispatchers.Default)
     }
 
@@ -207,7 +208,9 @@ class ChatFloatingWindows(
                     onToolApproval = { toolCallId, approved ->
                         chatService.handleToolApproval(conversationId, toolCallId, approved)
                     },
-                    onStop = { appScope.launch { chatService.perform(conversationId, ConversationAction.Stop) } },
+                    onStop = {
+                        state.executionId?.let { run -> appScope.launch { chatService.stopExecution(conversationId, run) } }
+                    },
                     onSend = { text ->
                         chatService.submit(conversationId, ConversationAction.Send(listOf(UIMessagePart.Text(text))))
                     },

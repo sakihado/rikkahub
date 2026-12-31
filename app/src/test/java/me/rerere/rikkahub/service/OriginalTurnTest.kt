@@ -1208,6 +1208,43 @@ class OriginalTurnTest {
         assertEquals(before, chat.contextState)
     }
 
+    @Test fun `supplement stays with A while ordinary queue binds B only on dequeue`() = scenario {
+        val second = model.copy(id = Uuid.random(), modelId = "second")
+        val settings = bindSettings().copy(providers = listOf(a.copy(models = listOf(model)), b.copy(models = listOf(second))))
+        live.update { it.bindConfig(settings) }
+        tools = listOf(write())
+        val routes = mutableListOf<Uuid>()
+        lateinit var first: SupplementTarget
+        suspend fun supplement(value: String) = ConversationTurnCoordinator.supplement(
+            sessions, { settings }, ConversationAction.Supplement(first, text(value)),
+        )
+        send = { n -> when (n) {
+            1 -> {
+                first = target
+                live.inbox.enqueue(text("ordinary for next"))
+                live.update { it.choose(settings, ConversationAction.Configure(second.id)) }
+                assertNotNull(supplement("only for A"))
+                listOf(writeCall)
+            }
+            2 -> text("A complete")
+            3 -> {
+                assertNull(supplement("late from old page"))
+                text("B complete")
+            }
+            else -> error("Unexpected dispatch")
+        } }
+        preparedTurn(settings) { step, _, _ -> routes += step.params.model.id }
+        assertEquals(listOf(model.id, model.id), routes)
+        assertEquals(1, requests[1].count { it.toText() == "only for A" })
+        assertTrue(requests.flatten().none { it.toText() == "ordinary for next" })
+        live.commitQueuedMessage((live.inbox.takeNext() as InboxTurn.Message).message)
+        preparedTurn(settings) { step, _, _ -> routes += step.params.model.id }
+        assertEquals(listOf(model.id, model.id, second.id), routes)
+        assertEquals(1, requests[2].count { it.toText() == "ordinary for next" })
+        assertNull(live.inbox.takeNext())
+        assertTrue(reopen().pending.isEmpty())
+    }
+
     @Test fun `last response returns inputs no extra request and queued messages remain independent`() = scenario {
         send = {
             val first = live.commitSupplement(target, text("pending"))!!

@@ -14,6 +14,8 @@ import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ReasoningCatalog
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
@@ -69,12 +71,112 @@ import org.junit.Test
 
 class LocalExecutionTargetTest {
     @Test
+    fun `directory hints belong to the account and never invalidate a frozen request`() {
+        val account = ProviderSetting.ChatGPT()
+        val catalog = ReasoningCatalog("same", account.id, listOf("low", "high"))
+        val saved = JsonInstant.encodeToString(Model("same", reasoningCatalog = catalog))
+        val restored = JsonInstant.decodeFromString<Model>(saved)
+        assertEquals(catalog, restored.reasoningCatalog)
+        val target = LocalExecutionTarget(restored, account, false)
+        val legacy = JsonInstant.encodeToString(target.model)
+        assertFalse("reasoningCatalog" in legacy)
+        assertNull(JsonInstant.decodeFromString<Model>(legacy).reasoningCatalog)
+        assertEquals(catalog.efforts, target.capabilities.declaredEfforts)
+        assertNull(target.copy(setting = ProviderSetting.ChatGPT()).capabilities.declaredEfforts)
+        assertNull(target.copy(setting = ProviderSetting.OpenAI()).capabilities.declaredEfforts)
+        assertNull(target.copy(model = target.model.copy(modelId = "other", reasoningCatalog = catalog)).capabilities.declaredEfforts)
+        val refreshed = target.copy(model = target.model.copy(reasoningCatalog = catalog.copy(efforts = emptyList())))
+        assertEquals(emptyList<String>(), refreshed.capabilities.declaredEfforts)
+        assertEquals(target.requestKey, refreshed.requestKey)
+        assertEquals(target.model, refreshed.model)
+        assertEquals(catalog.efforts, target.capabilities.declaredEfforts)
+    }
+
+    @Test
+    fun `switching the next model preserves intent and cannot change an already bound request`() = kotlinx.coroutines.test.runTest {
+        val a = Model("same", abilities = listOf(ModelAbility.REASONING))
+        val b = a.copy(id = Uuid.random(), providerOverwrite = ProviderSetting.OpenAI(
+            baseUrl = "https://ark.cn-beijing.volces.com/v1", apiKey = "test"))
+        val role = Assistant(chatModelId = a.id)
+        val owner = ProviderSetting.OpenAI(apiKey = "test", models = listOf(a, b), baseUrl = "https://example.test/v1")
+        val settings = Settings(assistants = listOf(role), providers = listOf(owner), chatModelId = a.id)
+        val first = settings.newConversation(Uuid.random(), role.id, null)
+            .choose(settings, ConversationAction.Configure(reasoning = ReasoningLevel.MAX))
+        fun options(chat: Conversation) = checkNotNull(chat.options(settings.localOptions(chat), true, ToolEnvironment()).reasoning)
+        val bound = LocalTurnScope(settings.localResources(first), first).binding
+        val next = first.choose(settings, ConversationAction.Configure(b.id))
+        val before = options(first)
+        val after = options(next)
+        assertEquals(ReasoningLevel.MAX, after.selected)
+        assertEquals(2, after.distinctChoices.size)
+        assertEquals(ReasoningLevel.MAX, options(next.choose(settings, ConversationAction.Configure(a.id))).selected)
+        val changed = next.choose(settings, ConversationAction.Configure(reasoning = ReasoningLevel.HIGH))
+        assertEquals(ReasoningLevel.HIGH, options(changed.choose(settings, ConversationAction.Configure(a.id))).selected)
+        val wires = mutableListOf<Pair<String, kotlinx.serialization.json.JsonObject>>()
+        val provider = OpenAIProvider(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            wires += request.url.host to Json.parseToJsonElement(body).jsonObject
+            val response = """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        for (turn in listOf(bound, LocalTurnScope(settings.localResources(next), next).binding)) {
+            provider.generateText(turn.target.setting as ProviderSetting.OpenAI, listOf(UIMessage.user("go")), turn.params())
+        }
+        assertEquals(listOf("example.test", "ark.cn-beijing.volces.com"), wires.map { it.first })
+        val classic = wires.first().second
+        val toggle = wires.last().second
+        assertEquals("max", classic.getValue("reasoning_effort").jsonPrimitive.content)
+        assertEquals(mapOf("reasoning_effort" to "max"), before.requested.fields)
+        assertTrue("reasoning_effort" !in toggle)
+        assertEquals(mapOf("thinking.type" to toggle.getValue("thinking").jsonObject.getValue("type").jsonPrimitive.content),
+            after.requested.fields)
+    }
+
+    @Test
+    fun `a session with no catalog projects budget omission and a recursive override before Google dispatch`() = kotlinx.coroutines.test.runTest {
+        val bodies = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        val provider = me.rerere.ai.provider.providers.google.GoogleProvider(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            bodies += Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
+            val reply = """{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(reply.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val model = Model("gemini-2.5-flash", abilities = listOf(ModelAbility.REASONING))
+        val role = Assistant(chatModelId = model.id)
+        val owner = ProviderSetting.Google(apiKey = "test", useInteractionsApi = false, models = listOf(model))
+        val base = Settings(assistants = listOf(role), providers = listOf(owner), chatModelId = model.id)
+        val chat = base.newConversation(Uuid.random(), role.id, null)
+        for ((level, expected) in listOf(ReasoningLevel.AUTO to null, ReasoningLevel.HIGH to "8000", ReasoningLevel.LOW to "321")) {
+            val overrides = listOf(CustomBody("generationConfig", Json.parseToJsonElement("""{"thinkingConfig":{"thinkingBudget":321}}""")))
+            val settings = if (level == ReasoningLevel.LOW) base.copy(providers = listOf(
+                owner.copy(models = listOf(model.copy(customBodies = overrides))),
+            )) else base
+            val selected = chat.choose(settings, ConversationAction.Configure(reasoning = level))
+            val count = bodies.size
+            val plan = checkNotNull(selected.options(settings.localOptions(selected), true, ToolEnvironment()).reasoning)
+            assertNull(plan.declaredEfforts)
+            assertEquals(count, bodies.size)
+            assertEquals(expected, plan.requested.fields["generationConfig.thinkingConfig.thinkingBudget"])
+            assertEquals(level == ReasoningLevel.LOW, plan.requested.overridden)
+            val turn = settings.localResources(selected).bind(selected)
+            provider.generateText(turn.target.setting as ProviderSetting.Google, listOf(UIMessage.user("go")), turn.params())
+            val config = bodies.last().getValue("generationConfig").jsonObject.getValue("thinkingConfig").jsonObject
+            assertEquals(expected, config["thinkingBudget"]?.jsonPrimitive?.content)
+            assertEquals(count + 1, bodies.size)
+        }
+    }
+
+    @Test
     fun `restricted override changes the actual route but not the stored protocol or existing Responses binding`() = kotlinx.coroutines.test.runTest {
         val saved = ProviderSetting.OpenAI(
             baseUrl = "https://example.test/v1", apiKey = "sample-key", useResponseApi = false,
             chatCompletionsPath = "/classic", responsesPath = "/custom-responses", includeHistoryReasoning = true,
         )
-        val model = Model("same", customBodies = listOf(
+        val model = Model("same", abilities = listOf(ModelAbility.REASONING), customBodies = listOf(
+            CustomBody("reasoning", Json.parseToJsonElement("""{"effort":"low"}""")),
             CustomBody("store", JsonPrimitive(true)), CustomBody("temperature", JsonPrimitive(0.7)),
             CustomBody("tools", Json.parseToJsonElement("""[{"type":"web_search"}]""")),
             CustomBody("model", JsonPrimitive("wrong-target")), CustomBody("stream", JsonPrimitive(true)),
@@ -122,6 +224,9 @@ class LocalExecutionTargetTest {
                 chat.options(s.localOptions(chat), true, ToolEnvironment()))
             manager.getProviderByType(target.setting).generateText(target.setting, listOf(UIMessage.user("go")), turn.chatParams(turn.tools))
         }
+        val plan = checkNotNull(chat.options(active.localOptions(chat), true, ToolEnvironment()).reasoning)
+        assertTrue(plan.requested.protected)
+        assertTrue(requests.isEmpty())
         send(active)
         val restored = restricted.copy(restrictedResponses = false)
         assertEquals(saved, restored)
@@ -129,6 +234,7 @@ class LocalExecutionTargetTest {
         send(settings(restored))
         assertEquals(listOf("https://example.test/v1/custom-responses", "https://example.test/v1/classic"), requests.map { it.first })
         val body = Json.parseToJsonElement(requests.first().second).jsonObject
+        assertEquals(plan.requested.fields["reasoning.effort"], body["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.content)
         assertEquals("false", body.getValue("store").toString())
         assertEquals("false", body.getValue("stream").toString())
         assertEquals("same", body.getValue("model").jsonPrimitive.content)

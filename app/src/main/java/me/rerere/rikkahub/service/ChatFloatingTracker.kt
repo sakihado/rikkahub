@@ -96,7 +96,7 @@ class ChatFloatingTracker(
 
     // 每次切到后台从头开始，这时已经在生成的会话也算刚开始
     private fun trackInBackground(): Flow<FloatingChatWindow?> =
-        merge(chatService.getConversationJobs().map { Action.JobsChanged(it.keys) }, actions)
+        merge(chatService.observeRunningIds().map { Action.JobsChanged(it) }, actions)
             .scan(TrackingState()) { state, action -> state.reduce(action, ::usedPhoneUse) }
             .map { it.window }
 

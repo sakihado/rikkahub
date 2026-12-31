@@ -70,7 +70,7 @@ class ChatGenerationForegroundService : Service() {
         }
     }
 
-    private data class ActiveGeneration(val conversationId: String, val activity: SessionActivity)
+    private data class ActiveGeneration(val conversationId: String, val activity: SessionActivity, val startId: Int)
 
     private val activeGenerations = linkedMapOf<String, ActiveGeneration>()
     private var isForeground = false
@@ -99,14 +99,13 @@ class ChatGenerationForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.e(TAG, "Foreground service timed out (type=$fgsType)")
-        activeGenerations.values
-            .mapNotNull { runCatching { Uuid.parse(it.conversationId) }.getOrNull() }
-            .distinct()
-            .forEach { conversationId ->
-                appScope.launch {
-                    chatService.stopGeneration(conversationId)
-                }
-            }
+        for ((key, generation) in activeGenerations) {
+            // A newer acquisition may already have arrived by the time Android delivers the timeout.
+            if (generation.startId > startId) continue
+            val conversationId = Uuid.parseOrNull(generation.conversationId) ?: continue
+            val executionId = Uuid.parseOrNull(key) ?: continue
+            appScope.launch { chatService.stopExecution(conversationId, executionId) }
+        }
         // Android only allows a few seconds after onTimeout before raising RemoteServiceException.
         stopService()
     }
@@ -116,7 +115,7 @@ class ChatGenerationForegroundService : Service() {
         val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID) ?: return stopSelf(startId)
         val activity = SessionActivity.entries.find { it.name == intent.getStringExtra(EXTRA_ACTIVITY) }
             ?: SessionActivity.Generating
-        val generation = ActiveGeneration(conversationId, activity)
+        val generation = ActiveGeneration(conversationId, activity, startId)
         activeGenerations[generationId] = generation
         updateForegroundNotification(generation)
     }

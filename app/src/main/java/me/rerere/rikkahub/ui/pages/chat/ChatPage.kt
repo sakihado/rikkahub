@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import kotlinx.coroutines.Job
+import me.rerere.rikkahub.service.RunningExecution
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.R
@@ -108,13 +108,15 @@ fun ChatPage(
 
     val setting by vm.settings.collectAsStateWithLifecycle()
     val conversation by vm.conversation.collectAsStateWithLifecycle()
-    val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    val execution by vm.execution.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
     val permission by vm.acpPermission.collectAsStateWithLifecycle()
-    permission?.let { AcpPermissionDialog(it, vm::decideAcp, vm::stopGeneration) }
+    permission?.let { request ->
+        AcpPermissionDialog(request, vm::decideAcp) { vm.stopPermission(request) }
+    }
 
     val imMode = navController.isImMode
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -146,7 +148,7 @@ fun ChatPage(
         ChatPageContent(
             onStartVoiceMode = startVoiceMode,
             inputState = vm.inputState,
-            loadingJob = loadingJob,
+            execution = execution,
             processingStatus = processingStatus,
             setting = setting,
             conversation = conversation,
@@ -195,7 +197,7 @@ fun ChatPage(
 private fun ChatPageContent(
     onStartVoiceMode: () -> Unit,
     inputState: ChatInputState,
-    loadingJob: Job?,
+    execution: RunningExecution?,
     processingStatus: String? = null,
     setting: Settings,
     bigScreen: Boolean,
@@ -218,7 +220,7 @@ private fun ChatPageContent(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val workspaceRepository: WorkspaceRepository = koinInject()
-    val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
+    val sessionActivity = execution?.activity
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
@@ -269,12 +271,12 @@ private fun ChatPageContent(
             mode = mode,
             contents = inputState.getContents(),
             editingMessageId = inputState.editingMessage,
-            loading = loadingJob != null,
+            loading = execution != null,
             chatModel = setting.localTarget(conversation)?.model,
             acp = conversation.config?.acp,
         )
         when (decision) {
-            ChatSendDecision.CancelGeneration -> vm.stopGeneration()
+            ChatSendDecision.CancelGeneration -> execution?.let { vm.stopGeneration(it.id) }
             is ChatSendDecision.EditMessage -> {
                 vm.handleMessageEdit(parts = decision.parts, messageId = decision.messageId)
             }
@@ -297,7 +299,7 @@ private fun ChatPageContent(
         }
     }
 
-    ContextHost(conversation, loadingJob != null, vm::manageContext, vm::reviseCheckpoint, vm::editAgreement) {
+    ContextHost(conversation, execution != null, vm::manageContext, vm::reviseCheckpoint, vm::editAgreement) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),
@@ -344,7 +346,7 @@ private fun ChatPageContent(
                     }
                     val acpStatusLabel = conversation.config?.acp?.let {
                         stringResource(
-                            if (loadingJob == null && it.needsReset) R.string.chat_acp_status_needs_reset
+                            if (execution == null && it.needsReset) R.string.chat_acp_status_needs_reset
                             else R.string.chat_acp_status_active,
                         )
                     }
@@ -367,7 +369,7 @@ private fun ChatPageContent(
                         acpLabel = acpStatusLabel,
                         workspaceHostAccess = conversation.workspaceHostAccess,
                         onDisableWorkspaceHostAccess = { vm.disableHost() },
-                        loading = loadingJob != null,
+                        loading = execution != null,
                         settings = setting,
                         assistant = assistant,
                         chatModel = currentChatModel,
@@ -393,7 +395,7 @@ private fun ChatPageContent(
                     previewListState = previewListState,
                     selectionState = selectionState,
                     scrollAnchor = chatScrollAnchor,
-                    loading = loadingJob != null,
+                    loading = execution != null,
                     compressing = sessionActivity == SessionActivity.Compressing,
                     processingStatus = processingStatus,
                     previewMode = previewMode,
@@ -421,7 +423,7 @@ private fun ChatPageContent(
                         }
                     },
                     onDelete = { id, scope ->
-                        if (loadingJob != null) vm.showDeleteBlockedWhileGeneratingError()
+                        if (execution != null) vm.showDeleteBlockedWhileGeneratingError()
                         else vm.deleteMessage(id, scope)
                     },
                     onUpdateMessage = { newNode, version ->
@@ -472,13 +474,12 @@ private fun ChatPageContent(
             }
 
             if (showControlSheet) {
-                val running by vm.conversationJob.collectAsStateWithLifecycle()
                 val inbox by vm.messageQueue.collectAsStateWithLifecycle()
                 ChatControlSheet(
                     conversation = conversation,
                     assistant = assistant,
                     chatModel = currentChatModel,
-                    busy = running != null || inbox.items.isNotEmpty() || conversation.isAwaitingToolApproval,
+                    busy = execution != null || inbox.items.isNotEmpty() || conversation.isAwaitingToolApproval,
                     mcpManager = vm.mcpManager,
                     attachmentPickerActions = attachmentPickerActions,
                     onStartVoiceMode = if (
@@ -496,6 +497,8 @@ private fun ChatPageContent(
                         showControlSheet = false
                         showContextPolicy = true
                     },
+                    currentReasoning = execution?.reasoning,
+                    historyEstimate = vm::historyEstimate,
                     previewMaintenance = vm::previewMaintenance,
                     onMaintain = vm::maintain,
                     onChoice = vm::choose,

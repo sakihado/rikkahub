@@ -158,25 +158,15 @@ class ConversationSessionManager(
         return session.subagents.stop(parentId, runId)
     }
 
-    fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> =
+    fun observeExecution(conversationId: Uuid): Flow<RunningExecution?> =
         sessions.map { it[conversationId] }.distinctUntilChanged().flatMapLatest { session ->
-            session?.generationJob ?: flowOf(null)
+            session?.execution ?: flowOf(null)
         }
 
-    fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
-        sessions.map { it[conversationId] }.distinctUntilChanged().flatMapLatest { session ->
-            session?.activity ?: flowOf(null)
-        }
-
-    fun getConversationJobs(): Flow<Map<Uuid, Job?>> = sessions.flatMapLatest { current ->
-        if (current.isEmpty()) {
-            flowOf(emptyMap())
-        } else {
-            combine(current.values.map { session ->
-                session.generationJob.map { session.id to it }
-            }) { pairs ->
-                pairs.filter { it.second != null }.toMap()
-            }
-        }
-    }
+    fun observeRunningIds(): Flow<Set<Uuid>> = sessions.flatMapLatest { current ->
+        if (current.isEmpty()) flowOf(emptySet())
+        else combine(current.values.map { session ->
+            session.execution.map { run -> run?.let { session.id } }
+        }) { ids -> ids.filterNotNullTo(linkedSetOf()) }
+    }.distinctUntilChanged()
 }

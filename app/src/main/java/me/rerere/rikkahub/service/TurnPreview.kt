@@ -25,7 +25,10 @@ data class TurnPreview(
 }
 
 /** Identity, not the job slot: an approval can already be queued behind the running collector. */
-internal class ReplyTurn(val conversationId: Uuid, val incarnation: Int, val turnId: String, val nodeId: Uuid) {
+internal class ReplyTurn(
+    val conversationId: Uuid, val incarnation: Int, val turnId: String, val nodeId: Uuid,
+    val slot: Uuid? = null,
+) {
     // Guarded by the owning session. A terminal event can precede automatic approval and final flush.
     var settled = false
     var target: SupplementTarget? = null

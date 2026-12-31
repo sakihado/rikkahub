@@ -38,7 +38,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import me.rerere.ai.util.HttpException
+import me.rerere.rikkahub.service.FailureOrigin
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
@@ -46,16 +46,9 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.ai.context.ContextArgumentException
-import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatErrorSolution
 import me.rerere.rikkahub.ui.context.LocalNavController
-import java.io.FileNotFoundException
-import java.net.SocketException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import javax.net.ssl.SSLException
 import kotlin.uuid.Uuid
 
 @Composable
@@ -108,7 +101,7 @@ fun ErrorCardsDisplay(
             errors.forEach { error ->
                 ErrorCard(
                     error = error,
-                    onContinue = error.resumeMessageId?.takeIf { it == resumableId }?.let { { onContinue(it) } },
+                    onContinue = error.terminal?.candidate?.takeIf { it == resumableId }?.let { { onContinue(it) } },
                     onDismiss = { onDismissError(error.id) },
                 )
             }
@@ -116,25 +109,13 @@ fun ErrorCardsDisplay(
     }
 }
 
-// Label the reported failure, not whether a whole turn reached the model. A gateway can
-// reject a request, and a local failure can happen after earlier steps already ran.
 @StringRes
-internal fun Throwable.chatErrorOrigin(): Int {
-    for (failure in generateSequence(this) { it.cause }.take(8)) {
-        when (failure) {
-            is HttpException -> return R.string.error_origin_server
-            is ContextStateException -> return if (failure.budgetExceeded || failure.errorCode == "STALE_INPUT_MEDIA") {
-                R.string.error_origin_blocked
-            } else {
-                R.string.error_origin_client
-            }
-            is ContextArgumentException -> return R.string.error_origin_blocked
-            is OutOfMemoryError, is FileNotFoundException -> return R.string.error_origin_client
-            is UnknownHostException, is SocketTimeoutException, is SocketException, is SSLException ->
-                return R.string.error_origin_network
-        }
-    }
-    return R.string.error_origin_unknown
+internal fun FailureOrigin.label(): Int = when (this) {
+    FailureOrigin.SERVER -> R.string.error_origin_server
+    FailureOrigin.NETWORK -> R.string.error_origin_network
+    FailureOrigin.BLOCKED -> R.string.error_origin_blocked
+    FailureOrigin.CLIENT -> R.string.error_origin_client
+    FailureOrigin.UNKNOWN -> R.string.error_origin_unknown
 }
 
 @Composable
@@ -149,9 +130,9 @@ fun ErrorCard(
     val scope = rememberCoroutineScope()
     val checkFastModelSettings = stringResource(R.string.chat_page_check_fast_model_settings)
     val linkColor = MaterialTheme.colorScheme.primary
-    val origin = stringResource(error.error.chatErrorOrigin())
+    val origin = stringResource(error.facts.origin.label())
     val heading = error.title?.let { "$origin · $it" } ?: origin
-    val message = error.error.message ?: "Unknown error"
+    val message = error.detail ?: "Unknown error"
 
     // 5 秒后自动消失
     LaunchedEffect(error.id) {

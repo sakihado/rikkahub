@@ -20,8 +20,8 @@ import me.rerere.ui.components.RikkaConfirmDialog
 @Composable
 internal fun SupplementPanel(chat: Conversation, vm: ChatVM, input: ChatInputState) {
     val liveStep by vm.liveSupplementStep.collectAsStateWithLifecycle()
-    val job by vm.conversationJob.collectAsStateWithLifecycle()
-    val generating = job != null
+    val execution by vm.execution.collectAsStateWithLifecycle()
+    val generating = execution != null
     val target = remember(chat) { chat.supplementTarget() }
     val items = remember(chat, liveStep, generating) { chat.supplements(liveStep, generating) }
     if (target == null && items.isEmpty()) return

@@ -43,7 +43,7 @@ fun Route.eventsRoutes(
 ) {
     val directory = directoryEvents(
         conversationRepo.observeDirectory(),
-        chatService.getConversationJobs().map { it.keys },
+        chatService.observeRunningIds(),
         projectRepo,
     )
     eventStream(settingsStore.settingsFlow, directory)

@@ -97,7 +97,7 @@ class ChatDrawerVM(
     private val subscribed = SharingStarted.WhileSubscribed(5000)
     val projects = projectRepo.projects.onEach(browser::reconcileProjects)
         .stateIn(viewModelScope, subscribed, emptyList())
-    val generatingIds = chatService.getConversationJobs().map { it.keys }
+    val generatingIds = chatService.observeRunningIds()
         .stateIn(viewModelScope, subscribed, emptySet())
 
     val conversations = browser.pages(
@@ -159,7 +159,7 @@ class ChatDrawerVM(
         // Keep an off-screen conversation loaded: confirmation checks the exact revision previewed.
         chatService.addConversationReference(id)
         try {
-            chatService.getGenerationJobStateFlow(id).collect {
+            chatService.observeExecution(id).collect {
                 val options = checkNotNull(chatService.perform(id, ConversationAction.Options).options)
                 val current = chatService.observeCommitted(id).value
                 emit(PresetTarget(current.assistantId, options.canSwitch, options.selected.localProblem != null))

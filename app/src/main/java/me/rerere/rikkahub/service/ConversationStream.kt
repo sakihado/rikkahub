@@ -45,7 +45,7 @@ internal fun ConversationSessionManager.observeStream(
         initialize(session)
         merge(
             session.revisions.map { Wake.REVISION },
-            session.generationJob.map { Wake.REVISION },
+            session.execution.map { Wake.REVISION },
             settings.map { Wake.SETTINGS },
             // StateFlow conflates while delayed. Do not wake the phone every 40 ms when idle.
             session.preview.filterNotNull().map { delay(40L); Wake.PREVIEW },
@@ -53,7 +53,7 @@ internal fun ConversationSessionManager.observeStream(
         ).buffer(0).collect { wake ->
             val failed = if (wake == Wake.ERRORS) {
                 val current = errors.value
-                val fresh = current.any { it.conversationId == id && it.id !in known }
+                val fresh = current.any { it.conversationId == id && it.failure != null && it.id !in known }
                 known = current.mapTo(mutableSetOf()) { it.id }
                 fresh
             } else false

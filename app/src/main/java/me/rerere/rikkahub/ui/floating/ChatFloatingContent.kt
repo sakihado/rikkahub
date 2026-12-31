@@ -123,6 +123,7 @@ data class FloatingChatUiState(
     val error: ChatError?,
     val previewMark: ReplyMark? = null,
     val reviewInChat: Boolean = false,
+    val executionId: Uuid? = null,
 ) {
     val failed: Boolean get() = !generating && error != null
 }
@@ -508,7 +509,7 @@ private fun FloatingChatUiState.statusIcon(): ImageVector = when {
 private fun FloatingChatUiState.statusText(): String {
     if (!generating) {
         return when {
-            error != null -> error.title ?: error.error.message ?: stringResource(R.string.floating_chat_status_failed)
+            error != null -> error.title ?: error.detail ?: stringResource(R.string.floating_chat_status_failed)
             pendingTools.any { it.toolName == ASK_USER_TOOL_NAME } -> stringResource(R.string.floating_chat_status_awaiting_answer)
             pendingTools.isNotEmpty() -> stringResource(R.string.floating_chat_status_awaiting_approval)
             hasReply -> stringResource(R.string.floating_chat_status_done)

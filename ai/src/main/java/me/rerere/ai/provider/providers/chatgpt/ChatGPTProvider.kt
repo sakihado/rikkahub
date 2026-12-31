@@ -17,6 +17,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.readEfforts
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
@@ -83,7 +84,7 @@ class ChatGPTProvider(
             .apply { configureAuth(providerSetting) }
             .get()
             .build()
-        return parseCodexModels(client.fetchBody(request))
+        return parseCodexModels(client.fetchBody(request), providerSetting.id)
     }
 
     override suspend fun getQuota(providerSetting: ProviderSetting.ChatGPT): ProviderQuota {
@@ -129,7 +130,7 @@ class ChatGPTProvider(
 }
 
 /** 解析 `GET /models` 的结果，只保留 Codex 选择器里可见的模型 */
-internal fun parseCodexModels(body: String): List<Model> {
+internal fun parseCodexModels(body: String, owner: kotlin.uuid.Uuid? = null): List<Model> {
     val models = json.parseToJsonElement(body).jsonObject["models"]?.jsonArray.orEmpty()
         .map { it.jsonObject }
     val visible = models.filter { it.stringOrNull("visibility") == "list" }.ifEmpty { models }
@@ -146,12 +147,13 @@ internal fun parseCodexModels(body: String): List<Model> {
             ?.ifEmpty { null }
             ?: listOf(Modality.TEXT, Modality.IMAGE)
         val window = model["context_window"]?.jsonPrimitiveOrNull?.intOrNull?.takeIf { it > 0 }
-        val reasoning = model["supported_reasoning_levels"]?.jsonArray?.isNotEmpty() == true
+        val levels = model["supported_reasoning_levels"] as? kotlinx.serialization.json.JsonArray
         Model(
             modelId = slug,
             displayName = model.stringOrNull("display_name") ?: slug,
             inputModalities = inputModalities,
-            abilities = if (reasoning) listOf(ModelAbility.TOOL, ModelAbility.REASONING) else listOf(ModelAbility.TOOL),
+            reasoningCatalog = levels.readEfforts(slug, owner),
+            abilities = if (!levels.isNullOrEmpty()) listOf(ModelAbility.TOOL, ModelAbility.REASONING) else listOf(ModelAbility.TOOL),
             contextLength = window ?: Model.DEFAULT_CONTEXT_LENGTH,
             providerContextLength = window,
         )

@@ -40,9 +40,8 @@ val viewModelModule = module {
             chatDraftManager = get(),
             analytics = get(),
             filesManager = get(),
-            favoriteRepository = get(),
+            mcpManager = get(),
             backgroundShellManager = get(),
-            conversationRepository = get(),
         )
     }
     viewModelOf(::ChatDrawerVM)

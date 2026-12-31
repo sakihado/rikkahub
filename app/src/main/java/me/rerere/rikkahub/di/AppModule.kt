@@ -197,6 +197,7 @@ val appModule = module {
 
     single {
         ChatService(
+            favorites = get(),
             context = get(),
             appScope = get(),
             appEventBus = get(),
@@ -206,7 +207,6 @@ val appModule = module {
             memoryConsolidationScheduler = get(),
             translationHandler = get(),
             metaGenerator = get(),
-            mcpManager = get(),
             filesManager = get(),
             projectRepository = get(),
             backgroundShellManager = get(),
@@ -219,6 +219,7 @@ val appModule = module {
         )
     }
     single<ConversationFacade> { get<ChatService>() }
+    single<me.rerere.rikkahub.service.ChatControls> { get<ChatService>() }
 
     single {
         MediaCreationService(

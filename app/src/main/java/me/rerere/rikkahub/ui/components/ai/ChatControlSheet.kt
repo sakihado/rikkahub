@@ -1,9 +1,9 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import me.rerere.rikkahub.data.ai.localProblem
-import me.rerere.rikkahub.data.ai.historyEstimate
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.ai.provider.ReasoningOptions
 import me.rerere.rikkahub.service.PresetPreview
 import me.rerere.rikkahub.service.ConversationAction
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantLocalToolContent
@@ -40,8 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.util.RequestSizeEstimate
@@ -49,7 +47,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
-import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.targetFor
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -63,6 +60,24 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
+
+@Composable
+private fun ReasoningSummary(scope: String, options: ReasoningOptions) {
+    val request = options.requested
+    val fields = request.fields.entries.joinToString { (name, value) -> "$name=$value" }.ifEmpty { "不指定强度" }
+    val note = when {
+        request.overridden -> "（自定义参数已覆盖）"
+        request.protected -> "（协议保留字段）"
+        else -> ""
+    }
+    val levels = options.declaredEfforts?.joinToString()?.ifEmpty { "无可选档位" } ?: "未声明档位"
+    val choices = options.distinctChoices.size
+    val mapping = if (choices < options.requests.size) " · ${options.requests.size} 档对应 $choices 种请求参数" else ""
+    Text(
+        "${scope}推理：${options.selected.label()} · 目录：$levels$mapping\n拟发：$fields$note",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
 
 private enum class ControlSheetPage {
     MAIN,
@@ -93,6 +108,8 @@ internal fun ChatControlSheet(
     attachmentPickerActions: ChatAttachmentPickerActions,
     onStartVoiceMode: (() -> Unit)?,
     onOpenContextPolicy: () -> Unit,
+    currentReasoning: ReasoningOptions?,
+    historyEstimate: suspend () -> RequestSizeEstimate,
     previewMaintenance: suspend (MaintenanceOptions) -> MaintenancePreview,
     onMaintain: (ConversationAction.Maintain) -> Unit,
     onChoice: (Choice) -> Unit,
@@ -112,7 +129,6 @@ internal fun ChatControlSheet(
     val provider = target?.setting
     val contextControls = LocalContextControls.current
     val workspaceRepository: WorkspaceRepository = koinInject()
-    val requestMeter: RequestMeter = koinInject()
     val workspaces by workspaceRepository.listFlow().collectAsState(initial = emptyList())
 
     val backend by koinInject<me.rerere.rikkahub.hostshell.HostPrivilegeManager>().backendState.collectAsState()
@@ -131,10 +147,8 @@ internal fun ChatControlSheet(
     var page by remember { mutableStateOf(ControlSheetPage.MAIN) }
     var showAcpDialog by remember(boundWorkspace?.id, conversation.workspaceCwd) { mutableStateOf(false) }
     var showMaintenance by remember(conversation.id) { mutableStateOf(false) }
-    val estimate by produceState<RequestSizeEstimate?>(null, conversation, settings, target, requestMeter) {
-        value = withContext(Dispatchers.IO) {
-            conversation.historyEstimate(settings, requestMeter)
-        }
+    val estimate by produceState<RequestSizeEstimate?>(null, conversation, settings) {
+        value = historyEstimate()
     }
 
     val sheetState = rememberBottomSheetState(
@@ -270,6 +284,13 @@ internal fun ChatControlSheet(
                         onOpenExtensions = { page = ControlSheetPage.EXTENSIONS },
                         onOpenLocalTools = { page = ControlSheetPage.LOCAL },
                     )
+                    val next = options?.takeIf { it.selected == conversation.config }?.reasoning
+                    if (currentReasoning != null && currentReasoning != next) {
+                        ReasoningSummary("本轮", currentReasoning)
+                    }
+                    if (next != null && (next.enabledOnModel || next.declaredEfforts != null || next.requested.fields.isNotEmpty())) {
+                        ReasoningSummary("下轮", next)
+                    }
                     options?.unavailable?.forEach { Text(it) }
                     if (!options?.restore.isNullOrEmpty()) {
                         TextButton(onClick = { page = ControlSheetPage.RESTORE }) { Text("查看并恢复手动选择") }

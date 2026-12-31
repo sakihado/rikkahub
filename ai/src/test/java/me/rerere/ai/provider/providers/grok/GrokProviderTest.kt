@@ -109,6 +109,8 @@ class GrokProviderTest {
         assertFalse(ModelAbility.REASONING in models[1].abilities)
         assertEquals(512_000, models[1].contextLength)
         assertEquals(512_000, models[1].providerContextLength)
+        assertEquals(listOf("low", "high"), models.first().reasoningCatalog?.efforts)
+        assertNull(models.last().reasoningCatalog)
     }
 
     @Test

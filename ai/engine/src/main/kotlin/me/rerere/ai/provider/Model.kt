@@ -27,6 +27,11 @@ data class Model(
     val contextLengthExplicit: Boolean = false,
     // Older entries stored this preference among the protocol tools.
     val searchDefault: SearchDefault = if (BuiltInTools.Search in tools) SearchDefault.BUILT_IN else SearchDefault.PRESET,
+    // Account directory hints, not execution settings. Null = no statement, empty = no levels.
+    // JsonInstant encodes defaults. Leave old snapshots and serialized request keys byte-compatible.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val reasoningCatalog: ReasoningCatalog? = null,
 ) {
     val supportsFunctions get() = ModelAbility.TOOL in abilities
 
@@ -49,6 +54,9 @@ fun List<Model>.filterByKeywords(query: String): List<Model> {
         }
     }
 }
+
+@Serializable
+data class ReasoningCatalog(val modelId: String, val providerId: Uuid?, val efforts: List<String>)
 
 @Serializable
 enum class SearchDefault { PRESET, OFF, EXTERNAL, BUILT_IN }

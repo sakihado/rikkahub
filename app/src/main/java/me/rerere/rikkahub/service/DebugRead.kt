@@ -272,6 +272,7 @@ internal suspend fun debugReadView(
     meter: RequestMeter = AppRequestMeter,
     information: InformationPolicy = InformationPolicy.AGENT,
     journal: ContextJournal? = null,
+    samples: me.rerere.rikkahub.data.ai.context.MainInputWindow? = null,
     reader: () -> ConversationHistoryReader,
 ): JsonObject {
     val view = DebugView.valueOf(args.stringArg("view").uppercase())
@@ -420,8 +421,8 @@ internal suspend fun debugReadView(
         }
         DebugView.MAINTENANCE -> {
             val options = if ("options" in args) args.maintenanceOptions() else MaintenanceOptions()
-            val (_, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, offset, limit,
-                access = inputs.resources.access, meter = meter, information = information, journal = journal)
+            val preview = chat.previewMaintenance(inputs.resources, options, MaintenanceOrigin.DEBUG,
+                meter, journal, samples, offset, limit, information)
             JsonInstant.encodeToJsonElement(preview).jsonObject
         }
         DebugView.CONTEXT -> {

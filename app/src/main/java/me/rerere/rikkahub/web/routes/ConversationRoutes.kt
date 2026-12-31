@@ -67,12 +67,12 @@ fun Route.conversationRoutes(
     route("/conversations") {
         // GET /api/conversations - Global directory
         get {
-            val generationJobs = chatService.getConversationJobs().first()
+            val runningIds = chatService.observeRunningIds().first()
             val conversations = conversationRepo
                 .observeDirectory()
                 .first()
                 .map { conversation ->
-                    conversation.toListDto(isGenerating = generationJobs[conversation.id] != null)
+                    conversation.toListDto(isGenerating = conversation.id in runningIds)
                 }
             call.respond(conversations)
         }
@@ -98,12 +98,12 @@ fun Route.conversationRoutes(
                 offset = offset,
                 limit = limit,
             )
-            val generationJobs = chatService.getConversationJobs().first()
+            val runningIds = chatService.observeRunningIds().first()
 
             call.respond(
                 PagedResult(
                     items = page.items.map { conversation ->
-                        conversation.toListDto(isGenerating = generationJobs[conversation.id] != null)
+                        conversation.toListDto(isGenerating = conversation.id in runningIds)
                     },
                     nextOffset = page.nextOffset
                 )
@@ -136,7 +136,7 @@ fun Route.conversationRoutes(
             val conversation = chatService.getConversation(uuid)
                 ?: throw NotFoundException("Conversation not found")
 
-            val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
+            val isGenerating = chatService.observeExecution(uuid).first() != null
             call.respond(conversation.toDto(isGenerating).copy(replyAction = conversation.continuation(settingsStore.settingsFlow.value.selectedSource(conversation)).name))
         }
 

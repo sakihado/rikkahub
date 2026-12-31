@@ -49,6 +49,9 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     )
 
     val protocol = provider?.requestProtocol()
+    val declaredEfforts = model.reasoningCatalog?.takeIf {
+        provider is ProviderSetting.Account && it.providerId == provider.id && it.modelId == model.modelId
+    }?.efforts
     val pdf = pdfMode(provider)
     val acceptsImages = Modality.IMAGE in model.inputModalities
     val openAiHandoff = provider is ProviderSetting.OpenAI

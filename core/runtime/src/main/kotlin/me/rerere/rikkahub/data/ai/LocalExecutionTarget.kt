@@ -22,9 +22,10 @@ class LocalExecutionTarget(
 ) {
     // ProviderSetting is mutable and Model may point back to a complete provider graph. Keep only
     // detached request values; Provider still receives its existing setting type at dispatch.
+    private val catalog = model.reasoningCatalog?.let { it.copy(efforts = it.efforts.toList()) }
     val model = model.executionSnapshot()
     val setting = setting.executionSnapshot()
-    val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(this.setting, this.model)
+    val capabilities: ProviderCapabilities = ProviderCapabilities.resolve(this.setting, this.model.copy(reasoningCatalog = catalog))
 
     val source by lazy { this.setting.executionSource(this.model, this.model.customHeaders) }
 
@@ -43,7 +44,7 @@ class LocalExecutionTarget(
     }
 
     fun copy(
-        model: Model = this.model,
+        model: Model = this.model.copy(reasoningCatalog = catalog),
         setting: ProviderSetting = this.setting,
         stream: Boolean = this.stream,
     ) = LocalExecutionTarget(model, setting, stream)
@@ -57,6 +58,7 @@ private fun Model.executionSnapshot() = copy(
     inputModalities = inputModalities.toList(),
     outputModalities = outputModalities.toList(),
     abilities = abilities.toList(),
+    reasoningCatalog = null,
     tools = tools - BuiltInTools.Search,
     providerOverwrite = null,
 )

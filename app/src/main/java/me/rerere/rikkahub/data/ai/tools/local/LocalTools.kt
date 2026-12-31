@@ -18,7 +18,7 @@ import me.rerere.rikkahub.service.ChatService
 import me.rerere.tts.provider.TTSManager
 import kotlin.uuid.Uuid
 
-class LocalTools(
+class LocalTools internal constructor(
     private val context: Context,
     private val eventBus: AppEventBus,
     private val ttsManager: TTSManager,

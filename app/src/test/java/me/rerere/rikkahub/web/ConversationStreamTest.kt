@@ -47,6 +47,8 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.service.ChatError
+import me.rerere.rikkahub.service.TurnFailure
+import me.rerere.rikkahub.service.ExecutionFailure
 import me.rerere.rikkahub.service.ConversationSessionManager
 import me.rerere.rikkahub.service.checkpoint
 import me.rerere.rikkahub.service.commitReply
@@ -378,7 +380,11 @@ class ConversationStreamTest {
         errors.value += ChatError(error = IOException("FAKE_OTHER"), conversationId = Uuid.random())
         runCurrent()
         assertEquals(2, frames.size)
-        errors.value += ChatError(error = IOException("FAKE_PRIVATE"), conversationId = source.id)
+        errors.value += ChatError(error = IOException("FAKE_WARNING"), conversationId = source.id)
+        runCurrent()
+        assertEquals(2, frames.size)
+        errors.value += ChatError(error = IOException("FAKE_PRIVATE"), conversationId = source.id,
+            failure = TurnFailure("turn", "model", null, false))
         runCurrent()
         assertTrue(frames.last().decode<ConversationSnapshotEvent>().failed)
         job.complete()
@@ -386,6 +392,11 @@ class ConversationStreamTest {
         assertEquals(4, frames.size)
         assertFalse(frames.last().decode<ConversationSnapshotEvent>().conversation.isGenerating)
         assertFalse(frames.last().decode<ConversationSnapshotEvent>().failed)
+        errors.value += ChatError(error = IOException("FAKE_WRITE"), conversationId = source.id,
+            failure = ExecutionFailure.Operation)
+        runCurrent()
+        assertTrue(frames.last().decode<ConversationSnapshotEvent>().failed)
+        assertNull(errors.value.last().terminal)
         for (frame in frames) {
             assertEquals("snapshot", frame.event)
             assertFalse(frame.json.contains("FAKE_"))

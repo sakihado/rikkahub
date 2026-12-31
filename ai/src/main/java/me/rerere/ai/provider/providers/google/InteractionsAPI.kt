@@ -139,10 +139,7 @@ internal class InteractionsAPI(
             if (params.temperature != null) put("temperature", params.temperature)
             if (params.topP != null) put("top_p", params.topP)
             if (params.maxTokens != null) put("max_output_tokens", params.maxTokens)
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                put("thinking_summaries", "auto")
-                thinkingLevel(params)?.let { put("thinking_level", it) }
-            }
+            interactionsReasoning(params).forEach { (key, value) -> put(key, value) }
         }
         if (generationConfig.isNotEmpty()) put("generation_config", generationConfig)
 
@@ -182,20 +179,6 @@ internal class InteractionsAPI(
 
         // safety_settings 只在 Vertex 上可用，Gemini API 的 Interactions 会直接拒绝该参数
     }.withGenerationOptions(params)
-
-    // Interactions API 只接受 thinking_level，没有 thinkingBudget
-    private fun thinkingLevel(params: TextGenerationParams): String? = when (params.reasoningLevel) {
-        ReasoningLevel.AUTO -> null
-        ReasoningLevel.OFF -> {
-            val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
-                ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
-            if (supportsMinimal) "minimal" else "low"
-        }
-        ReasoningLevel.LOW -> "low"
-        ReasoningLevel.MEDIUM -> "medium"
-        ReasoningLevel.HIGH -> "high"
-        ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
-    }
 
     internal fun buildInput(messages: List<UIMessage>): JsonArray = buildJsonArray {
         messages
@@ -592,3 +575,24 @@ internal fun JsonElement?.toInteractionsAnnotations(): List<UIMessageAnnotation>
     }
 
 internal fun parseInteractionsUsage(usage: JsonObject?): TokenUsage? = usage?.googleUsage(true)
+
+internal fun interactionsReasoning(params: TextGenerationParams): JsonObject = buildJsonObject {
+    if (params.model.abilities.contains(ModelAbility.REASONING)) {
+        put("thinking_summaries", "auto")
+        thinkingLevel(params)?.let { put("thinking_level", it) }
+    }
+}
+
+// Interactions API 只接受 thinking_level，没有 thinkingBudget
+private fun thinkingLevel(params: TextGenerationParams): String? = when (params.reasoningLevel) {
+    ReasoningLevel.AUTO -> null
+    ReasoningLevel.OFF -> {
+        val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
+            ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
+        if (supportsMinimal) "minimal" else "low"
+    }
+    ReasoningLevel.LOW -> "low"
+    ReasoningLevel.MEDIUM -> "medium"
+    ReasoningLevel.HIGH -> "high"
+    ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
+}

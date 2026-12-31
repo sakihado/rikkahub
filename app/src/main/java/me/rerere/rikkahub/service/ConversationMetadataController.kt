@@ -10,7 +10,6 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -148,11 +147,6 @@ internal class ConversationMetadataController(
                 .filter { !it.isInitialized || it.committed.value.folderId == folderId }
                 .forEach { session -> session.reconcileDeletedFolder(folderId) }
         }
-    }
-
-    suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean) {
-        val session = sessionManager.get(conversationId)?.takeIf { it.isInitialized } ?: return
-        session.updateMetadata(transform = { it.withNodeFavorite(nodeId, favorite) }, persist = {})
     }
 
     private suspend fun updateColumn(

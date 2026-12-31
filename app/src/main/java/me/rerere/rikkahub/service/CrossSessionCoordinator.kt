@@ -196,6 +196,7 @@ internal class CrossSessionCoordinator(
                 dump = { requestId -> diagnostics.approvedDumpFor(observer, target, requestId) },
                 meter = host.requestMeter,
                 journal = diagnostics.contextJournal,
+                samples = session.mainInputs,
             ) {
                 host.createHistoryReader(id) { chat.messageNodes.flatMap { node -> node.candidates?.flatMap { it.originalRows() } ?: node.messages } }
             }

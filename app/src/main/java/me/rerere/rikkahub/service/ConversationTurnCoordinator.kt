@@ -83,7 +83,7 @@ internal class ConversationTurnCoordinator(
         error: Throwable,
         conversationId: Uuid?,
         title: String?,
-        resumeMessageId: Uuid?,
+        failure: ExecutionFailure?,
     ) -> Unit,
     private val clearResumeErrors: (conversationId: Uuid, resumeMessageId: Uuid) -> Unit,
 ) {
@@ -318,7 +318,7 @@ internal class ConversationTurnCoordinator(
     fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
         if (error is CancellationException) throw error
         session.inbox.pause()
-        addError(error, session.id, context.getString(title), null)
+        addError(error, session.id, context.getString(title), ExecutionFailure.Operation)
     }
 
     /** 重新生成用户消息时去掉它之后的节点再回复；重新生成助手消息时在它的节点上新开一个分支 */
@@ -536,7 +536,7 @@ internal class ConversationTurnCoordinator(
                                     ),
                                     conversationId,
                                     context.getString(R.string.error_title_generation),
-                                    null,
+                                    outcome.terminal(turnId),
                                 )
                             }
 
@@ -548,7 +548,7 @@ internal class ConversationTurnCoordinator(
                                     error,
                                     conversationId,
                                     context.getString(R.string.error_title_generation),
-                                    outcome.resumeMessageId,
+                                    outcome.terminal(turnId),
                                 )
                                 Logging.log(TAG, "runTurn: $error")
                                 Logging.log(TAG, error.stackTraceToString())
@@ -634,6 +634,7 @@ internal class ConversationTurnCoordinator(
                 backend = backend,
                 senderName = senderName,
                 resumeTarget = turn.resumeTarget(executors),
+                reasoning = turn.options?.reasoning,
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
                     postTurnCoordinator.onTurnCompleted(conversationId, turn.scope.memoryId != null, committed)

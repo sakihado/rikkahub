@@ -64,7 +64,8 @@ internal data class RemoteModels(
 internal fun Model.withRegistryDefaults(): Model = copy(
     inputModalities = ModelRegistry.MODEL_INPUT_MODALITIES.getData(modelId),
     outputModalities = ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(modelId),
-    abilities = ModelRegistry.MODEL_ABILITIES.getData(modelId),
+    // Account-level declarations take precedence over an unrelated model with the same name.
+    abilities = if (reasoningCatalog != null) abilities else ModelRegistry.MODEL_ABILITIES.getData(modelId),
 )
 
 @Composable

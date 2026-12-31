@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.ai.provider.ReasoningOptions
+import me.rerere.ai.provider.reasoningOptions
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.localProblem
@@ -17,6 +19,7 @@ import me.rerere.rikkahub.data.model.Selection
  * An exposed function is never pre-approved: the execution policy still sees the actual arguments. */
 class ConversationOptions internal constructor(
     val selected: ConversationConfig,
+    val reasoning: ReasoningOptions?,
     val canSwitch: Boolean,
     val canReapply: Boolean,
     val unavailable: List<String>,
@@ -160,6 +163,9 @@ internal fun Conversation.options(
     )
     return ConversationOptions(
         selected = config,
+        reasoning = target?.let {
+            it.setting.reasoningOptions(resources.bind(this).params(), it.capabilities)
+        },
         canSwitch = canSwitch,
         canReapply = inputs.canReapply,
         unavailable = reasons,

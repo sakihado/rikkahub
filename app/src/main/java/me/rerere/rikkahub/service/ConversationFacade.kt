@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.service
 
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,15 +10,20 @@ import me.rerere.rikkahub.data.model.Conversation
 import java.util.Locale
 import kotlin.uuid.Uuid
 
-data class ChatError(
-    val id: Uuid = Uuid.random(),
+class ChatError internal constructor(
+    error: Throwable,
     val title: String? = null,
-    val error: Throwable,
     val conversationId: Uuid? = null,
-    val timestamp: Long = System.currentTimeMillis(),
     val solution: ChatErrorSolution? = null,
-    val resumeMessageId: Uuid? = null,
-)
+    val failure: ExecutionFailure? = null,
+) {
+    val id = Uuid.random()
+    val timestamp = System.currentTimeMillis()
+    val facts = error.failureFacts()
+    val terminal get() = failure as? TurnFailure
+    // Local detail only. Do not retain the exception graph or forward this text to other clients.
+    internal val detail = error.message
+}
 
 enum class ChatErrorSolution {
     CheckFastModelSettings,
@@ -32,17 +36,6 @@ enum class ChatErrorSolution {
 interface ConversationFacade {
     val errors: StateFlow<List<ChatError>>
     val generationDoneFlow: SharedFlow<Uuid>
-
-    fun addError(
-        error: Throwable,
-        conversationId: Uuid? = null,
-        title: String? = null,
-        solution: ChatErrorSolution? = null,
-        resumeMessageId: Uuid? = null,
-    )
-
-    fun dismissError(id: Uuid)
-    fun clearAllErrors()
 
     fun addConversationReference(conversationId: Uuid)
     fun removeConversationReference(conversationId: Uuid)
@@ -75,15 +68,15 @@ interface ConversationFacade {
         answer: String? = null,
     ): Deferred<Boolean>
 
-    suspend fun stopGeneration(conversationId: Uuid)
+    /** A stale stop must not even pause the next execution’s inbox. Stop in perform is session-wide. */
+    suspend fun stopExecution(conversationId: Uuid, executionId: Uuid)
 
     fun getInboxFlow(conversationId: Uuid): StateFlow<InboxState>
-    fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?>
+    fun observeExecution(conversationId: Uuid): Flow<RunningExecution?>
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?>
     fun getReplyMessageIdFlow(conversationId: Uuid): StateFlow<Uuid?>
     fun getGenerationStartedAtFlow(conversationId: Uuid): StateFlow<Long?>
-    fun getConversationJobs(): Flow<Map<Uuid, Job?>>
-    fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?>
+    fun observeRunningIds(): Flow<Set<Uuid>>
 
     suspend fun generateTitle(conversationId: Uuid, force: Boolean = false)
     fun translateMessage(conversationId: Uuid, message: UIMessage, targetLanguage: Locale)
@@ -97,6 +90,5 @@ interface ConversationFacade {
     suspend fun deleteFolder(folderId: Uuid)
 
     suspend fun deleteConversation(conversationId: Uuid)
-    suspend fun setNodeFavorite(conversationId: Uuid, nodeId: Uuid, favorite: Boolean)
     suspend fun releaseUploadedAttachmentUrl(url: String): Boolean = false
 }

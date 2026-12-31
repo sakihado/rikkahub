@@ -26,6 +26,8 @@ import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ExecutionSource
+import me.rerere.rikkahub.data.model.NodeFavoriteTarget
+import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.confirm
@@ -238,7 +240,7 @@ class ConversationSession(
     internal fun streamState(previewTick: Boolean, failed: Boolean) = ConversationStreamState(
         revision = written.value,
         preview = preview.value?.takeIf { it.incarnation == incarnation && it.baseVersion == baseVersion },
-        isGenerating = generationJob.value != null,
+        isGenerating = execution.value != null,
         previewTick = previewTick,
         failed = failed,
     )
@@ -373,6 +375,12 @@ class ConversationSession(
     }
 
     @Synchronized
+    internal fun stopPermission(request: AcpPermission): List<Job> {
+        if (remotePermission.value !== request || request.decision.isCompleted) return emptyList()
+        return stop(activeReply?.takeUnless { it.settled }?.slot ?: return emptyList())
+    }
+
+    @Synchronized
     internal fun selectPermission(request: AcpPermission, option: AcpPermission.Option): Boolean =
         remotePermission.value === request && activeReply?.settled == false && request.select(option)
 
@@ -392,7 +400,7 @@ class ConversationSession(
         if (continuedId != null) {
             check(source.messageNodes.single { it.id == nodeId }.currentMessage.id == continuedId)
         }
-        val turn = ReplyTurn(id, incarnation, turnId, nodeId)
+        val turn = ReplyTurn(id, incarnation, turnId, nodeId, jobToken)
         activeReply = turn
         _replyMessageId.value = continuedId
         return turn
@@ -429,11 +437,13 @@ class ConversationSession(
     @Synchronized
     internal fun reserveOriginal(
         turn: ReplyTurn, continuedId: Uuid?, source: ExecutionSource, approval: Boolean, breakpoint: Boolean,
+        reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
     ): SupplementTarget {
         requireActiveReply(turn)
         check(turn.target == null)
         val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint)
         turn.target = target
+        if (turn.slot == jobToken) _execution.value = execution.value?.copy(source = source, reasoning = reasoning)
         _replyMessageId.value = target.replyId
         publishCommitted(next, clearPreview = true)
         return target
@@ -854,6 +864,26 @@ class ConversationSession(
         }
     }
 
+    /** Favorite rows own the flag. Serialize with removal of the referenced node, and publish
+     * only the flag, never the card/stream snapshot that prompted the tap. */
+    internal suspend fun changeFavorite(
+        nodeId: Uuid,
+        expectedIncarnation: Int = incarnation,
+        persist: suspend (NodeFavoriteTarget) -> Boolean,
+    ) = writeMutex.withLock {
+        if (incarnation != expectedIncarnation) return@withLock
+        val chat = committed.value
+        val node = chat.messageNodes.singleOrNull { it.id == nodeId } ?: return@withLock
+        withContext(NonCancellable) {
+            val favorite = persist(NodeFavoriteTarget(id, chat.title, nodeId, node))
+            synchronized(this@ConversationSession) {
+                val latest = committed.value
+                val updated = publishCommitted(latest.withNodeFavorite(nodeId, favorite), clearPreview = false)
+                if (lastWritten === latest && latest !== updated) acknowledge(updated)
+            }
+        }
+    }
+
     /** updateConfig persists this whole column group, including edits left dirty by a failed write. */
     internal suspend fun updateConfiguration(
         transform: (Conversation) -> Conversation,
@@ -947,6 +977,7 @@ class ConversationSession(
             if (activeReply !== turn) return@tryUpdate null
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
+            remotePermission.value = null
             _liveSupplementStep.value = null
             current.copy(updateAt = Instant.now())
         } ?: return@withContext committed.value
@@ -973,21 +1004,20 @@ class ConversationSession(
     val generationStartedAt = MutableStateFlow<Long?>(null)
 
     // 生成任务（内聚在 session 中）
-    private val _generationJob = MutableStateFlow<Job?>(null)
+    @Volatile private var currentJob: Job? = null
     private val activeJobs = mutableSetOf<Job>()
-    val generationJob: StateFlow<Job?> = _generationJob.asStateFlow()
-    val isGenerating: Boolean get() = _generationJob.value?.isActive == true
+    val isGenerating: Boolean get() = currentJob?.isActive == true
 
     // 任务槽里的任务在做什么；槽空着时是 null。界面靠它区分生成回复和压缩上下文
-    private val _activity = MutableStateFlow<SessionActivity?>(null)
-    val activity: StateFlow<SessionActivity?> = _activity.asStateFlow()
+    private val _execution = MutableStateFlow<RunningExecution?>(null)
+    val execution = _execution.asStateFlow()
 
     /**
      * 能否自动开始下一轮（收件箱派发）：任务槽空着，且这一轮没有在等工具审批。
      * 压缩也占任务槽，所以压缩期间同样不会开始。
      */
     val canStartNextTurn: Boolean
-        get() = _generationJob.value == null && !committed.value.isAwaitingToolApproval
+        get() = currentJob == null && !committed.value.isAwaitingToolApproval
 
     internal val canSwitchPreset: Boolean
         @Synchronized get() = canStartNextTurn && activeReply?.settled != false && activeJobs.isEmpty() &&
@@ -999,7 +1029,7 @@ class ConversationSession(
     }
 
     val isInUse: Boolean
-        get() = refCount.get() > 0 || _generationJob.value != null ||
+        get() = refCount.get() > 0 || currentJob != null ||
             inbox.state.value.items.isNotEmpty()
 
     // 空闲检查任务
@@ -1014,28 +1044,35 @@ class ConversationSession(
     }
 
     // Changes once per job, not per streamed chunk. Only read while holding the session monitor.
-    internal var jobToken: Uuid? = null
-        private set
+    internal val jobToken: Uuid? get() = execution.value?.id
+
+    @Synchronized
+    internal fun executionIdFor(owner: Job): Uuid? = jobToken.takeIf { currentJob === owner }
+
+    @Synchronized
+    internal fun stop(expected: Uuid? = null): List<Job> {
+        if (expected != null && expected != jobToken) return emptyList()
+        inbox.pause()
+        return cancelJobs()
+    }
 
     @Synchronized
     fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
-        val previous = _generationJob.value
+        val previous = currentJob
         if (job != null) generationStartedAt.value = System.currentTimeMillis()
-        // 先于任务槽更新，界面看到新任务时类型已经对了
-        _activity.value = activity.takeIf { job != null }
-        jobToken = job?.let { Uuid.random() }
-        _generationJob.value = job
-        if (cancelPrevious) previous?.cancel()
+        currentJob = job
         if (job != null) activeJobs.add(job)
+        _execution.value = job?.let { RunningExecution(Uuid.random(), activity) }
+        if (cancelPrevious) previous?.cancel()
         job?.invokeOnCompletion { cause ->
             synchronized(this) {
                 activeJobs.remove(job)
                 // Also propagate cancellation when a queued coroutine never entered its body.
                 if (!cancelPrevious && cause is CancellationException) previous?.cancel()
                 // A replaced job must not clear or advance its successor.
-                if (_generationJob.compareAndSet(job, null)) {
-                    jobToken = null
-                    _activity.value = null
+                if (currentJob === job) {
+                    currentJob = null
+                    _execution.value = null
                     onGenerationFinished(id, cause)
                     if (refCount.get() <= 0) scheduleIdleCheck()
                 }
@@ -1044,12 +1081,12 @@ class ConversationSession(
         job?.start()
     }
 
-    fun getJob(): Job? = _generationJob.value
+    fun getJob(): Job? = currentJob
 
     /** 占着任务槽的任务中途换了在做的事（生成回复的中途压缩上下文）；槽空着时不改 */
     @Synchronized
     fun setActivity(activity: SessionActivity) {
-        if (_generationJob.value != null) _activity.value = activity
+        _execution.value = execution.value?.copy(activity = activity)
     }
 
     @Synchronized
@@ -1088,7 +1125,8 @@ class ConversationSession(
         activeReply = null
         _liveSupplementStep.value = null
         _preview.value = null
-        _generationJob.value = null
+        currentJob = null
+        _execution.value = null
         cancelJobs()
         subagents.clear()
         idleCheckJob?.cancel()
@@ -1096,7 +1134,14 @@ class ConversationSession(
     }
 }
 
-/** Serialize approval saves without cancelling earlier decisions; stopping cancels the whole chain. */
+/** The slot, not a persisted attempt, pending approval or next-turn selection. */
+data class RunningExecution internal constructor(
+    val id: Uuid,
+    val activity: SessionActivity,
+    val source: ExecutionSource? = null,
+    val reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
+)
+
 /** 会话任务槽里的任务类型 */
 enum class SessionActivity {
     /** 生成回复：发送、重新生成、审批后继续 */

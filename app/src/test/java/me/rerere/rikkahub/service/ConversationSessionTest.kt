@@ -41,6 +41,30 @@ import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
     @Test
+    fun `favorite writes use the latest committed node and never publish a failed or stale edit`() = runBlocking {
+        val draft = Conversation.ofId(Uuid.random())
+        val chat = draft.copy(messageNodes = listOf(me.rerere.rikkahub.data.model.MessageNode(
+            messages = listOf(UIMessage.user("committed")),
+        )))
+        val store = FakeConversationStore(chat)
+        val session = ConversationSession(chat.id, draft, this, store, {})
+        session.initialize(load = { chat })
+        val node = session.committed.value.messageNodes.single()
+        session.changeFavorite(Uuid.random()) { error("missing node") }
+        assertTrue(runCatching { session.changeFavorite(node.id) { error("write failed") } }.isFailure)
+        assertFalse(session.committed.value.messageNodes.single().isFavorite)
+        session.changeFavorite(node.id) { target ->
+            assertEquals(node, target.node)
+            session.update { it.copy(title = "concurrent") }
+            true
+        }
+        assertTrue(session.committed.value.messageNodes.single().isFavorite)
+        assertEquals("concurrent", session.committed.value.title)
+        assertEquals(chat.title, session.revisions.value.conversation.title)
+        assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
     fun `an edited unsent draft persists once and queued or active work prevents rebinding`() = runBlocking {
         val draft = Conversation.ofId(Uuid.random())
         val store = FakeConversationStore()

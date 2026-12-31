@@ -30,7 +30,7 @@
 
 ## 停止回答与终止命令
 
-`ChatService.stopGeneration` 暂停收件箱并取消会话生成相关任务。`BackgroundShellManager` 独立维护后台命令。回答停止或聊天页离开都不是命令已退出的证明；需要停止命令时按具体任务操作，并看退出状态。
+`ChatService.stopExecution` 核对执行身份后才暂停收件箱并取消对应会话任务。`BackgroundShellManager` 独立维护后台命令。回答停止或聊天页离开都不是命令已退出的证明；需要停止命令时按具体任务操作，并看退出状态。
 
 | 动作 | 后果 |
 | --- | --- |
