@@ -13,7 +13,7 @@
 | P2 会话独立化（K06 已整体验收） | [K06A](#k06a-固定会话配置基线与旧数据兼容) → [K06B](#k06b-让实际执行脱离原预设与完整-settings) → [K06C](#k06c-应用预设与会话提示词编辑) → [K06D](#k06d-空间回归文件夹) | 会话持有配置，执行不依赖原预设；应用预设与文件夹归类各自独立。 |
 | P2 [主会话计量](context-management-design.md#施工地图) | C01 已实施 | **C01**：核对[计量修正和离线基线](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)。独立验收通过后先转 H01，不直跳 C02。 |
 | P2 [消息 v2 专项](message-history-design.md#施工地图) | H01–H05 已整体验收，维护者确认真机升级成功、历史检查正常 | **H02** 审执行、[执行中补充](message-history-design.md#执行中补充)、提交与恢复；**H03** 单独核对原件投影、回读与 C01 对照；**H04** 审补充入口、各投影及旧写路径退出，**H05** 验收旧数据导入与整体行为。通过后回 C02。 |
-| P2 [主会话上下文专项](context-management-design.md#施工地图) | C02–C07（含 C05.1）与 [C07.1E 阶段性生产策略](context-management-design.md#c071e-收敛策略并合并复审)已验收。C08、C09 已实施，待独立审阅。[C07.1D 真实评测](references/context-strategy-evaluation.md#测试分支接手)在 `test/context-eval` 并行，不是主线前置。 | **C09** 审正文损失和权限，**C10** 整体审阅通过后回 K07。 |
+| P2 [主会话上下文专项](context-management-design.md#施工地图) | C02–C07（含 C05.1）与 [C07.1E 阶段性生产策略](context-management-design.md#c071e-收敛策略并合并复审)已验收。C08、C09 首审均未通过，定向返工后待 C09 独立复审。[C07.1D 真实评测](references/context-strategy-evaluation.md#测试分支接手)在 `test/context-eval` 并行，不是主线前置。 | **C09** 审正文损失和权限，**C10** 整体审阅通过后回 K07。 |
 | P2 业务入口 | K07 → [K07.1 普通排队持久化](#k071-普通排队输入的可靠保存与恢复) → K08 → K09 | **K09**：Android、Web、诊断按各自权限消费同一业务规则 |
 | P2 [会话协作专项](session-collaboration-design.md#施工地图) | D01–D05 | **K09 验收后、K10 前**。**D02** 审授权与提交，**D04** 审回报、撤权和竞态，**D05** 整体验收后回 K10。 |
 | P3 存储 | K10–K13 | **K13**：会话决定、存储落盘；设置来源可以替换 |

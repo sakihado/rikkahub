@@ -75,6 +75,17 @@ internal class CarryForecast(private val input: ResourceSnapshot) {
         return !early || shortfall(next) < shortfall(base)
     }
 
+    /** The unchanged portion of yesterday's prefix is an upper bound. Only count material
+     * still on the wire, relative to what this local choice would already need to rebuild. */
+    private fun extraRebuild(local: RequestBudget, next: RequestBudget): Long? {
+        val compared = outlook?.compare(local, next) ?: return null
+        val old = compared.baseline.reuse.possible ?: return null
+        val new = compared.selected.reuse.possible ?: return null
+        val before = (local.localTokens - old).coerceAtLeast(0)
+        val after = (next.localTokens - new).coerceAtLeast(0)
+        return (after - before).coerceAtLeast(0).toLong()
+    }
+
     /** Review the actual compiled replacement. A charge already incurred is not a reason to adopt or reject it. */
     fun review(base: RequestBudget, result: RequestBudget): Boolean {
         if (!base.canSendChat) return result.canSendChat
@@ -83,14 +94,14 @@ internal class CarryForecast(private val input: ResourceSnapshot) {
         val before = carry(base)
         val after = carry(result, STAGE_READ_RISK)
         return if (before.cost != null && after.cost != null) advances(before, after, gain, 0.0, false)
-        else gain >= MIN_GAIN
+        else gain >= MIN_GAIN && gain * minOf(3, horizon) > (extraRebuild(base, result) ?: 0L)
     }
 
     private fun worthwhile(offer: HandoffOption, local: PathEstimate, early: Boolean, observer: PolicyObserver?): Boolean {
         val base = offer.base.budget
         val gain = offer.netTokens
         val tokens = (base.inputTokens - gain).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        val forecast = base.copy(inputTokens = tokens, prefix = offer.projectedPrefix)
+        val forecast = base.copy(inputTokens = tokens, costs = null, prefix = offer.projectedPrefix)
         val after = carry(forecast, STAGE_READ_RISK)
         val rewrite = local.reusable?.let { old -> after.reusable?.let { (old - it).coerceAtLeast(0) } }
         val fee = if (offer.summaryInput != null && offer.summaryOutput != null) {
@@ -101,13 +112,37 @@ internal class CarryForecast(private val input: ResourceSnapshot) {
         } else {
             // No verified quote: don't buy a speculative future win. Test a short carry
             // against the independent request plus uncertainty, not a fictitious price.
-            val loss = rewrite ?: local.reusable ?: if (baseline.trend.warm) baseline.trend.cacheRead else 0
+            val loss = extraRebuild(base, forecast.copy(inputTokens = (base.localTokens - gain).coerceAtLeast(0).toInt()))
+                ?: if (baseline.trend.warm) (baseline.trend.cacheRead - gain).coerceAtLeast(0) else 0L
             val margin = offer.uncertainty
             !early && gain >= MIN_GAIN && gain * minOf(3, horizon) > offer.cost + margin + loss
         }
         observer?.evaluated(Comparison.HANDOFF, accept, after)
         observer?.compared(Comparison.HANDOFF, accept, gain, fee?.toLong() ?: offer.cost, rewrite, horizon)
         return accept
+    }
+
+    /** Prefer lower-value groups, then the oldest. Stop at the first measured recovery;
+     * don't borrow active material on the strength of an estimate for ordinary records. */
+    private suspend fun recover(original: LocalOption, offers: MaintenanceCandidates): LocalOption {
+        var local = original
+        val groups = offers.trims().filter { it.soft && (it.savedTokens > 0 ||
+            local.budget.bodyBytes > local.budget.bodyLimit && it.savedBytes > 0) }.sortedBy { it.priority }
+        var start = 0
+        while (start < groups.size && input.emergency(local.budget)) {
+            val before = local.budget
+            var need = if (input.rejected) 1L else before.inputTokens.toLong() - before.chatSendLimit
+            var bytes = (before.bodyBytes - before.bodyLimit).coerceAtLeast(0)
+            var end = start
+            do {
+                need -= groups[end].savedTokens
+                bytes -= groups[end++].savedBytes
+            } while (end < groups.size && groups[end].priority == groups[start].priority && (need > 0 || bytes > 0))
+            val smaller = offers.trim(local, groups.subList(start, end))
+            if (smaller != null && smaller.budget.improves(before)) local = smaller
+            start = end
+        }
+        return local
     }
 
     suspend fun withHandoff(limits: SelectionTargets, offers: MaintenanceCandidates, choice: Selection): Selection {
@@ -130,37 +165,24 @@ internal class CarryForecast(private val input: ResourceSnapshot) {
             target = (input.high - (horizon - 1L) * growth).coerceAtLeast(0).toInt()
             if (local.budget.inputTokens <= target) return choice
         }
-        var paid = if (allowed) offers.handoff(local, target, false, pending == null && input.closedPhase) else null
+        // Measure the legal escape even with a paid grant. Never exhaust the soft window
+        // on top of an independent ordinary cut which can recover without borrowing.
+        val fallback = if (emergency) recover(local, offers) else local
+        if (!allowed || emergency && !input.emergency(fallback.budget)) {
+            return choice.copy(local = fallback, relaxed = relaxed || fallback !== local)
+        }
+        var paid = offers.handoff(local, target, false, pending == null && input.closedPhase)
         if (emergency && paid?.relievesLimits != true) {
-            val soft = offers.trims().filter { it.soft && (it.savedTokens > 0 || local.budget.bodyBytes > local.budget.bodyLimit) }
-                .sortedBy { it.priority }
-            var start = 0
-            while (start < soft.size && input.emergency(local.budget)) {
-                val before = local.budget
-                var need = if (input.rejected) 1L else before.inputTokens.toLong() - before.chatSendLimit
-                var bytes = (before.bodyBytes - before.bodyLimit).coerceAtLeast(0)
-                var end = start
-                do {
-                    need -= soft[end].savedTokens
-                    bytes -= soft[end++].savedBytes
-                } while (end < soft.size && (need > 0 || bytes > 0))
-                val smaller = offers.trim(local, soft.subList(start, end)) ?: break
-                if (!smaller.budget.improves(before)) break
-                local = smaller
-                relaxed = true
-                start = end
-            }
-            paid = if (allowed && input.emergency(local.budget)) {
-                offers.handoff(local, limits.emergencyTarget, true, false)?.takeIf { it.relievesLimits }
-            } else null
-            if (paid != null) relaxed = true
+            local = fallback
+            paid = offers.handoff(local, limits.emergencyTarget, true, false)?.takeIf { it.relievesLimits }
+            if (paid != null || local !== choice.local) relaxed = true
         }
         val selected = choice.copy(local = local, relaxed = relaxed)
         paid ?: return selected
         require(paid.base === local)
         if (paid.source != null && paid.source == input.lastUnproductive) return selected.copy(skipped = "same_source")
         if (!emergency && !worthwhile(paid, path, early, offers.observer)) return selected.copy(deferred = "not_worthwhile")
-        return selected.copy(handoff = paid, attempted = paid.source, reason = if (early) "growth" else choice.reason)
+        return selected.copy(handoff = paid, relaxed = relaxed, attempted = paid.source, reason = if (early) "growth" else choice.reason)
     }
 
     private companion object {

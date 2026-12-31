@@ -60,6 +60,12 @@ internal class ContextManager(
         return history.compacted(plan.count, result, plan.batch, plan.slices, automatic, plan.inputTokens, elapsed(start), plan.offset, plan.retained)
     }
 
+    // An indexed stage can be cheap *today* even if it expands to more than it replaced.
+    // Test just that competing focus, without mutating the question or switching branches.
+    private fun ContextHistory.hiddenNewStage() = state.checkpoints.lastOrNull()?.id?.takeIf {
+        stages.size > 1 && it != relevantStage(stages.filter { stage -> stage.applied })?.id
+    }
+
     suspend fun compact(
         history: ContextHistory,
         keep: Int,
@@ -87,7 +93,12 @@ internal class ContextManager(
         validate(history)
         var after = if (plan.requiresModel) ContextProjection(result).historyTokens(provider, manualParams, meter) else plan.afterTrim
         val local = plan.selection.local.budget
-        val noGain = plan.requiresModel && !plan.policy.acceptGenerated(window.resources.mode, local, local.copy(inputTokens = after))
+        val noGain = plan.requiresModel && run {
+            val expanded = result.hiddenNewStage()?.let {
+                ContextProjection(result, expand = it).historyTokens(provider, manualParams, meter)
+            } ?: after
+            !plan.policy.acceptGenerated(window.resources.mode, local, local.copy(inputTokens = maxOf(after, expanded)))
+        }
         if (noGain && plan.intent == MaintenanceIntent.HANDOFF) {
             throw ContextStateException("INSUFFICIENT_GAIN", "交接后历史没有缩小，未替换原文")
         }
@@ -132,18 +143,19 @@ internal class ContextManager(
         retryReceipt: String? = null,
         chat: Conversation? = null,
         research: ContextResearch? = null,
+        reserveHandoff: suspend (String) -> Unit = {},
         project: suspend (ContextProjection) -> PreparedModelRequest,
     ): PreparedContext {
         require(!rejected || agent == null)
         val start = System.nanoTime()
         val policy = history.state.policy
         suspend fun measure(
-            value: ContextHistory, receipt: String? = retryReceipt, compiled: StepRequest? = null,
+            value: ContextHistory, receipt: String? = retryReceipt, compiled: StepRequest? = null, expand: kotlin.uuid.Uuid? = null,
         ): PreparedModelRequest {
             val t = System.nanoTime()
             research?.projecting()
             val prepared = compiled?.measure(provider, trackPrefix = true, meter = meter)
-                ?: project(ContextProjection(value, receipt))
+                ?: project(ContextProjection(value, receipt, expand))
             val local = prepared.copy(budget = prepared.budget.forChat(policy.strictInputTokens, previous))
             val result = if (value === history && previous == null && chat != null && provider != null) {
                 local.copy(budget = local.restoreUsage(history, chat, provider))
@@ -249,12 +261,20 @@ internal class ContextManager(
         }
         // A provider's input rejection may justify a smaller local view, not a second paid handoff.
         if (plan.requiresModel) {
+            check(policy.canHandoff && !rejected)
+            // A failed reservation is not a generation failure. Never call out on a stale binding.
+            reserveHandoff(checkNotNull(plan.selection.handoff?.source))
             try {
-                check(policy.canHandoff && !rejected)
                 val compressed = summarize(plan)
                 val next = remeasure(compressed, if (agent != null) "handoff" else null)
-                val accepted = plan.policy.reviewChat(window.resources, request.budget, next.budget)
-                research?.record { ResearchEvent.Review(request.budget.localTokens, next.budget.localTokens, accepted) }
+                val expanded = compressed.hiddenNewStage()?.let {
+                    measure(compressed, if (agent != null) "handoff" else null, expand = it).budget.forRewriteOf(initial)
+                }
+                val accepted = plan.policy.reviewChat(window.resources, request.budget, next.budget) &&
+                    (expanded == null || !request.budget.canSendChat || plan.policy.reviewChat(window.resources, request.budget, expanded))
+                research?.record {
+                    ResearchEvent.Review(request.budget.localTokens, next.budget.localTokens, accepted, expanded?.localTokens)
+                }
                 if (accepted) {
                     request = next
                     candidate = compressed

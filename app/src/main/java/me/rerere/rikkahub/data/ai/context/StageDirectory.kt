@@ -112,9 +112,9 @@ internal fun ContextHistory.relevantStage(candidates: List<ContextCheckpoint> = 
  * If there is no safe late turn boundary, retain the original front placement. */
 internal class StagePresentation(val header: String, val detail: String? = null, val question: Uuid? = null)
 
-internal fun ContextHistory.stagePresentation(): StagePresentation? {
+internal fun ContextHistory.stagePresentation(expand: Uuid? = null): StagePresentation? {
     val applied = stages.filter { it.applied }
-    val focus = relevantStage(applied) ?: return baseline?.let { StagePresentation(it.handoff) }
+    val focus = applied.firstOrNull { it.id == expand } ?: relevantStage(applied) ?: return baseline?.let { StagePresentation(it.handoff) }
     val question = if (applied.size > 1) facts.question else null
     val detail = "[Stage ${focus.stageRef}]\n${focus.handoff}"
     val header = buildString {

@@ -129,11 +129,15 @@ class CompressionSummaryTest {
 
     @Test
     fun `never accept partial summaries from providers`() {
-        listOf("length", "MAX_TOKENS", "max_output_tokens", "incomplete: limit").forEach {
+        listOf("length", "MAX_TOKENS", "max_output_tokens", "incomplete: limit", "cancelled", "pause_turn",
+            "continuation", "requires_continuation", "refusal", "content_filter", "safety", "tool_use",
+            "requires_action", "tool_calls", "failed", "in_progress").forEach {
             assertTrue(isIncompleteHandoff(it))
         }
         assertFalse(isIncompleteHandoff("stop"))
         assertFalse(isIncompleteHandoff(null))
+        assertFalse(isIncompleteHandoff("end_turn"))
+        assertFalse(isIncompleteHandoff("stop_sequence"))
     }
 
     @Test

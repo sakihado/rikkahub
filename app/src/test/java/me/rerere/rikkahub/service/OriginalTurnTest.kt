@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.generateCompression
+import me.rerere.rikkahub.data.ai.requireHandoff
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.InputReport
 import me.rerere.rikkahub.data.ai.context.inputReport
@@ -1283,6 +1285,8 @@ class OriginalTurnTest {
         notes: Boolean = false,
         regenerate: Uuid? = null,
         journal: ContextJournal? = null,
+        summarize: suspend (ChatTurnContext, List<UIMessage>, String, me.rerere.rikkahub.data.ai.context.ContextTrace) -> String =
+            { _, _, _, _ -> error("unexpected summary") },
         observe: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
     ): List<RequestBudget> {
         val budgets = mutableListOf<RequestBudget>()
@@ -1304,7 +1308,7 @@ class OriginalTurnTest {
             }
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
                 { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
-            val maintenance = SessionContext(live, context, { _, _, _, _ -> error("unexpected summary") }, "summary",
+            val maintenance = SessionContext(live, context, summarize, "summary",
                 journal = journal, onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
@@ -2288,7 +2292,7 @@ class OriginalTurnTest {
             val records = root.listFiles()!!.flatMap { it.readLines() }
             assertFalse(records.any { secret in it || "call:wrong" in it })
             val events = records.map { kotlinx.serialization.json.Json.decodeFromString<ResearchRow>(it).event }
-            assertEquals(listOf(9, 9, 9), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
+            assertEquals(listOf(10, 10, 10), events.filterIsInstance<ResearchEvent.Prepare>().map { it.policyVersion })
             assertEquals(2, events.filterIsInstance<ResearchEvent.Staged>().single().refs.size)
             assertEquals(2, events.filterIsInstance<ResearchEvent.Work>().single { it.use == WorkUse.COMMITTED }.processed.size)
             assertEquals(moved, events.filterIsInstance<ResearchEvent.Changes>().flatMap { it.items }.count {
@@ -3473,6 +3477,130 @@ class OriginalTurnTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test fun successfulAutomaticSummaryCommitsAfterReservation() = automaticReservation(false)
+    @Test fun failedReservationWritePreventsIndependentCall() = automaticReservation(true)
+
+    private fun automaticReservation(failWrite: Boolean) = scenario("old") {
+        val settings = bindSettings(model.copy(contextLength = 128000))
+        live.update { it.bindConfig(settings) }
+        send = { text("证".repeat(24000)) }
+        completed(turn())
+        submit("recent")
+        send = { text("近".repeat(5000)) }
+        completed(turn())
+        submit("next")
+        live.update { it.copy(contextState = ConversationContext(policy = ConversationContextPolicy(strictInputTokens = 26000))) }
+        var writes = 0
+        var calls = 0
+        fault = { value ->
+            if (value.contextState.lastUnproductiveSource != null) {
+                writes++
+                if (failWrite) error("reservation not durable")
+            }
+        }
+        send = { text("finished") }
+        val outcome = runCatching {
+            preparedTurn(settings, summarize = { _, _, _, _ ->
+                calls++
+                assertNotNull(chat.contextState.lastUnproductiveSource)
+                assertTrue(chat.contextState.checkpoints.isEmpty())
+                "carry these facts"
+            })
+        }
+        assertEquals(1, writes)
+        if (failWrite) {
+            assertTrue(outcome.isFailure)
+            assertEquals(0, calls)
+            assertEquals(2, requests.size)
+        } else {
+            assertTrue(outcome.getOrThrow().single().canSendChat)
+            assertEquals(1, calls)
+            assertEquals(3, requests.size)
+            val sent = requests.last().joinToString { it.toText() }
+            assertTrue("carry these facts" in sent && "证".repeat(500) !in sent)
+        }
+        val persisted = database.reopen(chat.id).contextState
+        assertNull(persisted.lastUnproductiveSource)
+        assertEquals(calls, persisted.checkpoints.size)
+    }
+
+    @Test fun reviewTruncatedAcrossReopen() = failedSummary(true)
+    @Test fun reviewOversizedAcrossReopen() = failedSummary(false)
+
+    private fun failedSummary(cut: Boolean) = scenario("old") {
+        val settings = bindSettings(model.copy(contextLength = 128000))
+        live.update { it.bindConfig(settings) }
+        send = { text("证".repeat(24000)) }
+        completed(turn())
+        submit("recent")
+        send = { text("近".repeat(5000)) }
+        completed(turn())
+        submit("next")
+        live.update { it.copy(contextState = ConversationContext(policy = ConversationContextPolicy(strictInputTokens = 26000))) }
+        var calls = 0
+        repeat(2) { attempt ->
+            val error = runCatching {
+                preparedTurn(settings, regenerate = if (attempt == 0) null else chat.replyNode!!.id, summarize = { target, history, prompt, _ ->
+                    calls++
+                    val step = target.meter.prepareCompressionStep(me.rerere.rikkahub.data.ai.compressionMessages(history, prompt),
+                        target.chatParams(emptyList()), target.providerSetting, 26000)
+                    println("summary input=${step.budget.inputTokens} goal=${prompt.substringAfter("about ").take(12)}")
+                    if (cut) throw ContextStateException("INCOMPLETE_HANDOFF", "cut")
+                    "摘".repeat(24500)
+                })
+            }.exceptionOrNull()
+            assertTrue(chat.contextState.lastUnproductiveSource != null)
+            println("blocked cut=$cut attempt=$attempt error=${(error as? ContextStateException)?.errorCode} calls=$calls")
+            assertTrue(error is ContextStateException)
+            assertEquals(2, requests.size)
+            val persisted = database.reopen(chat.id)
+            assertEquals(chat.contextState.lastUnproductiveSource, persisted.contextState.lastUnproductiveSource)
+            open(persisted)
+        }
+        assertEquals(1, calls)
+        assertTrue(chat.contextState.checkpoints.isEmpty())
+    }
+
+    @Test fun reviewResponseTerminal() = scenario {
+        val route = a.copy(useResponseApi = true)
+        val body = "生产禁用，除非"
+        val original = UIMessage.assistant("原件".repeat(5000))
+        val history = ContextHistory(listOf(UIMessage.user("past"), original, UIMessage.user("current")), ConversationContext())
+        for (status in listOf("incomplete", "cancelled", "refusal", "unfinished_message", "completed")) {
+            val delta = """data: {"type":"response.output_text.delta","item_id":"x","delta":"$body"}"""
+            val refusal = if (status == "refusal") "data: {\"type\":\"response.refusal.done\"}\n\n" else ""
+            val terminal = if (status == "refusal" || status == "unfinished_message") "completed" else status
+            val output = if (status == "unfinished_message") """[{"type":"message","status":"incomplete"}]""" else "[]"
+            val end = """data: {"type":"response.$terminal","response":{"id":"x","status":"$terminal","output":$output,"usage":{"input_tokens":522,"output_tokens":7}}}"""
+            val posts = httpFixture(route, true) { 200 to "$delta\n\n$refusal$end\n\n" }
+            val before = ledger.records.size
+            val billed = UsageRecorder(ledger, scope).wrap(checkNotNull(transport), UsageTag(UsageSource.COMPRESSION, conversationId = chat.id))
+            val manager = me.rerere.rikkahub.data.ai.context.ContextManager(route, manualModel = model, meter = AppRequestMeter) { cut, _ ->
+                val request = me.rerere.rikkahub.data.ai.compressionMessages(cut.render(), "Summarize.")
+                val req = AppRequestMeter.prepareCompressionStep(request, TextGenerationParams(model), route)
+                val response = billed.generateCompression(route, req.step, true)
+                assertEquals(body, response.message.toText())
+                response.requireHandoff(route) { "unexpected tool" }
+            }
+            val outcome = runCatching { manager.compact(history, 1, "") }
+            runCurrent()
+            assertEquals(1, posts.size)
+            val usage = ledger.records.drop(before).single()
+            assertEquals(522, usage.promptTokens)
+            assertEquals(7, usage.completionTokens)
+            val accepted = status == "completed"
+            if (!accepted) assertEquals("INCOMPLETE_HANDOFF", (outcome.exceptionOrNull() as ContextStateException).errorCode)
+            val next = outcome.getOrElse { history }
+            assertEquals(accepted, next.stages.isNotEmpty())
+            val outgoing = ContextBaselineWorkloads.offlineCompiler(route, model)
+                .preparation(route, TextGenerationParams(model), null, AppRequestMeter)(ContextProjection(next))
+            val wire = ContextBaselineWorkloads.captureWireBody(route, outgoing.step)
+            assertEquals(accepted, body in wire)
+            assertEquals(!accepted, "原件".repeat(2000) in wire)
+            println("terminal $status accepted=$accepted main=${outgoing.budget.inputTokens} usage=522+7")
         }
     }
 }

@@ -214,13 +214,14 @@ internal class HistoryCandidates(
         }
         // Changing intent, pressure or focus is not new evidence. Only an explicit user
         // confirmation may retry a previously unproductive handoff of the very same work.
-        val source = if (input.mode == SelectionMode.HANDOFF) null else plan.evidenceSource() ?: return null
+        val source = if (input.mode == SelectionMode.HANDOFF) null else plan.evidenceSource(history) ?: return null
         val changes = plan.slices.flatMap { slice ->
             slice.parts.map { index -> MaterialChange(candidate.effective(candidate.units(slice.messageId)[index]), Presentation.COVERED) }
         }
-        // Only a priced comparison needs the exact position of the first compiled difference.
+        // Unpriced comparisons also need the exact position of the first compiled difference.
         // A marker is never offered for adoption and never goes to a provider.
-        val prefix = if (input.automatic && base.budget.canSendChat && input.outlook?.rates != null && remeasure != null) {
+        val prefix = if (input.automatic && base.budget.canSendChat && remeasure != null &&
+            input.outlook?.compare(base.budget, base.budget)?.baseline?.reuse?.possible != null) {
             try {
                 val marker = candidate.compacted(plan.count, "[proposed stage]", plan.batch, plan.slices,
                     automatic = true, offset = plan.offset, retained = plan.retained)

@@ -96,7 +96,7 @@ internal sealed interface ResearchEvent {
     data class Summary(val input: Measurement) : ResearchEvent
 
     @Serializable @SerialName("review")
-    data class Review(val local: Int, val generated: Int, val accepted: Boolean) : ResearchEvent
+    data class Review(val local: Int, val generated: Int, val accepted: Boolean, val expanded: Int? = null) : ResearchEvent
 
     @Serializable @SerialName("result")
     data class Result(

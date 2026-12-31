@@ -276,15 +276,16 @@ internal class AutomaticSelection(private val limits: SelectionTargets, private 
             offers.reuse(local, true)?.takeIf { it.budget.improves(local.budget) }?.let { local = it; relaxed = true }
         }
         val wait = local === offers.original && paths.size > 1 && !emergency
+        val deferred = if (!wait) null else if (batch) "wait_batch" else "rewrite_cost"
+        val blocked = preferred != null && local.budget.inputTokens > preferred && !wait && paths.size == 1
+        val selection = Selection(local, reason = reason, deferred = deferred, relaxed = relaxed)
+        val result = forecast.withHandoff(limits, offers, selection)
+        local = result.local
         val selected = paths.firstOrNull { it.option === local } ?: run {
             measure(local, if (local.changes.any { it.to == Presentation.COVERED }) Comparison.REUSE else Comparison.TRIM)
             paths.last()
         }
         offers.observer?.let { observer -> paths.forEach { observer.evaluated(it.kind, it === selected, it.estimate) } }
-        val deferred = if (!wait) null else if (batch) "wait_batch" else "rewrite_cost"
-        val blocked = preferred != null && local.budget.inputTokens > preferred && !wait && paths.size == 1
-        val selection = Selection(local, reason = reason, deferred = deferred, relaxed = relaxed)
-        val result = forecast.withHandoff(limits, offers, selection)
-        return if (blocked && result.handoff == null && result.local === local) result.copy(reason = "protected_floor") else result
+        return if (blocked && result.handoff == null && result.local === selection.local) result.copy(reason = "protected_floor") else result
     }
 }

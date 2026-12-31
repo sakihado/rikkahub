@@ -113,11 +113,10 @@ internal suspend fun ContextHistory.applyCommand(
             val invalid = ids.flatMapTo(mutableSetOf(), ::affectedHandoffs)
             return copy(state = state.copy(
                 excludedMessages = state.excludedMessages + card.id,
-                work = state.work.filterNot { it.branch.any(ids::contains) },
+                work = state.work.excluding(ids),
                 checkpoints = state.checkpoints.filterNot { it.id in invalid },
                 pins = state.pins.filterNotTo(mutableSetOf()) { it.messageId in ids },
                 retain = state.retain.filterNotTo(mutableSetOf()) { it.source.messageId in ids },
-                lastUnproductiveSource = null,
             ))
         }
         if (command.action == ContextAction.INCLUDE) {
@@ -126,7 +125,7 @@ internal suspend fun ContextHistory.applyCommand(
             }
             val invalid = skipped.flatMapTo(mutableSetOf()) { setOf(it.id) + state.descendants(it.id) }
             return copy(state = state.copy(excludedMessages = state.excludedMessages - card.id,
-                checkpoints = state.checkpoints.filterNot { it.id in invalid }, lastUnproductiveSource = null))
+                checkpoints = state.checkpoints.filterNot { it.id in invalid }))
         }
         if (command.action == ContextAction.TRIM) return trim(ids)
         var current = this
@@ -202,11 +201,10 @@ internal suspend fun ContextHistory.applyCommand(
                 decisionReferences = next.decisionReferences.filterNotTo(mutableSetOf()) {
                     it.source.messageId == message.id || it.anchor == message.id
                 },
-                work = next.work.filterNot { message.id in it.branch },
+                work = next.work.excluding(setOf(message.id)),
                 checkpoints = next.checkpoints.filterNot { it.id in invalid },
                 pins = next.pins.filterNotTo(mutableSetOf()) { it.messageId == message.id },
                 retain = next.retain.filterNotTo(mutableSetOf()) { it.source.messageId == message.id },
-                lastUnproductiveSource = null,
             )
         }
         ContextAction.INCLUDE -> {
@@ -222,7 +220,6 @@ internal suspend fun ContextHistory.applyCommand(
             next = next.copy(
                 excludedMessages = next.excludedMessages - message.id,
                 checkpoints = next.checkpoints.filterNot { it.id in invalid },
-                lastUnproductiveSource = null,
             )
         }
         ContextAction.PREVIEW, ContextAction.READ -> error("只读命令不能提交")

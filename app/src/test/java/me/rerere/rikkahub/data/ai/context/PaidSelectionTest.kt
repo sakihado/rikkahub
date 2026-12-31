@@ -136,4 +136,113 @@ class PaidSelectionTest {
         assertEquals(cut.inputTokens, outgoing.budget.inputTokens)
         assertTrue(cut.estimatedNetTokens in 17000..19000)
     }
+
+    @Test fun reviewEmergency() = runTest {
+        val route = ContextBaselineWorkloads.defaultResponsesProvider()
+        val log = UIMessagePart.Tool("recent", "workspace_read_file", "{}", listOf(UIMessagePart.Text("查".repeat(6000))), stepIndex = 1)
+        val last = log.copy(toolCallId = "last", output = listOf(UIMessagePart.Text("latest")), stepIndex = 2)
+        val reply = UIMessage.assistant("").copy(parts = listOf(log, last), committedPartCount = 2)
+        val rows = listOf(UIMessage.user("past"), UIMessage.assistant("证".repeat(12000)), UIMessage.user("recent"),
+            UIMessage.assistant("近".repeat(5000)), current, reply)
+        val results = listOf(false to false, true to false, true to true).map { (allowed, cut) ->
+            val history = ContextHistory(rows, state.copy(policy = state.policy.copy(keepRecentAgentSteps = 2, strictInputTokens = 20500, allowHandoff = allowed)))
+            val events = mutableListOf<ResearchEvent>()
+            val observer = ContextResearch({ true }, { events += it }, { error("lost record") })
+            var calls = 0
+            val result = runCatching {
+                ContextManager(route, meter = AppRequestMeter) { _, _ ->
+                    calls++
+                    if (cut) throw ContextStateException("INCOMPLETE_HANDOFF", "length")
+                    "摘".repeat(50)
+                }.prepare(history, {}, research = observer) {
+                    StepRequest(it.render().requestHistory(), settings).measure(route, meter = AppRequestMeter)
+                }
+            }
+            val prepared = result.getOrNull()
+            val record = checkNotNull(prepared?.record)
+            println("emergency $allowed/$cut before=${record.before} local=${record.afterTrim} calls=$calls main=${record.after}")
+            assertTrue(record.before > 20500 && record.after <= 20500 && record.afterTrim == record.after)
+            assertTrue(events.filterIsInstance<ResearchEvent.Candidate>().none { it.summaryInput != null })
+            prepared?.let { ContextBaselineWorkloads.captureWireBody(route, it.request) } to calls
+        }
+        assertNotNull(results.first().first)
+        assertTrue(results.all { it == results.first() && it.second == 0 })
+        assertTrue("证".repeat(1000) in results.first().first!!)
+    }
+
+    @Test fun reviewLongStage() = runTest {
+        val prior = listOf(UIMessage.user("another stage"), UIMessage.assistant("字".repeat(1000)))
+        val both = ContextHistory(prior + source.original, state).compacted(2, "calendar")
+        for (size in listOf(200, 24500)) {
+            val decisions = listOf("calendar", "archive").map { focus ->
+                val h = both.copy(original = both.original.dropLast(1) + UIMessage.user(focus))
+                var calls = 0
+                val events = mutableListOf<ResearchEvent>()
+                val research = ContextResearch({ true }, { events += it }, { error("missing record") })
+                val result = ContextManager(null) { _, _ -> calls++; "archive" + "摘".repeat(size) }.prepare(h, {}, research = research) {
+                    val req = StepRequest(it.render().requestHistory(), settings).measure(null, trackPrefix = true)
+                    req.copy(budget = req.budget.copy(reportedBase = req.budget.inputTokens))
+                }
+                val review = events.filterIsInstance<ResearchEvent.Review>().single()
+                val offer = events.filterIsInstance<ResearchEvent.Candidate>().single { it.summaryInput != null }
+                println("stage $focus $size calls=$calls input=${offer.summaryInput} target=${offer.summaryOutput} $review final=${result.budget.inputTokens}")
+                if (focus == "calendar") assertTrue(checkNotNull(review.expanded) > review.generated)
+                if (size == 24500) assertTrue(result.request.messages.any { "证".repeat(1000) in it.toText() })
+                assertEquals(1, calls)
+                result.record?.result
+            }
+            assertEquals(List(2) { if (size == 200) "handoff" else "insufficient_gain" }, decisions)
+        }
+    }
+
+
+    @Test fun sameEvidenceAcrossAgentAutomaticAndExplicitRetry() = runTest {
+        val script = "command".repeat(800)
+        val tool = UIMessagePart.Tool("old", "workspace_shell", script,
+            output = listOf(UIMessagePart.Text("log".repeat(1800))), stepIndex = 1)
+        val reply = UIMessage.assistant("").copy(parts = listOf(tool, UIMessagePart.Text("证".repeat(24000))))
+        val recent = UIMessage.assistant("").copy(parts = listOf(tool.copy(toolCallId = "new", input = "{}",
+            output = listOf(UIMessagePart.Text("latest"))), UIMessagePart.Text("近".repeat(5000))))
+        val history = ContextHistory(listOf(UIMessage.user("old"), reply, UIMessage.user("recent"), recent, current), state)
+        val target = history.trimCandidates(history.trimStats(null)).single { it.messageId == reply.id }
+        var calls = 0
+        val manager = ContextManager(null) { _, _ ->
+            calls++
+            if (calls == 1) error("returned incomplete result")
+            "verified summary"
+        }
+        suspend fun prepare(h: ContextHistory, agent: AgentCompaction? = null) = manager.prepare(h, {}, agent = agent) {
+            val step = StepRequest(it.render().requestHistory(), settings).measure(null)
+            step.copy(budget = step.budget.copy(reportedBase = step.budget.inputTokens))
+        }
+        val first = prepare(history, AgentCompaction("review", "investigation"))
+        assertEquals("handoff_failed", first.record?.result)
+        val saved = history.copy(state = first.state.withRecord(checkNotNull(first.record)))
+        for (fold in listOf(false, true)) {
+            val changed = saved.trimmed(listOf(target.copy(foldCall = fold)), manual = true)
+            assertEquals("same_source", prepare(changed).record?.result)
+            val agent = prepare(changed, AgentCompaction("another reason", "another focus"))
+            assertEquals("same_source", agent.record?.result)
+            assertTrue(agent.request.messages.any { "no new evidence" in it.toText() })
+        }
+        assertEquals(1, calls)
+        val explicit = manager.compact(saved, 1, "explicitly confirmed", range =
+            HandoffRange.Messages(saved.original.first().id, reply.id))
+        assertEquals(2, calls)
+        assertEquals("verified summary", explicit.stages.single().handoff)
+    }
+
+    @Test fun failedReservationCannotDispatch() = runTest {
+        var calls = 0
+        val manager = ContextManager(null) { _, _ -> calls++; "result" }
+        val failure = IllegalStateException("reservation not committed")
+        val attempt = runCatching {
+            manager.prepare(source, {}, agent = AgentCompaction("phase", "decision"), reserveHandoff = { throw failure }) {
+                StepRequest(it.render(), settings).measure(null)
+            }
+        }
+        assertSame(failure, attempt.exceptionOrNull())
+        assertEquals(0, calls)
+    }
+
 }

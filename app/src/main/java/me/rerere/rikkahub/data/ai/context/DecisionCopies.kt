@@ -7,30 +7,27 @@ import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.model.DecisionReference
 import kotlin.uuid.Uuid
 
-/** Only a verbatim personal opening, separately present in a surviving, closed-phase decision.
- * Never certify a paraphrase, assent with an external definition, a supplement or part of a row.
- * Recomputed from visible originals and resolved work, never from the previous rendered view. */
+/** The first original, never the first *visible* row. A later quote can be an assent to
+ * earlier definitions, even if the defining material is now summarized or excluded. */
+internal fun ContextHistory.independentOpening(row: UIMessage) = branch.firstOrNull()?.id == row.id &&
+    row.startsTurn && row.personalInput && row.originalSite?.imported != true
+
 internal fun ContextHistory.decisionCopies(): Map<Uuid, DecisionReference> {
-    if (work.decisionChanges.isEmpty() || work.phaseEnd == null) return emptyMap()
-    val decisions = work.decisionChanges.values.groupBy { it.patch.decision?.source }
-    val end = checkNotNull(work.phaseEnd)
-    return buildMap {
-        for (row in modelBranch.take(facts.current)) {
-            if (!row.startsTurn || !row.personalInput || row.originalSite?.imported == true) continue
-            val text = row.parts.singleOrNull() as? UIMessagePart.Text ?: continue
-            if (!text.metadata.isNullOrEmpty() || text.text.length !in 96..600 || summary(row) != null) continue
-            val ref = row.bodyRef()
-            if (ref in work.active || row.hasUncommittedParts) continue
-            val change = decisions[ref]?.singleOrNull() ?: continue
-            val decision = checkNotNull(change.patch.decision)
-            if (decision.basis != null || decision.text != text.text || decision.scope.isNullOrBlank()) continue
-            val anchor = change.branch.last()
-            if (excluded(anchor) || change.branch.lastIndex !in (position(row) + 1)..end.branch.lastIndex ||
-                change.branch.size == end.branch.size && change.throughParts > end.throughParts) continue
-            val version = fingerprint("${change.version}:${decision.id}:${decision.scope}")
-            put(row.id, DecisionReference(row.bodySource(), anchor, version))
-        }
-    }
+    val end = work.phaseEnd ?: return emptyMap()
+    val row = branch.firstOrNull() ?: return emptyMap()
+    if (!independentOpening(row) || excluded(row.id) || facts.current == 0) return emptyMap()
+    val text = row.parts.singleOrNull() as? UIMessagePart.Text ?: return emptyMap()
+    if (!text.metadata.isNullOrEmpty() || text.text.length !in 96..600 || summary(row) != null) return emptyMap()
+    val ref = row.bodyRef()
+    if (ref in work.active || row.hasUncommittedParts) return emptyMap()
+    val change = work.decisionChanges.values.singleOrNull { it.patch.decision?.source == ref } ?: return emptyMap()
+    val decision = checkNotNull(change.patch.decision)
+    if (decision.target != null || decision.basis != null || decision.text != text.text || decision.scope.isNullOrBlank()) return emptyMap()
+    val anchor = change.branch.last()
+    if (excluded(anchor) || change.branch.lastIndex !in 1..end.branch.lastIndex ||
+        change.branch.size == end.branch.size && change.throughParts > end.throughParts) return emptyMap()
+    val version = fingerprint("${change.version}:${decision.id}:${decision.scope}")
+    return mapOf(row.id to DecisionReference(row.bodySource(), anchor, version))
 }
 
 internal fun UIMessage.decisionPointer(): UIMessage {

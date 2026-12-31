@@ -737,12 +737,19 @@ internal fun resolveResponseProviderCapabilities(
 internal fun JsonObject.unfinishedCall(): String? =
     this["status"]?.jsonPrimitive?.contentOrNull?.takeUnless { it == "completed" }
 
+internal fun JsonObject.hasRefusal(): Boolean = this["type"]?.jsonPrimitive?.contentOrNull == "refusal" ||
+    (this["content"] as? JsonArray)?.any { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == "refusal" } == true
+
 internal fun JsonObject?.responseFinish(unfinishedCall: String?, event: String? = null): String? {
     if (event == "cancelled") return event
+    val unfinishedMessage = (this?.get("output") as? JsonArray)?.firstNotNullOfOrNull { element ->
+        val item = element as? JsonObject ?: return@firstNotNullOfOrNull null
+        if (item.hasRefusal()) "refusal" else item.takeIf { it["type"]?.jsonPrimitive?.contentOrNull == "message" }?.unfinishedCall()
+    }
     val status = this?.get("status")?.jsonPrimitive?.contentOrNull ?: event
     if (status == "incomplete" || event == "incomplete") {
         val details = this?.get("incomplete_details") as? JsonObject
         return details?.get("reason")?.jsonPrimitive?.contentOrNull?.let { "incomplete:$it" } ?: "incomplete"
     }
-    return if (status == null || status == "completed") unfinishedCall ?: status else status
+    return if (status == null || status == "completed") unfinishedMessage ?: unfinishedCall ?: status else status
 }

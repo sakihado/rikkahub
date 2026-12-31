@@ -10,7 +10,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.history.evidence
 import me.rerere.rikkahub.data.ai.isPrefill
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ContextCheckpoint
@@ -33,8 +33,8 @@ internal data class ContextProjection(
     private val stage: StagePresentation? = checkpoint?.let { StagePresentation(it.handoff) },
     val summaryTarget: Int? = null,
 ) {
-    constructor(history: ContextHistory, compactionResult: String? = null) : this(
-        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.stagePresentation(),
+    constructor(history: ContextHistory, compactionResult: String? = null, expand: kotlin.uuid.Uuid? = null) : this(
+        history.appliedCheckpoint, history.withWorkSnapshot(compactionResult), history.stagePresentation(expand),
     )
 
     fun render(): List<UIMessage> {
@@ -79,6 +79,12 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
         val note = UIMessagePart.Text(content).verbatim().from(ProjectedText.MOVING_NOTE)
         notes[at] = origin.requestNote(kind, content).copy(parts = listOf(note))
     }
+    // Share the reader's committed/derived filtering and unique alias rule. Avoid indexing
+    // the branch unless a covered answer actually has a retained supplement.
+    val readable by lazy {
+        modelBranch.evidence().filter { it.name != null }.groupBy { it.ref }.values.mapNotNull { it.singleOrNull() }
+            .associate { it.location to it.ref }
+    }
     // Keep the temporal boundary even if the generated prose omits it or another stage gets focus.
     for (stage in stages) {
         if (!stage.applied) continue
@@ -89,11 +95,12 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
             fun locator(slice: StageEvidence): String? {
                 val item = byId.getValue(slice.messageId)
                 if (item.answerOrInput != row.answerOrInput) return null
-                val tool = slice.parts.firstOrNull { item.parts[it] is UIMessagePart.Tool } ?: return null
-                return item.historyRef(tool)
+                return slice.parts.firstNotNullOfOrNull { index ->
+                    readable[item.id to index]?.takeIf { item.parts[index] is UIMessagePart.Tool && !units(item.id)[index].withheld }
+                }
             }
-            val before = evidence.take(i).asReversed().firstNotNullOfOrNull(::locator)
-            val after = evidence.drop(i + 1).firstNotNullOfOrNull(::locator)
+            val before = (i - 1 downTo 0).firstNotNullOfOrNull { locator(evidence[it]) }
+            val after = (i + 1 until evidence.size).firstNotNullOfOrNull { locator(evidence[it]) }
             insert(row, "supplement", "[${stage.stageRef}: preceding user supplement effective here, not retroactively" +
                 (before?.let { "; after $it" } ?: "") + (after?.let { "; before $it" } ?: "") + ".]")
         }

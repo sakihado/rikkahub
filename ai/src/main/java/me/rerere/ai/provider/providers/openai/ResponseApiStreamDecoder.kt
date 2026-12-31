@@ -37,6 +37,10 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             state.abort()
             throw failure
         }
+        if ((eventType ?: event.event)?.startsWith("response.refusal.") == true ||
+            (payload["item"] as? JsonObject)?.hasRefusal() == true || (payload["part"] as? JsonObject)?.hasRefusal() == true) {
+            state.unfinishedOutput = "refusal"
+        }
         val terminal = when {
             eventType == "response.cancelled" || event.event == "response.cancelled" -> "cancelled"
             eventType == "response.incomplete" || event.event == "response.incomplete" -> "incomplete"
@@ -128,6 +132,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             "response.output_item.done" -> {
                 val item = payload["item"]?.jsonObject ?: error("chunk item not found")
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
+                if (type == "message") state.unfinishedOutput = state.unfinishedOutput ?: item.unfinishedCall()
                 val id = item.itemIdOrCallId() ?: error("chunk id not found")
                 when (type) {
                     "reasoning" -> {
@@ -146,7 +151,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         addAll(state.endImage(id))
                     }
                     "function_call" -> {
-                        state.unfinishedCall = state.unfinishedCall ?: item.unfinishedCall()
+                        state.unfinishedOutput = state.unfinishedOutput ?: item.unfinishedCall()
                         state.endTool(state.toolCallIdsByItemId.remove(id) ?: id)
                     }
                     "function_call_output" -> functionCallOutput(item)
@@ -214,7 +219,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
     private fun parseTerminalResponse(response: JsonObject?, event: String): List<StreamChunk> {
         // Some gateways send the final item status only in response.output.
-        val unfinished = state.unfinishedCall ?: (response?.get("output") as? JsonArray)?.firstNotNullOfOrNull {
+        val unfinished = state.unfinishedOutput ?: (response?.get("output") as? JsonArray)?.firstNotNullOfOrNull {
             val item = it as? JsonObject
             if (item?.get("type")?.jsonPrimitive?.contentOrNull == "function_call") item.unfinishedCall() else null
         }
@@ -248,7 +253,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     }
 
     private class ResponseStreamState {
-        var unfinishedCall: String? = null
+        var unfinishedOutput: String? = null
         val toolCallIdsByItemId = mutableMapOf<String, String>()
         val toolCallIdsByOutputIndex = mutableMapOf<Int, String>()
         val toolIdsWithInput = mutableSetOf<String>()
@@ -381,7 +386,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
         fun finish(
             protocolCompleted: Boolean = true,
-            finishReason: String? = unfinishedCall,
+            finishReason: String? = unfinishedOutput,
             responseId: String? = null,
             model: String? = null,
         ): List<StreamChunk> {

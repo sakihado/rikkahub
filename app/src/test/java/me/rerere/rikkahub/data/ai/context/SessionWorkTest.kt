@@ -701,4 +701,77 @@ class SessionWorkTest {
         assertEquals(first, ContextPlanner.completedPrefixes(mixedRows).single().replyId)
         assertEquals(first, mixedRows.manualTrim(null, 0).state.trimmed.single().messageId)
     }
+
+    @Test fun reviewRetiredDecision() = runTest {
+        val terms = "内部测试允许缓存，生产禁用，除非另有授权。拒绝外发，因为可能包含私有材料。".repeat(4)
+        val opening = UIMessage.user(terms)
+        val initial = ContextHistory(listOf(opening, UIMessage.assistant("noted")), ConversationContext())
+        val decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE, null, terms, "testing", opening.bodyRef())
+        val active = initial.change(WorkPatch(decision = decision)).change(WorkPatch(endPhase = true))
+        val unrelated = UIMessage.user("investigate")
+        val correction = UIMessage.user("所有环境全部禁用")
+        val lookup = old.copy(parts = listOf(tool.copy(toolName = "conversation_read")))
+        val rows = active.original + listOf(unrelated, lookup, correction, UIMessage.assistant("acknowledged"))
+        val reference = active.copy(original = rows).decisionCopies.getValue(opening.id)
+        for (status in WorkDecision.Status.entries.reversed()) {
+            val revision = WorkDecision(Uuid.random().toString(), status, decision.id, correction.toText(), "testing", correction.bodyRef())
+            val h = active.copy(original = rows, state = active.state.copy(decisionReferences = setOf(reference)))
+                .change(WorkPatch(decision = revision))
+            assertFalse(decision.id in h.work.decisions)
+            val excluded = h.applyCommand(ContextCommand(unrelated.id, h.statusFor(unrelated.id)!!.version, ContextAction.EXCLUDE), null)
+            val reopened = h.copy(state = JsonInstant.decodeFromString<ConversationContext>(JsonInstant.encodeToString(excluded.state)))
+            val included = reopened.applyCommand(ContextCommand(unrelated.id, reopened.statusFor(unrelated.id)!!.version,
+                ContextAction.INCLUDE), null)
+            val denied = h.forAccess(me.rerere.rikkahub.data.ai.DataAccess())
+            val originals = rows.associateBy { it.id }
+            val fork = h.copy(state = h.state.copy(work = h.state.forkWork(originals, originals, me.rerere.rikkahub.data.ai.DataAccess())))
+            val edited = h.copy(original = rows.map { if (it == unrelated) it.copy(parts = listOf(UIMessagePart.Text("edit"))) else it })
+            for (snapshot in listOf(reopened, included, denied, fork, edited)) {
+                val rendered = ContextProjection(snapshot).render().joinToString { it.toText() }
+                assertFalse("Task decision ${decision.id}" in rendered || "User decision" in rendered)
+                assertTrue(terms in rendered && correction.toText() in rendered)
+                assertTrue(snapshot.work.decisions.isEmpty())
+            }
+            val alternative = h.copy(original = rows.dropLast(1) + UIMessage.assistant("other branch"))
+            assertEquals(setOf(decision.id), alternative.work.decisions.keys)
+            assertFalse(decision.id in alternative.copy(original = rows).work.decisions)
+            if (status == WorkDecision.Status.ACTIVE) {
+                val later = h.copy(original = rows + UIMessage.user("never") + UIMessage.assistant("ok"))
+                    .change(WorkPatch(decision = revision.copy(id = Uuid.random().toString(), target = revision.id,
+                        status = WorkDecision.Status.EXPIRED)))
+                assertTrue(later.work.decisions.isEmpty())
+                assertTrue(later.forAccess(me.rerere.rikkahub.data.ai.DataAccess()).work.decisions.isEmpty())
+            }
+        }
+    }
+
+    @Test fun reviewExternalDefinition() = runTest {
+        val confirmation = "对，就是 B。执行范围按照上一页方案表中第二列的约定；请保留刚才讨论的那一项例外，否决另一方案的原因也按刚才说的，不用再写一遍。这里我只是确认最终选项，后面的所有阶段都按这一项办，实施前再核实边界，别混用另外那一套。"
+        for (definition in listOf("B: internal only, except audit; reject upload", "B: production only, except staging; reject caching")) {
+            val user = UIMessage.user(confirmation)
+            val prefix = listOf(question, UIMessage.assistant(definition), user)
+            val call = UIMessagePart.Tool("note", SESSION_STATE,
+                """{"action":"decide","confirmed":"$confirmation","scope":"project","source":"last_user"}""",
+                startedAt = Clock.System.now(), outcomeUnknown = true, executionScope = "bound")
+            val row = old.copy(parts = listOf(call))
+            val host = SessionStateTool()
+            val raw = ContextHistory(prefix + row, initial.state)
+            val accepted = runCatching { host.definition("bound") { raw to row.id }.execute(call.inputAsJson()) }.isSuccess
+            // Even already persisted, formerly admitted notes must not certify equivalence.
+            val note = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE, null, confirmation, "project", user.bodyRef())
+            val saved = ContextHistory(prefix + UIMessage.assistant("noted"), initial.state)
+                .change(WorkPatch(decision = note)).change(WorkPatch(endPhase = true))
+            val h = saved.copy(original = saved.original + UIMessage.user("continue"))
+            val hidden = h.compacted(2, "table reviewed")
+            assertFalse(accepted)
+            val excluded = h.applyCommand(ContextCommand(prefix[1].id, h.statusFor(prefix[1].id)!!.version, ContextAction.EXCLUDE), null)
+            for (view in listOf(h, hidden, excluded)) {
+                assertFalse(user.id in view.decisionCopies)
+                val outgoing = ContextProjection(view).render()
+                assertEquals(confirmation, outgoing.first { it.id == user.id }.toText())
+                assertEquals(view === h, outgoing.any { definition in it.toText() })
+            }
+        }
+    }
+
 }

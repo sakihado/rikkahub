@@ -21,12 +21,13 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.context.ACTIVE_LIMIT
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.context.answerOrInput
 import me.rerere.rikkahub.data.ai.context.bodyText
+import me.rerere.rikkahub.data.ai.context.independentOpening
 import me.rerere.rikkahub.data.ai.context.lacksFinalResult
 import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.context.recoverable
-import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.history.HistoryEvidence
 import me.rerere.rikkahub.data.ai.history.bodyRef
 import me.rerere.rikkahub.data.ai.history.evidence
@@ -135,7 +136,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
             Save useful findings, ruled-out causes (with evidence), hypotheses to check and next steps;
             correct stale notes. Prefer alongside independent calls, separately if important. Not every step.
             decide ONLY for explicit user decisions spanning phases of this task: confirmed, scope, source;
-            spell out the decision, link basis for shorthand answers. Never promote temporary requests or reports.
+            spell out the decision, link basis for shorthand or a new decision quoting a whole follow-up. Never promote temporary requests or reports.
             Replace via decide + target; revoke with later user source or expire when no longer applicable.
             end_phase clears phase notes and refs, not decisions or user agreements. No summary or permission.
             activate needed refs; release only removes that dependency. Optional processed: batch completed
@@ -251,7 +252,14 @@ private suspend fun ContextHistory.patch(
                 val question = (part as? UIMessagePart.Tool)?.inputAsJson() as? JsonObject
                 // The answered ask_user reference binds its own question and options, not just “B”.
                 val defined = (question?.get("questions") as? JsonArray)?.isNotEmpty() == true
-                if (!defined && (text !in answer || text.count(Char::isLetterOrDigit) < 6)) throw ToolFailure(BASIS)
+                // A revision has its own target and a supplement its own adoption point.
+                // Both can be noted, neither authorizes replacing the user input. A new
+                // decision quoting a whole follow-up needs an earlier definition.
+                val followUp = "target" !in args && row.originalSite?.supplement != true &&
+                    text == answer.trim() && !independentOpening(row)
+                if (!defined && (text !in answer || text.count(Char::isLetterOrDigit) < 6 || followUp)) {
+                    throw ToolFailure(BASIS)
+                }
             }
             WorkPatch(decision = WorkDecision(Uuid.random().toString(), WorkDecision.Status.ACTIVE,
                 if ("target" in args) target() else null, text, required("scope"), source.ref, basis?.ref))

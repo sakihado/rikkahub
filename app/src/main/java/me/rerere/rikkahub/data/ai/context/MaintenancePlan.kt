@@ -40,13 +40,15 @@ internal class AgentCompaction(reason: String, focus: String, val range: Handoff
 }
 
 // Neither a reworded request nor the growing control traffic in a reply constitutes new evidence.
-internal fun HandoffPlan.evidenceSource(): String? {
-    val evidence = projection.messages.drop(if (batch == null) 0 else 1).mapNotNull { message ->
-        val parts = message.parts.filterNot { part ->
-            part.isDerivedReceipt ||
-                part is UIMessagePart.Reasoning || part is UIMessagePart.Text && part.text.isBlank()
+internal fun HandoffPlan.evidenceSource(history: ContextHistory): String? {
+    val evidence = slices.mapNotNull { slice ->
+        val row = history.byId.getValue(slice.messageId)
+        val versions = slice.parts.mapNotNull { index ->
+            val part = row.parts[index]
+            if (part.isDerivedReceipt || part is UIMessagePart.Reasoning ||
+                part is UIMessagePart.Text && part.text.isBlank()) null else row.blockVersion(index)
         }
-        if (parts.isEmpty()) null else "${message.id}:${message.copy(parts = parts).version()}"
+        if (versions.isEmpty()) null else "${row.id}:${fingerprint(row.role.name + versions.joinToString(":"))}"
     }
     return if (evidence.isEmpty()) null else fingerprint("agent:$evidence")
 }

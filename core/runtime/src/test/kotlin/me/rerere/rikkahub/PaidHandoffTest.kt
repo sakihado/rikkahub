@@ -82,4 +82,24 @@ class PaidHandoffTest {
             replay(95, false, long = false), replay(95, false, gain = 40000),
         ))
     }
+
+    @Test fun unpricedRebuild() {
+        val window = MainInputWindow()
+        val scope = SampleScope("route", listOf(id), emptySet(), null)
+        val original = budget(276000, listOf(head, tail))
+        window.complete(scope, id, original, window.compare(scope, original, original, null, 0),
+            TokenUsage(276000, 10, cachedTokens = 272000), true, 0)
+        val outlook = window.outlook(scope, null, 1)
+        fun accepts(base: RequestBudget, projected: RequestBudget): Boolean {
+            val input = ResourceSnapshot(base, SelectionMode.AUTOMATIC, 270000, null, false,
+                lazyOf(emptyList()), false, true, false, false, false, null, outlook = outlook)
+            return WorkloadPolicy.reviewChat(input, base, projected)
+        }
+        val early = budget(272000, emptyList())
+        val result = listOf(accepts(original, early), accepts(budget(276000, emptyList()), early),
+            accepts(original, budget(32000, emptyList())))
+        println("unknown-price review=$result")
+        assertEquals(listOf(false, true, true), result)
+    }
+
 }

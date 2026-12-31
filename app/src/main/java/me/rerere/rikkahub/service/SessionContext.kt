@@ -155,7 +155,7 @@ internal class SessionContext(
         history.noteOrigins = NoteOrigins()
         research.record {
             val policy = history.state.policy
-            ResearchEvent.Prepare(9, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
+            ResearchEvent.Prepare(10, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
                 policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
                 step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
         }
@@ -199,9 +199,19 @@ internal class SessionContext(
                 policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) })
         }
         var outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
+        // Persist only the canonical source before the independent side effect. Neither a
+        // blocked main request nor process death can make an uncertain purchase replayable.
+        suspend fun reserveHandoff(source: String) {
+            val reserved = history.state.copy(lastUnproductiveSource = source)
+            session.commitContext(history, reserved, reason = ConversationWriteReason.CHECKPOINT) {
+                check(turn.bindingIsCurrent() && reserved.policy.canHandoff)
+            }
+            history = history.copy(state = reserved)
+            validate(history)
+        }
         suspend fun evaluate() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
             rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            chat = turn.inputSource, research = turn.scope.research, outlook = outlook, project = project)
+            chat = turn.inputSource, research = turn.scope.research, outlook = outlook, reserveHandoff = ::reserveHandoff, project = project)
         val prepared = try {
             try {
                 evaluate()

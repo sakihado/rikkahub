@@ -118,18 +118,17 @@ internal fun ContextHistory.resolveWork(): SessionWork {
     val phaseEnds = mutableListOf<WorkChange>()
     for (change in state.work) {
         if (!ids.hasPrefix(change.branch) || change.branch.isEmpty()) continue
-        if (!workSources.matches(change)) {
+        val patch = change.patch
+        val decision = patch.decision
+        // Branch membership authorizes retirement, never disclosure. Removing a grant
+        // cannot undo a committed revision. A missing parent cannot publish a new root.
+        val parent = decision?.target
+        val attached = parent == null || decisions.remove(parent) != null
+        if (!attached || !workSources.matches(change)) {
             noteOrigins?.invalid(change)
             continue
         }
-        val patch = change.patch
-        val decision = patch.decision
         if (decision != null) {
-            // An operation on a missing revision must not turn into an independent decision.
-            if (decision.target != null && decisions.remove(decision.target) == null) {
-                noteOrigins?.invalid(change)
-                continue
-            }
             noteOrigins?.accepted(change)
             if (decision.status == WorkDecision.Status.ACTIVE) decisions[decision.id] = change
             continue
@@ -178,6 +177,20 @@ internal fun ContextHistory.editAgreement(text: String, locked: Boolean, version
     return state.copy(agreements = state.agreements.filterNot { it.branch == nodeIds } + note)
 }
 
+/** Keep no payload, reference, version or authority from a discarded revision. The exact
+ * branch prefix still scopes the retirement, so an earlier alternative remains usable. */
+private fun WorkChange.retirement(): WorkChange? {
+    val revision = patch.decision ?: return null
+    val target = revision.target ?: return null
+    return copy(version = "", patch = WorkPatch(decision = WorkDecision(
+        revision.id, WorkDecision.Status.EXPIRED, target, "",
+    )))
+}
+
+internal fun List<WorkChange>.excluding(ids: Set<Uuid>) = mapNotNull { change ->
+    if (change.branch.any(ids::contains)) change.retirement() else change
+}
+
 /** Forked local attachments have new URLs. Validate originals before rebinding even inactive alternatives. */
 internal fun ConversationContext.forkWork(
     originals: Map<Uuid, UIMessage>,
@@ -189,8 +202,9 @@ internal fun ConversationContext.forkWork(
     fun UIMessage.authorized() = withoutUncommittedPreview().let { access?.projectTools(it) ?: it }
     return work.mapNotNull { change ->
         val source = change.branch.map { originals[it]?.authorized() ?: return@mapNotNull null }
-        if (!workSources(source).matches(change)) return@mapNotNull null
         val copied = change.branch.map { copies[it]?.authorized() ?: return@mapNotNull null }
-        change.copy(version = workSources(copied).version(change.throughParts) ?: return@mapNotNull null)
+        if (!workSources(source).matches(change)) return@mapNotNull change.retirement()
+        val version = workSources(copied).version(change.throughParts) ?: return@mapNotNull change.retirement()
+        change.copy(version = version)
     }
 }

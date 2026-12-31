@@ -1210,4 +1210,63 @@ class OriginalContextTest {
             assertTrue("local-output" in wire(guarded))
         }
     }
+
+    @Test fun reviewMixedLocator() = isolated {
+        val control = call("controller", "session_state")
+        val one = call("before")
+        val two = call("after")
+        val first = step()
+        val second = step(input)
+        val third = step()
+        val before = ModelResponse(first.id, listOf(control, one))
+        val after = ModelResponse(second.id, listOf(two))
+        val tail = call("tail")
+        val saved = repo.insertConversation(chat.append(first, before, result(control, "accepted"), result(one, "prior investigation".repeat(200)),
+            input, second, after, result(two, "subsequent investigation"), third, ModelResponse(third.id, listOf(tail)),
+            result(tail, "current")).copy(contextState = ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))))
+        val result = ContextManager(a, manualModel = model, meter = AppRequestMeter) { _, _ -> "finished" }
+            .compact(ContextHistory(saved), 0, "", range = HandoffRange.Batches(after.id, 1))
+        repo.commitConversation(saved, saved.copy(contextState = result.state))
+        val h = ContextHistory(reopen(saved.id))
+        val body = wire(h)
+        val reader = ConversationHistoryReader(archives, saved.id) { h.modelBranch }
+        for ((side, row, index) in listOf(Triple("after", before.id, 1), Triple("before", after.id, 0))) {
+            val ref = Regex("; $side (t:[a-f0-9]+)").find(body)!!.groupValues[1]
+            val read = reader.read(ref)
+            assertEquals(row, read.source.messageId)
+            assertEquals(index, read.source.partIndex)
+            assertEquals(h.byId.getValue(row).historyRef(index), ref)
+            assertTrue((if (side == "after") "prior investigation" else "subsequent investigation") in read.content)
+        }
+    }
+
+
+    @Test fun onlyControlBeforeConsecutiveSupplements() = isolated {
+        val control = call("controller", "session_state")
+        val one = call("after")
+        val more = input.copy(id = Uuid.random(), parts = text("from here only"))
+        val first = step()
+        val second = step(input, more)
+        val third = step()
+        val before = ModelResponse(first.id, listOf(control))
+        val after = ModelResponse(second.id, listOf(one))
+        val tail = call("tail")
+        val saved = repo.insertConversation(chat.append(first, before, result(control, "accepted"), input, more,
+            second, after, result(one, "post-supplement investigation".repeat(120)), third,
+            ModelResponse(third.id, listOf(tail)), result(tail, "current")).copy(contextState =
+            ConversationContext(policy = ConversationContextPolicy(keepRecentAgentSteps = 1))))
+        val result = ContextManager(a, manualModel = model, meter = AppRequestMeter) { _, _ -> "finished" }
+            .compact(ContextHistory(saved), 0, "", range = HandoffRange.Batches(after.id, 1))
+        val body = wire(result)
+        assertTrue("android-constraint" in body && "from here only" in body)
+        assertFalse("; after t:" in body)
+        val reader = ConversationHistoryReader(archives, saved.id) { result.modelBranch }
+        val refs = Regex("; before (t:[a-f0-9]+)").findAll(body).map { it.groupValues[1] }.toList()
+        assertEquals(2, refs.size)
+        for (ref in refs) {
+            assertEquals(result.byId.getValue(after.id).historyRef(0), ref)
+            assertTrue("post-supplement investigation" in reader.read(ref).content)
+        }
+    }
+
 }

@@ -79,6 +79,7 @@ internal class HistoryEvidence(private val message: UIMessage, private val index
     private val call = part as? UIMessagePart.Tool
     private val server = part as? UIMessagePart.ServerTool
     val name = call?.toolName ?: server?.toolName
+    val location get() = message.id to index
 
     // An answer can be durable before a sibling is approved. Only an actual local
     // ask_user decision is user evidence, never tool output or a diagnostic receipt.

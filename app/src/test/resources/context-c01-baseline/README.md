@@ -715,3 +715,22 @@ rg 'matrix .* b2 |^b2(path)? ' app/build/test-results/testGithubDebugUnitTest/*L
 - `paidOnceAndReviewedAgainstTheChosenLocalRequest`：用同一 24K 旧回答、同一个无工具切点，分别返回 64、11,000、23,900、25,000 字及截断。前两组采用，后三组沿用原本地请求，重入不再付费。切换本地选择器但复用正式付费比较和复核。`samePassFoldIsNotSentOrCreditedAgain` 核对已退出的大参数和结果不回灌，`manualLossDoesNotApplyEvenALocalFallback` 保留极短的负收益反例。以往用数个词触发手动成功的用例改用足够长的原件，仍须到达原来的提交、撤权、停止或重开断言。
 - `exactDecisionAcrossReopen`：真实原件进入 SQLite，复用关闭阶段的逐字决定，按出站引用回读原件。分别改变确认、条件、否决理由、分支和排除，再看请求、恢复和研发记录。轮内交接以「只查 Android 16」在两次工具调用间生效，检查限制原文和前后调用的引用，不依赖生成文本补齐。
 - `sameReleaseAtDifferentPositions`：以相同编译器、前缀口径比较等量退出；每次相对上一次的新增处理量取本次本地估计减共同前缀。两次早改、一次合并、两次靠后改均少 6,000，累计新增处理分别为 51,560、24,281、3,528。只用于区分位置和次数，不预测缓存价格或自动许可正文退出。`switchingStageKeepsTheSharedPrefix` 另核对真实选择、目录、展开和当前问题。
+
+## C08 C09 targeted rework
+
+独立复审从 `7647f8aa` 的失败样本进入，整体仍对照 `6bfe40b1`。本节仅追加复跑入口，不改变冻结负载和预期。串行运行：
+
+```sh
+./tools/fast-check.sh :core:runtime:test --tests '*PaidHandoffTest' --tests '*MaintenanceSelectionTest'
+./tools/fast-check.sh app --tests '*PaidSelectionTest' --tests '*AgentCompactionTest' --tests '*OriginalTurnTest' --tests '*CompressionSummaryTest' --tests '*SessionWorkTest' --tests '*OriginalContextTest' --tests '*StageHandoffTest'
+```
+
+以下为离线夹具，不是线上费用或模型质量评测。输入为本地估计，写作目标不是实际输出用量。除专门的重试和读页用例外不发起重试或回读。主请求仅在能发时计入累计；候选额外编译没有出站。
+
+- `reviewEmergency`：严格上限 20,500，初始 23,255；首审版本禁付后本地 17,274，允许付费却购买 12,886 输入（目标 2,883），模拟返回 50 字后主请求 11,395，累计输入 24,281；截断则阻断。返工后禁付、允许正常返回、允许但将截断三组都只发同一份 17,274，保留历史正文和最后一批，摘要零次。
+- `reviewTruncatedAcrossReopen` / `reviewOversizedAcrossReopen`：严格上限 26,000，本地 29,170，写作目标 5,763。截断（没有可用输出）或返回 24,500 字均不采纳，主请求仍阻断。两次执行间从 SQLite 重开并重新生成，摘要输入分别由两次共 49,772 降为一次 24,886。`successfulAutomaticSummaryCommitsAfterReservation` 和 `failedReservationWritePreventsIndependentCall` 另核对会话主写失败、采纳及重开后预占的清除。`failedReservationCannotDispatch` 和 `sameEvidenceAcrossAgentAutomaticAndExplicitRetry` 检查预占失败零次派发、跨入口更换理由或折叠方式无新证据的回执、明确重试可以再调用一次。
+- `reviewResponseTerminal`：模拟 HTTP 经过真实 Responses 流解码、聚合、用量记录、交接和后续协议编译。相同正文五次单独试验，各一次模拟调用，均记模拟用量 522 输入、7 输出。`incomplete`、`cancelled`、拒绝后 `completed`、最终消息项仍为 `incomplete` 都不落替代，下一次编译保留原文（10,169）；只有单纯 `completed` 形成交接（266）。成功对照只证明协议宣告完成，不表示能判断任意文本的语义完整性。
+- `reviewRetiredDecision` / `reviewExternalDefinition`：撤销、替换和到期遇到排除、重新纳入、同 ID 编辑、换候选、撤权或分叉，分别核对有效决定与仍合法的历史原话。两张方案表配同一长确认，不论上文仍在、已交接或已排除都不拿确认替代定义。正例沿用 `exactDecisionAcrossReopen`，请求只含一份逐字条件、例外和否决理由，新增摘要调用零次；显式读页核验指针，不将测试读页计作模型自主回读。
+- `reviewMixedLocator` / `onlyControlBeforeConsecutiveSupplements`：从最终报文解析 `after` / `before`，由 `ConversationHistoryReader` 核实原件版本、部件及前后调查内容。管理回执混批跳过回执，只有管理回执的一侧没有伪地址，连续补充仍指向正确调查。
+- `unpricedRebuild`：无报价下同样 276K → 272K，额外破坏可复用前缀时拒绝；本地本来就要重建时允许。另验 276K → 32K，不把移出的内容再算作重建。`same276k` 继续核对六组有价对照。
+- `reviewLongStage`：本地 29,268；每组交接一次，输入 24,886、目标 5,763。返回 `archive` 加 200 字，当前目录 5,404，展开 5,603，两种焦点均采用。加 24,500 字，目录仍为 5,404，展开变为 29,903，首审版本仅目录焦点采用，返工后两组都拒绝并保留本地请求。相应累计估计输入为 30,290 / 30,489 和 54,154 / 54,154，未重复扣除已付代价。

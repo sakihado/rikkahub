@@ -78,7 +78,7 @@ class ChatCompletionsAPI(
         val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
 
         val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
-        val finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
+        val finishReason = if (message.refused()) "refusal" else choice["finish_reason"]?.jsonPrimitive?.contentOrNull
         val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
 
         TextGenerationResult(
@@ -760,3 +760,5 @@ internal enum class ReasoningReplayFormat {
     /** Mistral 的 content thinking 块 */
     MISTRAL_THINKING_CHUNK,
 }
+
+internal fun JsonObject.refused() = !(this["refusal"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.isNullOrBlank()

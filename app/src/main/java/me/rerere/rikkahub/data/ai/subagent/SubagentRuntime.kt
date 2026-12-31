@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import kotlin.time.Clock
+import kotlin.time.TimeSource
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,7 +34,10 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.ToolTermination
 import me.rerere.ai.provider.collectTextGeneration
+import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.provider.toolTermination
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -39,11 +45,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.context.RequestMeter
-import me.rerere.rikkahub.data.ai.isIncompleteHandoff
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
-import kotlin.time.Clock
-import kotlin.time.TimeSource
-import kotlin.uuid.Uuid
 
 // The shared budget is partitioned up front: each durable start (including retries) consumes
 // one slice. Unused capacity is not reissued after approval, cancellation or process death.
@@ -258,7 +260,9 @@ internal class SubagentRuntime(
                     usage = usage.sum(partial)
                     partial = null // already charged; finally covers partial streams on cancellation
                     record(ActivityKind.MODEL_RETURNED)
-                    if (isIncompleteHandoff(response.finishReason)) stop("truncated", "Incomplete model response")
+                    val end = response.finishReason
+                    if (providerSetting.requestProtocol().toolTermination(end) == ToolTermination.TRUNCATED ||
+                        end?.lowercase() in setOf("content_filter", "safety")) stop("truncated", "Incomplete model response")
                     return response
                 } finally {
                     usage = usage.sum(partial)

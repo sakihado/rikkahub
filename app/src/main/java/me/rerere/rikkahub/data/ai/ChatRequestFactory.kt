@@ -23,10 +23,14 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.ToolTermination
 import me.rerere.ai.provider.collectTextGeneration
+import me.rerere.ai.provider.requestProtocol
+import me.rerere.ai.provider.toolTermination
 import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -34,13 +38,14 @@ import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
-import me.rerere.rikkahub.data.ai.context.measurement
-import me.rerere.rikkahub.data.ai.context.ResearchEvent
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
 import me.rerere.rikkahub.data.ai.context.RequestMeter
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
 import me.rerere.rikkahub.data.ai.context.TargetQuote
+import me.rerere.rikkahub.data.ai.context.measurement
 import me.rerere.rikkahub.data.ai.context.projectTools
 import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
@@ -68,11 +73,14 @@ private const val TAG = "ChatRequestFactory"
 internal fun ContextProjection.forStep(input: StepInput?): ContextProjection =
     if (input == null) this else copy(messages = input.project(messages))
 
-internal fun isIncompleteHandoff(reason: String?): Boolean {
-    val stop = reason?.lowercase() ?: return false
-    return stop.startsWith("incomplete") || stop in setOf(
-        "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded", "content_filter", "safety",
-    )
+/** Only a complete text turn may replace history. Missing reasons on compatible gateways
+ * are not an explicit non-completion. A complete tool declaration still needs continuation. */
+internal fun isIncompleteHandoff(reason: String?, protocol: ProviderProtocol? = null): Boolean {
+    val end = reason?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return false
+    if (end in setOf("tool_calls", "tool_use", "function_call", "requires_action")) return true
+    if (end == "stop_sequence" && (protocol == null || protocol == ProviderProtocol.CLAUDE_MESSAGES)) return false
+    return if (protocol != null) protocol.toolTermination(end) != ToolTermination.COMPLETE
+    else ProviderProtocol.entries.none { it.toolTermination(end) == ToolTermination.COMPLETE }
 }
 
 internal fun compressionBindingCurrent(
@@ -340,22 +348,22 @@ class ChatRequestFactory(
                 turn.summaryPrices, turn.scope::research,
             )
         }
-        if (isIncompleteHandoff(result.finishReason)) {
-            throw me.rerere.rikkahub.data.ai.context.ContextStateException(
-                "INCOMPLETE_HANDOFF",
-                "Incomplete handoff: ${result.finishReason}",
-            )
+        val summary = result.requireHandoff(turn.providerSetting) {
+            context.getString(R.string.chat_page_compress_tool_call_response)
         }
-        val summary = result.message.compressionSummaryOrNull()
-            ?: throw me.rerere.rikkahub.data.ai.context.ContextStateException(
-                "HANDOFF_TOOL_CALL_REJECTED",
-                context.getString(R.string.chat_page_compress_tool_call_response),
-            )
         trace("handoff_output", me.rerere.rikkahub.data.ai.context.estimateText(summary).toInt())
-        return summary.ifBlank {
-            throw me.rerere.rikkahub.data.ai.context.ContextStateException("EMPTY_HANDOFF", "Failed to generate compressed summary")
-        }
+        return summary
     }
+}
+
+/** Reject after usage accounting and outside network retry. Only this complete result can replace evidence. */
+internal fun TextGenerationResult.requireHandoff(route: ProviderSetting, invalidTool: () -> String): String {
+    if (isIncompleteHandoff(finishReason, route.requestProtocol())) {
+        throw ContextStateException("INCOMPLETE_HANDOFF", "Incomplete handoff: $finishReason")
+    }
+    val text = message.compressionSummaryOrNull()
+        ?: throw ContextStateException("HANDOFF_TOOL_CALL_REJECTED", invalidTool())
+    return text.ifBlank { throw ContextStateException("EMPTY_HANDOFF", "Failed to generate compressed summary") }
 }
 
 /** Shared by idle summary previews, confirmed handoffs and automatic maintenance. */
