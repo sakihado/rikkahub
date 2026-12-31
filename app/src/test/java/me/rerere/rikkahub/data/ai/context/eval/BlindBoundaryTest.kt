@@ -41,6 +41,28 @@ class BlindBoundaryTest {
         check(runCatching { Snapshot.load("{}".toByteArray()) }.isFailure)
     }
 
+    @Test fun pageProbeCountsOverlapAndVersionChangesWithoutRecordingPaths() = runTest {
+        val desk = Desk(source)
+        val read = desk.tools.single { it.name == READ }
+        suspend fun page(first: Int, count: Int) {
+            val result = read.execute(buildJsonObject {
+                put("path", path); put("offset", first); put("limit", count)
+            }).single() as UIMessagePart.Text
+            desk.observePage(result.text)
+        }
+        page(1, 1); page(2, 1) // normal pagination
+        check(desk.readLines == 2L && desk.newLines == 2L && desk.repeatPages == 0)
+        page(1, 2) // new page boundary, no new lines
+        check(desk.readLines == 4L && desk.newLines == 2L && desk.repeatPages == 0)
+        desk.save(path, desk.files.getValue(path), true)
+        page(1, 1); page(3, 1)
+        check(desk.repeatPages == 1 && desk.emptyPages == 1 && desk.newLines == 2L)
+        desk.save(path, "one\nchanged\nthree", true)
+        page(1, 2); page(2, 2)
+        check(desk.readLines == 9L && desk.newLines == 5L && desk.repeatPages == 1)
+        check(Desk(source).newLines == 0L)
+    }
+
     @Test fun invalidScopeIsNotAnEmptySearch() = runTest {
         val desk = Desk(source)
         val tools = desk.tools.associateBy { it.name }

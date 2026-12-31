@@ -27,6 +27,7 @@ import me.rerere.rikkahub.service.*
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import java.io.File
+import java.util.BitSet
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
 
@@ -111,6 +112,8 @@ internal class Progress(private val file: File, private val ordinal: Int) {
                 put("plannedAttempt", exit.funds.attempts + 1)
                 put("writes", desk.writes.size); put("reads", desk.reads.size)
                 put("uniquePaths", desk.reads.distinctBy { it.second }.size)
+                put("repeatPages", desk.repeatPages); put("emptyPages", desk.emptyPages)
+                put("readLines", desk.readLines); put("newLines", desk.newLines)
                 put("toolErrors", desk.errors); put("searches", desk.searches)
                 put("emptySearches", desk.emptySearches); put("truncatedSearches", desk.truncatedSearches)
                 put("repeatSearches", desk.repeatSearches)
@@ -152,6 +155,35 @@ internal class Desk(private val snapshot: Snapshot? = null) {
     @Synchronized fun invalidScope(file: Boolean) {
         if (file) fileAsDir++ else missingDir++
     }
+    // Per-trial only. Keep the same page identity as the post-submission recheck. Line coverage
+    // is per current file version and includes only lines returned by workspace_read_file.
+    private val seenPages = mutableSetOf<String>()
+    private val covered = mutableMapOf<String, BitSet>()
+    var repeatPages = 0
+        private set
+    var emptyPages = 0
+        private set
+    var readLines = 0L
+        private set
+    var newLines = 0L
+        private set
+
+    @Synchronized fun observePage(text: String) {
+        val page = Json.parseToJsonElement(text).jsonObject
+        if (!seenPages.add(fingerprint(page.toString()))) repeatPages++
+        val first = page.string("startLine").toInt() - 1
+        val end = page.string("endLine").toInt()
+        if (first >= end) {
+            emptyPages++
+            return
+        }
+        val lines = covered.getOrPut(page.string("path")) { BitSet() }
+        val before = lines.cardinality()
+        lines.set(first, end)
+        readLines += end - first
+        newLines += lines.cardinality() - before
+    }
+
     private val seenSearches = mutableSetOf<String>()
 
     @Synchronized fun observeSearch(args: String, text: String) {
@@ -178,7 +210,7 @@ internal class Desk(private val snapshot: Snapshot? = null) {
             }
         }
         writes += round to path
-        files[path] = text
+        if (files.put(path, text) != text) covered.remove(path)
         return WorkspaceFileEntry(path, path.substringAfterLast('/'), false, size.toLong(), 0)
     }
 
@@ -256,6 +288,7 @@ internal class Trial(
                     endpoint.hint?.let { throw ToolFailure(it) }
                     tool.execute(args).also { output ->
                         if (tool.name == SEARCH) desk.observeSearch(args.toString(), (output.single() as UIMessagePart.Text).text)
+                        if (tool.name == READ) desk.observePage((output.single() as UIMessagePart.Text).text)
                     }
                 })
                 archive.wrap(monitored).boundTo(local.toolBinding(tool.name), allowed = ::current)

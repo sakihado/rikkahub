@@ -136,6 +136,11 @@ class BlindBatch {
                     }
                 })
                 check(steps.size == 12 && steps.sumOf { it.repeatPath } == 2 && steps.sumOf { it.repeatPage } == 1)
+                val log = root.resolve("trial$index/progress.jsonl").readLines()
+                check(log.none { file in it || "// fixture" in it })
+                val counters = log.map { Json.parseToJsonElement(it).jsonObject }.last { it.string("phase") == "PREPARED" }
+                check(counters.string("repeatPages").toInt() == steps.sumOf { it.repeatPage })
+                check(counters.string("readLines").toLong() > counters.string("newLines").toLong())
                 check(steps.sumOf { it.recalled } == 1 && steps.sumOf { it.notes } > 0 && steps.sumOf { it.marked } == 1)
                 check(steps.flatMap { it.results }.count { it != "SUCCESS" } == 1)
                 if (control == null) control = steps else {
