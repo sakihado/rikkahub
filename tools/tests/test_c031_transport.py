@@ -117,6 +117,17 @@ class TransportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 channel.authorize(dict(env, C031_LANE=lane))
 
+    def test_astra_pair_only(self):
+        env = dict(self.env, BATCH='C071D-C031-3', C031_LANE='astra')
+        self.assertEqual(channel.authorize(env)['version'], 'C071D-C031-3')
+        self.assertEqual(transport.INDICES['astra'], [3, 4])
+        for lane in ('probe', 'flash', 'check'):
+            with self.assertRaises(ValueError):
+                channel.authorize(dict(env, C031_LANE=lane))
+        for key, value in [('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_REF', 'refs/heads/main'), ('APPROVED', 'b' * 40)]:
+            with self.assertRaises(ValueError):
+                channel.authorize(dict(env, **{key: value}))
+
     def test_gates(self):
         for lane in ('flash', 'astra'):
             ok = dict(self.env, C031_LANE=lane)

@@ -59,22 +59,29 @@
 
 **后续离线修正，不追改成绩。** 内存工具曾把文件路径或不存在的目录当成合法空目录。现对列目录、搜索分别检查目录是否存在，错误以 `fileAsDir` / `missingDir` 计数；完整空搜索回送实际扫描文件数，区别文件名筛选为空（`emptyNameFilter`）与文本未命中，不泄露搜索词。旧数据没有路径和查询参数，不能确定这是否造成了实测空搜。新提示用 `issuedHint`、`checkedHint` 编号核对紧随其后的请求，未采纳的失败步骤也记录 `hintOnWire`。仅连续至少三组全部空搜、第一次提示后仍循环搜索时，允许一次额外的明确负回执，不执行被跳过的工具，每试次提示仍最多四组。此修正仅有离线验证，不代表真实模型能脱困；新批次须另获授权。
 
+### C03.1 Astra 双臂 `C071D-C031-3`
+
+本批只派一次 `gpt-6.3-astra`（Responses，`xhigh`）试次 3 F、4 EDGE。复用修正后的同一文件快照工具、三轮题面及隔离判据。独立执行无密钥预演和校准，不依赖 Flash 作业，不调用 Flash 或再做真实映射探测。先比较 Astra 两臂：是否从调查进入写入、是否交卷、原测与隐藏结果、步骤和费用，再看实际策略分流。此前 Flash 使用旧空搜反馈和提示机制，跨批差异只能作观察，不能单独归因于模型。每批付费许可独立，不自动补发。
+
 ### C03.1 派发与收件
 
 沿用已在默认分支登记的 [工作流名](../../.github/workflows/context-flash.yml)，运行的是 `test/context-eval` 的副本。[通道](../../tools/context-c031/channel.py)与工作流独立检查仓库、所有者、`workflow_dispatch`、精确分支、首次执行、批号和完整 SHA。`C031-check` 只做离线预演，不绑定测试 Secret。`C071D-C031-1` 是**一次**付费派发，须在另行许可后使用；不能重跑、补发或复用其他版本的收件。
 
 1. 一次性 Linux 主机无凭据编译和模拟四臂，假上游另验[实际回环入口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindChannel.kt)。用本机生成的无密钥镜像，在三个独立容器中分别验证修前、修后、模拟负例。失败即停。
 2. 仅四臂批次 `C071D-C031-1` 先向 `aihub.dog` 发一次正式 Responses 编码的空工作区探测，要求返回 OK。工具定义与试次相同，探测不提供任何源码、后续请求或工具输出。不接受意外模型 ID、截断、缺报或不完整工具链。通过只说明所报 ID 和请求兼容性，不背书实际底层部署或最大窗口。
-3. 第一台机器跑 Flash F、EDGE 及交卷验收。诊断批次至此结束。仅四臂批次还有下一台机器，必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
+3. `C071D-C031-3` 单机只跑 Astra F、EDGE 及交卷验收。`C071D-C031-1` 和 `C071D-C031-2` 的第一台机器跑 Flash F、EDGE 及交卷验收。Flash 诊断批次至此结束。仅四臂批次还有下一台机器，必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
 4. 只取 `c031-{check|flash|astra}-RUN_ID-FULL_SHA` 脱敏产物；`identity.json` 核对运行和版本，`controls.json` 核对同机校准。`probe/` 是单独的映射请求，不算施工。`flash/`、`astra/` 下先按 `attempts.jsonl` 对照逐试次 `receipts`、`progress.jsonl`，再按 `report.json` 的 `trial/changeDigest` 与 `grading.jsonl` 的 `trial/binding.input` 配对。`partial.json` 仅代表中断时已完成的部分。不要公开历史资料、交卷、原始报文、XML 或私有日志。带币种的逐步 `usage.cost` 齐全才列渠道报告金额，实际扣费仍需渠道账单复核。
 
 ```sh
 # 只读收件；填写已派发的完整 SHA 和 run ID，不派发、不重试
 repo=sakihado/rikkahub
 gh run view "$id" -R "$repo" --json headBranch,headSha,status,conclusion,url
-batch=C071D-C031-2  # 旧四臂批次为 C071D-C031-1
-lanes=flash
-if test "$batch" = C071D-C031-1; then lanes='flash astra'; fi
+batch=C071D-C031-3  # 按实际批号选择
+case $batch in
+  C071D-C031-1) lanes='flash astra' ;;
+  C071D-C031-2) lanes=flash ;;
+  C071D-C031-3) lanes=astra ;;
+esac
 for lane in $lanes; do
   dir="build/context-received/$id/$lane"
   gh run download "$id" -R "$repo" -n "c031-$lane-$id-$sha" -D "$dir" || break

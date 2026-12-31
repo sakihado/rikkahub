@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       batch:
-        description: C071D0-96 (main only), C031-check (offline), C071D-C031-1 (paid probe + four trials), C071D-C031-2 (paid Flash F + EDGE diagnosis only)
+        description: C071D0-96 (main only), C031-check (offline), C071D-C031-1 (paid probe + four trials), C071D-C031-2 (paid Flash pair), C071D-C031-3 (paid Astra pair only)
         required: true
         type: string
 permissions:
@@ -116,7 +116,8 @@ jobs:
       - &grade
         name: Grade submitted work offline without secrets
         if: >-
-          !cancelled() && (inputs.batch == 'C071D-C031-1' || inputs.batch == 'C071D-C031-2') && github.run_attempt == 1 &&
+          !cancelled() && github.run_attempt == 1 &&
+          (inputs.batch == 'C071D-C031-1' || inputs.batch == 'C071D-C031-2' || inputs.batch == 'C071D-C031-3') &&
           (steps.pair.outcome == 'success' || steps.pair.outcome == 'failure')
         run: python3 -IB tools/context-c031/channel.py grade
       - &collect
@@ -139,7 +140,7 @@ jobs:
       APPROVED: ${{ inputs.approved }}
       BATCH: ${{ inputs.batch }}
       C031_LANE: astra
-    steps:
+    steps: &astra_steps
       - *checkout
       - *jdk
       - *prepare
@@ -152,3 +153,16 @@ jobs:
         run: python3 -IB tools/context-c031/channel.py astra
       - *grade
       - *collect
+
+  astra-only:
+    if: >-
+      github.repository == 'sakihado/rikkahub' && github.actor == 'sakihado' &&
+      github.ref == 'refs/heads/test/context-eval' && github.run_attempt == 1 &&
+      inputs.approved == github.sha && inputs.batch == 'C071D-C031-3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APPROVED: ${{ inputs.approved }}
+      BATCH: ${{ inputs.batch }}
+      C031_LANE: astra
+    steps: *astra_steps

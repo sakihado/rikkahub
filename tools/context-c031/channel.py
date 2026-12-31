@@ -12,6 +12,7 @@ from grade import google_stub
 
 SAFE = ROOT / 'build/c031-safe'
 DIAGNOSTIC = 'C071D-C031-2'
+ASTRA_ONLY = 'C071D-C031-3'
 
 
 def authorize(env):
@@ -22,7 +23,9 @@ def authorize(env):
     require(re.fullmatch('[0-9a-f]{40}', env['APPROVED']) and env['APPROVED'] == env['GITHUB_SHA'])
     lane = env['C031_LANE']
     batch = env['BATCH']
-    require(lane in {'C031-check': ('check',), VERSION: ('flash', 'astra'), DIAGNOSTIC: ('flash',)}.get(batch, ()))
+    allowed = {'C031-check': ('check',), VERSION: ('flash', 'astra'),
+               DIAGNOSTIC: ('flash',), ASTRA_ONLY: ('astra',)}
+    require(lane in allowed.get(batch, ()))
     return dict(sha=env['APPROVED'], run=env['GITHUB_RUN_ID'], version=batch if lane != 'check' else VERSION, lane=lane,
                 harness=HARNESS, base=BASE, reference=FIX, snapshot=PUBLIC)
 
