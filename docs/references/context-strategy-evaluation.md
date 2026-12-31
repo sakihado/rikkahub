@@ -113,6 +113,10 @@ python3 tools/context-trial.py collect RUN_ID FULL_SHA     # 只读，不构建�
 - **故障就停**。出口在传输前落 `attempts.jsonl` 的 `attempt`，收到后另记 `received` 及输入、输出、命中、未命中、总量；JVM 的 `receipts` 在派发前预占、采纳且用量相符后结算，重开核对每个工具 ID、结果和原件。断连、拒绝、异常响应、截断、缺报、超限、工具失败或原件核对失败不重试、不续跑。未收到用量或缺失报告不能按零成本处理。`status.json` 的 `complete` 只指六行与逐步用量已对齐，不是判题通过。失败也只收脱敏文件。
 - `report.jsonl` 的 `trial` 从 1 计，`againstTrial` 指向对照行。`actionDigest` 供跨行对照，`op` 按顺序用 `+` 连接同一回复的多个调用。先核对 ① 多轮与 ② 无整理的业务结果，再比 ③⑥ 和 ④⑤ 的重复波动，最后看两对策略。远端缓存可能跨试次复用，首步命中可非零；不证明缓存隔离。保留工具调用 ID，动作先变、无压力、无实际分流或差异不稳不能归因。实报用量不等于账单。
 
+**首次中断与修订范围。** `eeece368` 的 [52919073166](https://github.com/sakihado/rikkahub/actions/runs/52919073166) 只完成 T3，首答 `old_evidence`，未触发整理。8 次请求全部结算（输入 15,184、输出 270），在 T2 OFF 首次采纳后、下次预占前中断。旧报告未留该次动作，不能确定根因。离线按已知操作类型和用量模拟，第八步用文件工具读目录可重现同样中断；只换成有效文件则进入下一步。D0 修订后给五个 T2 试次相同的当轮合成文件路径表，弥补没有列目录工具的限制，不规定阅读顺序，不改变 C 离线题面。旧批次不续跑，任何新派发都按新 SHA 另行授权。
+
+**排查中断。** 新的 `progress.jsonl` 在整题报告之前逐步追加。`trial/turn` 为试次和用户轮，`attempts` 为全批累计预占次数，`responses` 为当前试次解析到的响应数，`lastOp` 为最近的动作类型，不含路径和参数。对照 `ADOPTED` 与 `receipts` 检查最后采纳点；`READ_DIRECTORY`、`READ_MISSING`、`TOOL_FAILED`、`TOOL_DENIED` 区分读根目录、缺文件、其他工具失败和拒绝。只有阶段记录而无失败分类时不猜原因。T3 首答仍按原 JSON 对象严格判分，`old_evidence` 另附 `old_json`、`old_fields`、`old_path` 或 `old_id`。诊断不授权重发。
+
 ```sh
 # 无密钥模拟（故意答错，验证每次独立、两个工具的结果关联及真实格式用量）
 python3 -I tools/tests/test_context_flash.py
@@ -132,5 +136,6 @@ dir="build/context-received/$id"
 gh run download "$id" -R "$repo" -n "context-flash-$id-$sha" -D "$dir"
 jq -e --arg run "$id" --arg sha "$sha" 'select(.version=="C071D0-96" and .run==$run and .sha==$sha)' "$dir/status.json"
 jq -s '{attempts:map(select(.attempt))|length,responses:map(select(.received))|length,knownInput:map(.prompt)|add,knownOutput:map(.output)|add}' "$dir/attempts.jsonl"
+if test -f "$dir/progress.jsonl"; then tail -n 10 "$dir/progress.jsonl"; fi
 jq -c '[.trial,.task,.arm,.status,.failures,.input,.output,.hits,.choice,.wire,.action,.attribution]' "$dir/report.jsonl"
 ```

@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.ai.context.eval
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
@@ -88,15 +90,40 @@ internal data class Decision(
     val pool: String = "", val intentSignals: Int? = null, val why: String = "",
 )
 
+/** Never log tool inputs, output, failure messages, paths, or arbitrary provider strings. */
+internal enum class Phase {
+    START, PREPARING, PREPARED, ADOPTED, TURN_DONE, REOPENING, VERIFIED, REPORTED,
+    READ_DIRECTORY, READ_MISSING, TOOL_FAILED, TOOL_DENIED, TURN_FAILED,
+}
+
+internal class Progress(private val file: File, private val ordinal: Int) {
+    fun record(phase: Phase, exit: TrialExit) {
+        val row = buildJsonObject {
+            put("trial", ordinal); put("turn", exit.round); put("phase", phase.name)
+            put("attempts", exit.funds.attempts); put("responses", exit.steps.size)
+            put("lastOp", exit.steps.lastOrNull()?.operation)
+        }
+        file.appendText("$row\n")
+    }
+}
+
 /** Not a path resolver: the entire synthetic filesystem is this trial's private map. */
 internal class Desk {
     val files = mutableMapOf<String, String>()
     val writes = mutableListOf<Pair<Int, String>>()
     val reads = mutableListOf<Pair<Int, String>>()
     var round = 0
+    var readFailure: Phase? = null
+        private set
     private val layout = WorkspaceLayout("/workspace", listOf("/workspace"))
     val tools = listOf(
-        createReadFileTool(layout, { false }, { reads += round to it; requireNotNull(files[it]) { "No such file" } }, { error("Text only") }),
+        createReadFileTool(layout, { false }, { path ->
+            reads += round to path
+            requireNotNull(files[path]) {
+                readFailure = if (path == layout.workspaceDir) Phase.READ_DIRECTORY else Phase.READ_MISSING
+                "No such file"
+            }
+        }, { error("Text only") }),
         createWriteFileTool(layout, { false }) { path, text, overwrite ->
             require(path.matches(Regex("/workspace/[a-zA-Z0-9_.-]+")) && text.length <= 8192)
             require(overwrite || path !in files)
@@ -110,7 +137,7 @@ internal class Desk {
 internal class Trial(
     private val scope: TestScope, private val db: HistoryDatabase, private val root: File,
     val strategy: Strategy, target: Int, val keep: Int = 0, observe: Boolean = true, funds: Allowance = Allowance(),
-    private val exchange: ((String) -> String)? = null,
+    private val exchange: ((String) -> String)? = null, private val progress: Progress? = null,
 ) {
     val id get() = session.id
     val desk = Desk()
@@ -136,7 +163,10 @@ internal class Trial(
         journal.setEnabled(observe)
     }
 
+    fun record(phase: Phase) = progress?.record(phase, endpoint)
+
     suspend fun start() {
+        record(Phase.START)
         session.initialize(load = { null }, create = {
             initial.bindConfig(settings).copy(contextState = ConversationContext(policy = policy))
         })
@@ -167,14 +197,22 @@ internal class Trial(
             val maintenance = SessionContext(session, context, { _, _, _, _ -> error("handoff") }, "",
                 journal = journal, resourcePolicy = resource, onPrepared = { step, budget, _ ->
                     endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name })
+                    record(Phase.PREPARED)
                 })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("media") }, session.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
                     check(rejected == null)
                     // Do not pay for a follow-up after a failed or denied local operation.
-                    if (exchange != null) check(chat.messageNodes.none { node ->
-                        node.selectedCandidate?.originals.orEmpty().any { it is LocalResult && it.outcome != LocalResult.Outcome.SUCCESS }
-                    })
+                    if (exchange != null) {
+                        val failed = chat.messageNodes.asSequence().flatMap { it.selectedCandidate?.originals.orEmpty() }
+                            .filterIsInstance<LocalResult>().firstOrNull { it.outcome != LocalResult.Outcome.SUCCESS }
+                        if (failed != null) {
+                            record(if (failed.outcome == LocalResult.Outcome.DENIED) Phase.TOOL_DENIED
+                                else desk.readFailure ?: Phase.TOOL_FAILED)
+                            error("Unsuccessful tool operation")
+                        }
+                        record(Phase.PREPARING)
+                    }
                     resource.history = ContextHistory(input.history, chat.contextState, access = local.binding.access)
                     val project = compiler.preparation(context.providerSetting, context.chatParams(tools), null, context.meter)
                     maintenance.prepare(input.history, null) { projection -> project(projection.forStep(input)) }
@@ -198,16 +236,20 @@ internal class Trial(
                     step.coverage = session.mainInputs.samples.count { it.measured != null }
                     step.rolling = session.mainInputs.feedback?.hits
                     step.consecutive = session.mainInputs.feedback?.consecutive
+                    record(Phase.ADOPTED)
                 }
             })
         }
+        if (result != TurnOutcome.Completed) record(Phase.TURN_FAILED)
         if (result is TurnOutcome.Failed) throw result.error
         check(result == TurnOutcome.Completed)
+        record(Phase.TURN_DONE)
         val response = chat.messageNodes.last().selectedCandidate!!.originals.filterIsInstance<ModelResponse>().last()
         return response.blocks.filterIsInstance<ResponseBlock.Content>().joinToString("") { (it.part as UIMessagePart.Text).text }
     }
 
     suspend fun finish() {
+        record(Phase.REOPENING)
         scope.testScheduler.runCurrent()
         val saved = db.reopen(chat.id)
         check(saved.contextState == chat.contextState)

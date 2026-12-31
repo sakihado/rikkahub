@@ -71,4 +71,5 @@ jobs:
             build/context-flash/receipts
             build/context-flash/stop
             build/context-flash/report.jsonl
+            build/context-flash/progress.jsonl
           if-no-files-found: error

@@ -85,6 +85,10 @@ def simulate(wire, timeout):
     message = {'role': 'assistant', 'content': '[]'}
     if len([m for m in messages if m['role'] == 'user']) == 1 and not any(m['role'] == 'tool' for m in messages):
         files = ('trace', 'trace') if 'trace' in str(messages[-1]) else ('spec', 'app')
+        if files[0] == 'spec':
+            paths = ['/workspace/' + name for name in ('app', 'spec', *(f'r{i}' for i in range(1, 8)))]
+            assert all(path in str(messages) for path in paths)
+            assert 'driver=legacy@' not in str(messages)
         message = dict(role='assistant', content=None, tool_calls=[
             dict(id=f'call_{i}', type='function', function=dict(name='workspace_read_file',
                  arguments=json.dumps({'path': '/workspace/' + name}))) for i, name in enumerate(files)])
@@ -102,4 +106,8 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         rows = flash['run'](Path(tmp) / 'mock', simulate, {'mode': 'simulation'})
         assert all(r['status'] == 'task_failed' and r['steps'][0]['op'] == 'file+file' for r in rows)
+        assert len({r['steps'][0]['post'] for r in rows[1:]}) == 1
+        progress = [json.loads(line) for line in (Path(tmp) / 'mock/progress.jsonl').read_text().splitlines()]
+        assert [e['trial'] for e in progress if e['phase'] == 'REPORTED'] == list(range(1, 7))
+        assert sum(e['phase'] == 'ADOPTED' for e in progress) == sum(len(r['steps']) for r in rows)
         print('mock only:', [(r['trial'], r['arm'], len(r['steps']), r['input'], r['hits']) for r in rows])

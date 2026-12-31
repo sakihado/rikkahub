@@ -36,6 +36,7 @@ class StrategyTrialTest {
         plan: Pairing, arm: Strategy, funds: Allowance, base: List<Sent>? = null,
         observe: Boolean = true, directory: File? = null,
         exchange: ((String) -> String)? = null, ordinal: Int? = null, against: Int? = null,
+        listFiles: Boolean = exchange != null && plan.task == T2_NEAR,
     ): List<Sent> {
         val root = Files.createTempDirectory("journal").toFile()
         val start = System.nanoTime()
@@ -44,15 +45,21 @@ class StrategyTrialTest {
         try {
             return HistoryDatabase().use { db ->
                 db.create()
-                val trial = Trial(this, db, root, arm, plan.target, plan.keep, observe, funds, exchange)
+                val progress = ordinal?.let { Progress(checkNotNull(directory).resolve("progress.jsonl"), it) }
+                val trial = Trial(this, db, root, arm, plan.target, plan.keep, observe, funds, exchange, progress)
                 trial.start()
                 val problem = Problem(plan.task, SEED)
                 if (exchange == null) trial.endpoint.reply = Script()::respond
                 val answers = problem.prompts.mapIndexed { i, prompt ->
                     problem.supply(trial.desk, i)
-                    trial.turn(prompt)
+                    // There is no list tool. Give every D0 arm just the current synthetic file names.
+                    val inventory = if (listFiles) {
+                        "\nAvailable files (exact paths): " + trial.desk.files.keys.sorted().joinToString(", ")
+                    } else ""
+                    trial.turn(prompt + inventory)
                 }
                 trial.finish()
+                trial.record(Phase.VERIFIED)
                 val failures = problem.grade(trial.desk, answers)
                 val reads = trial.desk.reads
                 val steps = trial.endpoint.steps
@@ -67,6 +74,7 @@ class StrategyTrialTest {
                     (System.nanoTime() - start) / 1_000_000, heap() - before, ordinal, against).toString()
                 check(listOf(FAKE, "/workspace", "tool_calls", "assistant", "messages", "trace-", "commit=").none { it in row })
                 directory?.resolve("report.jsonl")?.appendText("$row\n")
+                trial.record(Phase.REPORTED)
                 if (exchange == null) {
                     if (failures.isNotEmpty()) directory?.resolve("stop")?.writeText("task_failed")
                     check(failures.isEmpty()) { "${plan.task} $arm $failures" }
@@ -125,6 +133,20 @@ class StrategyTrialTest {
         }
         check(funds.pending == 0L)
         println("mock ${funds.attempts} requests, ${funds.reserved} inputs, ${funds.generated} outputs")
+    }
+
+    @Test fun fileInventoryPreservesTheNearComparison() = runTest(timeout = 2.minutes) {
+        val plan = matrix.single { it.task == T2_NEAR }
+        val funds = Allowance()
+        val f = exercise(plan, F, funds, listFiles = true)
+        val edge = exercise(plan, EDGE, funds, base = f, listFiles = true)
+        val split = compare(f, edge)
+        check(split.attribution == "policy" && split.firstWire == split.firstChoice)
+        val i = checkNotNull(split.firstChoice) - 1
+        val cut = f[i].decision
+        val keep = edge[i].decision
+        check(cut.groups > 1 && cut.pool == keep.pool && cut.selected.size == keep.selected.size + 1)
+        println("T2_NEAR inventory $split groups=${cut.groups} F=${f.size} EDGE=${edge.size}")
     }
 
     @Test fun controls() = runTest(timeout = 2.minutes) {

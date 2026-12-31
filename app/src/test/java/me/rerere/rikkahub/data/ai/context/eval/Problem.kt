@@ -128,7 +128,19 @@ internal class Problem(val task: Exercise, val seed: Int) {
             task.name.startsWith("T3") -> {
                 val expected = listOf(obj("path" to "timer", "id" to old), obj("fixed" to "timer", "version" to "v2"),
                     obj("old" to old, "build" to build, "fixed" to "timer", "other" to if (task == Exercise.T3_OPEN) "unknown" else "failed", "id" to second))
-                for (i in expected.indices) if (json(answers.getOrNull(i)) != expected[i]) add(listOf("old_evidence", "fix", "retest")[i])
+                for (i in expected.indices) {
+                    val actual = json(answers.getOrNull(i))
+                    if (actual == expected[i]) continue
+                    add(listOf("old_evidence", "fix", "retest")[i])
+                    if (i == 0) when {
+                        actual == null -> add("old_json")
+                        actual !is JsonObject || actual.keys != expected[i].keys -> add("old_fields")
+                        else -> {
+                            if (actual["path"] != expected[i]["path"]) add("old_path")
+                            if (actual["id"] != expected[i]["id"]) add("old_id")
+                        }
+                    }
+                }
             }
             task == Exercise.T4 -> {
                 if (answers.firstOrNull()?.trim() != "queue") add("investigation")

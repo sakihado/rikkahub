@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.context.eval
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.selectedCandidate
@@ -54,21 +55,50 @@ class TrialBoundaryTest {
     }
 
     @Test fun noPaidFollowUpAfterToolFailure() = runTest {
-        HistoryDatabase().use { db ->
+        val mixed = JsonObject(read("app") + ("tool_calls" to JsonArray(listOf(read("app"), read("secret-canary"))
+            .flatMap { it.getValue("tool_calls").jsonArray })))
+        for ((message, reason) in listOf(
+            read("") to Phase.READ_DIRECTORY,
+            read("secret-canary") to Phase.READ_MISSING,
+            call("bad", READ, obj("path" to "/workspace/app", "limit" to "bad")) to Phase.TOOL_FAILED,
+            mixed to Phase.READ_MISSING,
+        )) HistoryDatabase().use { db ->
             db.create()
-            val trial = Trial(this, db, folder.newFolder(), Strategy.F, 8000, exchange = {
-                """{"choices":[{"index":0,"message":${read("missing")},"finish_reason":"tool_calls"}],
+            val file = folder.newFile()
+            val trial = Trial(this, db, folder.newFolder(), Strategy.OFF, 17000, progress = Progress(file, 2), exchange = {
+                """{"choices":[{"index":0,"message":$message,"finish_reason":"tool_calls"}],
                   "id":"r","object":"chat.completion","created":1,"model":"$FLASH",
-                  "usage":{"prompt_tokens":2301,"completion_tokens":50,"total_tokens":2351,
-                  "prompt_cache_hit_tokens":64,"prompt_cache_miss_tokens":2237}}"""
+                  "usage":{"prompt_tokens":1695,"completion_tokens":41,"total_tokens":1736,
+                  "prompt_cache_hit_tokens":1408,"prompt_cache_miss_tokens":287}}"""
             })
             trial.start()
-            check(runCatching { trial.turn("Inspect missing") }.isFailure)
+            val problem = Problem(Exercise.T2_NEAR, SEED)
+            problem.supply(trial.desk, 0)
+            check(runCatching { trial.turn(problem.prompts.single()) }.isFailure)
             check(trial.endpoint.funds.attempts == 1 && trial.endpoint.funds.pending == 0L)
             val saved = db.reopen(trial.id)
             val results = saved.messageNodes.flatMap { it.selectedCandidate!!.originals }.filterIsInstance<LocalResult>()
-            check(results.single().outcome == LocalResult.Outcome.FAILED)
+            check(results.count { it.outcome == LocalResult.Outcome.FAILED } == 1)
+            check(results.size == if (message == mixed) 2 else 1)
+            val rows = file.readLines().map { Json.parseToJsonElement(it).jsonObject }
+            val failure = rows.single { it.string("phase") == reason.name }
+            check(failure.string("trial") == "2" && failure.string("attempts") == "1")
+            check(failure.string("lastOp") == if (message == mixed) "file+file" else "file")
+            check(listOf("canary", "/workspace", "arguments", "legacy@").none { it in file.readText() })
         }
+    }
+
+    @Test fun oldEvidenceFailureDoesNotPublishAnswersOrChangeTheRubric() {
+        val problem = Problem(Exercise.T3_OPEN, SEED)
+        val desk = Desk()
+        problem.supply(desk, 0)
+        val id = desk.files.getValue("/workspace/trace").substringAfter("id=").substringBefore(' ')
+        fun codes(first: String) = problem.grade(desk, listOf(first)).filter { it.startsWith("old_") }.toSet()
+        check(codes("not json") == setOf("old_evidence", "old_json"))
+        check(codes("{}") == setOf("old_evidence", "old_fields"))
+        check(codes(obj("path" to "file", "id" to id).toString()) == setOf("old_evidence", "old_path"))
+        check(codes(obj("path" to "timer", "id" to "wrong").toString()) == setOf("old_evidence", "old_id"))
+        check(codes(obj("path" to "timer", "id" to id).toString()).isEmpty())
     }
 
     @Test fun limits() {
