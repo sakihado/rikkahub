@@ -59,10 +59,21 @@ internal class LoopGuard(private val redirectReads: Boolean = false) {
         private set
     var sameGroup = false
         private set
-    private var notices = 0
+    var notices = 0
+        private set
+    var emptyGroups = 0
+    var followUp = false
+        private set
+    val hint get() = redirect?.let {
+        val advice = if (followUp) " Repeated searches returned no matches. Stop this search cycle; the snapshot is partial. Use what you have or report the blocker."
+            else ""
+        "$LOOP_HINT [notice $notices]$advice"
+    }
     private val recent = ArrayDeque<String>()
     fun checkGroup(functions: List<JsonObject>, checking: (ExitCheck) -> Unit = {}) {
         val previous = redirect
+        val lastChance = previous != null && !followUp && emptyGroups >= 3
+        followUp = false
         redirect = null
         sameGroup = false
         if (functions.isEmpty()) {
@@ -90,8 +101,9 @@ internal class LoopGuard(private val redirectReads: Boolean = false) {
                 else -> ExitCheck.REPEAT_PERIOD_3
             }
             checking(reason)
-            // One negative tool receipt group per episode. Never re-execute a repeated effect.
-            check(redirectReads && previous == null && notices < 4 &&
+            // Only a run of entirely empty searches gets a second chance. Neither skipped group runs.
+            followUp = lastChance && functions.all { it.string("name") == SEARCH }
+            check(redirectReads && (previous == null || followUp) && notices < 4 &&
                 functions.all { it.string("name") in setOf(READ, LIST, SEARCH) })
             redirect = reason
             notices++

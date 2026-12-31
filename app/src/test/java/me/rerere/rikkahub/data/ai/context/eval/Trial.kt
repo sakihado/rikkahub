@@ -114,13 +114,18 @@ internal class Progress(private val file: File, private val ordinal: Int) {
                 put("toolErrors", desk.errors); put("searches", desk.searches)
                 put("emptySearches", desk.emptySearches); put("truncatedSearches", desk.truncatedSearches)
                 put("repeatSearches", desk.repeatSearches)
+                put("fileAsDir", desk.fileAsDir); put("missingDir", desk.missingDir)
+                put("emptyNameFilter", desk.emptyNameFilter)
                 put("actual", if (decision.fallback.isEmpty()) strategy.name else Strategy.C06.name)
                 put("before", decision.before); put("groups", decision.groups)
                 put("qualified", decision.qualified); put("selectedCount", decision.selected.size)
             }
             if (exit.profile != Profile.LEGACY && phase == Phase.ADOPTED) {
                 put("sameGroup", exit.sameGroup); put("redirect", exit.redirect?.name)
-                put("hintOnWire", exit.hintOnWire)
+                put("issuedHint", exit.issuedHint)
+            }
+            if (exit.profile != Profile.LEGACY && (phase == Phase.ADOPTED || phase == Phase.TURN_FAILED)) {
+                put("checkedHint", exit.checkedHint); put("hintOnWire", exit.hintOnWire)
             }
             if (exit.profile != Profile.LEGACY && phase == Phase.TURN_FAILED) {
                 put("failedCheck", exit.failedCheck?.name)
@@ -141,11 +146,18 @@ internal class Desk(private val snapshot: Snapshot? = null) {
     var emptySearches = 0
     var truncatedSearches = 0
     var repeatSearches = 0
+    var fileAsDir = 0
+    var missingDir = 0
+    var emptyNameFilter = 0
+    @Synchronized fun invalidScope(file: Boolean) {
+        if (file) fileAsDir++ else missingDir++
+    }
     private val seenSearches = mutableSetOf<String>()
 
     @Synchronized fun observeSearch(args: String, text: String) {
         val page = Json.parseToJsonElement(text).jsonObject
         searches++
+        if (page.string("searchedFiles") == "0") emptyNameFilter++
         if (page.getValue("results").jsonArray.isEmpty()) emptySearches++
         if (page.string("truncated") == "true") truncatedSearches++
         if (!seenSearches.add(fingerprint(args))) repeatSearches++
@@ -241,7 +253,7 @@ internal class Trial(
             val tools = (desk.tools + recall + state).map { tool ->
                 val monitored = if (profile == Profile.LEGACY || tool.name !in setOf(LIST, READ, SEARCH)) tool
                 else tool.copy(execute = { args ->
-                    if (endpoint.redirect != null) throw ToolFailure(LOOP_HINT)
+                    endpoint.hint?.let { throw ToolFailure(it) }
                     tool.execute(args).also { output ->
                         if (tool.name == SEARCH) desk.observeSearch(args.toString(), (output.single() as UIMessagePart.Text).text)
                     }
@@ -254,7 +266,7 @@ internal class Trial(
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local, { current() }, tools)
             val maintenance = SessionContext(session, context, { _, _, _, _ -> error("handoff") }, "",
                 journal = journal, resourcePolicy = resource, onPrepared = { step, budget, _ ->
-                    endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name })
+                    endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name }, desk.emptySearches)
                     record(Phase.PREPARED)
                 })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("media") }, session.inbox::takeNotices,

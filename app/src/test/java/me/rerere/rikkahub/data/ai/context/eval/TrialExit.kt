@@ -60,6 +60,11 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
     private val loops = LoopGuard(redirectReads = profile != Profile.LEGACY)
     val redirect get() = loops.redirect
     val sameGroup get() = loops.sameGroup
+    val hint get() = loops.hint
+    val issuedHint get() = hint?.let { loops.notices }
+    var checkedHint: Int? = null
+        private set
+    private var previousEmpty = 0
     var hintOnWire = false
         private set
     var failedCheck: ExitCheck? = null
@@ -76,7 +81,16 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
         private set
     private lateinit var budget: RequestBudget
     private lateinit var names: List<String>
-    fun prepare(chosen: Decision, measured: RequestBudget, tools: List<String>) {
+    fun prepare(chosen: Decision, measured: RequestBudget, tools: List<String>, emptySearches: Int) {
+        val last = steps.lastOrNull()
+        if (redirect == null) {
+            val allEmpty = last != null && last.round == round && last.calls.isNotEmpty() &&
+                last.operation.split('+').all { it == "find" } && last.calls.size == emptySearches - previousEmpty
+            loops.emptyGroups = if (allEmpty) loops.emptyGroups + 1 else 0
+        }
+        previousEmpty = emptySearches
+        checkedHint = null
+        hintOnWire = false
         decision = chosen
         budget = measured
         names = tools
@@ -91,8 +105,9 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
             check(FAKE !in wire && bytes <= 8 * 1024 * 1024)
             val body = Json.parseToJsonElement(wire).jsonObject
             profile.verify(body, names)
-            hintOnWire = LOOP_HINT in wire
             funds.reserve(bytes, budget.localTokens, profile.cap)
+            checkedHint = issuedHint
+            hintOnWire = hint?.let { it in wire } == true
             if (fault == Fault.DISCONNECT) throw java.io.IOException("disconnected")
             if (fault == Fault.REJECT) return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(400).message("fixture").body("""{"error":{"code":"context_length_exceeded","message":"too large"}}"""

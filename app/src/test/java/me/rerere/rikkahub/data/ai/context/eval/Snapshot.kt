@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai.context.eval
 
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.ToolFailure
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.core.beforeToolEffect
 import me.rerere.rikkahub.data.ai.tools.createEditFileTool
 import me.rerere.rikkahub.data.ai.tools.workspaceDiscoveryTools
@@ -48,16 +50,42 @@ internal fun Desk.sourceTools(layout: WorkspaceLayout): List<Tool> {
                 require(edits.size <= 64 && edits.none { it.replaceAll })
             }
             edit.execute(input)
-        })) + workspaceDiscoveryTools(false, ::discover)
+        })) + workspaceDiscoveryTools(false, ::discover).map { tool ->
+        if (tool.name != SEARCH) tool else tool.copy(execute = { args ->
+            val output = tool.execute(args)
+            val page = Json.parseToJsonElement((output.single() as UIMessagePart.Text).text).jsonObject
+            if (page.getValue("results").jsonArray.isNotEmpty() || page.string("truncated") == "true") output
+            else {
+                // Only an exhaustive empty result needs clarification. Use the same literal filename filter.
+                val prefix = args.jsonObject.string("path").ifEmpty { "/workspace" }.trimEnd('/') + "/"
+                val name = args.jsonObject.string("name")
+                val scanned = files.keys.count { it.startsWith(prefix) && matchesName(it, name) }
+                val hint = if (scanned == 0) "No filename matched. Use a literal name substring, not a glob, or omit name."
+                    else "No literal match in this snapshot. Try a shorter substring, not regex, or ignore_case."
+                val explained = JsonObject(page + mapOf("searchedFiles" to JsonPrimitive(scanned), "hint" to JsonPrimitive(hint)))
+                listOf(UIMessagePart.Text(explained.toString()))
+            }
+        })
+    }
 }
+
+private fun matchesName(path: String, name: String) = path.substringAfterLast('/').contains(name, ignoreCase = true)
 
 private fun Desk.discover(request: WorkspaceDiscovery): DiscoveryPage {
     request.validate()
     val prefix = request.path.trimEnd('/') + "/"
+    if (prefix.removeSuffix("/") in files) {
+        invalidScope(file = true)
+        throw ToolFailure("path is a file. Use its parent directory as path and the filename as name.")
+    }
+    if (files.keys.none { it.startsWith(prefix) }) {
+        invalidScope(file = false)
+        throw ToolFailure("No such directory in the snapshot. List /workspace or omit path.")
+    }
     val query = request.query
     val hits = mutableListOf<DiscoveryHit>()
     val listed = mutableSetOf<String>()
-    fun matches(path: String) = path.substringAfterLast('/').contains(request.name, ignoreCase = true)
+    fun matches(path: String) = matchesName(path, request.name)
     for ((path, text) in files) {
         if (!path.startsWith(prefix)) continue
         if (query == null) {

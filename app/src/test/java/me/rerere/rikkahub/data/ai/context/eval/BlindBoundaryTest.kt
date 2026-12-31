@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai.context.eval
 
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.core.ToolFailure
 import me.rerere.rikkahub.data.repository.HistoryDatabase
 import org.junit.Rule
 import org.junit.Test
@@ -37,6 +39,26 @@ class BlindBoundaryTest {
         val page = tools.getValue(LIST).execute(obj("path" to "/workspace/src"))
         check("Example.kt" in page.toString() && "ExampleTest.kt" !in page.toString())
         check(runCatching { Snapshot.load("{}".toByteArray()) }.isFailure)
+    }
+
+    @Test fun invalidScopeIsNotAnEmptySearch() = runTest {
+        val desk = Desk(source)
+        val tools = desk.tools.associateBy { it.name }
+        for (tool in listOf(SEARCH, LIST)) for (invalid in listOf(path, "/workspace/no-such-dir")) {
+            val args = if (tool == SEARCH) obj("path" to invalid, "query" to "one") else obj("path" to invalid)
+            val failure = runCatching { tools.getValue(tool).execute(args) }.exceptionOrNull()
+            check(failure is ToolFailure && invalid !in failure.hint)
+        }
+        check(desk.fileAsDir == 2 && desk.missingDir == 2)
+        suspend fun search(args: JsonObject): JsonObject {
+            val output = tools.getValue(SEARCH).execute(args).single() as UIMessagePart.Text
+            return Json.parseToJsonElement(output.text).jsonObject
+        }
+        check(search(obj("query" to "missing")).string("searchedFiles") == "2")
+        check(search(obj("query" to "missing", "path" to "/workspace/src/")).string("searchedFiles") == "1")
+        check(search(obj("query" to "one", "name" to "*.kt")).string("searchedFiles") == "0")
+        val hit = search(obj("query" to "one", "name" to "example.KT", "path" to "/workspace/src"))
+        check("hint" !in hit && hit.getValue("results").jsonArray.single().jsonObject.string("path") == path)
     }
 
     @Test fun responsesStopsBeforeAnotherRequestOnBadEvidence() = runTest {
@@ -109,8 +131,8 @@ class BlindBoundaryTest {
         }
     }
 
-    @Test fun identicalReadsAreSkippedOnceAndTheModelCanChangeCourse() = runTest {
-        for (stuck in listOf(false, true)) HistoryDatabase().use { db ->
+    @Test fun emptySearchLoopGetsOneExtraHintWithoutReexecution() = runTest {
+        for (changeAt in listOf(5, 6, 0)) HistoryDatabase().use { db ->
             db.create()
             val log = folder.newFile()
             val profile = Profile.DEEPSEEK
@@ -119,10 +141,11 @@ class BlindBoundaryTest {
             var n = 0
             trial.endpoint.reply = { messages ->
                 n++
-                if (n == 5) check(LOOP_HINT in messages.toString())
-                check(n <= 6)
-                if (n == 6) answer("done") else together((1..3).map { i ->
-                    val query = if (n == 5 && !stuck && i == 1) "one" else "private-$i"
+                if (n == 5) check("$LOOP_HINT [notice 1]" in messages.toString())
+                if (n == 6 && changeAt != 5) check("$LOOP_HINT [notice 2]" in messages.toString())
+                check(n <= 7)
+                if (n == changeAt + 1 && changeAt != 0) answer("done") else together((1..3).map { i ->
+                    val query = if (n == changeAt && i == 1) "one" else "private-$i"
                     call("id-$n-$i", SEARCH, obj("query" to query))
                 })
             }
@@ -134,10 +157,15 @@ class BlindBoundaryTest {
             val after = events.single { it.string("plannedAttempt") == "5" }
             check(after.string("searches") == "9" && after.string("emptySearches") == "9" && after.string("repeatSearches") == "6")
             check(after.string("toolErrors") == "3" && "private" !in log.readText())
-            if (stuck) {
-                check(result.isFailure && n == 5 && trial.endpoint.failedCheck == ExitCheck.REPEAT_PERIOD_1)
+            check(adopted[4].string("checkedHint") == "1" && adopted[4].string("hintOnWire") == "true")
+            if (changeAt == 0) {
+                check(result.isFailure && n == 6 && trial.endpoint.failedCheck == ExitCheck.REPEAT_PERIOD_1)
+                check(events.last().string("checkedHint") == "2" && events.last().string("hintOnWire") == "true")
+                check(trial.desk.searches == 9)
             } else {
-                check(result.getOrThrow() == "done" && n == 6 && adopted[4].string("hintOnWire") == "true")
+                check(result.getOrThrow() == "done" && n == changeAt + 1)
+                check(adopted.last().string("hintOnWire") == "false") // old hints still present do not count
+                check(trial.desk.searches == 12)
                 trial.finish()
             }
         }

@@ -77,23 +77,25 @@ def stalled_control():
             posts.append(len(wire))
             n = len(posts)
             item = simulate('flash', n)
-            if n <= 5:
+            if n <= 6:
                 calls = [dict(type='function', id=f'local-{n}-{i}', function=dict(name='workspace_search',
                          arguments=json.dumps(dict(query=f'private-test-{i}')))) for i in range(3)]
                 item['choices'] = [dict(index=0, finish_reason='tool_calls',
                                         message=dict(role='assistant', content=None, tool_calls=calls))]
-            if n == 5:
-                blind.require(b'Repeated read-only group skipped' in wire)
-            if n > 5:
+            if n in (5, 6):
+                blind.require(b'Repeated read-only group skipped' in wire and f'[notice {n - 4}]'.encode() in wire)
+            if n > 6:
                 blind.require(b'private-test-' not in wire and b'Repeated read-only group skipped' not in wire)
             return 200, json.dumps(item).encode()
 
         stopped, completed = transport.run(private, safe, 'flash', stuck)
-        blind.require(len(posts) == 8 and stopped['reason'] == 'REPEAT_PERIOD_1' and stopped['adopted'] == 4)
-        blind.require(stopped['input'] == 18000 and stopped['pending'] and not (private/'trial1/changes.json').exists())
+        blind.require(len(posts) == 9 and stopped['reason'] == 'REPEAT_PERIOD_1' and stopped['adopted'] == 5)
+        blind.require(stopped['input'] == 21600 and stopped['pending'] and not (private/'trial1/changes.json').exists())
         blind.require(completed['status'] == 'submitted' and completed['attribution'] == 'missing_control')
         blind.require(not any(b'private-test-' in p.read_bytes() for p in safe.iterdir()))
-        print('loop guard: 4 adopted, 1 rejected, next trial submitted unpaired', flush=True)
+        last = json.loads((safe / '1-progress.jsonl').read_text().splitlines()[-1])
+        blind.require(last['phase'] == 'TURN_FAILED' and last['checkedHint'] == 2 and last['hintOnWire'])
+        print('loop guard: 5 adopted, 1 rejected, next trial submitted unpaired', flush=True)
 
 
 def request():
