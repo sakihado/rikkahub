@@ -1,7 +1,7 @@
 package me.rerere.ai.core
 
 /**
- * 合并同一次请求内的 usage 快照：各字段取最新的非零值。
+ * 合并同一次请求内的 usage 快照：明细取最新显式值（含零和非法字段），旧式总量沿用非零回退。
  * 跨请求（如多轮工具调用的各个步骤）累计请用 [sum]。
  */
 fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
@@ -10,7 +10,7 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
     val previous = this?.details
     val latest = other.details
     val merged = if (previous != null && latest != null) {
-        previous.combine(latest) { a, b -> b ?: a }
+        previous.updatedBy(latest)
     } else latest ?: previous
     // Streaming totals historically mean prompt + completion. Some multimodal endpoints
     // report incompatible totals; use the standalone total only without a breakdown.

@@ -155,6 +155,10 @@ class MainInputWindowTest {
         observe(partial.copy(cacheRead = 17_000), true, false)
         observe(partial.copy(uncached = 700), true, false)
         observe(full.copy(uncached = null), true, true)
+        // Same amounts as a legitimate partial, but the omitted component is known malformed.
+        for (field in listOf(TokenDetails.InputIssue.UNCACHED, TokenDetails.InputIssue.READ, TokenDetails.InputIssue.WRITE)) {
+            observe(full.copy(inputIssues = setOf(field)), false, false)
+        }
         observe(full.copy(uncached = 999), false, false)
         observe(full.copy(uncached = 1001), false, false)
         observe(full.copy(cacheWrite = Int.MAX_VALUE), false, false)

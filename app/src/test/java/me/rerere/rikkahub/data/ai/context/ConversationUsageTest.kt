@@ -191,8 +191,11 @@ class ConversationUsageTest {
         }
         // Same bound prefix, raw bill and model. A single missing or excess token in a
         // complete partition must not resurrect the discount or verify a paid handoff.
-        for (uncached in listOf(59_999, 60_001)) {
-            val bill = TokenUsage(260_000, 5300, details = TokenDetails(260_000, uncached, 200_000))
+        for (details in listOf(
+            TokenDetails(260_000, 59_999, 200_000), TokenDetails(260_000, 60_001, 200_000),
+            TokenDetails(260_000, cacheRead = 200_000, inputIssues = setOf(TokenDetails.InputIssue.UNCACHED)),
+        )) {
+            val bill = TokenUsage(260_000, 5300, details = details)
             val saved = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer.copy(lastUsage = bill)))
             assertEquals(bill, saved.lastUsage)
             events.clear()

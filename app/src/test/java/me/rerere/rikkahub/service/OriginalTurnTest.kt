@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.InputReport
+import me.rerere.rikkahub.data.ai.context.inputReport
 import me.rerere.rikkahub.data.ai.context.RequestRates
 import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.history.historyRef
@@ -1519,6 +1520,50 @@ class OriginalTurnTest {
         return bodies
     }
 
+    @Test fun invalidMissAcrossReopen() = scenario("primary-constraints\n" + "X".repeat(92_000)) {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        val bodies = httpFixture(a, true) { n ->
+            val miss = if (n == 1) -1 else 4000
+            val usage = """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"prompt_cache_miss_tokens":$miss,"completion_tokens":11}"""
+            val response = """{"id":"r$n","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":$usage}"""
+            200 to ("data: $response\n\n" + done)
+        }
+        preparedTurn(settings)
+        assertNull(reopen().originals.filterIsInstance<ModelResponse>().single().lastUsage?.cacheHitRate)
+        submit("after invalid")
+        val ignored = preparedTurn(settings).single()
+        assertFalse(ignored.restored)
+        assertEquals(21_000, ignored.ignoredInput)
+        assertNull(ignored.reportedBase)
+        assertEquals(ignored.localTokens, ignored.inputTokens)
+        assertEquals(InputReport.SINGLE, live.mainInputs.samples.single().report)
+        reopen()
+        submit("after valid")
+        val recovered = preparedTurn(settings).single()
+        assertTrue(recovered.restored)
+        assertEquals(21_000, recovered.reportedBase)
+        assertEquals(21_000 + recovered.localTokens - ignored.localTokens, recovered.inputTokens)
+        assertEquals(3, bodies.size)
+    }
+
+    @Test fun inconsistentOffByOneSplit() = cacheBill(3999, InputReport.INCONSISTENT)
+    @Test fun negativeMiss() = cacheBill(null, InputReport.INCONSISTENT, wire = "-1")
+    @Test fun overflowMiss() = cacheBill(null, InputReport.INCONSISTENT, wire = "2147483648")
+    @Test fun decimalExcessMiss() = cacheBill(4001, InputReport.INCONSISTENT, wire = "4001.0")
+    @Test fun decimalMatchingMiss() = cacheBill(4000, InputReport.SINGLE, wire = "4000.0")
+    @Test fun exponentMatchingMiss() = cacheBill(4000, InputReport.SINGLE, wire = "4.000e3")
+    @Test fun fractionalMiss() = cacheBill(null, InputReport.INCONSISTENT, wire = "4000.00000000000001")
+    @Test fun nonNumericMiss() = cacheBill(null, InputReport.INCONSISTENT, wire = "null")
+    @Test fun zeroMiss() = cacheBill(0, InputReport.INCONSISTENT)
+    @Test fun splitInvalidMiss() = cacheBill(null, InputReport.INCONSISTENT, updates = listOf("-1"))
+    @Test fun splitInvalidAfterValidMiss() = cacheBill(null, InputReport.INCONSISTENT,
+        wire = "4000", updates = listOf("2147483648"))
+    @Test fun splitCorrectedMiss() = cacheBill(4000, InputReport.SINGLE,
+        wire = "-1", updates = listOf("2147483648", "4000"))
+    @Test fun splitCorrectedZeroMiss() = cacheBill(0, InputReport.INCONSISTENT,
+        wire = "4000", updates = listOf("0"))
+    @Test fun cancellingSplitsDoNotEarnAHitRate() = cacheBill(700, InputReport.INCONSISTENT, cancelError = true)
     @Test fun inconsistentShortSplit() = cacheBill(700, InputReport.INCONSISTENT)
     @Test fun inconsistentExcessSplit() = cacheBill(4001, InputReport.INCONSISTENT)
     @Test fun matchingCacheSplit() = cacheBill(4000, InputReport.SINGLE)
@@ -1528,13 +1573,18 @@ class OriginalTurnTest {
 
     // Real provider decoder and main loop, intercepted at the HTTP boundary. A second
     // body here is a dispatch, not an estimate or a discarded preparation.
-    private fun cacheBill(miss: Int?, expected: InputReport, hitOnly: Boolean = false) = scenario("primary-constraints\n" + "X".repeat(92_000)) {
+    private fun cacheBill(
+        miss: Int?, expected: InputReport, hitOnly: Boolean = false,
+        wire: String? = miss?.toString(), updates: List<String> = emptyList(), cancelError: Boolean = false,
+    ) = scenario("primary-constraints\n" + "X".repeat(92_000)) {
+        val ceiling = if (cancelError) 50_000 else 25_000
+        val reportsRead = wire != null || hitOnly || updates.isNotEmpty()
         val settings = bindSettings()
         live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy = ConversationContextPolicy(
-            enabled = false, triggerTokens = 25_000, strictInputTokens = 25_000, allowHandoff = false))) }
+            enabled = false, triggerTokens = 25_000, strictInputTokens = ceiling, allowHandoff = false))) }
         val usage = when {
-            miss != null -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"prompt_cache_miss_tokens":$miss,"completion_tokens":11}"""
-            hitOnly -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"completion_tokens":11}"""
+            wire != null -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"prompt_cache_miss_tokens":$wire,"completion_tokens":11}"""
+            reportsRead -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"completion_tokens":11}"""
             expected == InputReport.MISSING -> """{"completion_tokens":11}"""
             else -> """{"prompt_tokens":21000,"completion_tokens":11}"""
         }
@@ -1542,8 +1592,17 @@ class OriginalTurnTest {
             val message = if (n == 1) {
                 """{"delta":{"tool_calls":[{"index":0,"id":"l1","type":"function","function":{"name":"workspace_shell","arguments":"{}"}}]},"finish_reason":"tool_calls"}"""
             } else """{"delta":{"content":"done"},"finish_reason":"stop"}"""
-            val bill = if (n == 1) ",\"usage\":$usage" else ""
-            200 to ("data: {\"id\":\"r$n\",\"choices\":[$message]$bill}\n\n" + done)
+            val bill = when {
+                n == 1 -> ",\"usage\":$usage"
+                cancelError -> ""","usage":{"prompt_tokens":25000,"prompt_cache_hit_tokens":17000,"prompt_cache_miss_tokens":11300,"completion_tokens":12}"""
+                else -> ""
+            }
+            val fragments = if (n != 1 || updates.isEmpty()) "" else (updates.map {
+                """{"prompt_cache_miss_tokens":$it}"""
+            } + """{"completion_tokens":11}""").joinToString("") {
+                "data: {\"id\":\"r$n\",\"choices\":[],\"usage\":$it}\n\n"
+            }
+            200 to ("data: {\"id\":\"r$n\",\"choices\":[$message]$bill}\n\n" + fragments + done)
         }
         tools = listOf(Tool("workspace_shell", "logs", isReadOnly = true) {
             reads++
@@ -1553,14 +1612,14 @@ class OriginalTurnTest {
         val failure = runCatching { preparedTurn(settings) { _, budget, _ -> prepared += budget } }.exceptionOrNull()
         val sample = live.mainInputs.samples.first()
         val trusted = expected == InputReport.SINGLE
-        println("input-split miss=$miss hitOnly=$hitOnly report=${sample.report} prepared=${prepared.map { it.localTokens to it.inputTokens }} sent=${bodies.size} failure=$failure")
-        assertEquals(if (trusted) 2 else 1, bodies.size)
+        println("input-split wire=$wire updates=$updates hitOnly=$hitOnly report=${sample.report} prepared=${prepared.map { it.localTokens to it.inputTokens }} sent=${bodies.size} failure=$failure")
+        assertEquals(if (trusted || cancelError) 2 else 1, bodies.size)
         assertEquals(1, reads)
         assertEquals(23_155, prepared.first().localTokens)
-        if (trusted) {
+        if (trusted || cancelError) {
             assertNull(failure)
             assertEquals(26_282, prepared.last().localTokens)
-            assertEquals(24_127, prepared.last().inputTokens)
+            assertEquals(if (trusted) 24_127 else 26_282, prepared.last().inputTokens)
             assertTrue("FRESH-0123" in bodies.last())
         } else {
             assertEquals("INPUT_WINDOW_EXCEEDED", (failure as? ContextStateException)?.errorCode)
@@ -1568,14 +1627,30 @@ class OriginalTurnTest {
             assertTrue(bodies.none { "FRESH-0123" in it })
         }
         assertEquals(expected, sample.report)
-        assertEquals(17_000.takeIf { trusted && (miss != null || hitOnly) }, sample.cacheRead)
+        assertEquals(17_000.takeIf { trusted && reportsRead }, sample.cacheRead)
+        assertNull(sample.cacheWrite)
+        assertEquals(21_000.takeIf { trusted }, sample.measured)
         assertEquals(if (trusted) 1 else 0, live.mainInputs.feedback!!.measured)
         val first = ContextHistory(chat).modelBranch.firstNotNullOf { it.lastUsage }
         assertEquals(21_000.takeUnless { expected == InputReport.MISSING }, first.reportedInput)
         assertEquals(miss, first.details?.uncached)
+        assertEquals(11, first.completionTokens)
+        assertEquals(17_000.takeIf { reportsRead }, first.details?.cacheRead)
         assertEquals(trusted && miss != null, RequestRates(0.05, 1.25).reported(checkNotNull(first.details)).input != null)
         reopen()
-        assertEquals(first, ContextHistory(chat).modelBranch.firstNotNullOf { it.lastUsage })
+        val restored = ContextHistory(chat).modelBranch.firstNotNullOf { it.lastUsage }
+        assertEquals(first, restored)
+        assertEquals(trusted && reportsRead, restored.cacheHitRate != null)
+        assertEquals(expected, restored.inputReport(23_155, 23_155, newMedia = false, bound = true))
+        if (cancelError) {
+            val summary = chat.usageSummary(ceiling)
+            for (total in listOfNotNull(summary.turn, summary.branch).also { assertEquals(2, it.size) }) {
+                assertEquals(46_000, total.promptTokens)
+                assertEquals(23, total.completionTokens)
+                assertEquals(34_000, total.cachedTokens)
+                assertNull(total.cacheHitRate)
+            }
+        }
     }
 
     @Test fun workspaceVersionsAuthorization() = scenario {

@@ -197,7 +197,9 @@ data class InputTrend(
  * a large known media correction need not be justified anew on every subsequent append. */
 fun TokenUsage?.inputReport(local: Int, estimate: Int, newMedia: Boolean, bound: Boolean): InputReport {
     if (!bound) return InputReport.UNBOUND
-    val input = this?.reportedInput ?: return InputReport.MISSING
+    val input = this?.reportedInput ?: return if (this?.details?.inputIssues.isNullOrEmpty()) {
+        InputReport.MISSING
+    } else InputReport.INCONSISTENT
     if (cachedTokens !in 0..input || details?.consistentInput(cachedTokens.takeIf { it > 0 }) == false) {
         return InputReport.INCONSISTENT
     }

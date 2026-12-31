@@ -40,11 +40,19 @@ data class TokenDetails(
     val cacheWrite: Int? = null,
     val output: Int? = null,
     val thinking: Int? = null,
+    // Keep malformed counters apart from absent counters without storing arbitrary wire
+    // values or changing valid bills. A later snapshot can correct each field separately.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val inputIssues: Set<InputIssue> = emptySet(),
 ) {
+    enum class InputIssue { TOTAL, UNCACHED, READ, WRITE, PARTITION }
+
     /** Only reported counters constrain an input. A read and its uncached remainder
      * partition the input (plus creation, where reported). A read or a write alone
      * is a lower bound, never evidence that the other classes cost zero. */
     fun consistentInput(legacyRead: Int? = null): Boolean {
+        if (inputIssues.isNotEmpty()) return false
         val total = input ?: return false
         val read = cacheRead ?: legacyRead
         if (total < 0 || (read ?: 0) < 0 || (cacheWrite ?: 0) < 0 || (uncached ?: 0) < 0) return false
@@ -52,10 +60,32 @@ data class TokenDetails(
         return if (read != null && uncached != null) sum == total.toLong() else sum <= total
     }
 
-    fun combine(other: TokenDetails, op: (Int?, Int?) -> Int?) = TokenDetails(
-        op(input, other.input), op(uncached, other.uncached), op(cacheRead, other.cacheRead),
-        op(cacheWrite, other.cacheWrite), op(output, other.output), op(thinking, other.thinking),
-    )
+    /** Same HTTP attempt. Only a new value for the affected field repairs it. */
+    fun updatedBy(next: TokenDetails): TokenDetails {
+        val issues = next.inputIssues.toMutableSet()
+        fun update(field: InputIssue, old: Int?, value: Int?): Int? {
+            // Preserve a representable alias for display even if the field isn't trusted.
+            if (value != null || field in next.inputIssues) return value
+            if (field in inputIssues) issues.add(field)
+            return old
+        }
+        return TokenDetails(
+            update(InputIssue.TOTAL, input, next.input), update(InputIssue.UNCACHED, uncached, next.uncached),
+            update(InputIssue.READ, cacheRead, next.cacheRead), update(InputIssue.WRITE, cacheWrite, next.cacheWrite),
+            next.output ?: output, next.thinking ?: thinking, issues,
+        )
+    }
+
+    /** Different requests: opposite partition errors must not cancel in a turn/branch. */
+    internal fun sum(other: TokenDetails): TokenDetails {
+        fun add(a: Int?, b: Int?) = if (a == null || b == null) null else a + b
+        fun TokenDetails.contradictsInput() = inputIssues.isNotEmpty() || (input != null && !consistentInput())
+        return TokenDetails(
+            add(input, other.input), add(uncached, other.uncached), add(cacheRead, other.cacheRead),
+            add(cacheWrite, other.cacheWrite), add(output, other.output), add(thinking, other.thinking),
+            if (contradictsInput() || other.contradictsInput()) setOf(InputIssue.PARTITION) else emptySet(),
+        )
+    }
 }
 
 /**
@@ -72,8 +102,6 @@ fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
         cachedTokens = cachedTokens + other.cachedTokens,
         totalTokens = totalTokens + other.totalTokens,
         partial = partial || other.partial,
-        details = if (left != null && right != null) left.combine(right) { a, b ->
-            if (a == null || b == null) null else a + b
-        } else null,
+        details = if (left != null && right != null) left.sum(right) else null,
     )
 }
