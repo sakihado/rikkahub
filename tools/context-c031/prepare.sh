@@ -28,6 +28,11 @@ python3 -IB tools/tests/test_c031_transport.py
 context=$(mktemp -d "$RUNNER_TEMP/c031-image.XXXXXX")
 mkdir -p "$context/offline/caches" "$context/android/platforms" "$context/android/build-tools"
 cp -a "$ANDROID_HOME/platforms/android-37.2" "$context/android/platforms/"
+# :terminal configures its externalNativeBuild even for JVM-only tests. Use the exact SDK
+# components installed by the trusted build; Gradle must not need an SDK download in the grader.
+mkdir -p "$context/android/ndk" "$context/android/cmake"
+cp -a "$ANDROID_HOME/ndk/28.2.13676358" "$context/android/ndk/"
+if [[ -d $ANDROID_HOME/cmake/3.22.1 ]]; then cp -a "$ANDROID_HOME/cmake/3.22.1" "$context/android/cmake/"; fi
 for sdk in "$ANDROID_HOME"/build-tools/{36,37}.*; do
     if [[ -d $sdk ]]; then cp -a "$sdk" "$context/android/build-tools/"; fi
 done
@@ -35,6 +40,7 @@ cp -a "$GRADLE_USER_HOME"/{wrapper,gradle.properties} "$context/offline/"
 cp -a "$GRADLE_USER_HOME"/caches/{modules-2,build-cache-1} "$context/offline/caches/"
 # Use the same JVM for Gradle cache compatibility. Only its installation is copied.
 cp -aL "$JAVA_HOME" "$context/jdk"
+chmod -R a+rX "$context/android" "$context/jdk"
 docker build --iidfile "$RUNNER_TEMP/c031-image.id" -f - "$context" <<'DOCKER'
 FROM ubuntu:24.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends python3 unzip libfontconfig1 libfreetype6 libxext6 libxi6 libxrender1 libxtst6 libasound2t64 && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --user-group --home-dir /work/home worker
@@ -42,7 +48,6 @@ ENV JAVA_HOME=/opt/jdk ANDROID_HOME=/opt/android
 COPY jdk /opt/jdk
 COPY android /opt/android
 COPY --chown=10001:10001 offline /opt/offline
-RUN chmod -R a+rX /opt/android /opt/jdk
 DOCKER
 rm -rf -- "$context"
 python3 -IB tools/context-c031/channel.py controls

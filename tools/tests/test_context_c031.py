@@ -73,6 +73,8 @@ class C031Test(unittest.TestCase):
             self.assertEqual(blind.checked_result(json.dumps(ok), cases), ok)
             with self.assertRaises(ValueError):
                 blind.checked_result(json.dumps(dict(ok, failed=[1])), cases)
+            with self.assertRaisesRegex(ValueError, 'environment'):
+                blind.checked_result(json.dumps(dict(compile=None, status='environment')), cases)
             skipped = ET.SubElement(probe, 'skipped')
             with self.assertRaises(ValueError):
                 evaluate()

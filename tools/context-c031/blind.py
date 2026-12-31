@@ -190,6 +190,8 @@ def checked_result(raw, cases):
     result = json.loads(raw)
     if result == dict(compile=False, status='compile_failed'):
         return result
+    if result == dict(compile=None, status='environment'):
+        raise ValueError('isolated build environment unavailable; no grade')
     failed = result['failed']
     require(isinstance(failed, list) and all(type(i) is int and 0 <= i < len(cases) for i in failed))
     require(sorted(set(failed)) == failed)
