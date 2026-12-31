@@ -45,13 +45,13 @@ internal fun compare(control: List<Sent>, tested: List<Sent>): Evidence {
 internal fun report(
     task: String, arm: Strategy, steps: List<Sent>, base: List<Sent>, failures: Set<String>,
     rereads: Int, millis: Long, heap: Long, ordinal: Int? = null, against: Int? = null,
-    control: Strategy, watermark: Int, keep: Int = 0, profile: Profile = Profile.LEGACY,
+    control: Strategy, watermark: Int, keep: Int = 0, profile: Profile = Profile.LEGACY, delayFirst: Boolean = false,
 ): JsonObject = buildJsonObject {
     val split = compare(base, steps)
     val target = watermark.takeIf { it > 0 }
     val total = steps.sumOf { it.parsed }
     val hits = steps.sumOf { it.hit }
-    put("task", task); put("arm", arm.name); put("against", control.name)
+    put("task", task); put("arm", if (delayFirst) "F96_FIRST" else arm.name); put("against", control.name)
     if (ordinal != null) {
         put("trial", ordinal); put("againstTrial", against)
     }
@@ -81,6 +81,7 @@ internal fun report(
     put("qualified", steps.count { it.decision.qualified }); put("fallback", steps.count { it.decision.fallback.isNotEmpty() })
     put("choice", split.firstChoice); put("wire", split.firstWire); put("action", split.firstAction)
     put("attribution", when {
+        delayFirst -> split.attribution
         ordinal != against && arm == control -> "repeat"
         arm == control -> "control"
         arm == Strategy.OFF -> "disabled"
@@ -102,6 +103,7 @@ internal fun report(
             put("choiceDiff", paired?.let { differentChoice(it, step) }); put("wireDiff", paired?.let { it.wire != step.wire })
             put("post", step.wire); put("bytes", step.bytes); put("op", step.operation)
             if (profile != Profile.LEGACY) {
+                put("firstCutHeld", step.decision.delayed)
                 put("calls", step.calls.size); put("exchangeMs", step.exchangeMs); put("reasoning", step.reasoning)
                 putJsonArray("results") { step.results.forEach { add(it) } }
                 put("repeatPath", step.repeatPath); put("repeatPage", step.repeatPage)

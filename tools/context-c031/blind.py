@@ -64,9 +64,15 @@ def assemble(folder, data, public):
     return cases
 
 
-def check_row(folder, index, *, unpaired=False):
+def expected_arm(index, timing):
+    require(not timing or index in (3, 4))
+    return 'F96_FIRST' if timing and index == 4 else PLAN[index - 1][1]
+
+
+def check_row(folder, index, *, unpaired=False, timing=False):
     row = json.loads((folder / 'report.json').read_bytes())
-    require((row['model'], row['arm']) == PLAN[index - 1] and row['trial'] == index and row['task'] == 'C031')
+    require(row['model'] == PLAN[index - 1][0] and row['arm'] == expected_arm(index, timing))
+    require(row['trial'] == index and row['task'] == 'C031')
     require(row['snapshot'] == PUBLIC and row['status'] == 'submitted' and row['againstTrial'] == (index if unpaired else index - (index - 1) % 2))
     require((row['attribution'] == 'missing_control') == unpaired)
     require(row['target'] == 64000 and row['keep'] == 0 and row['targetPercent'] == 75 and row['outputCap'] == 32768)

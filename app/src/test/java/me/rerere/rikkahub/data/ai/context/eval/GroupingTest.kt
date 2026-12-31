@@ -44,6 +44,33 @@ class GroupingTest {
         }
     }
 
+    @Test fun postponeOnlyFirstEligibleCut() = runTest(timeout = 3.minutes) {
+        val files = (1..25).map { "page$it" }
+        val pair = listOf(null, 24000).map { first ->
+            HistoryDatabase().use { db ->
+                db.create()
+                val trial = Trial(this, db, folder.newFolder(), Strategy.F, 17000, firstTarget = first)
+                files.forEach { trial.desk.files["/workspace/$it"] = "test-$it data for page measurement\n".repeat(270) }
+                var n = 0
+                trial.endpoint.reply = { if (n < files.size) read(files[n++]) else answer("done") }
+                trial.start()
+                trial.turn("Read all pages")
+                trial.finish()
+                trial.endpoint.steps
+            }
+        }
+        val split = compare(pair.first(), pair.last())
+        val decisions = pair.last().map { it.decision }
+        val cuts = decisions.withIndex().filter { it.value.selected.isNotEmpty() }
+        println("First-cut timing $split cuts=" + cuts.map { it.value.before })
+        check(split.attribution == "policy" && split.firstAction == null && split.firstChoice == split.firstWire)
+        check(decisions[checkNotNull(split.firstChoice) - 1].delayed)
+        check(cuts.size >= 2 && cuts.first().value.before >= 24000)
+        check(decisions.drop(cuts.first().index).none { it.delayed })
+        check(cuts.drop(1).any { it.value.before in 17001..23999 })
+        check(decisions.filter { it.delayed }.all { it.selected.isEmpty() && it.qualified && it.fallback.isEmpty() })
+    }
+
     @Test fun sameNineFiles() = runTest(timeout = 3.minutes) {
         val problem = Problem(Exercise.T2_NEAR, SEED, clarified = true)
         val files = listOf("spec", "app") + (1..7).map { "r$it" }

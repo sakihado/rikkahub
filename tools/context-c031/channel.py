@@ -13,6 +13,7 @@ from grade import google_stub
 SAFE = ROOT / 'build/c031-safe'
 DIAGNOSTIC = 'C071D-C031-2'
 ASTRA_ONLY = 'C071D-C031-3'
+TIMING = 'C071D-C031-4'
 
 
 def authorize(env):
@@ -24,7 +25,7 @@ def authorize(env):
     lane = env['C031_LANE']
     batch = env['BATCH']
     allowed = {'C031-check': ('check',), VERSION: ('flash', 'astra'),
-               DIAGNOSTIC: ('flash',), ASTRA_ONLY: ('astra',)}
+               DIAGNOSTIC: ('flash',), ASTRA_ONLY: ('astra',), TIMING: ('astra',)}
     require(lane in allowed.get(batch, ()))
     return dict(sha=env['APPROVED'], run=env['GITHUB_RUN_ID'], version=batch if lane != 'check' else VERSION, lane=lane,
                 harness=HARNESS, base=BASE, reference=FIX, snapshot=PUBLIC)
@@ -43,6 +44,7 @@ def main(action):
     env = os.environ
     identity = authorize(env)
     lane = identity['lane']
+    timing = identity['version'] == TIMING
     paid = action in transport.INDICES
     require(bool(key) == paid)
     clean(identity['sha'])
@@ -83,14 +85,15 @@ def main(action):
             raw = (mock / 'snapshot.json').read_bytes()
             require(sha256(raw) == PUBLIC)
             (private / 'snapshot.json').write_bytes(raw)
-        transport.run(private, SAFE / action, action, lambda wire, timeout: transport.post(action, key, wire, timeout))
+        transport.run(private, SAFE / action, action, lambda wire, timeout: transport.post(action, key, wire, timeout),
+                      timing=timing)
         return
     require(action == 'grade')
     private = root / ('c031-' + lane)
     safe = SAFE / lane
     # If a later request failed, grade only a verified complete prefix. Never resume the worker.
     complete = safe / 'report.json'
-    rows = transport.reconcile(private, safe, lane, partial=not complete.exists())
+    rows = transport.reconcile(private, safe, lane, partial=not complete.exists(), timing=timing)
     if complete.exists():
         require(rows == json.loads(complete.read_text()))
     else:

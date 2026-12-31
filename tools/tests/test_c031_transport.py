@@ -28,7 +28,7 @@ def simulate(lane, number):
                            input_tokens_details=dict(cached_tokens=256), output_tokens_details=dict(reasoning_tokens=88)))
 
 
-def rehearse(lanes):
+def rehearse(lanes, *, timing=False):
     with tempfile.TemporaryDirectory(dir=blind.ROOT / 'build') as tmp:
         root = Path(tmp)
         for lane in lanes:
@@ -50,17 +50,22 @@ def rehearse(lanes):
                 return 200, json.dumps(simulate(lane, len(sent))).encode()
 
             try:
-                rows = transport.run(private, safe, lane, fake)
+                rows = transport.run(private, safe, lane, fake, timing=timing)
             except Exception:
                 print(lane, 'rehearsal failed, requests:', len(sent), flush=True)
                 raise
             blind.require(len(sent) == (1 if lane == 'probe' else 6))
             blind.require(all(row['changedFiles'] == 0 and row['modelSteps'] == 3 for row in rows))
+            if timing:
+                blind.require([r['arm'] for r in rows] == ['F', 'F96_FIRST'])
+                blind.require(all(not r['heldSteps'] for r in rows))
+                with unittest.TestCase().assertRaises(ValueError):
+                    transport.reconcile(private, safe, lane)
             if rows:
                 (private / f"trial{rows[-1]['trial']}/report.json").unlink()
                 with unittest.TestCase().assertRaises(FileNotFoundError):
-                    transport.reconcile(private, safe, lane)
-                blind.require(transport.reconcile(private, safe, lane, partial=True) == rows[:1])
+                    transport.reconcile(private, safe, lane, timing=timing)
+                blind.require(transport.reconcile(private, safe, lane, partial=True, timing=timing) == rows[:1])
             print(lane, 'offline posts:', len(sent), 'rows:', len(rows), flush=True)
 
 
@@ -127,6 +132,30 @@ class TransportTest(unittest.TestCase):
         for key, value in [('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_REF', 'refs/heads/main'), ('APPROVED', 'b' * 40)]:
             with self.assertRaises(ValueError):
                 channel.authorize(dict(env, **{key: value}))
+
+    def test_first_cut_timing(self):
+        env = dict(self.env, BATCH='C071D-C031-4', C031_LANE='astra')
+        self.assertEqual(channel.authorize(env)['version'], channel.TIMING)
+        for lane in ('probe', 'flash', 'check'):
+            with self.assertRaises(ValueError):
+                channel.authorize(dict(env, C031_LANE=lane))
+        self.assertEqual(blind.expected_arm(4, False), 'EDGE')
+        self.assertEqual(blind.expected_arm(4, True), 'F96_FIRST')
+        with tempfile.TemporaryDirectory() as tmp:
+            def verify(rows, index=4):
+                data = [dict(trial=index, plannedAttempt=n, phase='PREPARED', actual='F', qualified=True,
+                             before=size, selectedCount=selected, firstCutHeld=held)
+                        for n,(size,selected,held) in enumerate(rows,1)]
+                (Path(tmp)/'progress.jsonl').write_text('\n'.join(map(json.dumps, data)))
+                return transport.verify_timing(Path(tmp), index, len(data))
+            hold = (70000, 0, True)
+            cut = (97000, 10, False)
+            later = (66000, 7, False)
+            self.assertEqual(verify([hold, cut, later]), [1])
+            self.assertEqual(verify([later], 3), [])
+            for rows, index in [([hold],3), ([cut,hold],4), ([later],4), ([(97000,0,True)],4)]:
+                with self.assertRaises(ValueError):
+                    verify(rows, index)
 
     def test_gates(self):
         for lane in ('flash', 'astra'):
@@ -225,4 +254,6 @@ class TransportTest(unittest.TestCase):
 
 if __name__ == '__main__':
     rehearse(('probe', 'flash', 'astra'))
+    if os.environ.get('BATCH') == channel.TIMING:
+        rehearse(('astra',), timing=True)
     stalled_control()

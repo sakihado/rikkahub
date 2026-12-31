@@ -26,12 +26,14 @@ internal val stages = listOf(
 
 internal suspend fun TestScope.blindTrial(
     profile: Profile, arm: Strategy, source: Snapshot, directory: File, index: Int, control: List<Sent>?,
-    exchange: ((String) -> String)? = null, fixture: ((List<JsonObject>) -> JsonObject)? = null,
+    delayFirst: Boolean = false, exchange: ((String) -> String)? = null, fixture: ((List<JsonObject>) -> JsonObject)? = null,
 ): List<Sent> {
     require(index in 1..4 && profile == if (index <= 2) Profile.DEEPSEEK else Profile.ASTRA)
-    require((fixture == null) != (exchange == null) && (arm == Strategy.F) == (index % 2 == 1))
-    require(arm == Strategy.EDGE || control == null)
-    val unpaired = arm == Strategy.EDGE && control == null
+    require((fixture == null) != (exchange == null))
+    require(!delayFirst || index == 4)
+    require(arm == if (index % 2 == 1 || delayFirst) Strategy.F else Strategy.EDGE)
+    require(index % 2 == 0 || control == null)
+    val unpaired = index % 2 == 0 && control == null
     val start = System.nanoTime()
     val out = directory.resolve("trial$index")
     check(out.mkdir())
@@ -41,7 +43,8 @@ internal suspend fun TestScope.blindTrial(
         return HistoryDatabase().use { db ->
             db.create()
             val trial = Trial(this, db, journal, arm, WATERMARK, funds = funds, profile = profile,
-                exchange = exchange, snapshot = source, progress = Progress(out.resolve("progress.jsonl"), index))
+                exchange = exchange, snapshot = source, firstTarget = if (delayFirst) 96000 else null,
+                progress = Progress(out.resolve("progress.jsonl"), index))
             if (fixture != null) trial.endpoint.reply = fixture
             trial.start()
             for (prompt in stages) {
@@ -72,7 +75,7 @@ internal suspend fun TestScope.blindTrial(
             check(steps.first().budget.comparison?.baseline?.reuse?.common == null)
             val data = report("C031", arm, steps, control ?: steps, emptySet(), steps.sumOf { it.repeatPath },
                 (System.nanoTime() - start) / 1_000_000, 0L, index, if (control == null) index else index - 1,
-                Strategy.F, WATERMARK, profile = profile)
+                Strategy.F, WATERMARK, profile = profile, delayFirst = delayFirst)
             out.resolve("changes.json").writeText(source.changes(trial.desk).toString())
             val result = if (unpaired) JsonObject(data + mapOf(
                 "attribution" to JsonPrimitive("missing_control"), "extraSteps" to JsonNull,

@@ -55,11 +55,14 @@ class BlindChannel {
                     "astra" -> Profile.ASTRA
                     else -> error("unknown trial pair")
                 }
+                val timing = System.getenv("C031_TIMING") == "1"
+                require(!timing || profile.responses)
                 val first = if (profile.responses) 3 else 1
                 var control: List<Sent>? = null
                 for (index in first..first + 1) runTest(timeout = 132.minutes) {
-                    val arm = if (index == first) Strategy.F else Strategy.EDGE
-                    val steps = blindTrial(profile, arm, source, directory, index, control,
+                    val delayFirst = timing && index == 4
+                    val arm = if (index == first || delayFirst) Strategy.F else Strategy.EDGE
+                    val steps = blindTrial(profile, arm, source, directory, index, control, delayFirst = delayFirst,
                         exchange = { body -> exchange(index, body) })
                     if (index == first && steps.isNotEmpty()) control = steps
                 }

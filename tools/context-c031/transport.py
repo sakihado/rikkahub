@@ -8,7 +8,7 @@ import subprocess
 import time
 from decimal import Decimal
 
-from blind import PLAN, PUBLIC, ROOT, check_row, require, sha256, submission
+from blind import PLAN, PUBLIC, ROOT, check_row, expected_arm, require, sha256, submission
 
 TOOLS = ['workspace_read_file', 'workspace_write_file', 'workspace_edit_file', 'workspace_list_files',
          'workspace_search', 'conversation_history', 'session_state']
@@ -136,7 +136,7 @@ def serve(client, nonce, lane, log, send):
             client.sendall(len(raw).to_bytes(4, 'big') + raw)
 
 
-def stopped_row(folder, index, events):
+def stopped_row(folder, index, events, *, timing=False):
     reason = (folder / 'model-stop').read_text()
     require(reason in {'REPEAT_PERIOD_1', 'REPEAT_PERIOD_2', 'REPEAT_PERIOD_3', 'DUPLICATE_CALLS',
                        'GROUP_SIZE', 'TOOL_ARGUMENTS', 'CALL_IDS', 'STEP_LIMIT'})
@@ -156,13 +156,32 @@ def stopped_row(folder, index, events):
             receipts.append(f"settle {n} {b['input']} {b['output']}")
         usage.append(b)
     require((folder / 'receipts').read_text().splitlines() == receipts)
-    return dict(trial=index, model=PLAN[index-1][0], arm=PLAN[index-1][1], status='model_stopped', reason=reason,
+    return dict(trial=index, model=PLAN[index-1][0], arm=expected_arm(index, timing), status='model_stopped', reason=reason,
                 attempts=count, adopted=last['adopted'], pending=pending, turn=last['turn'], attribution='incomplete',
                 input=sum(b['input'] for b in usage), output=sum(b['output'] for b in usage), hits=sum(b['hit'] for b in usage),
                 reasoning=sum(b['reasoning'] for b in usage) if all(b['reasoning'] is not None for b in usage) else None)
 
 
-def reconcile(private, safe, lane, *, partial=False):
+def verify_timing(folder, index, count):
+    prepared = [e for e in map(json.loads, (folder / 'progress.jsonl').read_text().splitlines())
+                if e['phase'] == 'PREPARED']
+    require(len(prepared) >= count)
+    selected = False
+    held = []
+    for n, e in enumerate(prepared[:count], 1):
+        require(e['trial'] == index and e['plannedAttempt'] == n and e['actual'] in ('F', 'C06'))
+        if e['firstCutHeld']:
+            require(index == 4 and not selected and e['actual'] == 'F' and e['qualified'])
+            require(64000 < e['before'] < 96000 and e['selectedCount'] == 0)
+            held.append(n)
+        if e['selectedCount']:
+            if index == 4 and not selected and e['actual'] == 'F':
+                require(e['before'] >= 96000)
+            selected = True
+    return held
+
+
+def reconcile(private, safe, lane, *, partial=False, timing=False):
     log = (safe / 'attempts.jsonl').read_text().splitlines()
     events = [json.loads(line) for line in log]
     if lane == 'probe':
@@ -181,12 +200,18 @@ def reconcile(private, safe, lane, *, partial=False):
         if (folder / 'model-stop').is_file():
             require(not (folder / 'report.json').exists())
             end = next((k for k in range(j, len(events)) if events[k]['trial'] != index), len(events))
-            rows.append(stopped_row(folder, index, events[j:end]))
+            row = stopped_row(folder, index, events[j:end], timing=timing)
+            if timing:
+                row['heldSteps'] = verify_timing(folder, index, row['attempts'])
+            rows.append(row)
             j = end
             continue
         if partial and not (folder / 'report.json').is_file():
             break
-        row = check_row(folder, index, unpaired=bool(rows and rows[0]['status'] == 'model_stopped'))
+        row = check_row(folder, index, timing=timing, unpaired=bool(rows and rows[0]['status'] == 'model_stopped'))
+        if timing:
+            row['heldSteps'] = verify_timing(folder, index, row['modelSteps'])
+            require(row['heldSteps'] == [n for n, step in enumerate(row['steps'], 1) if step['firstCutHeld']])
         charges = []
         for n, step in enumerate(row['steps'], 1):
             a, b = events[j:j + 2]
@@ -211,7 +236,8 @@ def reconcile(private, safe, lane, *, partial=False):
     return rows
 
 
-def run(private, safe, lane, send):
+def run(private, safe, lane, send, *, timing=False):
+    require(not timing or lane == 'astra')
     safe.mkdir(mode=0o700)
     nonce = secrets.token_hex(32)
     with socket.create_server(('127.0.0.1', 0)) as server, (safe / 'attempts.jsonl').open('x') as log:
@@ -219,6 +245,8 @@ def run(private, safe, lane, send):
         env = {k: os.environ[k] for k in ('HOME', 'PATH', 'JAVA_HOME', 'ANDROID_HOME', 'GRADLE_USER_HOME',
                                          'LANG', 'TMPDIR') if k in os.environ}
         env.update(C031_WORKER=lane, C031_NONCE=nonce, C031_PORT=str(server.getsockname()[1]), C031_DIR=str(private))
+        if timing:
+            env['C031_TIMING'] = '1'
         command = ['./gradlew', '--no-daemon', '--offline', '--no-configuration-cache', '--console=plain',
                    ':app:testGithubDebugUnitTest', '--rerun', '-x', ':web:buildWebUi', '--tests', '*context.eval.BlindChannel.supervised']
         proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -227,7 +255,7 @@ def run(private, safe, lane, send):
             with client:
                 serve(client, nonce, lane, log, send)
             require(proc.wait(timeout=180) == 0)
-            rows = reconcile(private, safe, lane)
+            rows = reconcile(private, safe, lane, timing=timing)
             (safe / 'report.json').write_text(json.dumps(rows))
             return rows
         finally:

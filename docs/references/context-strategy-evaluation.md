@@ -77,24 +77,32 @@
 - **跨模型。** Flash 两组先后因重复搜索组停下，Astra 只有一次空搜，两组均持续读文件直到步数保护。两批均未进入编辑，工具反馈版本和推理配置也不同。应先区分翻页与重复原文，再考虑保持题面、工具、模型、步数保护不变，只改变首次整理时机做单变量对照；不以加步数或放宽重复保护替代诊断。新付费试次另获授权。
 - **事后离线补测。** 本批的 `repeatPage` 只在完整交卷时复核，故只能按路径计，不追填同页次数。后续 `PREPARED` 按试次累计 `repeatPages`（与交卷时相同的完整工具页判据）、`emptyPages`（无返回行）、`readLines` 和 `newLines`（同一文件版本首次返回的行号数）。内容改变重置该文件的行覆盖，覆盖写相同内容不重置。只统计 `workspace_read_file` 实际返回页，不统计搜索摘要与历史回读，不保存路径或页摘要到公开报告，不改变模型输入。
 
+### Astra 首次整理时机 `C071D-C031-4`
+
+接续[两臂都在首次整理后开始重访旧路径](#astra-双臂实测)这一观察。只跑 Astra `xhigh`，两个独立会话顺序执行。试次 3 为 F（64,000），试次 4 为 `F96_FIRST`，仍用 F；不跑 EDGE、Flash 或额外映射探测。生产 Harness、快照、工具、三轮题面、模型输出与步数保护不变，不共享或重播另一组响应。每试次 160 步，没有累计 Token 限额。仅本批授权一次，失败不重发。
+
+- **唯一干预**：两组都按 64,000 软水位构造和计量 F 候选。试次 4 首次实际选择前，若 F 本会执行可选整理、估量未达 96,000 且原请求可安全发送，就保留原请求并记 `firstCutHeld=true`；达到水位仍需有候选。第一次真正选中后不再延后。容量与恢复回退、近期保护和原有目标比例优先，不把 96K 当作网关窗口承诺。`target` 仍为 64,000，`actual` 是底层策略 `F` 或实际回退 `C06`，`arm` 才是试次条件。
+- **预先确定读法**：用 `plannedAttempt` 关联出口尝试，排除 161 等未发准备。`heldSteps` 为空时不能宣称延后生效。先看各自第一次选择前是否写入、延后期间读了多少新行，再比第一次选择前后各 10 个已发步骤（不足就报告实际步数，后窗含选择当步）。按相邻准备记录差值统计读页、同页、总行及新行；没有下一份计数的末步记未知，不补零。另报首次写入、三轮完成和判分、请求用量与时间。两次真实调查可能在首次干预前就不同，不能仅凭一对试次的消耗差证明遗忘或优胜。
+- **离线核对**：[固定读取对照](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/GroupingTest.kt)按比例缩小至 17K / 首次 24K。两组动作相同，选择与出站在第 7 步同时分流，延后组首次选择前估量 25,077，下一次为 17,778，证明不是永久调高水位。另用正式 Responses 适配器与本地假上游核对试次标签及未触发时的收件。
+
 ### C03.1 派发与收件
 
 沿用已在默认分支登记的 [工作流名](../../.github/workflows/context-flash.yml)，运行的是 `test/context-eval` 的副本。[通道](../../tools/context-c031/channel.py)与工作流独立检查仓库、所有者、`workflow_dispatch`、精确分支、首次执行、批号和完整 SHA。`C031-check` 只做离线预演，不绑定测试 Secret。`C071D-C031-1` 是**一次**付费派发，须在另行许可后使用；不能重跑、补发或复用其他版本的收件。
 
 1. 一次性 Linux 主机无凭据编译和模拟四臂，假上游另验[实际回环入口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindChannel.kt)。用本机生成的无密钥镜像，在三个独立容器中分别验证修前、修后、模拟负例。失败即停。
 2. 仅四臂批次 `C071D-C031-1` 先向 `aihub.dog` 发一次正式 Responses 编码的空工作区探测，要求返回 OK。工具定义与试次相同，探测不提供任何源码、后续请求或工具输出。不接受意外模型 ID、截断、缺报或不完整工具链。通过只说明所报 ID 和请求兼容性，不背书实际底层部署或最大窗口。
-3. `C071D-C031-3` 单机只跑 Astra F、EDGE 及交卷验收。`C071D-C031-1` 和 `C071D-C031-2` 的第一台机器跑 Flash F、EDGE 及交卷验收。Flash 诊断批次至此结束。仅四臂批次还有下一台机器，必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
+3. `C071D-C031-4` 单机只跑 Astra F、F96_FIRST 及交卷验收。`C071D-C031-3` 单机只跑 Astra F、EDGE 及交卷验收。`C071D-C031-1` 和 `C071D-C031-2` 的第一台机器跑 Flash F、EDGE 及交卷验收。Flash 诊断批次至此结束。仅四臂批次还有下一台机器，必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
 4. 只取 `c031-{check|flash|astra}-RUN_ID-FULL_SHA` 脱敏产物；`identity.json` 核对运行和版本，`controls.json` 核对同机校准。`probe/` 是单独的映射请求，不算施工。`flash/`、`astra/` 下先按 `attempts.jsonl` 对照逐试次 `receipts`、`progress.jsonl`，再按 `report.json` 的 `trial/changeDigest` 与 `grading.jsonl` 的 `trial/binding.input` 配对。`partial.json` 仅代表中断时已完成的部分。不要公开历史资料、交卷、原始报文、XML 或私有日志。带币种的逐步 `usage.cost` 齐全才列渠道报告金额，实际扣费仍需渠道账单复核。
 
 ```sh
 # 只读收件；填写已派发的完整 SHA 和 run ID，不派发、不重试
 repo=sakihado/rikkahub
 gh run view "$id" -R "$repo" --json headBranch,headSha,status,conclusion,url
-batch=C071D-C031-3  # 按实际批号选择
+batch=C071D-C031-4  # 按实际批号选择
 case $batch in
   C071D-C031-1) lanes='flash astra' ;;
   C071D-C031-2) lanes=flash ;;
-  C071D-C031-3) lanes=astra ;;
+  C071D-C031-3|C071D-C031-4) lanes=astra ;;
 esac
 for lane in $lanes; do
   dir="build/context-received/$id/$lane"

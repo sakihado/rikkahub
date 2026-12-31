@@ -34,7 +34,9 @@ import kotlin.uuid.Uuid
 internal enum class Strategy { OFF, F, C06, EDGE, USE, HOLD, MERGE, PACED }
 
 /** Only inspect offers the installed B/B2 policy actually requested. No shadow choice on live offers. */
-internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : ResourcePolicy by WorkloadPolicy {
+internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow, private val firstTarget: Int? = null) : ResourcePolicy by WorkloadPolicy {
+    private var firstPending = firstTarget != null
+    init { require(firstTarget == null || strategy == Strategy.F) }
     private val supplement = when (strategy) {
         Strategy.PACED, Strategy.OFF, Strategy.C06 -> null
         else -> SupplementPolicy(Arm.valueOf(strategy.name), null, window)
@@ -66,9 +68,15 @@ internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : Re
             }
         }
         supplement?.bind(history)
-        val choice = (supplement ?: if (strategy == Strategy.PACED) paced else WorkloadPolicy).choose(limits, observed)
+        val proposed = (supplement ?: if (strategy == Strategy.PACED) paced else WorkloadPolicy).choose(limits, observed)
         val fallback = if (strategy == Strategy.PACED) paced.fallback else supplement?.actual?.substringAfter("C:", "")
         val reason = fallback.orEmpty()
+        // Only veto a real, discretionary F cut; capacity, recovery and restore fallback always win.
+        val delayed = firstPending && reason.isEmpty() && proposed.local.changes.isNotEmpty() &&
+            before.inputTokens < checkNotNull(firstTarget) && limits.pressure(before) == "preference" &&
+            before.canSendChat && !limits.input.rejected && limits.input.mode == SelectionMode.AUTOMATIC
+        val choice = if (delayed) Selection(offers.original) else proposed
+        if (choice.local.changes.isNotEmpty()) firstPending = false
         val qualified = reason.isEmpty() && when (strategy) {
             Strategy.F -> before.inputTokens > target && groups > 0
             Strategy.C06 -> limits.pressure(before) != null && groups > 0 || choice.local.changes.isNotEmpty()
@@ -83,7 +91,7 @@ internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : Re
             UseSignal.COMPARISON in signals || UseSignal.FULL_READ in signals
         } else null
         decision = Decision(before.inputTokens, groups, qualified, reason, choice.outcome, selected, pool, intent,
-            (choice.deferred ?: choice.reason ?: choice.skipped)?.researchCode()?.name.orEmpty())
+            (choice.deferred ?: choice.reason ?: choice.skipped)?.researchCode()?.name.orEmpty(), delayed)
         return choice
     }
 }
@@ -91,7 +99,7 @@ internal class TrialPolicy(val strategy: Strategy, window: MainInputWindow) : Re
 internal data class Decision(
     val before: Int = 0, val groups: Int = -1, val qualified: Boolean = false, val fallback: String = "",
     val outcome: SelectionOutcome = SelectionOutcome.UNCHANGED, val selected: List<String> = emptyList(),
-    val pool: String = "", val intentSignals: Int? = null, val why: String = "",
+    val pool: String = "", val intentSignals: Int? = null, val why: String = "", val delayed: Boolean = false,
 )
 
 /** Never log tool inputs, output, failure messages, paths, or arbitrary provider strings. */
@@ -110,6 +118,7 @@ internal class Progress(private val file: File, private val ordinal: Int) {
                 // A plan, not proof of dispatch. Pair with the next reserve and transport attempt.
                 val decision = exit.decision
                 put("plannedAttempt", exit.funds.attempts + 1)
+                put("firstCutHeld", decision.delayed)
                 put("writes", desk.writes.size); put("reads", desk.reads.size)
                 put("uniquePaths", desk.reads.distinctBy { it.second }.size)
                 put("repeatPages", desk.repeatPages); put("emptyPages", desk.emptyPages)
@@ -230,7 +239,7 @@ internal class Trial(
     private val scope: TestScope, private val db: HistoryDatabase, private val root: File,
     val strategy: Strategy, target: Int, val keep: Int = 0, observe: Boolean = true, funds: Allowance = Allowance(),
     private val exchange: ((String) -> String)? = null, private val progress: Progress? = null,
-    private val profile: Profile = Profile.LEGACY, snapshot: Snapshot? = null,
+    private val profile: Profile = Profile.LEGACY, snapshot: Snapshot? = null, firstTarget: Int? = null,
 ) {
     val id get() = session.id
     val desk = Desk(snapshot)
@@ -246,7 +255,7 @@ internal class Trial(
         keepRecentAgentSteps = keep, allowHandoff = false)
     private val session = ConversationSession(initial.id, initial, scope.backgroundScope, db.store, {})
     private val chat get() = session.committed.value
-    private val resource = TrialPolicy(strategy, session.mainInputs)
+    private val resource = TrialPolicy(strategy, session.mainInputs, firstTarget)
     private val journal = ContextJournal(scope.backgroundScope, StandardTestDispatcher(scope.testScheduler)) { root }
     private val ledger = FakeUsageRecordDAO()
     private val recorder = UsageRecorder(ledger, scope.backgroundScope)
