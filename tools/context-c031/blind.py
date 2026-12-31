@@ -199,7 +199,11 @@ def checked_result(raw, cases):
 
 
 def binding(report, trial):
-    digest = BASE if trial < 0 else FIX if trial == 0 else report['rows'][trial - 1]['changeDigest']
+    if trial > 0:
+        row, = [r for r in report['rows'] if r['trial'] == trial]
+        digest = row['changeDigest']
+    else:
+        digest = BASE if trial < 0 else FIX
     return dict(run=report['run'], sha=report['sha'], input=digest)
 
 

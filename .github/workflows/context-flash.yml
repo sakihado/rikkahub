@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       batch:
-        description: C071D0-96 (main only) or C031-check (test/context-eval, offline only)
+        description: C071D0-96 (main only), C031-check (offline), C071D-C031-1 (paid probe + four trials, test/context-eval only)
         required: true
         type: string
 permissions:
@@ -75,31 +75,80 @@ jobs:
             build/context-flash/progress.jsonl
           if-no-files-found: error
 
-  c031-check:
+  preflight:
     if: >-
       github.repository == 'sakihado/rikkahub' && github.actor == 'sakihado' &&
       github.ref == 'refs/heads/test/context-eval' && github.run_attempt == 1 &&
-      inputs.approved == github.sha && inputs.batch == 'C031-check'
+      inputs.approved == github.sha && (inputs.batch == 'C031-check' || inputs.batch == 'C071D-C031-1')
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 360
     env:
       APPROVED: ${{ inputs.approved }}
       BATCH: ${{ inputs.batch }}
-      C031_LANE: check
+      C031_LANE: ${{ inputs.batch == 'C031-check' && 'check' || 'flash' }}
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 80
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - &jdk
+        uses: actions/setup-java@v4
         with:
           distribution: jetbrains
           java-version: '21'
-      - name: Rehearse without credentials and calibrate isolated workers
+      - &prepare
+        name: Rehearse without credentials and calibrate isolated workers
         run: bash tools/context-c031/prepare.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: One Responses probe, no source files
+        if: inputs.batch == 'C071D-C031-1' && github.run_attempt == 1
+        timeout-minutes: 22
+        env:
+          C031_KEY: ${{ secrets.E2E_AIHUB_API_KEY }}
+        run: python3 -IB tools/context-c031/channel.py probe
+      - name: Flash F then EDGE, one isolated desk per trial
+        id: pair
+        if: inputs.batch == 'C071D-C031-1' && github.run_attempt == 1
+        timeout-minutes: 260
+        env:
+          C031_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
+        run: python3 -IB tools/context-c031/channel.py flash
+      - &grade
+        name: Grade submitted work offline without secrets
+        if: >-
+          !cancelled() && inputs.batch == 'C071D-C031-1' && github.run_attempt == 1 &&
+          (steps.pair.outcome == 'success' || steps.pair.outcome == 'failure')
+        run: python3 -IB tools/context-c031/channel.py grade
+      - &collect
+        uses: actions/upload-artifact@v4
+        if: always() && github.run_attempt == 1
         with:
-          name: c031-check-${{ github.run_id }}-${{ github.sha }}
+          name: c031-${{ env.C031_LANE }}-${{ github.run_id }}-${{ github.sha }}
           path: build/c031-safe/
           if-no-files-found: error
+
+  astra:
+    needs: preflight
+    if: >-
+      needs.preflight.result == 'success' && github.repository == 'sakihado/rikkahub' &&
+      github.actor == 'sakihado' && github.ref == 'refs/heads/test/context-eval' &&
+      github.run_attempt == 1 && inputs.approved == github.sha && inputs.batch == 'C071D-C031-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APPROVED: ${{ inputs.approved }}
+      BATCH: ${{ inputs.batch }}
+      C031_LANE: astra
+    steps:
+      - *checkout
+      - *jdk
+      - *prepare
+      - name: Astra F then EDGE, one isolated desk per trial
+        id: pair
+        if: github.run_attempt == 1
+        timeout-minutes: 260
+        env:
+          C031_KEY: ${{ secrets.E2E_AIHUB_API_KEY }}
+        run: python3 -IB tools/context-c031/channel.py astra
+      - *grade
+      - *collect

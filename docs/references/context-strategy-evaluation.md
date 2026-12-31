@@ -9,11 +9,11 @@
 - **先离线解决题目区分力。** [D1 与 C03.1 离线盲测](#c071d1-与-c031-离线盲测)已接续此项。复查 T3 首轮路径与 T2 待确认字段的题意、判分和可见证据，不把无整理时的失败归因于裁剪。保持资料与任务不变，比较逐份、分组和一次并行读取，核对保护组、首次分流和实际出站。需要更长任务时用后续工作依赖前段结果的场景，不强制逐份读取或教模型回读。先交付可复跑的正负对照和未测项，再决定是否申请新批次。
 - **工作区与交付。** 本机主线 `/workspace/rikkahub`，测试线 `/workspace/rikkahub-context-eval`。测试 Agent 在后者先读项目 `AGENTS.md` 和 `/workspace/LOCAL_BUILD.md`，核对 `git status -sb`、分支与基线；留在该树，只向 `origin/test/context-eval` 交付，不在主工作树切分支。维护 `app/src/test/…/context/eval/`、试验夹具、相应工具及本参考；共享接口和生产回归由主线负责。各工作树的快检锁独立，本机 Gradle 仍须串行，动手前协调构建时段。测试分支 push 不会自动执行主线 CI；按改动做针对性离线验证，不能拿另一棵树的结果冒充本次通过。
 - **比较与回传。** 每组记录受测主线 SHA、测试分支 SHA、题库版本、策略、参数与运行 ID。主线更新不改变在跑的样本；同步新的核心后重新建立同版本对照，不拼不同基线的成绩。向主线交最小脱敏反例、复现方法、风险和结论边界，按[并行约定](../context-management-design.md#并行约定)处置。需要合入的修正单独审阅、另行授权并在集成版本复验；不自动合并整条测试分支。
-- **分支不是付费入口。** 现有 `context-flash.yml` 和 `tools/context-flash.py` 都只接受 `main` 上获准的完整 SHA。`test/context-eval` 可独立开发、模拟和分析，但不能用 `--ref main` 冒充测试分支版本，也不能自行放宽校验。若要实跑测试线新增能力，先单独审定合入或派发方案，核对任务、出口、费用及材料范围，再按[真实调用边界](#真实调用边界)另获当批许可。
+- **推送不是付费入口。** D0 及 `tools/context-flash.py` 仍只接受 `main` 上获准的完整 SHA。测试分支单独接 [C03.1 派发与收件](#c031-派发与收件)，必须有[当批许可](#真实调用边界)，不能用 `--ref main` 冒充测试分支版本，不授权自动合入。
 
 ## C07.1D1 与 C03.1 离线盲测
 
-**这是离线装配，未获准向渠道发送任何请求。** 不改 D0 派发、生产策略和主线排期。当前受测生产 Harness `523cae4cd27d1b78a38c6b1c9c7a288c153cf053`，评测代码以运行时核对的测试分支完整 SHA 为准。切换基线后须重建同版本对照。
+**离线命令不能触发真实调用。** 不改 D0 授权、生产策略和主线排期。当前受测生产 Harness `523cae4cd27d1b78a38c6b1c9c7a288c153cf053`，评测代码以运行时核对的测试分支完整 SHA 为准。切换基线后须重建同版本对照。
 
 ### D0 接续
 
@@ -34,7 +34,27 @@
 - [三个实际用户轮](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindBatch.kt)：先恢复后重新合并与增量计量，再整组手动选择与后续恢复，最后签名思考前的回放边界。每轮只在前轮正常交卷后投放，不追加提示。没有解题脚本、提交信息、判据、后续需求或读法建议进入题面。每试次独立内存文件表、会话、数据库、归档、工作记忆、日志、用量窗口和缓存身份；同一试次三轮连续，交卷后重开核对。远端缓存隔离不作保证。
 - [取材范围](../../tools/context-c031/historical.py)：只从 `10aae40469115cdbb676663fa2214bf0709bc7ff` 导出 105 个 UTF-8 Kotlin 文件（含当时 context 原测），快照 SHA-256 `e4f24b4f167734af3b3ac70402c979a9cdb1666f17832eb677db8e321a974c68`。只许改已存在的 App/Runtime `data/ai/context`、Engine `ai/util` 共 48 个文件。读、覆盖写、局部编辑、列目录、搜索、`conversation_history`、`session_state` 走正式工具，前五个只接内存表，替换限单文件 64 项唯一匹配、无 `replace_all`。不挂载 Git、宿主、网络、Shell、构建、其他试次或隐藏测试。没有写权限的文件与不存在的路径不能进入交卷。正常读错或编辑不匹配保留失败回执，允许自行纠正，不把试探失败当执行器故障。
 - **串行 4 次**：Flash × F、Flash × EDGE、Astra × F、Astra × EDGE。正式 `deepseek-flash` Chat Completions（`https://api.deepseek.com/chat/completions`，关闭思考，温度 0）；`https://aihub.dog/v1/responses` 的 `gpt-6.3-astra`（网关映射待核实，`xhigh`、`store=false`），均非流式，仅本地整理、未知价、自适应近期保护、64,000 水位、75% 偏好。水位不是发送上限。每试次最多 160 次尝试、2 小时派发窗口，每步输出 32,768、请求 8 MiB、响应 4 MiB、最多 64 个调用；同组 8 个重复或周期 1–3 的同组连续 4 轮停止。单次 1,000,000 输入是安全占位，仍须核实网关窗口与参数。无累计 token 预算；拒绝、异常报文、截断、缺关键用量或结算失败不重发。额度由维护者控制。
-- **授权停点**：只提供离线命令；没有新工作流或真实传输。实跑前须单独审定测试分支派发入口、完整 SHA、上述源码片段和模型回执外发、四试次及保护、网关映射、渠道费用控制和隔离镜像。只准固定出口进程分别使用 `E2E_DEEPSEEK_API_KEY` / `E2E_AIHUB_API_KEY`，不传给 Gradle、模型工具或验收端；按 D0 模式逐次落发送和收到的用量，禁重定向和重试。入口若有新提交须重新核对和授权。不要对 `main` 派 D0，也不以一次授权跨分支合入。
+- **授权停点**：本次维护者许可涵盖测试分支派发入口、无密钥预演、一次不含历史源码的 Astra 映射核对、上述固定材料及四次真实试次。实跑前核对入口最终完整 SHA、出口及隔离预演。后续不能引用这份说明取得付费授权；不扩大材料，不追加试次，不放宽旧 D0、`live` 或主线合入条件。
+
+### C03.1 派发与收件
+
+沿用已在默认分支登记的 [工作流名](../../.github/workflows/context-flash.yml)，运行的是 `test/context-eval` 的副本。[通道](../../tools/context-c031/channel.py)与工作流独立检查仓库、所有者、`workflow_dispatch`、精确分支、首次执行、批号和完整 SHA。`C031-check` 只做离线预演，不绑定测试 Secret。`C071D-C031-1` 是**一次**付费派发，须在另行许可后使用；不能重跑、补发或复用其他版本的收件。
+
+1. 一次性 Linux 主机无凭据编译和模拟四臂，假上游另验[实际回环入口](../../app/src/test/java/me/rerere/rikkahub/data/ai/context/eval/BlindChannel.kt)。用本机生成的无密钥镜像，在三个独立容器中分别验证修前、修后、模拟负例。失败即停。
+2. 付费入口先只向 `aihub.dog` 发一次正式 Responses 编码的空工作区探测，要求返回 OK。工具定义与试次相同，探测不提供任何源码、后续请求或工具输出。不接受意外模型 ID、截断、缺报或不完整工具链。通过只说明所报 ID 和请求兼容性，不背书实际底层部署或最大窗口。
+3. 第一台机器跑 Flash F、EDGE 及交卷验收。下一台机器必须等第一台成功，同一 SHA 独立重建、预演和校准后跑 Astra F、EDGE。每个密钥只绑定于对应出口步骤；[出口](../../tools/context-c031/transport.py)逐次先记尝试再用固定 HTTPS POST 原样转发，禁止重定向、自动重试和协议改写。Gradle 只得白名单环境、占位密钥及本地回环参数。交卷在**不带测试密钥的后续步骤**由全新禁网容器验收，编译或断言失败计入相应试次；异常中止时仅核对已完整交卷的前缀，不续跑。
+4. 只取 `c031-{check|flash|astra}-RUN_ID-FULL_SHA` 脱敏产物；`identity.json` 核对运行和版本，`controls.json` 核对同机校准。`probe/` 是单独的映射请求，不算施工。`flash/`、`astra/` 下先按 `attempts.jsonl` 对照逐试次 `receipts`、`progress.jsonl`，再按 `report.json` 的 `trial/changeDigest` 与 `grading.jsonl` 的 `trial/binding.input` 配对。`partial.json` 仅代表中断时已完成的部分。不要公开历史资料、交卷、原始报文、XML 或私有日志。带币种的逐步 `usage.cost` 齐全才列渠道报告金额，实际扣费仍需渠道账单复核。
+
+```sh
+# 只读收件；填写已派发的完整 SHA 和 run ID，不派发、不重试
+repo=sakihado/rikkahub
+gh run view "$id" -R "$repo" --json headBranch,headSha,status,conclusion,url
+for lane in flash astra; do
+  dir="build/context-received/$id/$lane"
+  gh run download "$id" -R "$repo" -n "c031-$lane-$id-$sha" -D "$dir" || break
+  jq -e --arg id "$id" --arg sha "$sha" --arg lane "$lane" '.run==$id and .sha==$sha and .lane==$lane and .version=="C071D-C031-1"' "$dir/identity.json" || break
+done
+```
 
 ### 复跑与验收
 
@@ -52,7 +72,7 @@ python3 -B "$runner" isolated "$sha" --run "$id" --image "sha256:$digest"
 
 [判分](../../tools/context-c031/grade.py)只用历史项目，三类相关原测共 32 项保持原版；另从 `36547a7b468be823f0a96341d977a7e150a1347d` 引入 7 个新增测试及 1 个增强版（另名，原测仍跑）。分别看合并与出站净差 2 项、自动/摘要归属 2 项、Claude 可见边界及配对 4 项。校准要求修前与修后均编译且通过全部原测，隐藏分别 0/8 与 8/8。判行为而非代码相似度；缺失、重复、跳过、执行异常均不能当通过。范围是 GitHub Debug JVM 定向回归，不是全仓或设备验收。
 
-本机可信历史导出各在独立目录执行 `--offline`，两端均编译且原测 32/32；修前隐藏 0/2、0/2、0/4（均断言失败），修后 2/2、2/2、4/4。另从可信基线独立重建只加一行注释的同款负对照，编译通过、原测 32/32、隐藏 0/8。没有在宿主上运行模型交卷。这里未提供 Docker，以下容器路径仍须在实跑前验收。
+本机可信历史导出各在独立目录执行 `--offline`，两端均编译且原测 32/32；修前隐藏 0/2、0/2、0/4（均断言失败），修后 2/2、2/2、4/4。另从可信基线独立重建只加一行注释的同款负对照，编译通过、原测 32/32、隐藏 0/8。没有在宿主上运行模型交卷。本机没有 Docker，容器校准以独立验收机记录为准。
 
 隔离验收须在可信的一次性 Linux 验收机，镜像无凭据、无挂载卷、无网络依赖，内置 `/usr/bin/python3`、JDK 21、SDK、编译工具和 `/opt/offline` 下干净预热的 Gradle 用户目录。镜像不可由试次指定。每次重新导出基线并覆盖白名单内交卷，经 stdin 只传本题工程、判据和固定验收脚本；本地 Docker、禁止拉取、禁网、只读根、无特权、限资源、临时盘。先复验两端，再一卷一容器；未满足条件即停，不允许改用宿主执行提交。`grading.jsonl` 的 −1/0 为修前/修后，1–4 对应交卷；按运行、完整 SHA 和交卷摘要核对，非断言异常暂停复核。自动结果不能防止被测代码故意干预测试，发布前人工核对修改和业务证据。
 

@@ -54,7 +54,7 @@ internal class Sent(val decision: Decision, val budget: RequestBudget, val wire:
     var notes = 0
 }
 
-/** Never proceed with app headers. Only the explicit D0 runner can supply a body exchange. */
+/** Never proceed with app headers. Only the supervised workers can reach the fixed loopback exit. */
 internal class TrialExit(val funds: Allowance, private val exchange: ((String) -> String)? = null,
     private val profile: Profile = Profile.LEGACY) {
     private val loops = LoopGuard()

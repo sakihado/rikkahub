@@ -22,7 +22,7 @@ EOF
     -x :web:buildWebUi --tests '*context.eval.BlindBoundaryTest' --tests '*context.eval.GroupingTest' \
     --tests '*context.eval.BlindBatch.mock' --tests '*context.eval.TrialBoundaryTest'
 python3 -IB tools/context-c031/channel.py validate
-if [[ $C031_LANE == probe ]]; then exit 0; fi
+python3 -IB tools/tests/test_c031_transport.py
 
 # Copy just the clean Gradle dependencies, build cache and required SDK. No checkout, home or runner credentials.
 context=$(mktemp -d "$RUNNER_TEMP/c031-image.XXXXXX")
