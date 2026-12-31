@@ -62,6 +62,53 @@ class BlindBoundaryTest {
         }
     }
 
+    /** Same final three accepted search groups, three different fourth responses, one changed-query control. */
+    @Test fun rejectedGroupDoesNotMasqueradeAsLastParsedGroup() = runTest {
+        val profile = Profile.DEEPSEEK
+        for (failure in listOf(ExitCheck.REPEAT_PERIOD_1, ExitCheck.CALL_IDS, ExitCheck.TOOL_ARGUMENTS, null)) {
+            HistoryDatabase().use { db ->
+                db.create()
+                val log = folder.newFile()
+                val funds = profile.allowance()
+                val trial = Trial(this, db, folder.newFolder(), Strategy.F, 64000, funds = funds,
+                    profile = profile, snapshot = source, progress = Progress(log, 1))
+                var posts = 0
+                trial.endpoint.reply = {
+                    val n = ++posts
+                    if (n == 5) answer("done") else together((1..3).map { i ->
+                        val query = if (n == 4 && failure == null && i == 1) "changed" else "sensitive-query-$i"
+                        val id = if (n == 4 && failure == ExitCheck.CALL_IDS) "same-id" else "call-$n-$i"
+                        val message = call(id, SEARCH, obj("query" to query))
+                        if (n == 4 && failure == ExitCheck.TOOL_ARGUMENTS && i == 1) {
+                            val item = message.getValue("tool_calls").jsonArray.single().jsonObject
+                            val broken = obj("name" to SEARCH, "arguments" to "{bad-private-input")
+                            JsonObject(message + ("tool_calls" to JsonArray(listOf(JsonObject(item + ("function" to broken))))))
+                        } else message
+                    })
+                }
+                trial.start()
+                val result = runCatching { trial.turn("Find the requested terms") }
+                val rows = log.readLines().map { Json.parseToJsonElement(it).jsonObject }
+                val adopted = rows.filter { it.string("phase") == "ADOPTED" }
+                check(adopted.take(3).all { it.string("lastOp") == "find+find+find" })
+                val prepared = rows.filter { it.string("phase") == "PREPARED" }
+                check(prepared.map { it.string("plannedAttempt").toInt() } == (1..posts).toList())
+                check(prepared.all { it.string("actual") == "F" && it.string("selectedCount") == "0" })
+                if (failure == null) {
+                    check(result.getOrThrow() == "done" && posts == 5 && adopted.size == 5)
+                    trial.finish()
+                } else {
+                    check(result.isFailure && posts == 4 && funds.pending > 0 && adopted.size == 3)
+                    val last = rows.last()
+                    check(last.string("phase") == "TURN_FAILED" && last.string("failedCheck") == failure.name)
+                    check(last.string("adopted") == "3" && last.string("responses") == "3" && last.string("pending") == "true")
+                }
+                check(listOf("sensitive", "private-input", "call-", "same-id", "changed", "/workspace", "arguments")
+                    .none { it in log.readText() })
+            }
+        }
+    }
+
     @Test fun noImplicitModelMapping() {
         check(Profile.DEEPSEEK.accepts("deepseek-v4.1-flash") && !Profile.DEEPSEEK.accepts(Profile.ASTRA.model))
         check(Profile.ASTRA.accepts(Profile.ASTRA.model) && !Profile.ASTRA.accepts("other"))

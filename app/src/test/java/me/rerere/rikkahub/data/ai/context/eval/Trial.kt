@@ -99,11 +99,24 @@ internal enum class Phase {
 }
 
 internal class Progress(private val file: File, private val ordinal: Int) {
-    fun record(phase: Phase, exit: TrialExit) {
+    fun record(phase: Phase, exit: TrialExit, strategy: Strategy) {
         val row = buildJsonObject {
             put("trial", ordinal); put("turn", exit.round); put("phase", phase.name)
             put("attempts", exit.funds.attempts); put("responses", exit.steps.size)
             put("lastOp", exit.steps.lastOrNull()?.operation)
+            if (exit.profile != Profile.LEGACY && phase == Phase.PREPARED) {
+                // A plan, not proof of dispatch. Pair with the next reserve and transport attempt.
+                val decision = exit.decision
+                put("plannedAttempt", exit.funds.attempts + 1)
+                put("actual", if (decision.fallback.isEmpty()) strategy.name else Strategy.C06.name)
+                put("before", decision.before); put("groups", decision.groups)
+                put("qualified", decision.qualified); put("selectedCount", decision.selected.size)
+            }
+            if (exit.profile != Profile.LEGACY && phase == Phase.TURN_FAILED) {
+                put("failedCheck", exit.failedCheck?.name)
+                put("adopted", exit.steps.count { it.parsed > 0 })
+                put("pending", exit.funds.pending != 0L)
+            }
         }
         file.appendText("$row\n")
     }
@@ -177,7 +190,7 @@ internal class Trial(
         journal.setEnabled(observe)
     }
 
-    fun record(phase: Phase) = progress?.record(phase, endpoint)
+    fun record(phase: Phase) = progress?.record(phase, endpoint, strategy)
 
     suspend fun start() {
         record(Phase.START)

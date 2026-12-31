@@ -56,8 +56,10 @@ internal class Sent(val decision: Decision, val budget: RequestBudget, val wire:
 
 /** Never proceed with app headers. Only the supervised workers can reach the fixed loopback exit. */
 internal class TrialExit(val funds: Allowance, private val exchange: ((String) -> String)? = null,
-    private val profile: Profile = Profile.LEGACY) {
+    val profile: Profile = Profile.LEGACY) {
     private val loops = LoopGuard()
+    var failedCheck: ExitCheck? = null
+        private set
     enum class Fault { NONE, DISCONNECT, MISSING, REJECT }
     val steps = mutableListOf<Sent>()
     var received = 0
@@ -66,7 +68,8 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
     var round = 0
     var fault = Fault.NONE
     lateinit var reply: (List<JsonObject>) -> JsonObject
-    private lateinit var decision: Decision
+    lateinit var decision: Decision
+        private set
     private lateinit var budget: RequestBudget
     private lateinit var names: List<String>
     fun prepare(chosen: Decision, measured: RequestBudget, tools: List<String>) {
@@ -89,17 +92,21 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
             if (fault == Fault.REJECT) return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(400).message("fixture").body("""{"error":{"code":"context_length_exceeded","message":"too large"}}"""
                     .toResponseBody("application/json".toMediaType())).build()
+            var checking = ExitCheck.EXCHANGE
             val raw = try {
                 val start = System.nanoTime()
                 val raw = exchange?.invoke(wire) ?: fixture(body).toString()
                 val elapsed = (System.nanoTime() - start) / 1_000_000
+                checking = ExitCheck.RESPONSE
                 check(raw.toByteArray().size <= 4 * 1024 * 1024)
                 val response = Json.parseToJsonElement(raw).jsonObject
                 val returned = response.string("model")
                 if (profile != Profile.LEGACY) {
                     check(response["error"] == null || response["error"] == JsonNull)
+                    checking = ExitCheck.MODEL
                     check(profile.accepts(returned) && (steps.firstOrNull()?.returnedModel ?: returned) == returned)
                 }
+                checking = ExitCheck.PROTOCOL
                 val message: JsonElement
                 val ids: List<String>
                 val functions: List<JsonObject>
@@ -125,8 +132,10 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                     ids = calls.map { it.string("id") }
                     functions = calls.map { it.getValue("function").jsonObject }
                 }
+                checking = ExitCheck.CALL_IDS
                 check(ids.none { it.isBlank() } && ids.distinct().size == ids.size)
-                if (profile != Profile.LEGACY) loops.checkGroup(functions)
+                if (profile != Profile.LEGACY) loops.checkGroup(functions) { checking = it }
+                checking = ExitCheck.TOOL_NAME
                 val operations = functions.map { fn ->
                     check(fn.string("name") in names)
                     when (fn.string("name")) {
@@ -140,6 +149,7 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                         else -> error("outside tool set")
                     }
                 }
+                checking = ExitCheck.USAGE
                 val usage = response.getValue("usage").jsonObject
                 fun count(key: String) = usage.getValue(key).jsonPrimitive.int
                 val input = count(if (profile.responses) "input_tokens" else "prompt_tokens")
@@ -152,6 +162,7 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                 check(input in 1..funds.pending && output in 1..profile.cap && count("total_tokens") == input + output)
                 check(hit in 0..input && (profile.responses || count("prompt_cache_miss_tokens") == input - hit))
                 check(reasoning == null && !profile.responses || reasoning != null && reasoning in 0..output)
+                checking = ExitCheck.RECORD
                 steps += Sent(decision, budget, handles.digest(wire), handles.digest(message.toString()), hit, output,
                     operations.joinToString("+").ifEmpty { "answer" }, round, bytes, input, ids).also {
                     it.returnedModel = returned
@@ -160,6 +171,7 @@ internal class TrialExit(val funds: Allowance, private val exchange: ((String) -
                 }
                 raw
             } catch (_: Exception) {
+                failedCheck = checking
                 throw java.io.IOException("trial exchange failed")
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")

@@ -45,23 +45,37 @@ internal enum class Profile(val model: String, val host: String, val cap: Int) {
     }
 }
 
+/** Report only fixed validation boundaries, never an exception, ID, argument or response. */
+internal enum class ExitCheck {
+    EXCHANGE, RESPONSE, MODEL, PROTOCOL, CALL_IDS, GROUP_SIZE, TOOL_ARGUMENTS, DUPLICATE_CALLS,
+    REPEAT_PERIOD_1, REPEAT_PERIOD_2, REPEAT_PERIOD_3, TOOL_NAME, USAGE, RECORD,
+}
+
 /** Reject runaway tool turns before execution. IDs and surrounding text do not reset a loop. */
 internal class LoopGuard {
     private val recent = ArrayDeque<String>()
-    fun checkGroup(functions: List<JsonObject>) {
+    fun checkGroup(functions: List<JsonObject>, checking: (ExitCheck) -> Unit = {}) {
         if (functions.isEmpty()) {
             recent.clear()
             return
         }
+        checking(ExitCheck.GROUP_SIZE)
         check(functions.size <= 64)
+        checking(ExitCheck.TOOL_ARGUMENTS)
         val keys = functions.map { fn ->
             val args = Json.parseToJsonElement(fn.string("arguments")).jsonObject
             fingerprint(fn.string("name") + JsonObject(args.toSortedMap()))
         }
+        checking(ExitCheck.DUPLICATE_CALLS)
         check(keys.groupingBy { it }.eachCount().values.none { it >= 8 })
         recent.addLast(fingerprint(keys.sorted().joinToString()))
         if (recent.size > 12) recent.removeFirst()
         for (period in 1..3) if (recent.size >= 4 * period) {
+            checking(when (period) {
+                1 -> ExitCheck.REPEAT_PERIOD_1
+                2 -> ExitCheck.REPEAT_PERIOD_2
+                else -> ExitCheck.REPEAT_PERIOD_3
+            })
             check(recent.takeLast(4 * period).chunked(period).distinct().size != 1)
         }
     }
