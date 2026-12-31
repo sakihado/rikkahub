@@ -1,5 +1,15 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.context.ContextStateException
+import me.rerere.rikkahub.data.ai.context.InputReport
+import me.rerere.rikkahub.data.ai.context.RequestRates
+import me.rerere.rikkahub.data.ai.context.planMaintenance
+import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.ai.tools.boundToWorkspace
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.SshWorkspaceSettings
+import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.rikkahub.data.ai.context.originalWorkload
 import me.rerere.rikkahub.data.ai.context.requireApproval
 import me.rerere.rikkahub.data.ai.context.ContextManager
@@ -240,13 +250,13 @@ class OriginalTurnTest {
         }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) })
     }
 
-    private fun scenario(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
+    private fun scenario(question: String = "investigate", block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
         scope = backgroundScope
         HistoryDatabase().use {
             database = it
             it.create()
             open()
-            submit("investigate")
+            submit(question)
             block()
         }
     }
@@ -1507,6 +1517,201 @@ class OriginalTurnTest {
         }.build()
         transport = ProviderManager(client, null) { _, _ -> error("unexpected account") }.getProviderByType(route)
         return bodies
+    }
+
+    @Test fun inconsistentShortSplit() = cacheBill(700, InputReport.INCONSISTENT)
+    @Test fun inconsistentExcessSplit() = cacheBill(4001, InputReport.INCONSISTENT)
+    @Test fun matchingCacheSplit() = cacheBill(4000, InputReport.SINGLE)
+    @Test fun totalWithoutCache() = cacheBill(null, InputReport.SINGLE)
+    @Test fun reportedHitOnly() = cacheBill(null, InputReport.SINGLE, hitOnly = true)
+    @Test fun absentInput() = cacheBill(null, InputReport.MISSING)
+
+    // Real provider decoder and main loop, intercepted at the HTTP boundary. A second
+    // body here is a dispatch, not an estimate or a discarded preparation.
+    private fun cacheBill(miss: Int?, expected: InputReport, hitOnly: Boolean = false) = scenario("primary-constraints\n" + "X".repeat(92_000)) {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy = ConversationContextPolicy(
+            enabled = false, triggerTokens = 25_000, strictInputTokens = 25_000, allowHandoff = false))) }
+        val usage = when {
+            miss != null -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"prompt_cache_miss_tokens":$miss,"completion_tokens":11}"""
+            hitOnly -> """{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000,"completion_tokens":11}"""
+            expected == InputReport.MISSING -> """{"completion_tokens":11}"""
+            else -> """{"prompt_tokens":21000,"completion_tokens":11}"""
+        }
+        val bodies = httpFixture(a, true) { n ->
+            val message = if (n == 1) {
+                """{"delta":{"tool_calls":[{"index":0,"id":"l1","type":"function","function":{"name":"workspace_shell","arguments":"{}"}}]},"finish_reason":"tool_calls"}"""
+            } else """{"delta":{"content":"done"},"finish_reason":"stop"}"""
+            val bill = if (n == 1) ",\"usage\":$usage" else ""
+            200 to ("data: {\"id\":\"r$n\",\"choices\":[$message]$bill}\n\n" + done)
+        }
+        tools = listOf(Tool("workspace_shell", "logs", isReadOnly = true) {
+            reads++
+            text("FRESH-0123" + "x".repeat(12_400))
+        })
+        val prepared = mutableListOf<RequestBudget>()
+        val failure = runCatching { preparedTurn(settings) { _, budget, _ -> prepared += budget } }.exceptionOrNull()
+        val sample = live.mainInputs.samples.first()
+        val trusted = expected == InputReport.SINGLE
+        println("input-split miss=$miss hitOnly=$hitOnly report=${sample.report} prepared=${prepared.map { it.localTokens to it.inputTokens }} sent=${bodies.size} failure=$failure")
+        assertEquals(if (trusted) 2 else 1, bodies.size)
+        assertEquals(1, reads)
+        assertEquals(23_155, prepared.first().localTokens)
+        if (trusted) {
+            assertNull(failure)
+            assertEquals(26_282, prepared.last().localTokens)
+            assertEquals(24_127, prepared.last().inputTokens)
+            assertTrue("FRESH-0123" in bodies.last())
+        } else {
+            assertEquals("INPUT_WINDOW_EXCEEDED", (failure as? ContextStateException)?.errorCode)
+            assertTrue(failure?.message.orEmpty().contains("26282"))
+            assertTrue(bodies.none { "FRESH-0123" in it })
+        }
+        assertEquals(expected, sample.report)
+        assertEquals(17_000.takeIf { trusted && (miss != null || hitOnly) }, sample.cacheRead)
+        assertEquals(if (trusted) 1 else 0, live.mainInputs.feedback!!.measured)
+        val first = ContextHistory(chat).modelBranch.firstNotNullOf { it.lastUsage }
+        assertEquals(21_000.takeUnless { expected == InputReport.MISSING }, first.reportedInput)
+        assertEquals(miss, first.details?.uncached)
+        assertEquals(trusted && miss != null, RequestRates(0.05, 1.25).reported(checkNotNull(first.details)).input != null)
+        reopen()
+        assertEquals(first, ContextHistory(chat).modelBranch.firstNotNullOf { it.lastUsage })
+    }
+
+    @Test fun workspaceVersionsAuthorization() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings) }
+        val local = LocalTurnScope(settings.localResources(chat), chat)
+        val original = WorkspaceEntity(Uuid.random().toString(), "sample", "/tmp/isolated", createdAt = 1, updatedAt = 1)
+        var active = original
+        var granted = true
+        fun Tool.bind(ws: WorkspaceEntity = active, host: Boolean = false) =
+            boundToWorkspace(local, ws, host, { active }) { granted }
+        var content = "old"
+        val reader = createReadFileTool(layout, { false }, { content }, { error("not an image") })
+        val read = reader.bind()
+        val writer = createWriteFileTool(layout, { false }) { path, next, _ ->
+            writes++
+            content = next
+            WorkspaceFileEntry(path, "Price.kt", false, next.length.toLong(), 1L)
+        }
+        val write = writer.bind()
+        val args = JsonInstant.parseToJsonElement("""{"path":"$pricePath","text":"new"}""")
+        val source = checkNotNull(read.materialSource)
+        assertEquals(source, write.materialSource)
+        assertNotEquals(read.executionScope, write.executionScope)
+        assertEquals(source, reader.bind(original.copy(name = "renamed", updatedAt = 9)).materialSource)
+        for (other in listOf(original.copy(id = Uuid.random().toString()), original.copy(createdAt = 2),
+            original.copy(root = "/tmp/other"), original.copy(storageMounts = "[{}]"))) {
+            assertNotEquals(source, reader.bind(other).materialSource)
+        }
+        assertNotEquals(source, reader.bind(host = true).materialSource)
+        val remote = SshWorkspaceSettings("test.invalid", username = "user", remoteDir = "/project")
+        fun ssh(config: SshWorkspaceSettings) = reader.bind(original.copy(type = "SSH", sshConfig = JsonInstant.encodeToString(config)))
+        assertNotEquals(ssh(remote).materialSource, ssh(remote.copy(host = "other.invalid")).materialSource)
+        assertNotEquals(ssh(remote).materialSource, ssh(remote.copy(remoteDir = "/elsewhere")).materialSource)
+        assertEquals(ssh(remote).materialSource, ssh(remote.copy(encryptedPassword = "rotated")).materialSource)
+
+        active = original.copy(toolApprovals = """{"workspace_write_file":true}""")
+        assertEquals(source, writer.bind().materialSource)
+        assertNotEquals(write.executionScope, writer.bind().executionScope)
+        assertEquals(read.executionScope, reader.bind().executionScope)
+        assertTrue(runCatching { write.execute(args) }.exceptionOrNull() is IllegalStateException)
+        active = original
+        granted = false
+        assertTrue(checkNotNull(write.approvalPolicy)(args) is ApprovalGate.Requirement.Reject)
+        assertTrue(runCatching { write.execute(args) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, writes)
+        granted = true
+        assertTrue(write.execute(args).isNotEmpty())
+        assertEquals(1, writes)
+        assertEquals("new", content)
+    }
+
+    private val pricePath = "/workspace/src/Price.kt"
+    @Test fun workspaceVersions() = priceHistory("请对比 $pricePath 的新旧版本，检查日志后必须指出原始首行。")
+    @Test fun workspaceVersionsMarked() = priceHistory("请对比 $pricePath 的新旧版本，检查日志后必须指出原始首行。", mark = true)
+    @Test fun workspaceVersionsImplicit() = priceHistory("请对比新旧稿，检查日志后必须指出原始首行。")
+    @Test fun workspaceVersionsNegated() = priceHistory("不再对比 $pricePath 的新旧版本，仅看日志。", compare = false)
+
+    private fun priceHistory(question: String, mark: Boolean = false, compare: Boolean = true) = scenario(question) {
+        val settings = bindSettings()
+        val policy = ConversationContextPolicy(triggerTokens = 5000, keepRecentAgentSteps = 0, allowHandoff = false)
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy = policy)) }
+        val ws = WorkspaceEntity(Uuid.random().toString(), "sample", "/tmp/isolated", createdAt = 1, updatedAt = 1)
+        val local = LocalTurnScope(settings.localResources(chat), chat)
+        fun Tool.bound() = boundToWorkspace(local, ws, false, { ws }) { true }
+        val sentinel = "BEFORE-UNIQUE-871"
+        var body = "$sentinel\n" + "stable-section-234\n".repeat(550) + "TOKEN_TO_REPLACE\n"
+        val read = createReadFileTool(layout, { false }, { reads++; body }, { error("unexpected image") }).bound()
+        val edit = createEditFileTool(layout, { false }, { body }) { path, next ->
+            writes++
+            body = next
+            WorkspaceFileEntry(path, "Price.kt", false, next.length.toLong(), 1L)
+        }.bound()
+        tools = listOf(read, edit, Tool("workspace_shell", "logs", isReadOnly = true) { text("log $it\n" + "x".repeat(10_300)) })
+        report = { null }
+        send = { n -> when (n) {
+            1 -> listOf(UIMessagePart.Tool("one", read.name, """{"path":"$pricePath"}"""))
+            2 -> listOf(UIMessagePart.Tool("two", edit.name, """{"path":"$pricePath","old_text":"TOKEN_TO_REPLACE","new_text":"NEW_VALUE_ONLY"}"""))
+            in 3..8 -> buildList {
+                add(UIMessagePart.Tool("log$n", "workspace_shell", """{"n":$n}"""))
+                if (n == 3 && mark) add(UIMessagePart.Tool("mark", SESSION_STATE, """{"action":"processed","ref":"call:one"}"""))
+            }
+            else -> text("done")
+        } }
+        val steps = mutableListOf<StepRequest>()
+        preparedTurn(settings, notes = true) { request, _, _ -> steps += request }
+        val wires = steps.map { ContextBaselineWorkloads.captureWireBody(a, it) }
+        assertEquals(9, requests.size)
+        assertEquals(9, wires.size)
+        assertTrue("NEW_VALUE_ONLY" in body && "replacements" in wires[2])
+        val adopted = chat.contextState
+        reopen()
+        assertEquals(adopted, chat.contextState)
+        val h = ContextHistory(chat)
+        val originals = h.modelBranch.flatMap { it.getTools() }
+        val before = originals.single { it.toolCallId == "one" }
+        val after = originals.single { it.toolCallId == "two" }
+        assertNotNull(before.executionScope)
+        assertNotEquals(before.executionScope, after.executionScope)
+        val raw = ContextHistory(chat.copy(contextState = adopted.copy(trimmed = emptySet())))
+        val max = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
+        val plan = raw.planMaintenance(MaintenanceOrigin.USER, max.intent, a, model = model, options = max,
+            params = steps.last().params, meter = AppRequestMeter)
+        val removed = plan.targets.map { it.toolCallId }
+        val loss = wires.indices.drop(1).firstOrNull { sentinel !in wires[it] }?.plus(1) ?: 0
+        println("workspace-versions mark=$mark compare=$compare loss=$loss manual=$removed auto=${adopted.trimmed.map { it.toolCallId }}")
+        assertEquals(compare, loss == 0)
+        assertEquals(compare, "one" !in removed)
+        assertEquals(compare, requests.last().flatMap { it.getTools() }.any { tool ->
+            tool.output.any { it is UIMessagePart.Text && sentinel in it.text }
+        })
+        assertTrue(removed.any { it.startsWith("log") } && adopted.trimmed.any { it.toolCallId.startsWith("log") })
+        assertFalse(plan.requiresModel)
+        assertNotNull(before.materialSource)
+        assertEquals(before.materialSource, after.materialSource)
+        assertTrue(wires.none { checkNotNull(before.materialSource) in it })
+        val row = h.modelBranch.single { row -> row.getTools().any { it.toolCallId == "one" } }
+        val ref = row.historyRef(row.parts.indexOf(before))
+        if (!compare) assertTrue(ref in wires.last())
+        assertTrue(sentinel in ConversationHistoryReader(database.archives, chat.id) { h.modelBranch }.read(ref, limit = 800).content)
+        if (!compare) {
+            // Keep the automatic references across the SQLite reopen. A new comparison
+            // with enough headroom must recover the *old* read, never rerun either tool.
+            assertTrue(adopted.trimmed.any { it.toolCallId == "one" && !it.manual })
+            live.update { it.copy(contextState = adopted.copy(policy = policy.copy(triggerTokens = 0))) }
+            submit("现在请对比 $pricePath 的新旧版本")
+            send = { text("compared") }
+            val next = mutableListOf<StepRequest>()
+            preparedTurn(settings, notes = true) { request, _, _ -> next += request }
+            assertTrue(sentinel in ContextBaselineWorkloads.captureWireBody(a, next.single()))
+            assertEquals(adopted.trimmed.filterNot { it.toolCallId == "one" }.toSet(), chat.contextState.trimmed)
+            reopen()
+            assertFalse(chat.contextState.trimmed.any { it.toolCallId == "one" })
+        }
+        assertEquals(1, reads)
+        assertEquals(1, writes)
     }
 
     @Test fun googleCandidateStop() = candidate("STOP", AssistantStopReason.COMPLETED)

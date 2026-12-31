@@ -18,7 +18,9 @@ internal fun JsonObject.openAiUsage(responses: Boolean): TokenUsage {
         ?: count("cached_tokens") ?: count("prompt_cache_hit_tokens")
     val thinking = (get("${outputKey}_details") as? JsonObject)?.count("reasoning_tokens")
     return TokenUsage(input ?: 0, output ?: 0, read ?: 0, count("total_tokens") ?: ((input ?: 0) + (output ?: 0)),
-        TokenDetails(input, count("prompt_cache_miss_tokens") ?: input.without(read), read,
+        // A computed remainder is not a reported miss. In particular, it must not
+        // survive a partial cache update as if it were a second independent counter.
+        TokenDetails(input, count("prompt_cache_miss_tokens"), read,
             output = if (thinking == null) output else output.without(thinking), thinking = thinking))
 }
 
@@ -30,7 +32,7 @@ internal fun JsonObject.googleUsage(interactions: Boolean): TokenUsage {
     val total = count(if (interactions) "total_tokens" else "totalTokenCount")
     val completion = (output ?: 0) + (thinking ?: 0)
     return TokenUsage(input ?: 0, completion, read ?: 0, total ?: ((input ?: 0) + completion),
-        TokenDetails(input, input.without(read), read, output = output, thinking = thinking))
+        TokenDetails(input, cacheRead = read, output = output, thinking = thinking))
 }
 
 internal fun JsonObject.claudeUsage(): TokenUsage {

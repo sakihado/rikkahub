@@ -55,7 +55,7 @@ class RequestRates(
 
     /** The adapters already split off thinking. Never add cached tokens to input or thinking to completion. */
     fun reported(details: TokenDetails): RequestCharge {
-        val input = details.input?.takeIf { it >= 0 }
+        val input = details.input?.takeIf { details.consistentInput() }
         val tokens = details.output?.takeIf { it >= 0 }?.toLong()
         val thinking = details.thinking ?: 0
         val outputRate = when {
@@ -70,15 +70,10 @@ class RequestRates(
             else -> outputRate?.times(tokens + thinking)
         }
         val read = details.cacheRead
-        // An explicit remainder can establish zero writes. A missing breakdown cannot.
-        val uncached = details.uncached
-        val write = details.cacheWrite ?: 0.takeIf {
-            input != null && read != null && uncached != null && read.toLong() + uncached == input.toLong()
-        }
-        val charge = if (input != null && read != null && write != null &&
-            (uncached == null || uncached.toLong() + read + write == input.toLong())) {
-            inputCharge(input, read, write)
-        } else null
+        // Only a verified read + remainder establishes zero writes. A partial
+        // split can still calibrate size without being sufficient to price it.
+        val write = details.cacheWrite ?: 0.takeIf { details.uncached != null }
+        val charge = if (input != null && read != null && write != null) inputCharge(input, read, write) else null
         return RequestCharge(charge, completion)
     }
 

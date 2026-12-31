@@ -124,6 +124,44 @@ class MainInputWindowTest {
         assertNull(window.compare(scope, budget, after, null, 2L).selected.inputCost)
     }
 
+    @Test fun `partial counters constrain total but a complete partition must close in both directions`() {
+        fun raw(n: Int) = budget.copy(inputTokens = n, costs = InputCosts(body = n.toLong()))
+        val start = raw(23_155)
+        val full = TokenDetails(input = 21_000, cacheRead = 17_000, cacheWrite = 3000, uncached = 1000)
+        val partial = TokenDetails(input = 21_000)
+        fun observe(details: TokenDetails, valid: Boolean, priced: Boolean) {
+            val usage = TokenUsage(21_000, 2, details = details)
+            val change = window.compare(scope, start, start, rates, 0)
+            val sample = checkNotNull(window.complete(scope, null, start, change, usage, true, 0))
+            val next = raw(26_282).forChat(25_000, start.observation(usage))
+            assertEquals(if (valid) InputReport.SINGLE else InputReport.INCONSISTENT, sample.report)
+            assertEquals(details.input.takeIf { valid }, sample.measured)
+            assertEquals(details.cacheRead.takeIf { valid }, sample.cacheRead)
+            assertEquals(details.cacheWrite.takeIf { valid && details.cacheRead != null }, sample.cacheWrite)
+            assertEquals(sample.measured, next.reportedBase)
+            assertEquals(valid, next.canSendChat)
+            assertEquals(priced, rates.reported(details).input != null)
+            if (!valid) {
+                assertNull(usage.cacheHitRate)
+                assertEquals(26_282, next.inputTokens)
+                assertEquals(0, next.trend.cacheRead)
+                val corrected = raw(27_282).forChat(null, next.observation(TokenUsage(26_000, 2)))
+                assertEquals(26_000, corrected.reportedBase)
+                assertEquals(27_000, corrected.inputTokens)
+            }
+        }
+        observe(partial, true, false)
+        observe(partial.copy(cacheRead = 0), true, false)
+        observe(partial.copy(cacheRead = 17_000), true, false)
+        observe(partial.copy(uncached = 700), true, false)
+        observe(full.copy(uncached = null), true, true)
+        observe(full.copy(uncached = 999), false, false)
+        observe(full.copy(uncached = 1001), false, false)
+        observe(full.copy(cacheWrite = Int.MAX_VALUE), false, false)
+        observe(full, true, true)
+        assertEquals(6, window.feedback!!.measured)
+    }
+
     @Test fun `a partial bill cannot open a strict limit or veto a later correction`() {
         fun raw(n: Int) = budget.copy(inputTokens = n, costs = InputCosts(body = n.toLong()))
         val start = raw(260_000)

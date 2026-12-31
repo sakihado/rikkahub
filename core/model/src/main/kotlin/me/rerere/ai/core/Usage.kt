@@ -27,7 +27,7 @@ data class TokenUsage(
         if (partial) return null
         val read = details?.cacheRead ?: return null
         val input = details.input ?: return null
-        return if (input > 0 && read in 0..input) read.toDouble() / input else null
+        return if (input > 0 && details.consistentInput()) read.toDouble() / input else null
     }
 }
 
@@ -41,6 +41,17 @@ data class TokenDetails(
     val output: Int? = null,
     val thinking: Int? = null,
 ) {
+    /** Only reported counters constrain an input. A read and its uncached remainder
+     * partition the input (plus creation, where reported). A read or a write alone
+     * is a lower bound, never evidence that the other classes cost zero. */
+    fun consistentInput(legacyRead: Int? = null): Boolean {
+        val total = input ?: return false
+        val read = cacheRead ?: legacyRead
+        if (total < 0 || (read ?: 0) < 0 || (cacheWrite ?: 0) < 0 || (uncached ?: 0) < 0) return false
+        val sum = (read ?: 0).toLong() + (cacheWrite ?: 0) + (uncached ?: 0)
+        return if (read != null && uncached != null) sum == total.toLong() else sum <= total
+    }
+
     fun combine(other: TokenDetails, op: (Int?, Int?) -> Int?) = TokenDetails(
         op(input, other.input), op(uncached, other.uncached), op(cacheRead, other.cacheRead),
         op(cacheWrite, other.cacheWrite), op(output, other.output), op(thinking, other.thinking),

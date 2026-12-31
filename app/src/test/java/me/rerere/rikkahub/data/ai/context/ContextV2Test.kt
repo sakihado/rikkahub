@@ -95,11 +95,22 @@ class ContextV2Test {
         }
         val manual = h.manualTrim(null, 0)
         assertTrue(manual.state.trimmed.all { it.manual })
-        val auto = ContextManager(null) { _, _ -> throw AssertionError("trim needs no model") }
-            .prepare(h, { throw it }) { projection ->
-                val size = if (projection.messages.last() == reply) 3000 else 1100
-                PreparedModelRequest(StepRequest(projection.render(), params), RequestBudget(size, 10000, 0, Long.MAX_VALUE, reportedBase = size))
-            }
+        suspend fun prepare(sizeBefore: Int, source: ContextHistory = h) =
+            ContextManager(null) { _, _ -> throw AssertionError("trim needs no model") }
+                .prepare(source, { throw it }) { projection ->
+                    val size = if (projection.messages.last() == reply) sizeBefore else 1100
+                    PreparedModelRequest(StepRequest(projection.render(), params),
+                        RequestBudget(size, 10000, 0, Long.MAX_VALUE, reportedBase = size))
+                }
+        for (size in listOf(2999, 3000)) {
+            val within = prepare(size)
+            assertTrue(within.state.trimmed.isEmpty())
+            assertEquals(size, within.budget.inputTokens)
+        }
+        val pinned = h.change(reply, ContextAction.PIN_TOOL, 0)
+        assertTrue(prepare(3001, pinned).state.trimmed.isEmpty())
+        val auto = prepare(3001)
+        assertEquals(1100, auto.budget.inputTokens)
         assertEquals(manual.state.trimmed.map { it.copy(manual = false) }.toSet(), auto.state.trimmed)
         assertEquals(visible.map { it.partIndex }, auto.state.trimmed.map { it.partIndex })
         assertTrue(h.state.trimmed.isEmpty())

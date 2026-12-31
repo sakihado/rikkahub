@@ -39,6 +39,7 @@ class ConversationUsageTest {
             return chat.copy(messageNodes = listOf(question, stored.toMessageNode())).usageSummary(300_000)
         }
         for (bill in listOf(TokenUsage(4000, 2), TokenUsage(600_000, 2), TokenUsage(260_000, 2, 260_001),
+            TokenUsage(260_000, 2, details = TokenDetails(260_000, 700, 200_000)),
             TokenUsage(260_000, 2, partial = true))) {
             val stats = summary(bill)
             assertFalse(stats.reported)
@@ -187,6 +188,20 @@ class ConversationUsageTest {
             return manager.prepare(history, { throw it }, chat = chat) {
                 StepRequest(it.render(), TextGenerationParams(route)).measure(provider, trackPrefix = true, meter = AppRequestMeter)
             }
+        }
+        // Same bound prefix, raw bill and model. A single missing or excess token in a
+        // complete partition must not resurrect the discount or verify a paid handoff.
+        for (uncached in listOf(59_999, 60_001)) {
+            val bill = TokenUsage(260_000, 5300, details = TokenDetails(260_000, uncached, 200_000))
+            val saved = JsonInstant.decodeFromString<UIMessage>(JsonInstant.encodeToString(answer.copy(lastUsage = bill)))
+            assertEquals(bill, saved.lastUsage)
+            events.clear()
+            val rejected = prepare(saved)
+            assertEquals(260_000, rejected.budget.ignoredInput)
+            assertEquals(null, rejected.budget.reportedBase)
+            assertEquals(rejected.budget.localTokens, rejected.budget.inputTokens)
+            assertFalse(rejected.budget.restored)
+            assertTrue("unverified_input" in events)
         }
         val next = prepare(restored)
         assertTrue(next.budget.localTokens > 440_000)

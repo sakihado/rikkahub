@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
@@ -18,7 +19,17 @@ import me.rerere.rikkahub.data.model.canOmitAttachment
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-private data class SourceFile(val scope: String?, val path: String)
+private data class SourceFile(val origin: String, val path: String)
+
+// Older originals can identify repeated reads under one binding, not a read and
+// a different operation. Never assign an old call today's workspace by path.
+private fun UIMessagePart.Tool.sourceFile(path: String, key: Pair<Uuid, Int>): SourceFile {
+    val origin = materialSource?.takeIf { it.isNotBlank() }?.let { "material:$it" }
+        ?: executionScope?.takeIf { it.isNotBlank() }?.let { "legacy:$toolName:$it" }
+        ?: "unbound:$key"
+    return SourceFile(origin, path)
+}
+
 private data class Page(val source: SourceFile, val start: Int, val end: Int)
 private data class FileOp(val key: Pair<Uuid, Int>, val position: Int, val page: Page?, val write: Boolean)
 
@@ -34,13 +45,17 @@ private fun UIMessagePart.Tool.fileResult(): JsonObject? {
 // Prefer the actual result path. Older success-only receipts have just the input path.
 private fun UIMessagePart.Tool.changedPath(): String? {
     val result = fileResult() ?: return null
-    if (result["status"] == JsonPrimitive("no_change")) return null
-    if (result["success"] == JsonPrimitive(true)) return result.absolutePath() ?: input.jsonObjectOrNull()?.absolutePath()
-    return result.absolutePath()?.takeIf { "sizeBytes" in result }
+    // A no-op, failure or incomplete receipt is not a new version. A supplied
+    // result path must be usable; never silently rebind it to a different input.
+    if ("status" in result && result["status"] != JsonPrimitive("success")) return null
+    if ("replacements" in result && ((result["replacements"] as? JsonPrimitive)?.intOrNull ?: 0) <= 0) return null
+    if (result["success"] == JsonPrimitive(true) && "path" !in result) return input.jsonObjectOrNull()?.absolutePath()
+    val size = (result["sizeBytes"] as? JsonPrimitive)?.longOrNull
+    return result.absolutePath()?.takeIf { result["success"] == JsonPrimitive(true) || size != null && size >= 0 }
 }
 
 // A digest distinguishes observations of this exact range. The body is never an object identifier.
-private fun UIMessagePart.Tool.readPage(): Pair<Page, String>? {
+private fun UIMessagePart.Tool.readPage(key: Pair<Uuid, Int>): Pair<Page, String>? {
     val obj = fileResult() ?: return null
     fun field(name: String) = obj[name] as? JsonPrimitive
     val path = obj.absolutePath() ?: return null
@@ -49,7 +64,7 @@ private fun UIMessagePart.Tool.readPage(): Pair<Page, String>? {
     val total = field("totalLines")?.intOrNull ?: return null
     val text = field("text")?.takeIf { it.isString }?.content ?: return null
     if (start !in 1..end || end > total || field("hasMore")?.booleanOrNull != (end < total)) return null
-    return Page(SourceFile(executionScope, path), start, end) to fingerprint("$total:$text")
+    return Page(sourceFile(path, key), start, end) to fingerprint("$total:$text")
 }
 
 // Only distinct, successful observations in the open phase enter these groups, newest first.
@@ -219,18 +234,18 @@ internal fun ContextHistory.useSignals(
         }
         if (tool.toolName == "workspace_write_file" || tool.toolName == "workspace_edit_file") {
             if (recentUse) mark(key, UseSignal.RECENT_ACCESS)
-            if (reading) tool.changedPath()?.let { record(SourceFile(tool.executionScope, it), write = true) }
+            if (reading) tool.changedPath()?.let { record(tool.sourceFile(it, key), write = true) }
             continue
         }
         if (tool.toolName != "workspace_read_file") continue
         if (unit.representation == Representation.PREVIEW) {
             // An archived result can be named but cannot establish continuity or a revision.
             if (reading && tool.recoverable) {
-                tool.input.jsonObjectOrNull()?.absolutePath()?.let { record(SourceFile(tool.executionScope, it)) }
+                tool.input.jsonObjectOrNull()?.absolutePath()?.let { record(tool.sourceFile(it, key)) }
             }
             continue
         }
-        val (page, version) = tool.readPage() ?: continue
+        val (page, version) = tool.readPage(key) ?: continue
         val versions = seen.getOrPut(page) { mutableSetOf() }
         if (versions.add(version)) record(page.source, page) else mark(key, UseSignal.DUPLICATE)
         if (versions.size > 1) mark(key, UseSignal.SUPERSEDED)

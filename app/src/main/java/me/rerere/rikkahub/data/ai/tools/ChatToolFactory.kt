@@ -5,6 +5,7 @@ import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.LiveTurn
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.service.options
+import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.ai.context.forCall
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.service.ConversationOptions
@@ -146,17 +147,11 @@ class ChatToolFactory(
         fun current() = live().let { (s, c) -> scope.requestCurrent(s, c) }
         fun workspaceCurrent() = live().let { (s, c) -> scope.isCurrent(s, c) && (!host || localTools.backend.isPrivileged) }
         fun register(tool: Tool, resource: String? = null, files: Boolean = false, allowed: () -> Boolean = { true }) {
-            val expected = if (files) checkNotNull(workspace).accessKey(tool.name) else null
-            val key = if (files) JsonInstant.encodeToString(listOf(expected, scope.cwd, host.toString())) else resource
-            tools += archive.wrap(tool).boundTo(scope.toolBinding(tool.name, key),
-                validate = {
-                    if (files) {
-                        val active = workspaceRepository.getById(checkNotNull(workspace).id)
-                        check(active?.accessKey(tool.name) == expected) { "工作区已变化" }
-                    }
-                },
-                allowed = { current() && allowed() },
-            )
+            val wrapped = archive.wrap(tool)
+            val checkGrant = { current() && allowed() }
+            tools += if (files) wrapped.boundToWorkspace(scope, checkNotNull(workspace), host,
+                { workspaceRepository.getById(it) }, checkGrant)
+            else wrapped.boundTo(scope.toolBinding(tool.name, resource), allowed = checkGrant)
         }
         register(createConversationHistoryTool(ConversationHistoryReader(
             currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
@@ -240,6 +235,34 @@ internal fun Tool.boundTo(binding: String, validate: suspend () -> Unit = {}, al
     },
 )
 
+internal fun Tool.boundToWorkspace(
+    scope: LocalTurnScope, workspace: WorkspaceEntity, host: Boolean,
+    lookup: suspend (String) -> WorkspaceEntity?, allowed: () -> Boolean,
+): Tool {
+    val expected = workspace.accessKey(name)
+    val key = JsonInstant.encodeToString(listOf(expected, scope.cwd, host.toString()))
+    // Execution remains operation-specific. Only the historical material identity
+    // is shared by file operations, and only within the same filesystem view.
+    val tool = if (name == "workspace_read_file" || name in WorkspaceFileWriteToolNames) {
+        copy(materialSource = workspace.fileSource(host))
+    } else this
+    return tool.boundTo(scope.toolBinding(name, key), validate = {
+        check(lookup(workspace.id)?.accessKey(name) == expected) { "工作区已变化" }
+    }, allowed = allowed)
+}
+
+/** Paths are absolute. Neither cwd, model, approval nor credentials identify a file.
+ * sourceRef already covers workspace incarnation, root and storage mounts. */
+private fun WorkspaceEntity.fileSource(host: Boolean): String? {
+    val ssh = if (isSsh()) sshSettings() ?: return null else null
+    val jump = ssh?.jumpHost
+    return fingerprint(JsonInstant.encodeToString(listOf(
+        sourceRef(), host.toString(), ssh?.host, ssh?.port?.toString(), ssh?.username, ssh?.remoteDir,
+        ssh?.hostKey?.type, ssh?.hostKey?.key, jump?.host, jump?.port?.toString(), jump?.username,
+        jump?.hostKey?.type, jump?.hostKey?.key,
+    )))
+}
+
 /** Bind the resource and this operation's policy, not display metadata or unrelated confirmations. */
 internal fun WorkspaceEntity.accessKey(tool: String? = null): String {
     val permission = when (tool) {
@@ -247,7 +270,7 @@ internal fun WorkspaceEntity.accessKey(tool: String? = null): String {
         else -> tool
     }
     val approval = permission?.let { resolveWorkspaceToolApproval(it, toolApprovalOverrides()) }
-    return me.rerere.rikkahub.data.ai.context.fingerprint(JsonInstant.encodeToString(listOf(
+    return fingerprint(JsonInstant.encodeToString(listOf(
         sourceRef(), sshConfig, shellCompatibilityMode.toString(), shellStatus, approval?.toString(),
     )))
 }

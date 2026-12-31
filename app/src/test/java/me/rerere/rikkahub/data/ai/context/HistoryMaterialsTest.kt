@@ -29,6 +29,8 @@ import me.rerere.rikkahub.data.ai.tools.workspaceTextPage
 import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
+import me.rerere.rikkahub.data.model.WorkChange
+import me.rerere.rikkahub.data.model.WorkPatch
 import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -52,6 +54,7 @@ class HistoryMaterialsTest {
     private fun read(step: Int, text: String = draft, start: Int = 1) = UIMessagePart.Tool(
         "read-$step", "workspace_read_file", """{"path":"$path","offset":$start}""",
         output = listOf(UIMessagePart.Text(workspaceTextPage(path, text, start, 200))), stepIndex = step,
+        materialSource = "book-root", executionScope = "read-only",
     )
 
     @Test
@@ -109,11 +112,46 @@ class HistoryMaterialsTest {
         assertTrue(source(write, signed, read(2)).trimPreview(provider, meter = AppRequestMeter).steps.isEmpty())
     }
 
+    @Test fun `a write needs a successful same-origin change and a read in the open phase`() {
+        val old = read(1)
+        fun compare(before: UIMessagePart.Tool, after: UIMessagePart.Tool, closed: Boolean = false): Boolean {
+            val reply = UIMessage.assistant("").copy(parts = listOf(before, after))
+            val h = ContextHistory(listOf(UIMessage.user("对比新旧稿"), reply), state)
+            val history = if (!closed) h else h.copy(state = state.copy(work = listOf(WorkChange(
+                h.ids, 2, checkNotNull(h.workSources.version(2)), WorkPatch(endPhase = true),
+            ))))
+            return UseSignal.COMPARISON in history.facts.fact(history.units(reply.id).first()).signals
+        }
+        val changed = write.copy(stepIndex = 2, materialSource = old.materialSource, executionScope = "write-only",
+            output = listOf(UIMessagePart.Text("""{"path":"$path","sizeBytes":100}""")))
+        assertTrue(compare(old, changed))
+        assertFalse(compare(old, changed, closed = true))
+        assertFalse(compare(old, changed.copy(materialSource = "other")))
+        assertFalse(compare(old, changed.copy(outcomeUnknown = true)))
+        val legacy = old.copy(materialSource = null)
+        assertFalse(compare(legacy, changed.copy(materialSource = null, executionScope = legacy.executionScope)))
+        assertFalse(compare(legacy, changed))
+        val more = read(2, "next\n".repeat(400)).copy(materialSource = null)
+        assertTrue(compare(legacy, more))
+        assertFalse(compare(legacy.copy(executionScope = null), more.copy(executionScope = null)))
+        for (result in listOf(
+            """{"path":"$path","sizeBytes":100,"error":"write failed"}""",
+            """{"path":"$path","success":false,"sizeBytes":100}""",
+            """{"path":"$path","status":"failed","sizeBytes":100}""",
+            """{"path":"relative","success":true}""",
+            """{"path":"$path","sizeBytes":null}""",
+            """{"path":"$path","success":true,"status":"no_change","replacements":0}""",
+            """{"path":"/workspace/other.txt","success":true}""",
+        )) {
+            assertFalse(result, compare(old, changed.copy(output = listOf(UIMessagePart.Text(result)))))
+        }
+    }
+
     @Test
     fun `only matching observed pages supersede earlier reads and a comparison retains distinct versions`() = runTest {
-        val edit = write.copy(toolName = "workspace_edit_file", stepIndex = 6)
+        val edit = write.copy(toolName = "workspace_edit_file", stepIndex = 6, materialSource = "book-root", executionScope = "edit-only")
         val reply = UIMessage.assistant("").copy(parts = listOf(
-            read(1), read(2), read(3, start = 201), read(4).copy(executionScope = "other"),
+            read(1), read(2), read(3, start = 201), read(4).copy(materialSource = "other-root"),
             read(5, "revised\n".repeat(400)), edit,
             read(7).copy(output = listOf(UIMessagePart.Text("""{"error":"not found"}"""))),
         ))
@@ -181,7 +219,7 @@ class HistoryMaterialsTest {
         val reader = ConversationHistoryReader(ToolOutputStore.inDirectory(root.root), Uuid.random()) { trimmed.modelBranch }
         assertTrue(reader.read(historyRef(reply.id, mod3)).content.contains("m3-evidence"))
 
-        // Explicit filename target disambiguates same-path files across distinct execution scopes.
+        // A unique version pair disambiguates the same path across different material sources.
         val byFile = ContextHistory(listOf(UIMessage.user("对比 book.txt"), reply), state)
         assertFalse(UseSignal.COMPARISON in byFile.facts.fact(byFile.units(reply.id)[4]).signals)
         assertTrue(UseSignal.COMPARISON in byFile.facts.fact(byFile.units(reply.id)[5]).signals)

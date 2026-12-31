@@ -37,7 +37,27 @@ class UsageDecodersTest {
         assertNull(parse("""{"total_tokens":100,"completion_tokens":10}""").openAiUsage(false).reportedInput)
         val hit = parse("""{"prompt_tokens":100,"prompt_cache_hit_tokens":80}""").openAiUsage(false)
         assertEquals(100, hit.reportedInput)
-        assertEquals(20, hit.details?.uncached)
+        assertEquals(0.8, hit.cacheHitRate)
+        assertNull(hit.details?.uncached) // the provider did not report a complementary miss
+    }
+
+    @Test fun `an explicit miss is not replaced by an arithmetic remainder`() {
+        val fields = UsageSnapshots()
+        fields.accept(parse("""{"prompt_tokens":21000,"prompt_cache_hit_tokens":17000}"""))
+        for (miss in listOf(700, 4001, 4000)) {
+            val bill = fields.accept(parse("""{"prompt_cache_miss_tokens":$miss}""")).openAiUsage(false)
+            assertEquals(21000, bill.reportedInput)
+            assertEquals(miss, bill.details?.uncached)
+            assertEquals(miss == 4000, bill.cacheHitRate != null)
+            val outputOnly = fields.accept(parse("""{"completion_tokens":8}""")).openAiUsage(false)
+            assertEquals(miss, bill.merge(outputOnly).details?.uncached)
+            val fragment = parse("""{"prompt_cache_hit_tokens":17001}""").openAiUsage(false)
+            assertEquals(miss, bill.merge(fragment).details?.uncached)
+            assertNull(bill.merge(fragment).cacheHitRate)
+        }
+        val onlyMiss = parse("""{"prompt_tokens":21000,"prompt_cache_miss_tokens":700}""").openAiUsage(false)
+        assertNull(onlyMiss.details?.cacheRead)
+        assertNull(onlyMiss.cacheHitRate)
     }
 
     @Test
@@ -60,6 +80,7 @@ class UsageDecodersTest {
         val merged = report.merge(report).merge(parse("""{"cachedContentTokenCount":0}""").googleUsage(false))
         assertEquals(12, merged.totalTokens)
         assertEquals(0, merged.cachedTokens)
+        assertNull(merged.details?.uncached)
         assertEquals(0.0, merged.cacheHitRate)
         assertNull(parse("""{"input_tokens":7,"cache_creation_input_tokens":0}""").claudeUsage().details?.input)
     }

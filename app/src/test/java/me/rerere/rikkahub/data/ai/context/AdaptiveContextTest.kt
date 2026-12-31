@@ -40,7 +40,8 @@ class AdaptiveContextTest {
         val parts = (1..count).map { step ->
             val line = if (duplicate) 1 else step
             val page = workspaceTextPage("/workspace/book.txt", book, line, 1)
-            UIMessagePart.Tool("p$step", "workspace_read_file", "{}", listOf(UIMessagePart.Text(page)), stepIndex = step)
+            UIMessagePart.Tool("p$step", "workspace_read_file", "{}", listOf(UIMessagePart.Text(page)), stepIndex = step,
+                materialSource = "book-root")
         }
         return ContextHistory(listOf(UIMessage.user(task), UIMessage.assistant("").copy(
             parts = parts, committedPartCount = parts.size,

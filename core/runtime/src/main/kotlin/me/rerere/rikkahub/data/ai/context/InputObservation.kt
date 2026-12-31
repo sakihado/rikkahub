@@ -198,11 +198,7 @@ data class InputTrend(
 fun TokenUsage?.inputReport(local: Int, estimate: Int, newMedia: Boolean, bound: Boolean): InputReport {
     if (!bound) return InputReport.UNBOUND
     val input = this?.reportedInput ?: return InputReport.MISSING
-    val read = details?.cacheRead ?: cachedTokens
-    val write = details?.cacheWrite ?: 0
-    val uncached = details?.uncached ?: 0
-    if (cachedTokens !in 0..input || read !in 0..input || write !in 0..(input - read) ||
-        uncached !in 0..(input - read - write)) {
+    if (cachedTokens !in 0..input || details?.consistentInput(cachedTokens.takeIf { it > 0 }) == false) {
         return InputReport.INCONSISTENT
     }
     if (input.isExtremeLow(local)) return InputReport.LOW
