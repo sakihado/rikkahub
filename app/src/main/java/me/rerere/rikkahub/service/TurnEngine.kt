@@ -100,12 +100,28 @@ internal fun TurnOutcome.Settled.debugExecution(): DebugExecution = when (this) 
 internal fun TurnOutcome.Settled.debugStage(): String =
     if (this == TurnOutcome.Paused) "paused" else debugExecution().name.lowercase()
 
+/** Receipt of the exact v2 fact acknowledged by the session. Remote observations have no local step. */
+internal sealed interface DurableStep {
+    val replyId: Uuid
+
+    class Response(
+        override val replyId: Uuid,
+        val id: Uuid,
+        val stepId: Uuid?,
+        val lastUsage: me.rerere.ai.core.TokenUsage?,
+        val windowKey: String?,
+    ) : DurableStep
+
+    class Result(override val replyId: Uuid, val callId: Uuid?) : DurableStep
+}
+
 internal class PreparedTurn(
     val backend: TurnBackend,
     val senderName: String = "",
     val resumeTarget: ResumeTarget? = null,
     val reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
-    val onDurableStep: suspend (UIMessage) -> Unit = {},
+    val onDurableStep: suspend (DurableStep) -> Unit = {},
+    val onRemoteCheckpoint: suspend () -> Unit = {},
     val onCompleted: suspend (Conversation) -> Unit = {},
     val approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
     val diagnostic: Boolean = false,
@@ -305,7 +321,7 @@ internal class TurnEngine(
                                 is TurnEvent.StepCheckpointed -> {
                                     if (original != null) {
                                         session.checkpoint(reply, checkNotNull(event.originals), prepared.onDurableStep)
-                                    } else session.checkpointRemote(reply, event.message, prepared.onDurableStep)
+                                    } else session.checkpointRemote(reply, event.message, prepared.onRemoteCheckpoint)
                                 }
 
                                 is TurnEvent.RemotePermission -> session.offerPermission(reply, event.request)

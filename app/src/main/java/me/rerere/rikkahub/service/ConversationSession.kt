@@ -2,9 +2,9 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.HistoryActionScopes
 import me.rerere.rikkahub.data.model.deleteMessage
+import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.service.acp.observeRemote
-import me.rerere.rikkahub.data.model.originalRows
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,8 +66,6 @@ import kotlin.uuid.Uuid
 private const val TAG = "ConversationSession"
 private const val IDLE_TIMEOUT_MS = 5_000L
 
-enum class ConversationWriteReason { USER_EDIT, CHECKPOINT, TERMINAL, RECOVERY }
-
 /** Ephemeral step-preparation / outbound-dispatch activity for the active original execution. */
 internal data class LiveSupplementStep(
     val executionId: Uuid,
@@ -105,50 +103,6 @@ internal suspend fun maintainCommittedConversation(
     return indexed && cleaned
 }
 
-/** 会话的持久化，由 ChatService 实现 */
-interface ConversationStore {
-    /**
-     * 落库前对会话的补全（例如绑定配置），结果同样写回内存。
-     * 返回的变换在最新状态上原子执行，不能挂起。
-     */
-    suspend fun prepareWrite(): (Conversation) -> Conversation
-
-    /** True when either pending FTS repair or deferred reference cleanup remains from an earlier run. */
-    suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean = false
-
-    /** Stage removed references durably before the main commit so a post-commit crash can reconcile them. */
-    suspend fun beforeWrite(
-        conversationId: Uuid,
-        removed: RemovedConversationReferences,
-        reason: ConversationWriteReason,
-    ): Any? = null
-
-    /** Release any in-flight commit guard acquired by [beforeWrite]. */
-    suspend fun endWrite(stageToken: Any?) {}
-
-    /** Re-check folder membership against live storage right before publishing an initialized session. */
-    suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
-        conversation.folderId
-
-    /** Main transaction only. [previous] is the last committed or loaded snapshot, null for an insert. Returns the persisted snapshot. */
-    suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation
-
-    suspend fun readQueue(id: Uuid): List<QueuedInput> = emptyList()
-    suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?): Unit = error("No queue store")
-    suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput): Conversation =
-        error("No atomic handoff")
-
-    /** Idempotent derived work. Failure here must not roll back the session's committed baseline. */
-    suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean
-
-    suspend fun afterWrite(
-        previous: Conversation?,
-        current: Conversation,
-        removed: RemovedConversationReferences,
-        reason: ConversationWriteReason,
-    ): Boolean = afterWrite(previous, current, reason)
-}
-
 /**
  * 一个会话在内存中的状态，加载之后它就是唯一的权威：所有修改都在最新状态上做变换，
  * 落库时写入内存此刻的内容，不接受外部传入的整份快照，数据库里的旧版本也不会再读回来覆盖内存。
@@ -161,6 +115,7 @@ class ConversationSession(
     private val onIdle: (Uuid) -> Unit,
     private val onGenerationFinished: (Uuid, Throwable?) -> Unit = { _, _ -> },
     private val onHistoryChange: (Conversation, Conversation?) -> Unit = { _, _ -> },
+    private val configuration: ConversationConfigurationSource = ConversationConfigurationSource { { it } },
 ) {
     // Only confirmed edits, checkpoints and terminal messages enter the write path.
     private val _committed = MutableStateFlow(initial)
@@ -290,11 +245,7 @@ class ConversationSession(
     private var inMemoryRemoved = RemovedConversationReferences()
 
     // Only under writeMutex. Accumulates every removed reference across checkpoints and failed maintenance retries.
-    private class PendingMaintenance(
-        val firstBaseline: Conversation?,
-        val removed: RemovedConversationReferences,
-    )
-    private var pendingMaintenance: PendingMaintenance? = null
+    private var pendingMaintenance: RemovedConversationReferences? = null
 
     @Volatile
     var existsInDatabase = false
@@ -311,12 +262,26 @@ class ConversationSession(
 
     val inbox = ConversationInbox()
 
+    private suspend fun loadStored(): Conversation? {
+        val row = store.read(id) ?: return null
+        val bound = configuration.snapshot()(row)
+        val recovered = bound.recoverInterruptedTurn()
+        if (recovered !== bound) {
+            val removed = diffRemovedReferences(row, recovered)
+            return withContext(NonCancellable) {
+                store.write(ConversationWrite(row, recovered, ConversationWriteReason.RECOVERY, removed))
+            }
+        }
+        if (bound !== row) store.saveConfiguration(bound)
+        return bound
+    }
+
     /**
      * 页面切换和 SSE 重连只加载一次。[load] 返回 null 表示数据库里没有这个会话，改用 [create] 新建。
      * 加载完成前会话不接受修改，所以不会出现加载结果覆盖新内容的情况。
      */
     suspend fun initialize(
-        load: suspend () -> Conversation?,
+        load: suspend () -> Conversation? = ::loadStored,
         create: suspend () -> Conversation = { throw IllegalStateException("Conversation $id not found") },
     ) {
         initializationMutex.withLock {
@@ -336,12 +301,7 @@ class ConversationSession(
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
                 val saved = if (exists) store.readQueue(id) else emptyList()
-                val pending = exists && store.hasPendingMaintenance(id)
-                pendingMaintenance = if (pending) {
-                    PendingMaintenance(initialSnapshot, RemovedConversationReferences())
-                } else {
-                    null
-                }
+                pendingMaintenance = if (exists && store.hasPendingMaintenance(id)) RemovedConversationReferences() else null
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
                     _committed.value = initialSnapshot
@@ -349,6 +309,7 @@ class ConversationSession(
                     inbox.restore(saved)
                     isInitialized = true
                 }
+                if (pendingMaintenance != null) finishMaintenance()
             }
         }
     }
@@ -411,7 +372,7 @@ class ConversationSession(
         _committed.value = updated
         if (clearPreview) _preview.value = null
         // StateFlow keeps the old instance for an equal value. Use that very instance as the
-        // flush baseline, including for no-op transformations in prepareWrite.
+        // flush baseline, including for no-op configuration resolution.
         return committed.value
     }
 
@@ -570,7 +531,7 @@ class ConversationSession(
     internal suspend fun checkpoint(
         turn: ReplyTurn,
         checkpoint: OriginalCheckpoint,
-        onDurableStep: suspend (UIMessage) -> Unit,
+        onDurableStep: suspend (DurableStep) -> Unit,
     ) {
         val target = checkNotNull(turn.target)
         val facts = checkpoint.originals
@@ -579,14 +540,12 @@ class ConversationSession(
             latest.changeCandidate(turn.nodeId) { it.confirm(checkpoint) }
         })
         val confirmed = saved.messageNodes[target.run.position]
-        if (facts.any { it is LocalResult || it is ModelResponse }) {
-            val candidate = checkNotNull(confirmed.selectedCandidate)
-            val response = facts.last().let { fact -> when (fact) {
-                is ModelResponse -> fact.id
-                is LocalResult -> candidate.calls.getValue(fact.callId).responseId
-                else -> error("Missing response at step boundary")
-            } }
-            onDurableStep(candidate.originalRows().single { it.id == response })
+        for (fact in facts) when (fact) {
+            is ModelResponse -> onDurableStep(DurableStep.Response(
+                target.replyId, fact.id, fact.stepId, fact.lastUsage, fact.windowKey,
+            ))
+            is LocalResult -> onDurableStep(DurableStep.Result(target.replyId, fact.callId))
+            else -> Unit
         }
         currentCoroutineContext().ensureActive()
         val current = currentOriginal(turn).messageNodes[target.run.position]
@@ -651,7 +610,7 @@ class ConversationSession(
     internal suspend fun checkpointRemote(
         turn: ReplyTurn,
         message: UIMessage,
-        onDurableStep: suspend (UIMessage) -> Unit = {},
+        onRemoteCheckpoint: suspend () -> Unit = {},
     ) {
         currentCoroutineContext().ensureActive()
         observeReply(turn, message, terminal = false)
@@ -661,7 +620,7 @@ class ConversationSession(
             check(chat.replyNode?.id == turn.nodeId && chat.replyNode?.selectedCandidate == observation)
         }
         flush(ConversationWriteReason.CHECKPOINT, ::validate)
-        onDurableStep(message)
+        onRemoteCheckpoint()
         validate(committed.value)
     }
 
@@ -803,21 +762,17 @@ class ConversationSession(
                 inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
             }
             if (!drained.isEmpty) {
-                val existing = pendingMaintenance
-                pendingMaintenance = PendingMaintenance(
-                    firstBaseline = if (existing != null) existing.firstBaseline else lastWritten.takeIf { existsInDatabase },
-                    removed = (existing?.removed ?: RemovedConversationReferences()) + drained,
-                )
+                pendingMaintenance = (pendingMaintenance ?: RemovedConversationReferences()) + drained
             }
             validate(latest)
-            if (!checkpoint) finishMaintenance(reason)
+            if (!checkpoint) finishMaintenance()
             return latest
         }
         if (input == null && !retainDraft && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) {
             check(!checkpoint) { "Cannot checkpoint an empty draft" }
             return latest
         }
-        val prepare = store.prepareWrite()
+        val prepare = configuration.snapshot()
         val (base, current) = synchronized(this) {
             val base = update(prepare)
             val candidate = contextEdit?.invoke(base) ?: base
@@ -829,131 +784,58 @@ class ConversationSession(
         val drained = synchronized(this) {
             inMemoryRemoved.also { inMemoryRemoved = RemovedConversationReferences() }
         }
-        val existing = pendingMaintenance
-        val combinedRemoved = (existing?.removed ?: RemovedConversationReferences()) +
-            drained + diffRemovedReferences(previous, current)
-        try {
+        val removed = (pendingMaintenance ?: RemovedConversationReferences()) + drained +
+            diffRemovedReferences(previous, current)
+        val request = ConversationWrite(previous, current, reason, removed, input?.durable(), beforeCommit)
+        val persisted = try {
             currentCoroutineContext().ensureActive()
-        } catch (e: CancellationException) {
+            withContext(NonCancellable) { runCatching { store.write(request) } }.getOrThrow()
+        } catch (failure: Throwable) {
             synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
-            throw e
+            throw failure
         }
-        val stageToken = if (!combinedRemoved.isEmpty) {
-            try {
-                store.beforeWrite(id, combinedRemoved, reason)
-            } catch (e: CancellationException) {
-                synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
-                throw e
-            } catch (e: Exception) {
-                try {
-                    Log.w(TAG, "Cleanup staging deferred before commit: ${e.javaClass.simpleName}")
-                } catch (_: Exception) {
-                }
-                null
-            }
-        } else {
-            null
-        }
-        // No dispatcher switch or suspension between Room's acknowledgement and the baseline.
-        // Carry failures across the context boundary without copying the original exception.
-        val commitResult = withContext(NonCancellable) {
-            try {
-                runCatching {
-                    beforeCommit?.invoke()
-                    input?.durable()?.let { store.writeInput(previous, current, it) }
-                        ?: store.write(previous, current, reason)
-                }
-            } finally {
-                try {
-                    store.endWrite(stageToken)
-                } catch (_: Exception) {
-                }
-            }
-        }
-        val persisted = commitResult.onFailure {
-            synchronized(this) { inMemoryRemoved = drained + inMemoryRemoved }
-        }.getOrThrow()
+        // Confirm exactly the transaction, not the latest (possibly dirtier) memory snapshot.
         synchronized(this) {
-            val acknowledged = if (input != null) {
-                val now = committed.value
-                // Metadata may have changed while SQLite was busy. Preserve the newer values,
-                // never replace an already confirmed append with a stale in-memory snapshot.
-                val merged = if (now === base) persisted else now.copy(
-                    messageNodes = if (now.messageNodes === base.messageNodes) persisted.messageNodes else
-                        now.messageNodes + persisted.messageNodes.drop(base.messageNodes.size),
-                    config = if (now.config == base.config) persisted.config else now.config,
-                    folderId = if (now.folderId == base.folderId) persisted.folderId else now.folderId,
-                )
-                // Do not invalidate the new SQL guard a second time if it is already the live one.
+            val now = committed.value
+            val merged = persisted.mergeAfterWrite(base, now, input != null)
+            if (input != null) {
                 val accepted = if (merged.config === persisted.config) merged else merged.invalidateAcpBinding()
                 publishCommitted(accepted.withRegeneration(null), clearPreview = true)
                 if (submittingMessage === input) submittingMessage = null
-                if (committed.value == persisted) committed.value else persisted
-            } else if (contextEdit != null) {
-                // While SQL ran, the owner may have switched a branch, settled a reply,
-                // edited attachments or changed unrelated metadata. Never replace that snapshot.
-                val live = committed.value
-                if (live.contextState.excludedMessages != persisted.contextState.excludedMessages) {
-                    onHistoryChange(live, persisted)
-                }
-                if (live === base) {
-                    _committed.value = persisted
-                } else {
-                    val before = base.contextState
-                    val saved = persisted.contextState
-                    val now = live.contextState
-                    // Ordinary context writers serialize here. These fields can also be changed
-                    // by synchronous history edits, reply settlement or a policy refresh.
-                    val merged = saved.copy(
-                        policy = if (now.policy == before.policy) saved.policy else now.policy,
-                        regeneratingReplyId = now.regeneratingReplyId,
-                        ignoreSignatures = now.ignoreSignatures,
-                        omitted = (saved.omitted - (before.omitted - now.omitted)) + (now.omitted - before.omitted),
-                        retain = (saved.retain - (before.retain - now.retain)) + (now.retain - before.retain),
-                    )
-                    _committed.value = live.copy(contextState = merged,
-                        folderId = if (live.folderId == base.folderId) persisted.folderId else live.folderId,
-                        chatSuggestions = if (live.chatSuggestions == base.chatSuggestions) persisted.chatSuggestions else live.chatSuggestions)
-                }
-                if (committed.value == persisted) committed.value else persisted
-            } else if (persisted.folderId != current.folderId) {
-                val latestAfterWrite = _committed.value
-                if (latestAfterWrite === current) {
-                    _committed.value = persisted
-                    committed.value
-                } else {
-                    if (latestAfterWrite.folderId == current.folderId) {
-                        _committed.value = latestAfterWrite.copy(folderId = persisted.folderId)
-                    }
-                    persisted
-                }
-            } else {
-                persisted
+            } else if (merged !== now) {
+                publishCommitted(merged, clearPreview = false)
             }
             existsInDatabase = true
-            lastFlushedAt = System.currentTimeMillis()
-            acknowledge(acknowledged)
+            confirmWrite(persisted)
         }
-        pendingMaintenance = PendingMaintenance(
-            firstBaseline = if (existing != null) existing.firstBaseline else previous,
-            removed = combinedRemoved,
-        )
+        pendingMaintenance = removed
         // A branch switch during SQL must stop continuation without rewinding the commit.
         validate(committed.value)
         currentCoroutineContext().ensureActive()
-        if (!checkpoint) finishMaintenance(reason)
+        if (!checkpoint) finishMaintenance()
         return persisted
     }
 
-    private suspend fun finishMaintenance(reason: ConversationWriteReason) {
+    private suspend fun finishMaintenance() {
         val pending = pendingMaintenance ?: return
         currentCoroutineContext().ensureActive()
-        val effectiveRemoved = pending.removed.excludingLive(lastWritten)
-        if (store.afterWrite(pending.firstBaseline, lastWritten, effectiveRemoved, reason)) {
-            pendingMaintenance = null
-        } else {
-            pendingMaintenance = PendingMaintenance(pending.firstBaseline, effectiveRemoved)
-        }
+        val effective = pending.excludingLive(lastWritten)
+        pendingMaintenance = if (store.afterWrite(lastWritten, effective)) null else effective
+    }
+
+    // Also used by partial saves: the column operation must be applied to the previous SQL
+    // baseline, never to a snapshot containing unrelated unsaved history or metadata.
+    private fun confirmWrite(saved: Conversation) {
+        lastFlushedAt = System.currentTimeMillis()
+        acknowledge(committed.value.takeIf { it == saved } ?: saved)
+    }
+
+    private fun applyColumn(change: (Conversation) -> Conversation) {
+        val latest = committed.value
+        val updated = publishCommitted(change(latest), clearPreview = false)
+        if (!existsInDatabase) return
+        val saved = if (lastWritten === latest) updated else change(lastWritten)
+        if (saved != lastWritten) confirmWrite(saved)
     }
 
     /** Persist folder membership before publishing memory or acknowledging a revision. */
@@ -963,30 +845,11 @@ class ConversationSession(
         expectedIncarnation: Int = incarnation,
     ): Boolean = writeMutex.withLock {
         if (!isInitialized || incarnation != expectedIncarnation) return@withLock false
-        val existed = existsInDatabase
-        if (!persist(existed)) return@withLock false
-        synchronized(this) {
-            val before = _committed.value
-            val updated = if (before.folderId == folderId) {
-                before
-            } else {
-                publishCommitted(before.copy(folderId = folderId), clearPreview = false)
-            }
-            if (existed) {
-                when {
-                    lastWritten === updated -> Unit
-                    lastWritten === before -> if (before !== updated) {
-                        lastFlushedAt = System.currentTimeMillis()
-                        acknowledge(updated)
-                    }
-                    lastWritten.folderId != folderId -> {
-                        lastFlushedAt = System.currentTimeMillis()
-                        acknowledge(lastWritten.copy(folderId = folderId))
-                    }
-                }
-            }
+        withContext(NonCancellable) {
+            if (!persist(existsInDatabase)) return@withContext false
+            synchronized(this@ConversationSession) { applyColumn { it.copy(folderId = folderId) } }
+            true
         }
-        true
     }
 
     /** Reconcile an active session after a folder deletion has already committed in SQLite. */
@@ -994,25 +857,7 @@ class ConversationSession(
         writeMutex.withLock {
             if (!isInitialized) return@withLock
             synchronized(this) {
-                val before = _committed.value
-                val updated = if (before.folderId == folderId) {
-                    publishCommitted(before.copy(folderId = null), clearPreview = false)
-                } else {
-                    before
-                }
-                if (existsInDatabase) {
-                    when {
-                        lastWritten === updated -> Unit
-                        lastWritten === before -> if (before !== updated) {
-                            lastFlushedAt = System.currentTimeMillis()
-                            acknowledge(updated)
-                        }
-                        lastWritten.folderId == folderId -> {
-                            lastFlushedAt = System.currentTimeMillis()
-                            acknowledge(lastWritten.copy(folderId = null))
-                        }
-                    }
-                }
+                applyColumn { if (it.folderId == folderId) it.copy(folderId = null) else it }
             }
         }
     }
@@ -1035,9 +880,7 @@ class ConversationSession(
             withContext(NonCancellable) {
                 val favorite = persist(target) ?: return@withContext false
                 if (target != null) synchronized(this@ConversationSession) {
-                    val latest = committed.value
-                    val updated = publishCommitted(latest.withNodeFavorite(nodeId, favorite), clearPreview = false)
-                    if (lastWritten === latest && latest !== updated) acknowledge(updated)
+                    applyColumn { it.withNodeFavorite(nodeId, favorite) }
                 }
                 true
             }
@@ -1071,23 +914,18 @@ class ConversationSession(
                 before to update(transform)
             }
             // A new draft has no row to update. retainDraft() writes the entire first snapshot.
-            if (!configuration || existsInDatabase) persist(updated)
-            if (existsInDatabase) lastFlushedAt = System.currentTimeMillis()
-            // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
-            // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
-            if (existsInDatabase) {
-                // A column write must not acknowledge dirty nodes, context or other pending edits.
-                when {
-                    lastWritten === updated -> Unit
-                    lastWritten === before -> acknowledge(updated)
-                    configuration -> {
-                        val saved = lastWritten.withSavedConfiguration(updated)
-                        if (saved != lastWritten) acknowledge(saved)
+            withContext(NonCancellable) {
+                if (!configuration || existsInDatabase) persist(updated)
+                if (existsInDatabase) synchronized(this@ConversationSession) {
+                    val saved = when {
+                        lastWritten === before -> updated
+                        configuration -> lastWritten.withSavedConfiguration(updated)
+                        else -> lastWritten.withSavedColumns(before, updated)
                     }
-                    before !== updated -> acknowledge(lastWritten.withSavedColumns(before, updated))
+                    if (saved != lastWritten) confirmWrite(saved)
                 }
+                true
             }
-            true
         }
     }
 

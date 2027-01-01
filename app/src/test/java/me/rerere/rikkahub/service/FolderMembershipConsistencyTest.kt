@@ -543,7 +543,8 @@ class FolderMembershipConsistencyTest {
 
         val store = object : ConversationStore {
 
-            override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
+            override suspend fun read(id: Uuid) = conversationRepo.getConversationById(id)
+            override suspend fun saveConfiguration(current: Conversation) = conversationRepo.updateConversationConfig(current)
 
             override suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
                 if (existsInDatabase) {
@@ -557,20 +558,13 @@ class FolderMembershipConsistencyTest {
             override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
                 conversationRepo.changeQueue(id, previous, next)
 
-            override suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput) =
-                conversationRepo.commitConversation(previous, current, handoff = input).conversation
+            override suspend fun write(request: ConversationWrite): Conversation {
+                request.beforeCommit?.invoke()
+                return conversationRepo.commitConversation(request.previous, request.current,
+                    rewriteKnown = request.reason == ConversationWriteReason.RECOVERY, handoff = request.handoff).conversation
+            }
 
-            override suspend fun write(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Conversation = conversationRepo.commitConversation(previous, current).conversation
-
-            override suspend fun afterWrite(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Boolean = true
+            override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences) = true
         }
 
         suspend fun directoryIds(filter: ConversationFilter): List<String> = runSql {
@@ -1005,14 +999,10 @@ class FolderMembershipConsistencyTest {
             val writeEntered = CompletableDeferred<Unit>()
             val resumeWrite = CompletableDeferred<Unit>()
             val gatedStore = object : ConversationStore by harness.store {
-                override suspend fun write(
-                    previous: Conversation?,
-                    current: Conversation,
-                    reason: ConversationWriteReason,
-                ): Conversation {
+                override suspend fun write(request: ConversationWrite): Conversation {
                     writeEntered.complete(Unit)
                     resumeWrite.await()
-                    return harness.store.write(previous, current, reason)
+                    return harness.store.write(request)
                 }
             }
             val sessionManager = ConversationSessionManager(

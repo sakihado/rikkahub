@@ -292,7 +292,6 @@ internal class ConversationTurnCoordinator(
             try {
                 // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
                 session.initialize(
-                    load = { conversationStore.loadConversation(conversationId) },
                     create = { throw ConversationRejected.Missing("Conversation not found") },
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知

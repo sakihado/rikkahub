@@ -111,6 +111,10 @@ internal class ChatService(
     private val sessionManager: ConversationSessionManager = ConversationSessionManager(
         scope = appScope,
         store = conversationStore,
+        configuration = ConversationConfigurationSource {
+            val snapshot = settingsStore.awaitLoaded()
+            return@ConversationConfigurationSource { it.bindConfig(snapshot) }
+        },
         createInitialConversation = { id ->
             Conversation.ofId(id, assistantId = settingsStore.settingsFlow.value.getCurrentAssistant().id)
         },
@@ -522,7 +526,6 @@ internal class ChatService(
     ) {
         val conversationId = session.id
         session.initialize(
-            load = { conversationStore.loadConversation(conversationId) },
             create = {
                 if (!createIfMissing) throw ConversationRejected.Missing("Conversation not found")
                 // Only an actual creation consumes defaults. Reopening history and SSE are read-only.

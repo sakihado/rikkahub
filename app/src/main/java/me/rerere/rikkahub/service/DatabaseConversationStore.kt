@@ -19,7 +19,6 @@ import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.localFileUrls
-import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.utils.JsonInstant
@@ -119,7 +118,6 @@ internal class DatabaseConversationStore(
                 chatDraftManager.migrateLegacy { id, preset ->
                     sessionLookup().withSession(id) { session ->
                         session.initialize(
-                            load = { loadConversation(id) },
                             create = {
                                 // A deleted preset remains an unresolved reference. Never adopt the current one.
                                 Conversation.ofId(id, preset).bindConfig(settingsStore.awaitLoaded())
@@ -184,24 +182,13 @@ internal class DatabaseConversationStore(
         !file.exists()
     }
 
-    override suspend fun prepareWrite(): (Conversation) -> Conversation {
-        val settings = settingsStore.awaitLoaded()
-        return { it.bindConfig(settings) }
-    }
+    override suspend fun read(id: Uuid) = conversationRepo.getConversationById(id)
+
+    override suspend fun saveConfiguration(current: Conversation) = conversationRepo.updateConversationConfig(current)
 
     override suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean =
         conversationRepo.hasPendingIndex(conversationId.toString()) ||
             referenceCleanupStore.hasPendingFor(conversationId)
-
-    override suspend fun beforeWrite(
-        conversationId: Uuid,
-        removed: RemovedConversationReferences,
-        reason: ConversationWriteReason,
-    ): Any? = referenceCleanupStore.stageBeforeCommit(conversationId, removed)
-
-    override suspend fun endWrite(stageToken: Any?) {
-        referenceCleanupStore.releaseCommitStage(stageToken as? Long)
-    }
 
     override suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
         if (existsInDatabase) {
@@ -215,29 +202,23 @@ internal class DatabaseConversationStore(
     override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
         conversationRepo.changeQueue(id, previous, next)
 
-    override suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput) =
-        conversationRepo.commitConversation(previous, current, handoff = input).conversation
+    override suspend fun write(request: ConversationWrite): Conversation {
+        val token = if (request.removed.isEmpty) null else runCatching {
+            referenceCleanupStore.stageBeforeCommit(request.current.id, request.removed)
+        }.getOrNull()
+        try {
+            request.beforeCommit?.invoke()
+            return conversationRepo.commitConversation(
+                request.previous, request.current,
+                rewriteKnown = request.reason == ConversationWriteReason.RECOVERY,
+                handoff = request.handoff,
+            ).conversation
+        } finally {
+            runCatching { referenceCleanupStore.releaseCommitStage(token) }
+        }
+    }
 
-    override suspend fun write(
-        previous: Conversation?,
-        current: Conversation,
-        reason: ConversationWriteReason,
-    ): Conversation =
-        conversationRepo.commitConversation(previous, current, rewriteKnown = reason == ConversationWriteReason.RECOVERY).conversation
-
-    override suspend fun afterWrite(
-        previous: Conversation?,
-        current: Conversation,
-        reason: ConversationWriteReason,
-    ): Boolean = afterWrite(previous, current, diffRemovedReferences(previous, current), reason)
-
-    override suspend fun afterWrite(
-        previous: Conversation?,
-        current: Conversation,
-        removed: RemovedConversationReferences,
-        reason: ConversationWriteReason,
-    ): Boolean {
-        check(reason != ConversationWriteReason.CHECKPOINT)
+    override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences): Boolean {
         return withContext(Dispatchers.IO) {
             maintainCommittedConversation(
                 current = current,
@@ -259,29 +240,6 @@ internal class DatabaseConversationStore(
         assistantId: Uuid? = null,
         project: Project? = null,
     ): Conversation = settingsStore.awaitLoaded().newConversation(conversationId, assistantId, project)
-
-    suspend fun loadConversation(conversationId: Uuid): Conversation? {
-        val conversation = conversationRepo.getConversationById(conversationId) ?: return null
-        val bound = conversation.bindConfig(settingsStore.awaitLoaded())
-        if (bound !== conversation) conversationRepo.updateConversationConfig(bound)
-        val recovered = bound.recoverInterruptedTurn()
-        val loaded = if (recovered !== bound) {
-            val removed = diffRemovedReferences(bound, recovered)
-            val token = runCatching { referenceCleanupStore.stageBeforeCommit(recovered.id, removed) }.getOrNull()
-            try {
-                write(bound, recovered, ConversationWriteReason.RECOVERY)
-            } finally {
-                referenceCleanupStore.releaseCommitStage(token)
-            }
-        } else {
-            recovered
-        }
-        conversationRepo.reconcilePendingIndex(loaded.id.toString())
-        if (referenceCleanupStore.hasPendingFor(loaded.id)) {
-            reconcilePendingReferenceCleanups(scopeConversationId = loaded.id)
-        }
-        return loaded
-    }
 
     suspend fun forkConversationAtMessage(
         conversationId: Uuid,
@@ -320,7 +278,7 @@ internal class DatabaseConversationStore(
                 },
             ) ?: throw ConversationRejected.Missing("Message not found")
             forkId = fork.id
-            val forkConversation = prepareWrite()(fork)
+            val forkConversation = fork.bindConfig(settingsStore.awaitLoaded())
             val persistedFork = conversationRepo.insertFork(source.id, forkConversation)
             onForked(persistedFork)
             return persistedFork

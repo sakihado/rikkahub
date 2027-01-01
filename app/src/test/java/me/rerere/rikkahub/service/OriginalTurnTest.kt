@@ -176,7 +176,7 @@ class OriginalTurnTest {
     private var limit = 10
     private var stream: (suspend FlowCollector<StreamChunk>.() -> Unit)? = null
     private var send: suspend (Int) -> List<UIMessagePart> = { text("done") }
-    private var durable: suspend (UIMessage) -> Unit = {}
+    private var durable: suspend (DurableStep) -> Unit = {}
     private var tools = emptyList<Tool>()
     private var writes = 0
     private var reads = 0
@@ -206,12 +206,11 @@ class OriginalTurnTest {
         val initial = value ?: Conversation.ofId(Uuid.random())
         val base = database.store
         val store = object : ConversationStore by base {
-            override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation {
-                fault(current)
-                return base.write(previous, current, reason)
+            override suspend fun write(request: ConversationWrite): Conversation {
+                fault(request.current)
+                return base.write(request)
             }
-            override suspend fun afterWrite(previous: Conversation?, current: Conversation, removed: RemovedConversationReferences,
-                reason: ConversationWriteReason) = after(current)
+            override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences) = after(current)
         }
         sessions = ConversationSessionManager(scope, store, { initial }, { _, _ -> })
         live = sessions.getOrCreate(initial.id)
@@ -2451,6 +2450,39 @@ class OriginalTurnTest {
         assertEquals(1, writes)
     }
 
+    @Test fun `one rejected step adopts two same name reads and reopens their reversed results by declaration`() = scenario {
+        val second = CompletableDeferred<Unit>()
+        tools = listOf(Tool("read", "read", isReadOnly = true, parallelRead = { true }) {
+            if (++reads == 1) { second.await(); text("first") } else text("second")
+        })
+        val receipts = mutableListOf<DurableStep>()
+        durable = { receipt ->
+            receipts += receipt
+            if (receipt is DurableStep.Result) second.complete(Unit)
+        }
+        send = { when (it) {
+            1 -> throw HttpException("too long", "context_length_exceeded", 400)
+            2 -> List(2) { writeCall.copy(toolName = "read") }
+            else -> text("done")
+        } }
+        completed(turn())
+        val saved = reopen()
+        val attempts = saved.originals.filterIsInstance<ModelAttempt>()
+        val step = saved.originals.filterIsInstance<ModelStep>().first()
+        assertEquals(listOf(step.id, step.id), attempts.take(2).map { it.stepId })
+        val results = saved.originals.filterIsInstance<LocalResult>()
+        assertEquals(listOf(text("second"), text("first")), results.map { it.output })
+        assertEquals(results.map { it.callId }, receipts.filterIsInstance<DurableStep.Result>().map { it.callId })
+        assertEquals(2, receipts.count { it is DurableStep.Response })
+        for (result in results) {
+            val call = saved.calls.getValue(result.callId)
+            val adopted = saved.originals.single { it.id == call.responseId } as ModelResponse
+            assertEquals(attempts[1].id, adopted.attemptId)
+            assertEquals(step.id, adopted.stepId)
+            assertEquals(step.executionId, saved.originals.filterIsInstance<ExecutionStart>().single().id)
+        }
+    }
+
     @Test fun `explicit rejection recompiles the same step without draining new supplements`() = scenario {
         tools = listOf(write())
         var checks = 0
@@ -3543,6 +3575,37 @@ class OriginalTurnTest {
         live.flush()
         reopen()
         assertEquals(listOf(SupplementState.UNKNOWN), chat.supplements().map { it.state })
+    }
+
+    @Test fun `SQL acknowledgement and rejection preserve the next edit without publishing failed context`() = scenario {
+        completed(turn())
+        for (fail in listOf(true, false)) {
+            val before = chat
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            fault = {
+                entered.complete(Unit)
+                release.await()
+                if (fail) throw IOException("rollback")
+            }
+            val writing = async { runCatching { live.writeContext { it.copy(chatSuggestions = listOf("saved")) } } }
+            entered.await()
+            val title = "while writing $fail"
+            live.update { it.copy(title = title) }
+            release.complete(Unit)
+            assertEquals(fail, writing.await().isFailure)
+            val disk = checkNotNull(database.repo.getConversationById(chat.id))
+            assertEquals(before.title, disk.title)
+            assertEquals(disk.title, live.revisions.value.conversation.title)
+            assertEquals(if (fail) before.chatSuggestions else listOf("saved"), disk.chatSuggestions)
+            assertEquals(disk.chatSuggestions, chat.chatSuggestions)
+            assertEquals(title, chat.title)
+            fault = {}
+            live.flush()
+            reopen()
+            assertEquals(title, chat.title)
+            assertEquals(disk.chatSuggestions, chat.chatSuggestions)
+        }
     }
 
     @Test fun `cancelling exclusion during durable write never rolls back an acknowledgement`() = scenario {

@@ -124,7 +124,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                         backend.run(history, sink)
                     },
                     senderName = "ACP",
-                    onDurableStep = { recheck() },
+                    onRemoteCheckpoint = { recheck() },
                 )
                 val outcome = run(prepared)
                 // TurnEngine has already acknowledged the exact terminal node. A missed save,

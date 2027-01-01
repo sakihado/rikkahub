@@ -10,24 +10,20 @@ class FakeConversationStore(var persisted: Conversation? = null) : ConversationS
     var afterCommit: suspend () -> Unit = {}
     var beforeWrite: suspend () -> Unit = {}
 
-    override suspend fun prepareWrite(): (Conversation) -> Conversation = prepare
+    override suspend fun read(id: kotlin.uuid.Uuid) = persisted?.takeIf { it.id == id }
+    override suspend fun saveConfiguration(current: Conversation) { persisted = current }
 
-    override suspend fun writeInput(
-        previous: Conversation?, current: Conversation, input: me.rerere.rikkahub.data.model.QueuedInput,
-    ): Conversation = write(previous, current, ConversationWriteReason.CHECKPOINT)
-
-    override suspend fun write(
-        previous: Conversation?,
-        current: Conversation,
-        reason: ConversationWriteReason,
-    ): Conversation {
+    override suspend fun write(request: ConversationWrite): Conversation {
+        val current = request.current
+        val previous = request.previous
+        request.beforeCommit?.invoke()
         beforeWrite()
         writes.add(previous to current)
         persisted = current
         return current
     }
 
-    override suspend fun afterWrite(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Boolean {
+    override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences): Boolean {
         afterCommit()
         return maintenanceComplete
     }

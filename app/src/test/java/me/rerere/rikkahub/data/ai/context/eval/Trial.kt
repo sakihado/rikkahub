@@ -221,11 +221,11 @@ internal class Trial(
                 context.agentRequest(endpoint.manager, recorder, messages, tools, maintenance::validateBudget) to hooks
             }, resumeTarget = context.resumeTarget(tools), onDurableStep = { message ->
                 maintenance.onDurableStep(message)
-                if (endpoint.funds.pending != 0L) {
+                if (message is me.rerere.rikkahub.service.DurableStep.Response && endpoint.funds.pending != 0L) {
                     val sample = session.mainInputs.samples.lastOrNull()
                     val usage = message.lastUsage?.takeIf {
                         it.completeRequest && sample?.report == InputReport.SINGLE &&
-                            sample.stepId != null && sample.stepId == message.originalSite?.stepId &&
+                            sample.stepId != null && sample.stepId == message.stepId &&
                             sample.reported == it.reportedInput && endpoint.steps.lastOrNull()?.let { sent ->
                                 it.reportedInput == sent.input && it.completionTokens == sent.output && it.details?.cacheRead == sent.hit
                             } == true

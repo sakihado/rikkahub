@@ -1,11 +1,9 @@
 package me.rerere.rikkahub.data.model
 
-import android.net.Uri
-import androidx.core.net.toUri
 import me.rerere.ai.ui.UIMessagePart
 
 /** Include hidden candidates and supplements. The display projection does not contain every attachment. */
-internal inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) -> Unit) {
+inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) -> Unit) {
     val history = candidates
     if (history == null) {
         for (message in messages) visit(message.parts)
@@ -27,15 +25,12 @@ internal inline fun MessageNode.forEachStoredParts(visit: (List<UIMessagePart>) 
     }
 }
 
-internal fun Conversation.storedFileUrls(): Set<String> = buildSet {
+fun Conversation.storedFileUrls(): Set<String> = buildSet {
     for (node in messageNodes) node.forEachStoredParts { addAll(it.localFileUrls()) }
 }
 
-internal val Conversation.files: List<Uri>
-    get() = storedFileUrls().map { it.toUri() }
-
 /** 本地附件引用，包含工具结果中的嵌套附件。 */
-internal fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {
+fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {
     this@localFileUrls.forEach { part ->
         val url = when (part) {
             is UIMessagePart.Image -> part.url
@@ -54,7 +49,7 @@ internal fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {
 }
 
 /** 替换本地附件的地址，覆盖范围与 [localFileUrls] 一致，包含工具结果中的嵌套附件。 */
-internal fun UIMessagePart.mapLocalFileUrls(transform: (String) -> String): UIMessagePart {
+fun UIMessagePart.mapLocalFileUrls(transform: (String) -> String): UIMessagePart {
     fun String.mapped() = if (startsWith("file://")) transform(this) else this
     return when (this) {
         is UIMessagePart.Image -> copy(url = url.mapped())

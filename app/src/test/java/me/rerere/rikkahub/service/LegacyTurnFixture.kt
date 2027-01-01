@@ -79,6 +79,7 @@ internal suspend fun TurnEngine.runBaseline(
         active = turn
         val plan = prepared ?: prepare(chat)
         var result: TurnOutcome? = null
+        var steps = target.history.lastOrNull()?.takeIf { it.id == target.continuedMessageId }?.stepCount ?: 0
         try {
             if (target.continuedMessageId != null) plan.resumeTarget?.requireOwnership(target.history.last())
             plan.backend.run(target.history, object : TurnEventSink {
@@ -86,7 +87,13 @@ internal suspend fun TurnEngine.runBaseline(
                 override suspend fun onEvent(event: TurnEvent) {
                     when (event) {
                         is TurnEvent.PreviewUpdated -> session.showPreview(turn, event.message)
-                        is TurnEvent.StepCheckpointed -> session.checkpoint(turn, event.message, plan.onDurableStep)
+                        is TurnEvent.StepCheckpointed -> session.checkpoint(turn, event.message) { row ->
+                            // Only the frozen aggregate driver lacks v2 response / call identity.
+                            if ((row.stepCount ?: 0) > steps) {
+                                steps = checkNotNull(row.stepCount)
+                                plan.onDurableStep(DurableStep.Response(row.id, row.id, null, row.lastUsage, row.windowKey))
+                            } else plan.onDurableStep(DurableStep.Result(row.id, null))
+                        }
                         is TurnEvent.Finished -> {
                             generated = event.message.id
                             session.commitReply(turn, event.message.finishReasoning())
