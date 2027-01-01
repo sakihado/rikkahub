@@ -55,6 +55,7 @@
 | P2 会话入口与界面接入 | [K07 收拢入口](core-decoupling-design.md#k07-收敛会话入口与状态所有权) → [K07.1 普通排队持久化与手动恢复](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) → K08–[K09](core-decoupling-design.md#k09-拆开-web诊断和会话业务) 现有界面与跨端接入已验收 |
 | P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：D02 授权与接收待审；D03 起尚未施工，D05 验收后回 K10，K14 后复查 |
 | P3–P5 内核收口 | [K10–K13 存储](core-decoupling-design.md#k10-划清会话提交与恢复的决策权) → [K14–K17 工具与逐轮执行](core-decoupling-design.md#k14-分开工具选择授权与实际执行) → [K18–K21 宿主剥离与独立回归](core-decoupling-design.md#k18-分离现有-acp-适配) |
+| 独立专项 · Google 模型搜索 | [G01–G06 施工地图](google-search-design.md#施工地图) · [与内核工程的分界](google-search-design.md#与内核工程的分界)。单独授权，不改变 K、D 路线和停点。 |
 | 独立专项 | 上游两批已集成，保留回归范围：[A 稳定性](upstream-stability-fixes.md#a-稳定性)（保库、Diff、临时目录）与 [B 使用体验](upstream-stability-fixes.md#b-使用体验)（工作区文件、HTTP/1.1、键盘、小数点） |
 | 未排期事项 | [项目待办](todo.md)：记录需求、缺陷、工程改进与探索，查等待条件和专项入口 |
 
