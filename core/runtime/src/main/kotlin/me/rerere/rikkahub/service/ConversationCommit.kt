@@ -47,11 +47,3 @@ fun Conversation.withSavedConfiguration(after: Conversation): Conversation = cop
     modeInjectionIds = after.modeInjectionIds,
     lorebookIds = after.lorebookIds,
 )
-
-/** Only used when another edit is already dirty at the start of a successful column write. */
-fun Conversation.withSavedColumns(before: Conversation, after: Conversation): Conversation = copy(
-    title = if (before.title != after.title) after.title else title,
-    chatSuggestions = if (before.chatSuggestions != after.chatSuggestions) after.chatSuggestions else chatSuggestions,
-    isPinned = if (before.isPinned != after.isPinned) after.isPinned else isPinned,
-    folderId = if (before.folderId != after.folderId) after.folderId else folderId,
-)

@@ -34,6 +34,7 @@ class DatabaseConversationStore(
     )
 
     private val referenceCleanupEnv = object : ReferenceCleanupEnvironment {
+        override val uploadsBusy get() = copies.busy
         override val uploadsDir: File
             get() = context.filesDir.resolve(FileFolders.UPLOAD)
 
@@ -68,27 +69,10 @@ class DatabaseConversationStore(
             copies.reclaim { conversationRepo.deleteConversationToolArchives(conversationId) }
     }
 
-    fun startStartupMaintenance() {
-        if (PendingReferenceCleanupStore.hasPendingFile(context.noBackupFilesDir)) {
-            appScope.launch(Dispatchers.IO) {
-                try {
-                    reconcilePendingReferenceCleanups()
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
-    suspend fun reconcilePendingReferenceCleanups(
-        scopeConversationId: Uuid? = null,
-        activeFlushConversationId: Uuid? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        referenceCleanupStore.reconcile(
-            env = referenceCleanupEnv,
-            scopeConversationId = scopeConversationId,
-            activeFlushConversationId = activeFlushConversationId,
-        )
-    }
+    // RikkaHubApp owns the single cold-start sweep (before file inventory). Ordinary
+    // conversation maintenance must never inherit every deferred upload in the journal.
+    suspend fun reconcilePendingReferenceCleanups(): Boolean =
+        referenceCleanupStore.reconcile(referenceCleanupEnv)
 
     fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
         if (candidates.isEmpty()) return
@@ -103,7 +87,7 @@ class DatabaseConversationStore(
         } catch (_: Exception) {
             return // An unrecorded orphan is safer than guessing ownership.
         }
-        reconcilePendingReferenceCleanups()
+        referenceCleanupStore.reconcile(referenceCleanupEnv, uploads = candidates)
     }
 
     suspend fun releaseUnreferencedAttachmentUrl(url: String): Boolean = withContext(Dispatchers.IO) {
@@ -156,9 +140,9 @@ class DatabaseConversationStore(
                 reconcileIndex = conversationRepo::reconcilePendingIndex,
                 reconcileReferences = { candidates ->
                     referenceCleanupStore.ensureRecorded(current.id, candidates)
-                    reconcilePendingReferenceCleanups(
-                        scopeConversationId = current.id,
-                        activeFlushConversationId = current.id,
+                    referenceCleanupStore.reconcile(
+                        referenceCleanupEnv, scopeConversationId = current.id, activeFlushConversationId = current.id,
+                        uploads = candidates.attachmentUrls,
                     )
                 },
             )
@@ -187,7 +171,7 @@ class DatabaseConversationStore(
         }
     }
 
-    suspend fun deleteRecord(conversationId: Uuid, previous: Conversation?, pendingUrls: Set<String>) {
+    suspend fun deleteRecord(conversationId: Uuid, previous: Conversation?, pendingUrls: Set<String>): Set<String> {
         val stored = conversationRepo.getConversationById(conversationId)
         val candidateUrls = stored?.attachmentUrls().orEmpty() +
             previous?.attachmentUrls().orEmpty() +
@@ -203,5 +187,10 @@ class DatabaseConversationStore(
         } finally {
             referenceCleanupStore.releaseCommitStage(token)
         }
+        return candidateUrls
+    }
+
+    suspend fun afterDeletion(id: Uuid, candidates: Set<String>) {
+        referenceCleanupStore.reconcile(referenceCleanupEnv, scopeConversationId = id, uploads = candidates)
     }
 }

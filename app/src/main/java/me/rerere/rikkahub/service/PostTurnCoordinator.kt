@@ -206,11 +206,7 @@ internal class PostTurnCoordinator(
             if (source != null && !source.allows(conversation, request)) return@withLoadedSession
             runCatching {
                 val title = host.requestTitle(request, conversation)
-                session.updateMetadata(
-                    transform = { it.copy(title = title) },
-                    persist = { host.persistTitle(conversationId, title) },
-                    expectedIncarnation = incarnation,
-                )
+                session.setTitle(title, incarnation) { host.persistTitle(conversationId, it) }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 error.printStackTrace()
@@ -231,11 +227,7 @@ internal class PostTurnCoordinator(
                 val suggestions = host.requestSuggestions(request, conversation)
                     ?: return@runCatching
 
-                session.updateMetadata(
-                    transform = { it.copy(chatSuggestions = suggestions) },
-                    persist = { host.persistSuggestions(conversationId, suggestions) },
-                    expectedIncarnation = incarnation,
-                )
+                session.setSuggestions(suggestions, incarnation) { host.persistSuggestions(conversationId, it) }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 error.printStackTrace()

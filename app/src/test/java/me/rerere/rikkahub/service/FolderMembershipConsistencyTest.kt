@@ -75,6 +75,7 @@ class FolderMembershipConsistencyTest {
         val connection: Connection = DriverManager.getConnection("jdbc:sqlite:${file?.absolutePath ?: ":memory:"}")
         // The production service writes from multiple coroutines. Only the transaction's
         // own context may re-enter this one SQLite connection, not another IO worker.
+        var integrityScans = 0
         private val transaction = ThreadLocal<Boolean>()
         val inTransaction get() = transaction.get() == true
         private val dbMutex = Mutex()
@@ -373,7 +374,8 @@ class FolderMembershipConsistencyTest {
             override suspend fun resetConversationNodes(id: String) = error("unused")
             override suspend fun deleteById(id: String) = error("unused")
             override suspend fun deleteAll() = error("unused")
-            override suspend fun updatePinStatus(id: String, isPinned: Boolean) = error("unused")
+            override suspend fun updatePinStatus(id: String, isPinned: Boolean) =
+                updateMetadata("is_pinned", id, if (isPinned) "1" else "0")
             override suspend fun updateTitle(id: String, title: String) = updateMetadata("title", id, title)
             override suspend fun updateChatSuggestions(id: String, chatSuggestions: String) =
                 updateMetadata("suggestions", id, chatSuggestions)
@@ -382,7 +384,7 @@ class FolderMembershipConsistencyTest {
                 connection.prepareStatement("UPDATE ConversationEntity SET $column = ? WHERE id = ?").use {
                     it.setString(1, value)
                     it.setString(2, id)
-                    check(it.executeUpdate() == 1)
+                    it.executeUpdate()
                 }
             }
             override suspend fun updateConfig(

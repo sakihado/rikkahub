@@ -115,16 +115,16 @@ interface ConversationDAO {
     suspend fun deleteAll()
 
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
-    suspend fun updatePinStatus(id: String, isPinned: Boolean)
+    suspend fun updatePinStatus(id: String, isPinned: Boolean): Int
 
     @Query(UPDATE_FOLDER_ID_QUERY)
     suspend fun updateFolderId(id: String, folderId: String): Int
 
     @Query("UPDATE conversationentity SET title = :title WHERE id = :id")
-    suspend fun updateTitle(id: String, title: String)
+    suspend fun updateTitle(id: String, title: String): Int
 
     @Query("UPDATE conversationentity SET suggestions = :chatSuggestions WHERE id = :id")
-    suspend fun updateChatSuggestions(id: String, chatSuggestions: String)
+    suspend fun updateChatSuggestions(id: String, chatSuggestions: String): Int
 
     @Query(
         """UPDATE conversationentity SET assistant_id = :assistantId, data_scope_id = :dataScopeId,

@@ -9,6 +9,9 @@ import kotlinx.coroutines.sync.withLock
 class AttachmentCopies {
     private val gate = Mutex()
 
+    // Hint only. Deletion must still acquire the gate after the reference checks.
+    internal val busy get() = gate.isLocked
+
     suspend fun <T> copying(copy: suspend () -> T): T = gate.withLock { copy() }
 
     suspend fun reclaim(delete: suspend () -> Boolean): Boolean {

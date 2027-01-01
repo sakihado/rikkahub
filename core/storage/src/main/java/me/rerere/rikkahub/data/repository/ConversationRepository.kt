@@ -417,10 +417,9 @@ class ConversationRepository internal constructor(
     }
 
     suspend fun updatePinStatus(conversationId: Uuid, isPinned: Boolean) {
-        conversationDAO.updatePinStatus(
-            id = conversationId.toString(),
-            isPinned = isPinned,
-        )
+        check(conversationDAO.updatePinStatus(conversationId.toString(), isPinned) == 1) {
+            "Conversation disappeared before pin update"
+        }
     }
 
     /** Text and activation are one edit, even when the text did not change. Do not write nodes. */
@@ -440,14 +439,16 @@ class ConversationRepository internal constructor(
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
-        conversationDAO.updateTitle(conversationId.toString(), title)
+        check(conversationDAO.updateTitle(conversationId.toString(), title) == 1) {
+            "Conversation disappeared before title update"
+        }
     }
 
     suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) {
-        conversationDAO.updateChatSuggestions(
-            id = conversationId.toString(),
-            chatSuggestions = JsonInstant.encodeToString(chatSuggestions).replaceLoneSurrogates(),
-        )
+        val encoded = JsonInstant.encodeToString(chatSuggestions).replaceLoneSurrogates()
+        check(conversationDAO.updateChatSuggestions(conversationId.toString(), encoded) == 1) {
+            "Conversation disappeared before suggestion update"
+        }
     }
 
     /**

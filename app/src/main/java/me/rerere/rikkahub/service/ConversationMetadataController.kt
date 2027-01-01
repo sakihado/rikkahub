@@ -91,19 +91,15 @@ internal class ConversationMetadataController(
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
-        updateColumn(
-            conversationId = conversationId,
-            transform = { it.copy(title = title) },
-            persist = { conversationRepo.updateTitle(conversationId, title) },
-        )
+        withLoadedSession(conversationId, true) { session ->
+            if (session.setTitle(title) { conversationRepo.updateTitle(conversationId, it) }) session.retainDraft()
+        }
     }
 
     suspend fun toggleConversationPinned(conversationId: Uuid) {
-        updateExistingMetadata(
-            conversationId = conversationId,
-            transform = { it.copy(isPinned = !it.isPinned) },
-            persist = { conversationRepo.updatePinStatus(conversationId, it.isPinned) },
-        )
+        withLoadedSession(conversationId, false) { session ->
+            session.togglePinned { conversationRepo.updatePinStatus(conversationId, it) }
+        }
     }
 
     // A move must not race another client removing its target project.
@@ -146,27 +142,6 @@ internal class ConversationMetadataController(
             sessionManager.snapshot()
                 .filter { !it.isInitialized || it.committed.value.folderId == folderId }
                 .forEach { session -> session.reconcileDeletedFolder(folderId) }
-        }
-    }
-
-    private suspend fun updateColumn(
-        conversationId: Uuid,
-        transform: (Conversation) -> Conversation,
-        persist: suspend () -> Unit,
-    ) {
-        withLoadedSession(conversationId, true) { session ->
-            session.updateMetadata(transform, persist = { persist() })
-            session.retainDraft()
-        }
-    }
-
-    private suspend fun updateExistingMetadata(
-        conversationId: Uuid,
-        transform: (Conversation) -> Conversation,
-        persist: suspend (Conversation) -> Unit,
-    ) {
-        withLoadedSession(conversationId, false) { session ->
-            session.updateMetadata(transform, persist)
         }
     }
 }

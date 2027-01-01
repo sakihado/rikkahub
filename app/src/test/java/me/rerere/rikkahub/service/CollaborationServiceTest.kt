@@ -10,6 +10,15 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.ai.prefixKey
+import me.rerere.rikkahub.data.model.addCandidate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -351,7 +360,109 @@ class CollaborationServiceTest {
     @Test fun `G06 DSH NATIVE_MIXED`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.NATIVE_MIXED)
     @Test fun `G06 DSH SEPARATE_REQUEST`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.SEPARATE_REQUEST)
 
-    /** Same two inputs through Android and Web. The model can only use what arrives on the wire. */
+    // Inspect the registered instance and drive the timer's final eviction step without
+    // sleeping or making mutable sessions part of ChatControls.
+    private val registry get() = ChatService::class.java.getDeclaredField("sessionManager").run {
+        isAccessible = true
+        get(service) as ConversationSessionManager
+    }
+
+    @Test fun `retrying the same title acknowledges only SQL title before any flush`() = fixture {
+        val input = HistoryInput(InputOrigin.User, text("source"))
+        val before = chat(a)
+        db.repo.commitConversation(before, before.addCandidate(Uuid.random(), HistoryCandidate.input(input)))
+        registry.withSession(a) { session ->
+            service.initialize(a, null, null)
+            val revision = session.revisions.value
+            val dirty = listOf("unsaved")
+            session.update { it.copy(chatSuggestions = dirty) }
+            db.sql("CREATE TRIGGER refuse BEFORE UPDATE OF title ON ConversationEntity BEGIN SELECT RAISE(ABORT,'busy'); END")
+            val edit = ConversationAction.SetTitle("retry")
+            assertTrue(runCatching { service.perform(a, edit) }.isFailure)
+            assertEquals("retry", chat(a).title)
+            assertEquals(revision, session.revisions.value)
+            assertEquals(before.title, db.repo.getConversationById(a)!!.title)
+            db.sql("DROP TRIGGER refuse")
+            service.perform(a, edit)
+            val disk = db.repo.getConversationById(a)!!
+            val observed = service.observeStream(a).first().revision
+            val source = session.forkSource(input.id, null)
+            val fork = service.perform(a, ConversationAction.Fork(input.id, checkNotNull(disk.prefixKey(input.id)))).fork!!
+            assertEquals(listOf("retry", "retry", "retry", "retry(1)"),
+                listOf(disk.title, observed.conversation.title, source.title, db.repo.getConversationById(fork.id)!!.title))
+            assertEquals(revision.commitSeq + 1, observed.commitSeq)
+            assertEquals(dirty, chat(a).chatSuggestions)
+            assertTrue(listOf(disk, observed.conversation, source).all { it.chatSuggestions.isEmpty() })
+        }
+    }
+
+    @Test fun `an ignored SQLite update cannot confirm the optimistic title`() = fixture {
+        registry.withSession(a) { session ->
+            service.initialize(a, null, null)
+            val before = session.revisions.value
+            db.sql("CREATE TRIGGER ignore_title BEFORE UPDATE OF title ON ConversationEntity BEGIN SELECT RAISE(IGNORE); END")
+            val failure = runCatching { service.perform(a, ConversationAction.SetTitle("ignored")) }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertEquals(before, session.revisions.value)
+            assertEquals(before.conversation.title, db.repo.getConversationById(a)!!.title)
+            db.sql("DROP TRIGGER ignore_title")
+            service.perform(a, ConversationAction.SetTitle("ignored"))
+            assertEquals("ignored", session.revisions.value.conversation.title)
+        }
+    }
+
+    @Test fun `idle callback during deletion cannot let a reopened page keep a second old session`() = fixture {
+        coroutineScope {
+            service.initialize(a, null, null)
+            service.perform(a, ConversationAction.SetTitle("must disappear"))
+            val original = checkNotNull(registry.get(a))
+            val release = CompletableDeferred<Unit>()
+            // A replaced worker can outlive the latest job. Deletion has to join both.
+            val old = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { withContext(NonCancellable) { release.await() } }
+            }
+            original.setJob(old)
+            original.setJob(Job().apply { complete() })
+            val deleting = async(start = CoroutineStart.UNDISPATCHED) { service.deleteConversation(a) }
+            try {
+                assertFalse(deleting.isCompleted)
+                original.flush()
+                registry.removeIfIdle(original)
+                registry.withSession(a) { reopened ->
+                    service.initialize(a, null, null)
+                    assertEquals("must disappear", reopened.committed.value.title)
+                    release.complete(Unit)
+                    deleting.await()
+                    assertFalse(db.repo.existsConversationById(a))
+                    assertTrue("stale title: ${reopened.committed.value.title}", reopened.deleted)
+                    assertTrue(original === reopened)
+                }
+            } finally { release.complete(Unit) }
+        }
+    }
+
+    @Test fun `delete between page precheck and binding rejects late local and external owners`() = fixture {
+        for (external in listOf(false, true)) {
+            val id = if (external) a else b
+            service.addConversationReference(id)
+            try {
+                service.initialize(id, null, null)
+                val key = DraftKey.Conversation(id)
+                val owner = Uuid.random()
+                val draft = ChatDraft("late")
+                assertTrue(service.canAttachDraft(id))
+                // The independent Web route can finish DELETE between the page check and owner install.
+                withContext(Dispatchers.Default) { service.deleteConversation(id) }
+                if (external) assertFalse(drafts.bindOwner(key, owner, draft, { draft }))
+                else drafts.attachAndRestore(key, owner, { draft })
+                drafts.update(key, owner, draft)
+                drafts.detach(key, owner, draft)
+                assertEquals(null, drafts.getDraft(key))
+                assertFalse(db.repo.existsConversationById(id))
+            } finally { service.removeConversationReference(id) }
+        }
+    }
+
     @Test fun `failed permanent deletion preserves the owner and successful retry rejects late draft callbacks`() = fixture {
         service.addConversationReference(a)
         try {

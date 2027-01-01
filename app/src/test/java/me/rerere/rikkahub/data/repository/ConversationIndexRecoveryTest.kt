@@ -81,6 +81,9 @@ class ConversationIndexRecoveryTest {
         val complete = maintainCommittedConversation(before, after, { false }) { checked = it; true }
         assertEquals(setOf("file:///upload/old.png"), checked)
         assertFalse(complete)
+        checked = emptySet()
+        assertFalse(maintainCommittedConversation(before, after, { error("index unavailable") }) { checked = it; true })
+        assertEquals(setOf("file:///upload/old.png"), checked)
     }
 
     @Test

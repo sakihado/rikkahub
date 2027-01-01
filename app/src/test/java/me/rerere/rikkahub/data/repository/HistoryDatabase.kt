@@ -16,6 +16,7 @@ internal class HistoryDatabase : AutoCloseable {
     private val file = directory.resolve("isolated.sqlite")
     val encoded = mutableListOf<Uuid>()
     private lateinit var harness: SqliteFolderHarness
+    val integrityScans get() = harness.integrityScans
     val connection get() = harness.connection
     val repo get() = harness.conversationRepo
     val store get() = harness.store
@@ -77,6 +78,7 @@ internal fun SqliteFolderHarness.sqliteBridge() = bridge<SupportSQLiteDatabase> 
     when (method) {
         "inTransaction" -> inTransaction
         "query", "execSQL" -> {
+            if (args[0] == "PRAGMA foreign_key_check") integrityScans++
             val statement = connection.prepareStatement(args[0] as String)
             (args.getOrNull(1) as? Array<*>)?.forEachIndexed { i, value -> statement.setObject(i + 1, value) }
             if (method == "execSQL") statement.use { it.execute() } else {
