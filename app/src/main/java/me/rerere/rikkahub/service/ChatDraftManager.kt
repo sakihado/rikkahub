@@ -138,6 +138,16 @@ class ChatDraftManager(
         require(maxDrafts >= 1) { "maxDrafts must be >= 1" }
     }
 
+    private var canAttachConversation: (Uuid) -> Boolean = { true }
+
+    /** The page holds a session reference until detach. Its deletion bit is published before
+     * [discard] takes this same lock. Either discard sees the owner, or install sees deletion. */
+    internal fun setConversationOwnerCheck(check: (Uuid) -> Boolean) = synchronized(lock) {
+        canAttachConversation = check
+    }
+
+    private fun canAttachLocked(key: DraftKey) = key !is DraftKey.Conversation || canAttachConversation(key.conversationId)
+
     fun setOrphanAttachmentHandler(handler: (Set<String>) -> Unit) {
         orphanAttachmentHandler = handler
     }
@@ -162,6 +172,7 @@ class ChatDraftManager(
         val orphaned = mutableSetOf<String>()
         val result = synchronized(lock) {
             ensureLoadedLocked()
+            if (!canAttachLocked(key)) return null
             val previousOwner = activeOwners[key]
             if (previousOwner != null && previousOwner.ownerId != ownerId) {
                 val latestFromPrevious = runCatching { previousOwner.snapshotProvider() }.getOrNull()
@@ -196,11 +207,12 @@ class ChatDraftManager(
         initialDraft: ChatDraft,
         snapshotProvider: () -> ChatDraft = { ChatDraft() },
         onDiscarded: () -> Unit = {},
-    ) {
+    ): Boolean {
         var persistNeeded = false
         val orphaned = mutableSetOf<String>()
         synchronized(lock) {
             ensureLoadedLocked()
+            if (!canAttachLocked(key)) return false
             activeOwners[key] = ActiveOwner(
                 ownerId = ownerId,
                 snapshotProvider = snapshotProvider,
@@ -213,6 +225,7 @@ class ChatDraftManager(
         }
         if (persistNeeded) requestSave()
         notifyOrphanAttachments(orphaned)
+        return true
     }
 
     /**

@@ -216,7 +216,7 @@ class ConversationCheckpointPersistenceTest {
                 session.inbox.resume()
                 val item = (session.inbox.takeNext() as InboxTurn.Message).message
                 session.submittingMessage = item
-                assertEquals("index unavailable", runCatching { session.commitQueuedMessage(item) }.exceptionOrNull()?.message)
+                session.commitQueuedMessage(item)
                 session.returnUncommitted(item)
                 assertTrue(session.inbox.state.value.messages.isEmpty())
                 assertEquals(saved.id, session.committed.value.messageNodes.single().selectedId)

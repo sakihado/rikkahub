@@ -419,7 +419,7 @@ class ConversationStreamTest {
         session.update { it.copy(chatSuggestions = listOf("not saved")) }
         store.beforeWrite = { throw IOException("simulated") }
         assertTrue(runCatching { session.flush() }.exceptionOrNull() is IOException)
-        session.updateMetadata({ it.copy(title = "saved") }, { store.persisted = source.copy(title = it.title) })
+        session.setTitle("saved") { store.persisted = source.copy(title = it) }
         runCurrent()
         val metadata = frames.last().decode<NodeCommitEvent>()
         assertTrue(metadata.keepPreview)

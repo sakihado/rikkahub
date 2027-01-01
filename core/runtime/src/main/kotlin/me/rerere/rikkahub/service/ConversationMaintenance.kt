@@ -1,6 +1,16 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.model.Conversation
+
+/** This boundary is for derived work only. A failed probe also leaves work pending. */
+suspend fun <T> maintenanceOr(fallback: T, operation: suspend () -> T): T = try {
+    operation()
+} catch (cancel: CancellationException) {
+    throw cancel
+} catch (_: Exception) {
+    fallback
+}
 
 /** Index repair and reference checks are independent. Cancellation still stops both. */
 suspend fun maintainCommittedConversation(
@@ -26,7 +36,7 @@ suspend fun maintainCommittedConversation(
     reconcileIndex: suspend (String) -> Boolean,
     reconcileReferences: suspend (RemovedConversationReferences) -> Boolean,
 ): Boolean {
-    val indexed = reconcileIndex(current.id.toString())
-    val cleaned = reconcileReferences(removed.excludingLive(current))
+    val indexed = maintenanceOr(false) { reconcileIndex(current.id.toString()) }
+    val cleaned = maintenanceOr(false) { reconcileReferences(removed.excludingLive(current)) }
     return indexed && cleaned
 }

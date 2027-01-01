@@ -1,5 +1,12 @@
 package me.rerere.rikkahub.service
 
+import android.content.Context
+import me.rerere.rikkahub.data.files.AttachmentCopies
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.repository.HistoryDatabase
+import org.mockito.Mockito
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.MessageRole
@@ -211,6 +218,7 @@ class ConversationReferenceCleanupTest {
                             env = environment(),
                             scopeConversationId = current.id,
                             activeFlushConversationId = current.id,
+                            uploads = candidates.attachmentUrls,
                         )
                     },
                 )
@@ -400,7 +408,10 @@ class ConversationReferenceCleanupTest {
         harness.liveSessions[id] = reopenedSession
         reopenedSession.initialize(load = { harness.storedConversations[id] })
         reopenedSession.flush()
-
+        // Startup, not an arbitrary conversation open, owns old global upload records.
+        assertTrue(orphanFile.exists())
+        assertFalse(harness.archiveFile(id, orphanArchive.archiveId).exists())
+        assertTrue(secondProcessStore.reconcile(harness.environment()))
         assertFalse(orphanFile.exists())
         assertFalse(harness.archiveFile(id, orphanArchive.archiveId).exists())
         assertFalse(PendingReferenceCleanupStore.hasPendingFile(harness.noBackupDir))
@@ -621,6 +632,105 @@ class ConversationReferenceCleanupTest {
         assertFalse(harness.archiveFile(reusedId, oldReusedArchive.archiveId).exists())
         assertTrue(harness.archiveFile(reusedId, newReusedArchive.archiveId).exists())
         assertFalse(PendingReferenceCleanupStore.hasPendingFile(harness.noBackupDir))
+    }
+
+    @Test fun `pending uploads never charge unrelated session opens or writes a database sweep`() = runTest {
+        val files = temporary.newFolder("files")
+        val noBackup = temporary.newFolder("private")
+        val app = Mockito.mock(Context::class.java)
+        Mockito.`when`(app.filesDir).thenReturn(files)
+        Mockito.`when`(app.noBackupFilesDir).thenReturn(noBackup)
+        val upload = files.resolve("upload/source").apply { parentFile!!.mkdirs(); writeText("source") }
+        val url = "file://${upload.absolutePath}"
+        val busy = AttachmentCopies()
+        val drafts = ChatDraftManager(temporary.root.resolve("drafts"), backgroundScope)
+        val owner = Uuid.random()
+        val key = DraftKey.Conversation(Uuid.random())
+        drafts.bindOwner(key, owner, ChatDraft(attachments = listOf(UIMessagePart.Image(url))))
+        val journal = PendingReferenceCleanupStore.defaultFile(noBackup)
+        PendingReferenceCleanupStore(journal).recordAttachments(setOf(url))
+        HistoryDatabase().use { db ->
+            db.create()
+            val store = DatabaseConversationStore(app, backgroundScope, db.repo, busy, { emptySet() },
+                drafts::allReferencedLocalFileUrls, { _, _ -> LiveArchiveState() }, { it.delete() }, { it })
+            val input = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("test")))
+            val source = db.repo.insertConversation(Conversation.ofId(Uuid.random()).addCandidate(
+                Uuid.random(), HistoryCandidate.input(input)))
+            val totals = mutableListOf<Int>()
+            suspend fun unrelated() {
+                val before = db.integrityScans
+                repeat(2) {
+                    val row = db.repo.insertConversation(Conversation.ofId(Uuid.random()))
+                    val session = ConversationSession(row.id, row, backgroundScope, store, {})
+                    session.initialize()
+                    session.update { it.copy(title = "unrelated") }
+                    session.flush()
+                    assertEquals("unrelated", db.repo.getConversationById(row.id)!!.title)
+                }
+                totals += db.integrityScans - before
+                assertTrue(upload.exists() && journal.exists())
+            }
+            val baseline = db.integrityScans
+            assertFalse(store.reconcilePendingReferenceCleanups())
+            assertEquals(baseline, db.integrityScans)
+            unrelated()
+            drafts.discard(key)
+            busy.copying {
+                val beforeCopy = db.integrityScans
+                assertFalse(store.reconcilePendingReferenceCleanups())
+                assertEquals(beforeCopy, db.integrityScans)
+                unrelated()
+            }
+            val where = "WHERE conversation_id = '${source.id}'"
+            db.sql("CREATE TEMP TABLE saved AS SELECT payload FROM history_original $where")
+            db.sql("UPDATE history_original SET payload = '{}' $where")
+            assertFalse(store.reconcilePendingReferenceCleanups())
+            unrelated()
+            db.sql("UPDATE history_original SET payload = (SELECT payload FROM saved) $where")
+            val before = db.integrityScans
+            assertTrue(store.releaseUnreferencedAttachmentUrl(url))
+            assertEquals(1, db.integrityScans - before)
+            assertFalse(upload.exists() || journal.exists())
+            assertEquals("unrelated sweeps for draft, copy, damaged row", listOf(0, 0, 0), totals)
+        }
+    }
+
+    @Test fun `maintenance exceptions do not turn acknowledged writes into failures or force replay`() = runTest {
+        val row = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(row)
+        val session = ConversationSession(row.id, row, backgroundScope, store, {})
+        session.initialize()
+        var attempts = 0
+        store.afterCommit = { if (++attempts == 1) throw IOException("journal unavailable") }
+        session.update { it.copy(title = "committed") }
+        assertEquals("committed", session.flush().title)
+        assertEquals(store.persisted, session.revisions.value.conversation)
+        session.flush()
+        assertEquals(2, attempts)
+        assertEquals(1, store.writes.size)
+    }
+
+    @Test fun `maintenance probe errors and cancellations are distinct from read failures`() = runTest {
+        val row = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(row)
+        var attempts = 0
+        val broken = object : ConversationStore by store {
+            override suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean = throw IOException("index")
+        }
+        store.afterCommit = { if (++attempts == 1) throw IOException("journal") }
+        val session = ConversationSession(row.id, row, backgroundScope, broken, {})
+        session.initialize()
+        assertEquals(row, session.revisions.value.conversation)
+        assertTrue(session.existsInDatabase)
+        session.flush()
+        assertEquals(2, attempts)
+        store.afterCommit = { throw CancellationException("stopped") }
+        session.update { it.copy(title = "saved") }
+        assertTrue(runCatching { session.flush() }.exceptionOrNull() is CancellationException)
+        store.afterCommit = {}
+        session.flush()
+        assertEquals("saved", session.revisions.value.conversation.title)
+        assertEquals(1, store.writes.size)
     }
 
     @Test fun `unwritable journal neither strands a SQL guard nor drops its next retry`() = runTest {

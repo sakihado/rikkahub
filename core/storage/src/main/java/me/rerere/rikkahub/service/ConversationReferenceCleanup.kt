@@ -46,6 +46,7 @@ data class LiveArchiveState(
 
 interface ReferenceCleanupEnvironment {
     val uploadsDir: File
+    val uploadsBusy: Boolean get() = false
 
     suspend fun settingsReferencedUrls(): Set<String>
     suspend fun databaseFileReferences(urls: Set<String>): Set<String>
@@ -176,9 +177,9 @@ class PendingReferenceCleanupStore(
                 return@withLock true
             }
             val key = conversationId.toString()
-            attachmentRevisions.isNotEmpty() ||
-                !archiveRevisions[key].isNullOrEmpty() ||
-                key in deletedConversationRevisions
+            // Shared uploads have no conversation owner. Startup and explicit last-reference
+            // releases retry them, not a reader opening an unrelated conversation.
+            !archiveRevisions[key].isNullOrEmpty() || key in deletedConversationRevisions
         }
     }
 
@@ -199,8 +200,11 @@ class PendingReferenceCleanupStore(
         env: ReferenceCleanupEnvironment,
         scopeConversationId: Uuid? = null,
         activeFlushConversationId: Uuid? = null,
+        // Only startup sweeps the journal. A scoped flush owns precisely the URLs it dropped.
+        uploads: Set<String>? = if (scopeConversationId == null) null else emptySet(),
     ): Boolean = withContext(Dispatchers.IO) {
         val scopeKey = scopeConversationId?.toString()
+        val uploadsOnly = scopeKey == null && uploads != null
         var deferredByInFlight = false
         val attachmentsToCheck: Map<String, Long>
         val archivesToCheck: Map<String, Map<String, Long>>
@@ -231,11 +235,12 @@ class PendingReferenceCleanupStore(
             }
 
             attachmentsToCheck = LinkedHashMap<String, Long>().apply {
-                for ((url, rev) in attachmentRevisions) {
+                for (url in uploads ?: attachmentRevisions.keys) {
+                    val rev = attachmentRevisions[url] ?: continue
                     if (url in inFlightUrls) deferredByInFlight = true else put(url, rev)
                 }
             }
-            archivesToCheck = LinkedHashMap<String, Map<String, Long>>().apply {
+            archivesToCheck = if (uploadsOnly) emptyMap() else LinkedHashMap<String, Map<String, Long>>().apply {
                 for ((convId, entries) in archiveRevisions) {
                     if (scopeKey != null && convId != scopeKey) continue
                     val blocked = inFlightArchives[convId].orEmpty()
@@ -250,7 +255,7 @@ class PendingReferenceCleanupStore(
                     if (filtered.isNotEmpty()) put(convId, filtered)
                 }
             }
-            deletedConvsToCheck = LinkedHashMap<String, Long>().apply {
+            deletedConvsToCheck = if (uploadsOnly) emptyMap() else LinkedHashMap<String, Long>().apply {
                 for ((convId, rev) in deletedConversationRevisions) {
                     if (scopeKey != null && convId != scopeKey) continue
                     if (convId in inFlightDeletedConvs) deferredByInFlight = true else put(convId, rev)
@@ -267,7 +272,10 @@ class PendingReferenceCleanupStore(
         val ackedArchives = LinkedHashMap<Pair<String, String>, Long>()
         val ackedDeletedConvs = LinkedHashMap<String, Long>()
 
-        if (attachmentsToCheck.isNotEmpty()) {
+        if (attachmentsToCheck.isNotEmpty() && env.uploadsBusy) {
+            // Defer instead of decoding every history while a copy already blocks reclamation.
+            allComplete = false
+        } else if (attachmentsToCheck.isNotEmpty()) {
             val settingsUrls = try {
                 env.settingsReferencedUrls()
             } catch (e: CancellationException) {
@@ -278,8 +286,13 @@ class PendingReferenceCleanupStore(
                 null
             }
             if (settingsUrls != null) {
-                val stored = try {
-                    env.databaseFileReferences(attachmentsToCheck.keys - settingsUrls)
+                // A live owner is enough to defer. Check again after SQL before deleting:
+                // a draft or queue may have acquired the file during a long integrity read.
+                val checked = try {
+                    val held = env.liveMemoryFileReferences()
+                    val candidates = attachmentsToCheck.keys - settingsUrls - held
+                    val referenced = if (candidates.isEmpty()) emptySet() else env.databaseFileReferences(candidates)
+                    held to referenced
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -300,8 +313,12 @@ class PendingReferenceCleanupStore(
                         ackedAttachments[url] = rev
                         continue
                     }
-                    if (stored == null) continue
-                    if (url in stored) {
+                    val (held, referenced) = checked ?: continue
+                    if (url in held) {
+                        allComplete = false
+                        continue
+                    }
+                    if (url in referenced) {
                         ackedAttachments[url] = rev
                         continue
                     }

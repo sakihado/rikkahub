@@ -14,7 +14,6 @@ import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.selectBranch
-import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.repository.planLegacyWrites
 import me.rerere.rikkahub.web.dto.PreviewTarget
@@ -178,9 +177,8 @@ class ConversationPreviewTest {
         session.initialize(load = { chat })
         val first = session.beginReply("first", chat, nodeId, null)
         session.showPreview(first, reply)
-        session.updateMetadata({ it.withNodeFavorite(nodeId, true).copy(isPinned = true) }, { snapshot ->
-            assertEquals(old.messages, snapshot.messageNodes[1].messages)
-        })
+        session.changeFavorite(nodeId) { true }
+        session.togglePinned { assertEquals(old.messages, session.committed.value.messageNodes[1].messages) }
         session.update { it.copy(contextState = it.contextState.copy(policy = it.contextState.policy.copy(enabled = false))) }
         session.flush()
         val display = session.observeDisplay().first()

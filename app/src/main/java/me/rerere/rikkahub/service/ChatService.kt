@@ -120,10 +120,7 @@ internal class ChatService(
             session?.committed?.value?.toolArchiveIds().orEmpty())
     }
 
-    internal suspend fun reconcilePendingReferenceCleanups(
-        scopeConversationId: Uuid? = null,
-        activeFlushConversationId: Uuid? = null,
-    ): Boolean = conversationStore.reconcilePendingReferenceCleanups(scopeConversationId, activeFlushConversationId)
+    internal suspend fun reconcilePendingReferenceCleanups() = conversationStore.reconcilePendingReferenceCleanups()
 
     private val sessionManager: ConversationSessionManager = ConversationSessionManager(
         scope = appScope,
@@ -267,6 +264,7 @@ internal class ChatService(
     }
 
     init {
+        chatDraftManager.setConversationOwnerCheck(::canAttachDraft)
         chatDraftManager.setOrphanAttachmentHandler(conversationStore::cleanupUnreferencedAttachmentUrls)
         appScope.launch(Dispatchers.IO) {
             try {
@@ -291,7 +289,6 @@ internal class ChatService(
             }
         }
         settingsStore.onAttachmentsRemoved = conversationStore::cleanupUnreferencedAttachmentUrls
-        conversationStore.startStartupMaintenance()
         appScope.launch {
             backgroundShellManager.noticeEvents.collect { event ->
                 when (event) {
@@ -932,22 +929,29 @@ internal class ChatService(
     override suspend fun deleteConversation(conversationId: Uuid) {
         collaboration.forget(conversationId)
         crossSessionCoordinator.revokeConversation(conversationId)
-        val session = sessionManager.getOrCreate(conversationId)
-        val replacement = settingsStore.awaitLoaded().newConversation(conversationId, null, null)
-        session.inbox.pause()
-        withContext(NonCancellable) {
-            session.replace(replacement, existsInDatabase = false) { previous ->
-                conversationStore.deleteRecord(conversationId, previous, session.liveAttachmentUrls())
+        // Pin the registered instance across cancellation/join, SQL and owner revocation. An
+        // idle timer may already have passed its first check; it rechecks the ref before removal.
+        val session = sessionManager.acquire(conversationId)
+        try {
+            val replacement = settingsStore.awaitLoaded().newConversation(conversationId, null, null)
+            session.inbox.pause()
+            withContext(NonCancellable) {
+                var uploads = emptySet<String>()
+                session.replace(replacement, existsInDatabase = false) { previous ->
+                    uploads = conversationStore.deleteRecord(conversationId, previous, session.liveAttachmentUrls())
+                }
+                // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Revoke the draft owner only after SQL
+                // succeeds. A failed deletion leaves its original input and attachments available.
+                val discarded = chatDraftManager.discard(DraftKey.Conversation(conversationId))
+                conversationStore.cleanupUnreferencedAttachmentUrls(discarded - uploads)
+                diagnostics.contextJournal.clear(conversationId)
+                shellApprovalStore?.clearConversation(conversationId.toString())
+                appScope.launch { backgroundShellManager.killConversation(conversationId) }
+                runCatching { conversationStore.afterDeletion(conversationId, uploads) }
             }
-            // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Revoke the draft owner only after SQL
-            // succeeds. A failed deletion leaves its original input and attachments available.
-            val discarded = chatDraftManager.discard(DraftKey.Conversation(conversationId))
-            conversationStore.cleanupUnreferencedAttachmentUrls(discarded)
-            sessionManager.removeIfIdle(session)
-            diagnostics.contextJournal.clear(conversationId)
-            shellApprovalStore?.clearConversation(conversationId.toString())
-            appScope.launch { backgroundShellManager.killConversation(conversationId) }
-            runCatching { conversationStore.reconcilePendingReferenceCleanups(conversationId) }
+        } finally {
+            session.release()
+            if (session.deleted) sessionManager.removeIfIdle(session)
         }
     }
 

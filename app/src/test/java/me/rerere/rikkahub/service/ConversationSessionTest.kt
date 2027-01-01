@@ -180,14 +180,12 @@ class ConversationSessionTest {
         val streaming = partialReply()
         session.showPreview(turn, streaming)
 
-        session.updateMetadata(
-            transform = { it.copy(isPinned = !it.isPinned) },
-            persist = { store.persisted = store.persisted!!.copy(isPinned = it.isPinned) },
+        session.togglePinned { store.persisted = store.persisted!!.copy(isPinned = it) }
+        session.updateConfiguration(
+            transform = { it.copy(assistantId = targetAssistant) },
+            persist = { store.persisted = store.persisted!!.withSavedConfiguration(it) },
         )
-        session.updateMetadata(
-            transform = { it.copy(assistantId = targetAssistant, folderId = null) },
-            persist = { store.persisted = store.persisted!!.copy(assistantId = it.assistantId, folderId = null) },
-        )
+        session.updateFolder(null, persist = { store.persisted = store.persisted!!.copy(folderId = null); true })
 
         session.initialize(load = { error("Returning to an active conversation must not reload its messages") })
         assertTrue(session.committed.value.isPinned)
@@ -216,10 +214,10 @@ class ConversationSessionTest {
         val store = FakeConversationStore()
         val session = ConversationSession(id, draft, this, store, {})
         session.initialize(load = { null }, create = { draft })
-        suspend fun move(folder: Uuid) = session.updateMetadata(
-            transform = { it.copy(folderId = folder) },
-            persist = { store.persisted = store.persisted?.copy(folderId = it.folderId) },
-        )
+        suspend fun move(folder: Uuid?) = session.updateFolder(folder, persist = { exists ->
+            if (exists) store.persisted = store.persisted!!.copy(folderId = folder)
+            true
+        })
         assertTrue(move(second))
         session.flush()
         assertTrue("Moving an untouched draft should not insert a row", store.writes.isEmpty())
@@ -233,7 +231,7 @@ class ConversationSessionTest {
         assertEquals(1, store.writes.size)
 
         // Unfiling on folder deletion leaves retained workspace and supplemental instructions intact.
-        assertTrue(session.updateMetadata(transform = { it.copy(folderId = null) }, persist = {}))
+        assertTrue(move(null))
         assertNull(session.committed.value.folderId)
         assertEquals(config, session.committed.value.config)
 
@@ -263,10 +261,7 @@ class ConversationSessionTest {
             .updateCurrentMessages(listOf(UIMessage.user("existing history")))
         val session = ConversationSession(id, Conversation.ofId(id), this, FakeConversationStore(), {})
         session.initialize(load = { persisted })
-        session.updateMetadata(
-            transform = { it.copy(isPinned = !it.isPinned) },
-            persist = { persisted = persisted.copy(isPinned = it.isPinned) },
-        )
+        session.togglePinned { persisted = persisted.copy(isPinned = it) }
         session.initialize(load = { error("Must keep the initialized session") })
         assertEquals(persisted, session.committed.value)
         assertEquals("existing history", session.committed.value.currentMessages.single().toText())
@@ -281,23 +276,17 @@ class ConversationSessionTest {
         val allowFirstSave = CompletableDeferred<Unit>()
         val writtenPins = mutableListOf<Boolean>()
         val first = launch(start = CoroutineStart.UNDISPATCHED) {
-            session.updateMetadata(
-                transform = { it.copy(isPinned = !it.isPinned) },
-                persist = {
-                    allowFirstSave.await()
-                    persisted = persisted.copy(isPinned = it.isPinned)
-                    writtenPins.add(it.isPinned)
-                },
-            )
+            session.togglePinned {
+                allowFirstSave.await()
+                persisted = persisted.copy(isPinned = it)
+                writtenPins.add(it)
+            }
         }
         val second = launch(start = CoroutineStart.UNDISPATCHED) {
-            session.updateMetadata(
-                transform = { it.copy(isPinned = !it.isPinned) },
-                persist = {
-                    persisted = persisted.copy(isPinned = it.isPinned)
-                    writtenPins.add(it.isPinned)
-                },
-            )
+            session.togglePinned {
+                persisted = persisted.copy(isPinned = it)
+                writtenPins.add(it)
+            }
         }
         // 第二次修改要等第一次落库完成，内存和数据库的先后始终一致
         assertTrue(session.committed.value.isPinned)
@@ -462,7 +451,7 @@ class ConversationSessionTest {
         val changed = session.update { it.copy(messageNodes = emptyList(), title = "changed") }
         val failure = java.io.IOException("index failed after commit")
         store.afterCommit = { throw failure }
-        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertEquals(session.committed.value, session.flush())
         assertSame(changed, store.persisted)
         assertNotNull(session.lastFlushedAt)
         store.afterCommit = {}
@@ -482,7 +471,7 @@ class ConversationSessionTest {
         var attempts = 0
         val failure = java.io.IOException("index failed after insert")
         store.afterCommit = { if (++attempts == 1) throw failure }
-        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertEquals(session.committed.value, session.flush())
         assertTrue(session.existsInDatabase)
         session.flush()
         session.flush()
@@ -524,7 +513,7 @@ class ConversationSessionTest {
         session.update { it.copy(title = "old chat") }
         val failure = java.io.IOException("maintenance failed")
         store.afterCommit = { throw failure }
-        assertSame(failure, runCatching { session.flush() }.exceptionOrNull())
+        assertEquals(session.committed.value, session.flush())
         session.replace(Conversation.ofId(initial.id), false) { store.persisted = null }
         session.flush()
         assertNull(store.persisted)
@@ -595,6 +584,27 @@ class ConversationSessionTest {
         assertEquals(1, store.writes.size)
     }
 
+    @Test fun `suggestion retry acknowledges the exact list without replaying a pin toggle or a later edit`() = runTest {
+        val row = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(row)
+        val session = ConversationSession(row.id, row, backgroundScope, store, {})
+        session.initialize()
+        val suggestions = listOf("retry")
+        assertTrue(runCatching { session.setSuggestions(suggestions) { error("busy") } }.isFailure)
+        session.update { it.copy(title = "dirty") }
+        session.togglePinned { store.persisted = row.copy(isPinned = it) }
+        assertEquals(store.persisted, session.revisions.value.conversation)
+        session.setSuggestions(suggestions) { values ->
+            session.update { it.copy(chatSuggestions = listOf("newer")) }
+            store.persisted = store.persisted!!.copy(chatSuggestions = values)
+        }
+        assertEquals(row.copy(isPinned = true, chatSuggestions = suggestions), session.revisions.value.conversation)
+        assertEquals(store.persisted, session.revisions.value.conversation)
+        session.flush()
+        assertEquals("dirty", store.persisted!!.title)
+        assertEquals(listOf("newer"), store.persisted!!.chatSuggestions)
+    }
+
     @Test
     fun `column updates on a clean session do not leave a full write behind`() = runBlocking {
         val id = Uuid.random()
@@ -602,13 +612,13 @@ class ConversationSessionTest {
         val session = ConversationSession(id, Conversation.ofId(id), this, store, {})
         session.initialize(load = { store.persisted })
 
-        session.updateMetadata(transform = { it.copy(title = "generated") }, persist = {})
+        session.setTitle("generated") {}
         session.flush()
         assertTrue(store.writes.isEmpty())
 
         // 有只改了内存的内容时，按列落库不能把它标记成已写入
         session.update { it.copy(chatSuggestions = listOf("next")) }
-        session.updateMetadata(transform = { it.copy(isPinned = true) }, persist = {})
+        session.togglePinned {}
         session.flush()
         assertEquals(listOf("next"), store.writes.single().second.chatSuggestions)
     }
@@ -698,11 +708,7 @@ class ConversationSessionTest {
         assertEquals(incarnation, session.incarnation)
         var written = true
         val titling = launch(start = CoroutineStart.UNDISPATCHED) {
-            written = session.updateMetadata(
-                transform = { it.copy(title = "stale title") },
-                persist = { error("Must not persist into a deleted conversation") },
-                expectedIncarnation = incarnation,
-            )
+            written = session.setTitle("stale title", incarnation) { error("Must not persist into a deleted conversation") }
         }
         allowDelete.complete(Unit)
         replacing.join()

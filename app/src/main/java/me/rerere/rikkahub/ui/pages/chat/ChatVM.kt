@@ -175,25 +175,24 @@ class ChatVM internal constructor(
                 } else {
                     emptyList()
                 }
-                if (conversationDeleted || !chatService.canAttachDraft(_conversationId)) {
-                    if (initParts.isNotEmpty()) {
-                        filesManager.deleteChatFiles(initParts.localFileUrls().map { it.toUri() })
-                    }
-                    return@launch
-                }
                 if (initParts.isNotEmpty()) {
                     inputState.messageContent = initParts
                 }
                 if (decodedInitText != null) {
                     inputState.setMessageText(decodedInitText)
                 }
-                chatDraftManager.bindOwner(
+                val installed = chatDraftManager.bindOwner(
                     key = draftKey,
                     ownerId = draftOwnerId,
                     initialDraft = inputState.toDraft(),
                     snapshotProvider = inputState::toDraft,
                     onDiscarded = ::onDraftDiscardedExternally,
                 )
+                if (!installed) {
+                    onDraftDiscardedExternally()
+                    if (initParts.isNotEmpty()) filesManager.deleteChatFiles(initParts.localFileUrls().map { it.toUri() })
+                    return@launch
+                }
             } else {
                 val restored = chatDraftManager.attachAndRestore(
                     key = draftKey,
@@ -201,6 +200,7 @@ class ChatVM internal constructor(
                     snapshotProvider = inputState::toDraft,
                     onDiscarded = ::onDraftDiscardedExternally,
                 )
+                if (!chatService.canAttachDraft(_conversationId)) return@launch
                 if (restored != null && inputState.isEmpty() && !inputState.isEditing()) {
                     inputState.restoreDraft(
                         draft = restored,

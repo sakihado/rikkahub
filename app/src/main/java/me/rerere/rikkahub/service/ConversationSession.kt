@@ -292,7 +292,9 @@ class ConversationSession(
                 // Reading an existing row is not an observed write.
                 lastFlushedAt = null
                 val saved = if (exists) store.readQueue(id) else emptyList()
-                pendingMaintenance = if (exists && store.hasPendingMaintenance(id)) RemovedConversationReferences() else null
+                pendingMaintenance = if (exists && maintenanceOr(true) { store.hasPendingMaintenance(id) }) {
+                    RemovedConversationReferences()
+                } else null
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
                     _committed.value = initialSnapshot
@@ -812,7 +814,8 @@ class ConversationSession(
         val pending = pendingMaintenance ?: return
         currentCoroutineContext().ensureActive()
         val effective = pending.excludingLive(lastWritten)
-        pendingMaintenance = if (store.afterWrite(lastWritten, effective)) null else effective
+        val complete = maintenanceOr(false) { store.afterWrite(lastWritten, effective) }
+        pendingMaintenance = if (complete) null else effective
     }
 
     // Also used by partial saves: the column operation must be applied to the previous SQL
@@ -879,45 +882,52 @@ class ConversationSession(
         }
     }
 
+    internal suspend fun setTitle(
+        title: String,
+        expectedIncarnation: Int = incarnation,
+        persist: suspend (String) -> Unit,
+    ) = updateMetadata(expectedIncarnation, { it.copy(title = title) }, { persist(it.title) }) { saved ->
+        copy(title = saved.title)
+    }
+
+    internal suspend fun setSuggestions(
+        suggestions: List<String>,
+        expectedIncarnation: Int = incarnation,
+        persist: suspend (List<String>) -> Unit,
+    ) = updateMetadata(expectedIncarnation, { it.copy(chatSuggestions = suggestions) }, { persist(it.chatSuggestions) }) { saved ->
+        copy(chatSuggestions = saved.chatSuggestions)
+    }
+
+    internal suspend fun togglePinned(persist: suspend (Boolean) -> Unit) =
+        updateMetadata(incarnation, { it.copy(isPinned = !it.isPinned) }, { persist(it.isPinned) }) { saved ->
+            copy(isPinned = saved.isPinned)
+        }
+
     /** updateConfig persists this whole column group, including edits left dirty by a failed write. */
     internal suspend fun updateConfiguration(
         transform: (Conversation) -> Conversation,
         persist: suspend (Conversation) -> Unit,
         expectedIncarnation: Int = incarnation,
-    ) = updateMetadata(transform, persist, expectedIncarnation, configuration = true)
+    ) = updateMetadata(expectedIncarnation, transform, persist, Conversation::withSavedConfiguration)
 
-    /**
-     * 只更新部分列的元数据：改内存，再按列落库，不重写消息节点。
-     * 修改和落库都在 [flush] 的锁内进行，落库的先后与内存修改的先后一致。
-     *
-     * @param expectedIncarnation 跨挂起点的操作在开始时记下的 [incarnation]。[replace] 在同一把锁内递增它，
-     * 所以在锁内比较才可靠：会话在这期间被删除或整条换掉时不写入，返回 false
-     */
-    internal suspend fun updateMetadata(
+    /** Apply the SQL assignment to the acknowledged row, not a diff of two optimistic values.
+     * In particular, retrying a failed assignment can leave the live value unchanged. */
+    private suspend fun updateMetadata(
+        expectedIncarnation: Int,
         transform: (Conversation) -> Conversation,
         persist: suspend (Conversation) -> Unit,
-        expectedIncarnation: Int = incarnation,
-        configuration: Boolean = false,
-    ): Boolean {
-        return writeMutex.withLock {
-            if (incarnation != expectedIncarnation) return@withLock false
-            val (before, updated) = synchronized(this) {
-                val before = _committed.value
-                before to update(transform)
+        savedColumns: Conversation.(Conversation) -> Conversation,
+    ): Boolean = writeMutex.withLock {
+        if (incarnation != expectedIncarnation || deleted) return@withLock false
+        val updated = update(transform)
+        if (!existsInDatabase) return@withLock true // retainDraft writes the first complete snapshot.
+        withContext(NonCancellable) {
+            persist(updated)
+            synchronized(this@ConversationSession) {
+                val saved = lastWritten.savedColumns(updated)
+                if (saved != lastWritten) confirmWrite(saved)
             }
-            // A new draft has no row to update. retainDraft() writes the entire first snapshot.
-            withContext(NonCancellable) {
-                if (!configuration || existsInDatabase) persist(updated)
-                if (existsInDatabase) synchronized(this@ConversationSession) {
-                    val saved = when {
-                        lastWritten === before -> updated
-                        configuration -> lastWritten.withSavedConfiguration(updated)
-                        else -> lastWritten.withSavedColumns(before, updated)
-                    }
-                    if (saved != lastWritten) confirmWrite(saved)
-                }
-                true
-            }
+            true
         }
     }
 

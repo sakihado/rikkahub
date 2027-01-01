@@ -3747,7 +3747,7 @@ class OriginalTurnTest {
         job.cancelAndJoin()
         assertTrue(receipt)
         after = { throw IOException("auxiliary failure") }
-        assertTrue(runCatching { live.flush() }.isFailure)
+        assertEquals(excluded.state, live.flush().contextState)
         assertEquals(excluded.state, chat.contextState)
         after = { true }
         live.flush()
