@@ -45,6 +45,7 @@ import kotlin.time.Clock
 
 class InteractionsApiTest {
     private val api = InteractionsAPI(OkHttpClient())
+    private val setting = ProviderSetting.Google(useInteractionsApi = true)
 
     @Test
     fun `interactions url follows gemini base url or vertex location`() {
@@ -71,7 +72,7 @@ class InteractionsApiTest {
                 UIMessage.system("You are a cat."),
                 UIMessage.user("Hello there"),
             ),
-            params = TextGenerationParams(
+            options = GoogleRequestOptions(setting, TextGenerationParams(
                 model = Model(
                     modelId = "gemini-3.8-flash",
                     abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
@@ -81,7 +82,7 @@ class InteractionsApiTest {
                 maxTokens = 1024,
                 tools = listOf(testTool()),
                 reasoningLevel = ReasoningLevel.MEDIUM,
-            ),
+            )),
             stream = true,
         )
 
@@ -120,10 +121,10 @@ class InteractionsApiTest {
     fun `reasoning level maps to thinking level only`() {
         fun thinkingLevel(modelId: String, level: ReasoningLevel) = api.buildRequestBody(
             messages = listOf(UIMessage.user("hi")),
-            params = TextGenerationParams(
+            options = GoogleRequestOptions(setting, TextGenerationParams(
                 model = Model(modelId = modelId, abilities = listOf(ModelAbility.REASONING)),
                 reasoningLevel = level,
-            ),
+            )),
             stream = false,
         )["generation_config"]!!.jsonObject["thinking_level"]?.jsonPrimitive?.content
 
@@ -141,12 +142,12 @@ class InteractionsApiTest {
     fun `image output model requests text and image response formats`() {
         val body = api.buildRequestBody(
             messages = listOf(UIMessage.system("ignored"), UIMessage.user("draw a cat")),
-            params = TextGenerationParams(
+            options = GoogleRequestOptions(setting, TextGenerationParams(
                 model = Model(
                     modelId = "gemini-3.1-flash-image",
                     outputModalities = listOf(Modality.TEXT, Modality.IMAGE),
                 ),
-            ),
+            )),
             stream = true,
         )
 
@@ -547,9 +548,9 @@ class InteractionsApiTest {
                     ),
                 )
             ),
-            params = TextGenerationParams(
+            options = GoogleRequestOptions(setting, TextGenerationParams(
                 model = Model(modelId = "gemini-4-neon", displayName = "Gemini 4 Neon"),
-            ),
+            )),
             stream = false,
         )
 

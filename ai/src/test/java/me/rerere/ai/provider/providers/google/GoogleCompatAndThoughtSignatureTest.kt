@@ -276,39 +276,24 @@ class GoogleCompatAndThoughtSignatureTest {
     }
 
     @Test
-    fun `builtInToolCompatMode controls toolConfig format and built-in tool suppression`() {
+    fun `legacy snake case still mixes while prefer functions accepts only a resolved table`() = runTest {
         val params = TextGenerationParams(
-            model = toolModel(),
-            builtInTools = setOf(BuiltInTools.Search),
-            tools = listOf(testTool()),
+            model = toolModel(), builtInTools = setOf(BuiltInTools.Search), tools = listOf(testTool()),
         )
         val messages = listOf(UIMessage.user("search and save"))
-
-        val snakeCaseBody = invokeBuildRequestBody(
-            messages = messages,
-            params = params,
-            providerSetting = ProviderSetting.Google(
-                builtInToolCompatMode = GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG,
-            ),
-        )
-        assertFalse(snakeCaseBody.containsKey("toolConfig"))
-        assertTrue(
-            snakeCaseBody["tool_config"]!!.jsonObject["include_server_side_tool_invocations"]!!
-                .jsonPrimitive.boolean
-        )
-
-        val preferToolsBody = invokeBuildRequestBody(
-            messages = messages,
-            params = params,
-            providerSetting = ProviderSetting.Google(
-                builtInToolCompatMode = GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS,
-            ),
-        )
-        assertFalse(preferToolsBody.containsKey("toolConfig"))
-        assertFalse(preferToolsBody.containsKey("tool_config"))
-        val tools = preferToolsBody["tools"]!!.jsonArray
-        assertTrue(tools.any { it.jsonObject.containsKey("functionDeclarations") })
-        assertFalse(tools.any { it.jsonObject.containsKey("googleSearch") })
+        val snake = ProviderSetting.Google(apiKey = "fixture",
+            builtInToolCompatMode = GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG)
+        val prefer = snake.copy(builtInToolCompatMode = GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS)
+        val wire = GoogleWire()
+        val body = wire.send(snake, messages, params).body
+        assertFalse("toolConfig" in body)
+        assertTrue(body.getValue("tool_config").jsonObject.getValue("include_server_side_tool_invocations").jsonPrimitive.boolean)
+        val conflict = runCatching { wire.send(prefer, messages, params) }.exceptionOrNull()
+        assertTrue(conflict is IllegalArgumentException)
+        val selected = wire.send(prefer, messages, params.copy(builtInTools = emptySet())).body
+        assertTrue("functionDeclarations" in selected.getValue("tools").jsonArray.single().jsonObject)
+        assertFalse("toolConfig" in selected || "tool_config" in selected)
+        assertEquals(2, wire.packets.size)
     }
 
     @Test
@@ -351,16 +336,7 @@ class GoogleCompatAndThoughtSignatureTest {
         messages: List<UIMessage>,
         params: TextGenerationParams,
         providerSetting: ProviderSetting.Google,
-    ): JsonObject {
-        val method = GoogleProvider::class.java.getDeclaredMethod(
-            "buildCompletionRequestBody",
-            List::class.java,
-            TextGenerationParams::class.java,
-            ProviderSetting.Google::class.java,
-        )
-        method.isAccessible = true
-        return method.invoke(provider, messages, params, providerSetting) as JsonObject
-    }
+    ): JsonObject = provider.buildCompletionRequestBody(messages, GoogleRequestOptions(providerSetting, params))
 
     private fun toolModel() = Model(
         modelId = "gemini-4-pro",

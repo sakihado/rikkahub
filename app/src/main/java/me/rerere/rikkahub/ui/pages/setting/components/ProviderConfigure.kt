@@ -45,7 +45,6 @@ import me.rerere.ai.provider.VisualBookMinChars
 import me.rerere.ai.provider.VisualBookMode
 import me.rerere.ai.provider.activeClientCompat
 import me.rerere.ai.provider.supportsQuota
-import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.requestPath
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.rikkahub.R
@@ -705,6 +704,7 @@ private fun ProviderConfigureGoogle(
         }
     }
     val useServiceAccount = provider.vertexAI && provider.useServiceAccount
+    val compatibility = provider.compatibility
 
     CardGroup {
         nameItem(provider, onEdit)
@@ -743,7 +743,7 @@ private fun ProviderConfigureGoogle(
             )
         }
         if (!provider.vertexAI) {
-            val compat = provider.effectiveClientCompat
+            val compat = compatibility.profile
             clientCompatChoiceItem(
                 options = ClientCompatRegistry.googleOptions,
                 selected = compat,
@@ -762,7 +762,7 @@ private fun ProviderConfigureGoogle(
                 },
             )
         }
-        if (!provider.gatewayActive && (!provider.vertexAI || useServiceAccount)) {
+        if (!compatibility.simulated && (!provider.vertexAI || useServiceAccount)) {
             switchItem(
                 checked = provider.useInteractionsApi,
                 onCheckedChange = { onEdit(provider.copy(useInteractionsApi = it)) },
@@ -916,7 +916,7 @@ private fun ProviderConfigureGoogle(
     }
 
     CardGroup {
-        if (!provider.gatewayActive) {
+        if (!compatibility.simulated) {
             formItem(
                 headlineContent = { Text(stringResource(R.string.setting_provider_google_builtin_tool_compat)) },
                 supportingContent = {

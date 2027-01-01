@@ -23,11 +23,11 @@
 | OpenAI | Codex | 使用 Responses 路径，系统提示以 `developer` 角色发送；不发送温度、Top P 和输出上限参数。 |
 | OpenAI | DSH | 保留原选的 Chat Completions 或 Responses，不因 DSH 改写协议请求体。 |
 | Claude | Claude Code、DSH | 仍走 Messages。开启缓存时用显式断点，不加顶层自动缓存。只有 Claude Code 还会添加会话元数据，在原系统提示前加入客户端身份说明。 |
-| Google（非 Vertex） | Antigravity、DSH | 使用 generateContent 而非 Interactions；有函数工具时优先函数工具，不混发内置工具。 |
+| Google（非 Vertex） | Antigravity、DSH | 固定模拟身份，使用 generateContent 而非 Interactions；默认有函数工具时不混发内置工具。 |
 
 例如，同样选 DSH（DeepSeek Harness），OpenAI 连接可以保留原协议，非 Vertex 的 Google 连接则固定使用 generateContent。模式只影响出站请求，不会把客户端身份前缀写进预设或聊天正文。API Key 渠道启用 Codex 也不会改用 ChatGPT 订阅凭据。账号登录、旧兼容开关和参数合并见 [AI 模块](../../ai/README.md#客户端兼容模式)。
 
-**设计目标（尚未落地）：Google 渠道的工具混用策略与客户端模拟分开。** 需要某种客户端标识，不能据此判定这条连接能否在同一请求中使用内置搜索和函数工具。普通聊天即使关闭了可选工具，仍可能带有历史回查等常驻函数；若由模拟模式锁定「优先函数」，用户只为满足标识要求就会失去模型搜索。上表描述的是现行行为。
+**Google 渠道的工具混用策略与客户端模拟分开（协议层已接入，聊天与设置交互待接入）。** 需要某种客户端标识，不能据此判定这条连接能否在同一请求中使用内置搜索和函数工具。普通聊天即使关闭了可选工具，仍可能带有历史回查等常驻函数；若由模拟模式锁定「优先函数」，用户只为满足标识要求就会失去模型搜索。上表描述的是现行行为。
 
 **模拟模式的约束（设计目标）：** 非 Vertex 的 Google 连接仍只选一次客户端模式，不另分严格和宽松两档。Antigravity 和 DSH 生效时固定各自的客户端标识和 `generateContent` 协议，工具组合默认保持保守，不因升级自动混发或增加独立请求。需要标识又支持混用的连接，可在该模式下显式选择高级选项「原生混用」；提示兼容风险，并一并适配工具编码和后续服务端工具回放，不能只放开首包。受限设置保留原值并说明实际生效的选择，关闭模拟后恢复。
 

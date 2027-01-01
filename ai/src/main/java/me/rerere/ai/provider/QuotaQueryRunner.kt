@@ -24,7 +24,7 @@ fun renderQuotaTemplate(template: String, variable: (String) -> String?): String
 /**
  * 执行 API Key 类提供商的自定义额度查询，没有开启时返回 null。
  *
- * 先放提供商级的自定义请求头，再写入查询配置的请求头，同名时以查询配置为准。
+ * 查询配置里同名头仍以最后一个为准，再走统一的请求头合并，不能覆盖 Google 模拟身份。
  */
 internal suspend fun OkHttpClient.runQuotaQuery(
     setting: ProviderSetting.ApiKey,
@@ -42,14 +42,12 @@ internal suspend fun OkHttpClient.runQuotaQuery(
             }
         }
     }
+    val headers = query.headers.filter { it.name.isNotBlank() }
+        .map { CustomHeader(it.name.trim(), render(it.value)) }
+        .asReversed().distinctBy { it.name.lowercase() }.asReversed()
     val request = Request.Builder()
         .url(render(query.url.trim()))
-        .headers(setting.mergeCustomHeaders())
-        .apply {
-            query.headers
-                .filter { it.name.isNotBlank() }
-                .forEach { header(it.name.trim(), render(it.value)) }
-        }
+        .headers(setting.mergeCustomHeaders(headers))
         .apply {
             when (query.method) {
                 QuotaQueryMethod.GET -> get()

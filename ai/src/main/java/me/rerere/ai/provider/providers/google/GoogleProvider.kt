@@ -15,7 +15,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -25,20 +24,16 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.ThoughtReplayContext
-import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.googleUsage
 import me.rerere.ai.provider.runQuotaQuery
@@ -86,11 +81,6 @@ import org.apache.commons.text.StringEscapeUtils
 
 private const val TAG = "GoogleProvider"
 
-// https://ai.google.dev/api/generate-content — avoid mixed-tool and cached-context overrides.
-private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent", "cached_content")
-internal val ProviderSetting.Google?.googleReservedFields: Set<String>
-    get() = if (this?.gatewayActive == true) GATEWAY_FIELDS else emptySet()
-
 internal fun JsonObject.checkPromptFeedback() {
     val reason = (this["promptFeedback"] as? JsonObject)?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
     if (reason != null) throw HttpException("Prompt feedback: $reason", reason)
@@ -107,27 +97,40 @@ internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
     }
 }
 
-internal fun UIMessagePart.ServerTool.toGoogleServerToolParts(
+/** The stored representation groups each result with its call. Only restore wire order
+ * inside a contiguous run of native server tools, never across a step or another part. */
+private fun List<UIMessagePart.ServerTool>.toGoogleServerToolParts(
     replayContext: ThoughtReplayContext,
 ): List<JsonObject> {
-    if (replayContext.ignoreSignatures) {
-        return readableResult().takeIf { it.isNotBlank() }?.let { result ->
-            listOf(buildJsonObject {
-                put("text", "[Previous server tool result: $toolName]\n$result")
-            })
-        }.orEmpty()
+    if (replayContext.ignoreSignatures) return mapNotNull { tool ->
+        tool.readableResult().takeIf { it.isNotBlank() }?.let { result ->
+            buildJsonObject { put("text", "[Previous server tool result: ${tool.toolName}]\n$result") }
+        }
     }
+    val records = mapNotNull { it.metadataAs<ServerToolMetadata>() }.filter {
+        it.protocol == null || it.protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT
+    }
+    val paired = records.flatMap { record ->
+        val parts = listOfNotNull(record.call, record.result)
+        if (replayContext.isForeignOrUnknown(record.signatureOrigin)) parts.map { it.stripThoughtSignature() }
+        else parts
+    }
+    if (records.size < 2 || paired.size != 2 * records.size) return paired
 
-    val metadata = metadataAs<ServerToolMetadata>()
-    val protocol = metadata?.protocol
-    if (protocol != null && protocol != ServerToolProtocol.GOOGLE_GENERATE_CONTENT) {
-        return emptyList()
+    // Old SSE histories have event-local indices. Missing, repeated or reset positions
+    // cannot establish an order; preserve the original pair order instead of guessing.
+    val indices = mutableListOf<Int>()
+    var previousCall = -1
+    for (record in records) {
+        val call = record.callIndex ?: return paired
+        val result = record.resultIndex ?: return paired
+        if (call <= previousCall || result <= call) return paired
+        indices += call
+        indices += result
+        previousCall = call
     }
-    val stripForeignSignature = replayContext.isForeignOrUnknown(metadata?.signatureOrigin)
-    return buildList {
-        metadata?.call?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-        metadata?.result?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-    }
+    if (indices.toSet().size != indices.size) return paired
+    return paired.indices.sortedBy { indices[it] }.map { paired[it] }
 }
 
 private fun JsonObject.stripThoughtSignature(): JsonObject {
@@ -304,10 +307,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
+        val options = GoogleRequestOptions(setting, params)
         val history = setting.requestHistory(messages, params)
         val binding = fileManager.forDispatch(setting)
         val body = fileManager.prepareRequestBody(binding, history, params, if (stream) TAG else null) {
-            buildCompletionRequestBody(it, params, setting)
+            buildCompletionRequestBody(it, options)
         }
         val method = if (stream) "streamGenerateContent" else "generateContent"
         val prefix = if (setting.vertexAI) "publishers/google/" else ""
@@ -324,17 +328,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         return HttpException(enhanceGoogleErrorMessage(detail.message ?: raw), detail.code)
     }
 
-    // 保留无 providerSetting 的重载供既有单测反射调用
-    private fun buildCompletionRequestBody(
+    internal fun buildCompletionRequestBody(
         messages: List<UIMessage>,
-        params: TextGenerationParams,
-    ): JsonObject = buildCompletionRequestBody(messages, params, providerSetting = null)
-
-    private fun buildCompletionRequestBody(
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
-        providerSetting: ProviderSetting.Google?,
+        options: GoogleRequestOptions,
     ): JsonObject = buildJsonObject {
+        val params = options.params
         // System message if available
         val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
         if (systemMessage != null && !params.model.outputModalities.contains(Modality.IMAGE)) {
@@ -364,96 +362,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             googleReasoning(params).forEach { (key, value) -> put(key, value) }
         })
 
-        // Contents (user messages)
-        val capabilities = ProviderCapabilities.resolve(providerSetting, params.model)
-        val replayContext = providerSetting?.let {
-            ThoughtReplayContext(
-                currentOrigin = it.thoughtSignatureOrigin(),
-                policy = capabilities.thoughtPolicy,
-            )
-        } ?: ThoughtReplayContext()
-        put(
-            "contents",
-            buildContents(messages, replayContext)
-        )
-
-        // Client function tools and model built-in tools share the same array.
-        val compatMode = capabilities.toolCompat
-        val useFunctionTools = params.functionTools.isNotEmpty()
-        val native = capabilities.allowedBuiltIns(params.builtInTools, useFunctionTools)
-        val useBuiltInTools = native.isNotEmpty()
-        if (useFunctionTools || useBuiltInTools) {
-            putJsonArray("tools") {
-                if (useFunctionTools) {
-                    add(buildJsonObject {
-                        putJsonArray("functionDeclarations") {
-                            params.functionTools.forEach { tool ->
-                                add(buildJsonObject {
-                                    put("name", JsonPrimitive(tool.name))
-                                    put("description", JsonPrimitive(tool.description))
-                                    put(
-                                        key = "parameters",
-                                        element = json.encodeToJsonElement(tool.parameters())
-                                            .removeElements(
-                                                listOf(
-                                                    "const",
-                                                    "exclusiveMaximum",
-                                                    "exclusiveMinimum",
-                                                    "format",
-                                                    "additionalProperties",
-                                                    "propertyNames",
-                                                    "enum",
-                                                )
-                                            )
-                                    )
-                                })
-                            }
-                        }
-                    })
-                }
-                if (useBuiltInTools) {
-                    native.forEach { builtInTool ->
-                        when (builtInTool) {
-                            BuiltInTools.Search -> {
-                                add(buildJsonObject {
-                                    put("googleSearch", buildJsonObject {})
-                                })
-                            }
-
-                            BuiltInTools.UrlContext -> {
-                                add(buildJsonObject {
-                                    put("urlContext", buildJsonObject {})
-                                })
-                            }
-
-                            else -> {}
-                        }
-                    }
-                }
-            }
-        }
-        if (useFunctionTools && useBuiltInTools) {
-            when (compatMode) {
-                GoogleBuiltInToolCompatMode.STANDARD -> {
-                    // Vertex currently returns opaque search-invocation signatures that it
-                    // rejects on replay. Its mixed-tool path works without this opt-in.
-                    // Developer API / gateways retain their existing required flag.
-                    if (providerSetting?.vertexAI != true) {
-                        put("toolConfig", buildJsonObject {
-                            put("includeServerSideToolInvocations", true)
-                        })
-                    }
-                }
-
-                GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG -> {
-                    put("tool_config", buildJsonObject {
-                        put("include_server_side_tool_invocations", true)
-                    })
-                }
-
-                GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS -> Unit
-            }
-        }
+        put("contents", buildContents(messages, options.thoughts))
+        options.tools.forEach { (key, value) -> put(key, value) }
 
         // Safety Settings
         putJsonArray("safetySettings") {
@@ -478,7 +388,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("threshold", "OFF")
             })
         }
-    }.withGenerationOptions(params, providerSetting.googleReservedFields)
+    }.withGenerationOptions(options.params, options.reserved)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {
@@ -737,9 +647,17 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     ) {
         val modelParts = mutableListOf<JsonObject>()
         val calls = mutableListOf<UIMessagePart.Tool>()
+        val servers = mutableListOf<UIMessagePart.ServerTool>()
         var followingParts = 0
 
+        fun flushServers() {
+            if (servers.isEmpty()) return
+            modelParts += servers.toGoogleServerToolParts(replayContext)
+            servers.clear()
+        }
+
         fun flushStep() {
+            flushServers()
             if (modelParts.isNotEmpty()) add(buildJsonObject {
                 put("role", "model")
                 put("parts", JsonArray(modelParts.toList()))
@@ -754,6 +672,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         for (part in message.parts) {
+            if (part !is UIMessagePart.ServerTool) flushServers()
             if (part is UIMessagePart.Tool && part.isExecuted) {
                 if (calls.isNotEmpty() && part.stepIndex != calls.last().stepIndex) flushStep()
                 modelParts += part.toFunctionCallPart(replayContext, isFirstInBatch = calls.isEmpty())
@@ -761,7 +680,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 followingParts = part.followingPartCount
             } else {
                 if (calls.isNotEmpty() && followingParts == 0) flushStep()
-                modelParts += part.toGoogleParts(replayContext)
+                if (part is UIMessagePart.ServerTool) servers += part
+                else part.toGooglePart(replayContext)?.let(modelParts::add)
                 if (followingParts > 0) followingParts--
             }
         }
@@ -772,7 +692,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         message: UIMessage,
         replayContext: ThoughtReplayContext,
     ) {
-        val parts = message.parts.flatMap { it.toGoogleParts(replayContext) }
+        val parts = message.parts.flatMap { part ->
+            if (part is UIMessagePart.ServerTool) listOf(part).toGoogleServerToolParts(replayContext)
+            else listOfNotNull(part.toGooglePart(replayContext))
+        }
         if (parts.isEmpty()) return
         add(buildJsonObject {
             put("role", commonRoleToGoogleRole(message.role))
@@ -780,13 +703,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 parts.forEach { add(it) }
             }
         })
-    }
-
-    private fun UIMessagePart.toGoogleParts(
-        replayContext: ThoughtReplayContext = ThoughtReplayContext(),
-    ): List<JsonObject> = when (this) {
-        is UIMessagePart.ServerTool -> toGoogleServerToolParts(replayContext)
-        else -> listOfNotNull(toGooglePart(replayContext))
     }
 
     private fun UIMessagePart.toGooglePart(

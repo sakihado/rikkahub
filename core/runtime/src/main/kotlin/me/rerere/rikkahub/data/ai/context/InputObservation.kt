@@ -5,14 +5,13 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.effectiveToolCompat
-import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.MeasurementPayload
 import me.rerere.ai.util.RequestFiles
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.routeKey
+import me.rerere.rikkahub.data.ai.toolRequestKey
 import me.rerere.rikkahub.utils.JsonInstant
 
 /** Requested cache conditions, not a tariff or proof the gateway honored the request. */
@@ -119,7 +118,7 @@ internal fun StepRequest.inputPrefix(
                 if (provider.usesResponsesApi()) provider.codexCompatActive else provider.includeHistoryReasoning,
             )
             is ProviderSetting.Google -> listOf(provider.useNativeFileUpload, provider.useInlineFileUpload,
-                provider.crossChannelThoughtPolicy, provider.effectiveToolCompat, provider.gatewayActive, provider.effectiveClientCompat)
+                provider.crossChannelThoughtPolicy, provider.compatibility.toolRequestKey)
             is ProviderSetting.Claude -> listOf(provider.promptCaching, provider.promptCacheTtl,
                 provider.messagesCompatActive, provider.effectiveClientCompat)
             is ProviderSetting.Account -> Unit

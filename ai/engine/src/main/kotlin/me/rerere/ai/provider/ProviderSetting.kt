@@ -1,5 +1,7 @@
 package me.rerere.ai.provider
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -35,7 +37,7 @@ enum class ClaudePromptCacheTtl(val apiValue: String?) {
 }
 
 /**
- * Google Gemini 内置工具（如 Google Search / URL Context）与客户端函数工具同时启用时的兼容模式
+ * Legacy stored values. New choices keep combination policy separate from wire encoding.
  */
 @Serializable
 enum class GoogleBuiltInToolCompatMode {
@@ -218,6 +220,7 @@ sealed class ProviderSetting {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("google")
     data class Google(
@@ -239,7 +242,7 @@ sealed class ProviderSetting {
         var projectId: String = "", // only for vertex AI service account
         var useInteractionsApi: Boolean = false, // vertex AI: service account + global/us/eu location only
         var clientCompat: ClientCompatProfile? = null,
-        // 旧版布尔字段仅保留用于历史配置反序列化迁移，新逻辑统一读 effectiveClientCompat / gatewayActive
+        // Only a missing clientCompat falls back to the legacy flag.
         val gatewayCompatibility: Boolean = false,
         // 附件（PDF/视频/音频）通过 Gemini Files API 上传，以 fileData 引用发送
         var useNativeFileUpload: Boolean = true,
@@ -250,18 +253,24 @@ sealed class ProviderSetting {
         var visualBookMode: GoogleVisualBookMode? = null,
         var visualTextPdfResolution: GoogleVisualTextPdfResolution = GoogleVisualTextPdfResolution.MEDIUM,
         var visualBookMinChars: VisualBookMinChars = VisualBookMinChars.CHARS_200K,
-        // 内置工具与函数工具（MCP / 本地工具等）同时启用时的请求兼容策略
-        var builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
+        // Compatibility read only; don't migrate saved choices when switching profiles.
+        val builtInToolCompatMode: GoogleBuiltInToolCompatMode = GoogleBuiltInToolCompatMode.STANDARD,
         // 对话中切换不同 Google 渠道（尤其切到 Vertex AI）时对历史思考签名的处理策略
         var crossChannelThoughtPolicy: GoogleCrossChannelThoughtPolicy =
             GoogleCrossChannelThoughtPolicy.SKIP_FOREIGN_THOUGHT_AND_BYPASS_TOOLS,
+        // JsonInstant encodes defaults. Omit absent overrides even in stored request snapshots.
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val normalTools: GoogleToolOptions? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val antigravityTools: GoogleToolOptions? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val dshTools: GoogleToolOptions? = null,
     ) : ApiKey() {
         val effectiveClientCompat: ClientCompatProfile
-            get() = if (vertexAI) ClientCompatProfile.NONE else when (clientCompat) {
-                ClientCompatProfile.ANTIGRAVITY, ClientCompatProfile.DSH, ClientCompatProfile.NONE -> clientCompat!!
+            get() = if (vertexAI) ClientCompatProfile.NONE else when (val profile = clientCompat) {
+                ClientCompatProfile.ANTIGRAVITY, ClientCompatProfile.DSH, ClientCompatProfile.NONE -> profile
                 ClientCompatProfile.CODEX, ClientCompatProfile.CLAUDE_CODE -> ClientCompatProfile.NONE
                 null -> if (gatewayCompatibility) ClientCompatProfile.ANTIGRAVITY else ClientCompatProfile.NONE
             }
+
+        val compatibility: GoogleCompatibility get() = GoogleCompatibility(this)
 
         val effectiveVisualBookMode: GoogleVisualBookMode
             get() = visualBookMode ?: if (compressLongTextAsVisualPdf) {

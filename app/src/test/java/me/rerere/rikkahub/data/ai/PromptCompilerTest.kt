@@ -388,7 +388,12 @@ class PromptCompilerTest {
         assertEquals(1_200_000L - "skip_thought_signature_validator".length, sent.budget.bodyBytes - ignored.budget.bodyBytes)
         val interactions = google.copy(useInteractionsApi = true)
         val other = message.copy(parts = listOf(call.copy(metadata = GoogleInteractionsMetadata(signature).toMetadata()))).sourced(interactions)
-        assertEquals(600_000L, measure(other, interactions).budget.bodyBytes - measure(other, google).budget.bodyBytes)
+        // Each protocol sends a different tool declaration. Isolate signature growth within each route.
+        val unsigned = other.copy(parts = listOf(call.copy(metadata = null)))
+        suspend fun signatureBytes(route: ProviderSetting.Google) =
+            measure(other, route).budget.bodyBytes - measure(unsigned, route).budget.bodyBytes
+        assertEquals(600_000L, signatureBytes(interactions))
+        assertEquals(0L, signatureBytes(google))
     }
 
     @Test

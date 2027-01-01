@@ -4,7 +4,9 @@ import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.ClientCompatRegistry
 import me.rerere.ai.provider.ClientCompatVersions
 import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.executionSource
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -39,6 +41,33 @@ class RequestHeadersTest {
 
         assertEquals(listOf("model-agent"), headers.values("User-Agent"))
         assertEquals(listOf("provider-title"), headers.values("X-Title"))
+    }
+
+    @Test
+    fun `Google profile and request headers keep unrelated fields and credentials`() {
+        val headers = listOf(CustomHeader("uSeR-AgEnT", "request"), CustomHeader("X-Extra", "keep"))
+        val plain = ProviderSetting.Google(customHeaders = listOf(
+            CustomHeader("USER-AGENT", "channel"), CustomHeader("Authorization", "Bearer fixture"),
+        ))
+        for (profile in listOf(ClientCompatProfile.ANTIGRAVITY, ClientCompatProfile.DSH)) {
+            val setting = plain.copy(clientCompat = profile)
+            val merged = setting.mergeCustomHeaders(headers)
+            assertEquals(listOf(ClientCompatRegistry.userAgentFor(profile)), merged.values("User-Agent"))
+            assertEquals(listOf(ClientCompatRegistry.userAgentFor(profile)), setting.mergeCustomHeaders().values("User-Agent"))
+            val model = Model("fixture")
+            assertEquals(setting.executionSource(model, headers.drop(1)), setting.executionSource(model, headers))
+            assertEquals(listOf("keep"), merged.values("X-Extra"))
+            assertEquals(listOf("Bearer fixture"), merged.values("Authorization"))
+            assertEquals("request", setting.copy(vertexAI = true).mergeCustomHeaders(headers)["user-agent"])
+            assertEquals("channel", setting.copy(clientCompat = ClientCompatProfile.NONE).mergeCustomHeaders()["user-agent"])
+        }
+        for (other in listOf(
+            ProviderSetting.OpenAI(clientCompat = ClientCompatProfile.DSH, customHeaders = plain.customHeaders),
+            ProviderSetting.Claude(clientCompat = ClientCompatProfile.DSH, customHeaders = plain.customHeaders),
+        )) {
+            assertEquals("channel", other.mergeCustomHeaders()["User-Agent"])
+            assertEquals("request", other.mergeCustomHeaders(headers)["User-Agent"])
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.GoogleCompatibility
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderSetting
@@ -13,6 +14,11 @@ import me.rerere.ai.provider.usesResponsesApi
 import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.utils.JsonInstant
+
+// The route already binds the profile and protocol. Ignore inactive profile overrides and
+// encodings the current protocol cannot send. Keep the existing non-Google fingerprint slot.
+internal val GoogleCompatibility?.toolRequestKey: String
+    get() = if (this == null) "STANDARD" else "${options.policy.name}:$toolConfigEncoding"
 
 /** Resolved for one local execution. Not a serializable conversation setting or a permission grant. */
 class LocalExecutionTarget(
@@ -37,7 +43,7 @@ class LocalExecutionTarget(
         fingerprint(JsonInstant.encodeToString(listOf(
             routeKey(), source.continuationKey,
             JsonInstant.encodeToString(m.copy(displayName = "", searchDefault = SearchDefault.PRESET)),
-            capabilities.book.toString(), capabilities.pdf.name, capabilities.toolCompat.name, capabilities.thoughtPolicy.name,
+            capabilities.book.toString(), capabilities.pdf.name, capabilities.google.toolRequestKey, capabilities.thoughtPolicy.name,
             (p as? ProviderSetting.OpenAI)?.includeHistoryReasoning?.toString(),
             (p as? ProviderSetting.Google)?.let { "${it.useNativeFileUpload}:${it.useInlineFileUpload}" },
         )))

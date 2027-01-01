@@ -49,12 +49,18 @@ private fun List<UIMessage>.measurementPayload(
             }
         }
     }
-    val schema = params?.measurementSchema(target.provider).orEmpty()
+    val fields = params?.let(target::toolDeclarations)
+    val schema = when {
+        fields == null -> params?.measurementSchema(target.provider).orEmpty()
+        fields.isEmpty() -> ""
+        else -> fields.toString()
+    }
     val options = if (params == null || params.customBody.isEmpty()) "" else
         target.generationOverrides(params).takeUnless { it.isEmpty() }?.toString().orEmpty()
     // The fragment joins an existing object: replace the surrounding braces with a comma.
-    val bodyFields = if (options.isEmpty()) 0L else options.toByteArray().size - 1L
-    return MeasurementPayload(visible, schema, options, target, opaqueBytes + schema.toByteArray().size + bodyFields)
+    fun String.fragmentBytes() = if (isEmpty()) 0 else toByteArray().size - 1
+    val schemaBytes = if (fields == null) schema.toByteArray().size else schema.fragmentBytes()
+    return MeasurementPayload(visible, schema, options, target, opaqueBytes + schemaBytes + options.fragmentBytes())
 }
 
 /** A counting view only. Dispatch still consumes the original StepRequest. */
@@ -91,7 +97,7 @@ private fun TextGenerationParams.measurementSchema(provider: ProviderSetting?): 
             append(JsonPrimitive(tool.name)).append(' ').append(JsonPrimitive(tool.description)).append(' ')
             appendLine(JsonInstant.encodeToString(tool.parameters()))
         }
-    capabilities.allowedBuiltIns(builtInTools, functions.isNotEmpty()).forEach { appendLine(it) }
+        capabilities.allowedBuiltIns(builtInTools, functions.isNotEmpty()).forEach { appendLine(it) }
     }
 }
 

@@ -14,7 +14,11 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.ui.AttachmentBudgetMetadata
+import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.GoogleToolEncoding
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.ai.provider.GoogleToolPolicy
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OAuthCredential
@@ -45,6 +49,8 @@ import me.rerere.ai.util.inspectHistoryTrim
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayTarget
 import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.ai.requestHistory
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -65,6 +71,29 @@ class ProtocolReplayBudgetTest {
     private val accounts = listOf(ProviderSetting.ChatGPT(), ProviderSetting.Grok())
     private val large = "x".repeat(1_100_000)
     private val client = OkHttpClient()
+
+    @Test
+    fun `only effective Google policy and encoding change request binding and budget prefix`() = runTest {
+        val route = ProviderSetting.Google(clientCompat = ClientCompatProfile.ANTIGRAVITY)
+        val mixed = GoogleToolOptions(GoogleToolPolicy.NATIVE_MIXED)
+        val step = StepRequest(listOf(UIMessage.user("synthetic")), params)
+        suspend fun keys(setting: ProviderSetting.Google): Pair<String, String> {
+            val target = LocalExecutionTarget(params.model, setting, false)
+            assertEquals(LocalExecutionTarget(params.model, route, false).routeKey(), target.routeKey())
+            val prefix = step.measure(setting, trackPrefix = true, meter = AppRequestMeter).budget.prefix
+            return target.requestKey to checkNotNull(prefix).protocol
+        }
+        val initial = keys(route)
+        assertEquals(initial, keys(route.copy(dshTools = mixed, normalTools = mixed)))
+        assertEquals(initial, keys(route.copy(antigravityTools = GoogleToolOptions(
+            GoogleToolPolicy.MANUAL_EXCLUSIVE, GoogleToolEncoding.SNAKE_CASE,
+        ))))
+        val active = listOf(initial, keys(route.copy(antigravityTools = mixed)),
+            keys(route.copy(antigravityTools = mixed.copy(encoding = GoogleToolEncoding.SNAKE_CASE))),
+            keys(route.copy(antigravityTools = GoogleToolOptions(GoogleToolPolicy.SEPARATE_REQUEST))))
+        assertEquals(active.size, active.distinctBy { it.first }.size)
+        assertEquals(active.size, active.distinctBy { it.second }.size)
+    }
 
     @Test
     fun `only transmitted custom options change request bytes and input prefix`() = runTest {

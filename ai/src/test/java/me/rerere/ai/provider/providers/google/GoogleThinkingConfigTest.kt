@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import okhttp3.OkHttpClient
@@ -71,13 +72,5 @@ class GoogleThinkingConfigTest {
     private fun invokeBuildRequestBody(
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): JsonObject {
-        val method = GoogleProvider::class.java.getDeclaredMethod(
-            "buildCompletionRequestBody",
-            List::class.java,
-            TextGenerationParams::class.java,
-        )
-        method.isAccessible = true
-        return method.invoke(provider, messages, params) as JsonObject
-    }
+    ): JsonObject = provider.buildCompletionRequestBody(messages, GoogleRequestOptions(ProviderSetting.Google(), params))
 }

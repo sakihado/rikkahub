@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.Model
@@ -36,9 +38,12 @@ import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.handleTextGenerationResult
 import me.rerere.ai.ui.hasGoogleThoughtSignatures
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.projectParts
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
+import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.renderHistoryTrim
+import me.rerere.ai.util.replayTarget
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,14 +70,7 @@ class GoogleSignatureRecoveryTest {
         messages: List<UIMessage>,
         setting: ProviderSetting.Google = vertex,
         params: TextGenerationParams = TextGenerationParams(model = model),
-    ): JsonObject {
-        val method = GoogleProvider::class.java.getDeclaredMethod(
-            "buildCompletionRequestBody", List::class.java, TextGenerationParams::class.java,
-            ProviderSetting.Google::class.java,
-        )
-        method.isAccessible = true
-        return method.invoke(provider, messages, params, setting) as JsonObject
-    }
+    ): JsonObject = provider.buildCompletionRequestBody(messages, GoogleRequestOptions(setting, params))
 
     private fun modelParts(body: JsonObject): List<JsonObject> = body["contents"]!!.jsonArray
         .map { it.jsonObject }.filter { it["role"]?.jsonPrimitive?.content == "model" }
@@ -141,31 +139,87 @@ class GoogleSignatureRecoveryTest {
     }
 
     @Test
-    fun `Vertex standard mode keeps both tools without requesting server invocation signatures`() {
+    fun `Vertex standard mode keeps both tools without requesting server invocation signatures`() = runTest {
         val params = TextGenerationParams(
-            model = model,
-            builtInTools = setOf(BuiltInTools.Search),
+            model = model, builtInTools = setOf(BuiltInTools.Search),
             tools = listOf(Tool(name = "noop", description = "test", execute = { error("Must not execute") })),
         )
-        val body = build(listOf(UIMessage.user("question")), params = params)
-        assertFalse(body.containsKey("toolConfig"))
-        assertFalse(body.containsKey("tool_config"))
-        val tools = body["tools"]!!.jsonArray
-        assertTrue(tools.any { it.jsonObject.containsKey("googleSearch") })
-        assertTrue(tools.any { it.jsonObject.containsKey("functionDeclarations") })
-        val developer = build(listOf(UIMessage.user("question")), vertex.copy(vertexAI = false), params)
-        assertTrue(developer["toolConfig"]!!.jsonObject["includeServerSideToolInvocations"]!!.jsonPrimitive.boolean)
-        val snake = build(
-            listOf(UIMessage.user("question")),
-            vertex.copy(vertexAI = false, builtInToolCompatMode = GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG), params,
-        )
-        assertFalse(snake.containsKey("toolConfig"))
-        assertTrue(snake["tool_config"]!!.jsonObject["include_server_side_tool_invocations"]!!.jsonPrimitive.boolean)
-        val prefer = build(
-            listOf(UIMessage.user("question")),
-            vertex.copy(builtInToolCompatMode = GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS), params,
-        )
-        assertFalse(prefer["tools"]!!.jsonArray.any { it.jsonObject.containsKey("googleSearch") })
+        val route = vertex.copy(apiKey = "fixture", useServiceAccount = false, useInteractionsApi = true,
+            clientCompat = ClientCompatProfile.DSH)
+        val wire = GoogleWire()
+        val messages = listOf(UIMessage.user("question"))
+        val first = wire.send(route, messages, params)
+        assertEquals("aiplatform.googleapis.com", first.request.url.host)
+        assertEquals("/v1/publishers/google/models/${model.modelId}:generateContent", first.request.url.encodedPath)
+        assertNull(first.request.header("User-Agent"))
+        assertFalse("toolConfig" in first.body || "tool_config" in first.body)
+        assertEquals(2, first.body.getValue("tools").jsonArray.size)
+        val prefer = route.copy(builtInToolCompatMode = GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS)
+        assertTrue(runCatching { wire.send(prefer, messages, params) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(1, wire.packets.size)
+    }
+
+    @Test
+    fun `foreign channel ignored signatures and partial siblings never regain native search blocks`() = runTest {
+        val route = simulatedGoogle()
+        val wire = GoogleWire()
+        for (stream in listOf(true, false)) {
+            val step = mixedRound(route, stream, parallel = true).second
+            val assistant = step.messages.last()
+            val original = json.encodeToString(step.messages)
+            val partial = assistant.projectParts(assistant.parts.dropLast(1)) { it }
+            assertTrue(partial.partialToolSteps.isNotEmpty())
+            val cases = listOf(
+                route.copy(apiKey = "other-tenant") to assistant,
+                route to assistant.copy(ignoreGoogleThoughtSignatures = true),
+                route to partial,
+            )
+            for ((target, reply) in cases) {
+                val input = step.copy(messages = step.messages.dropLast(1) + reply)
+                val view = input.measurementPayload(target.replayTarget(step.params))
+                assertFalse(view.messages.last().parts.any { it is UIMessagePart.ServerTool })
+                val body = wire.send(target, input.messages, step.params, stream).body
+                val contents = body.getValue("contents").toString()
+                assertFalse("toolCall" in contents || "toolResponse" in contents || "private-query" in contents)
+                assertFalse("call-signed" in contents || "response-signed" in contents || "local-signed" in contents)
+                assertTrue("verified-weather" in contents && "saved-once" in contents)
+                if (reply === partial) {
+                    assertFalse("functionCall" in contents || "functionResponse" in contents)
+                    assertTrue("Historical tool evidence" in contents)
+                } else {
+                    val rows = body.getValue("contents").jsonArray.map { it.jsonObject }
+                    assertEquals(listOf("user", "model", "user"), rows.map { it.getValue("role").jsonPrimitive.content })
+                    val evidence = modelParts(body).first().getValue("text").jsonPrimitive.content
+                    assertTrue("https://docs.example/ref" in evidence && "verified-weather" in evidence)
+                    val calls = modelParts(body).mapNotNull { it["functionCall"]?.jsonObject?.get("id") }
+                    val results = rows.last().getValue("parts").jsonArray
+                    assertEquals(listOf(JsonPrimitive("local-1"), JsonPrimitive("local-2")), calls)
+                    assertEquals(calls, results.map { it.jsonObject.getValue("functionResponse").jsonObject["id"] })
+                }
+                assertEquals(original, json.encodeToString(step.messages))
+            }
+            val restored = wire.send(route, step.messages, step.params, stream).body.toString()
+            assertTrue("call-signed" in restored && "response-signed" in restored && "local-signed" in restored)
+        }
+    }
+
+    @Test
+    fun `a missing or mismatched search half is evidence not a replayable server pair`() = runTest {
+        val route = simulatedGoogle()
+        val step = mixedRound(route, stream = false).second
+        val assistant = step.messages.last()
+        val server = assistant.parts.first() as UIMessagePart.ServerTool
+        val meta = checkNotNull(server.metadataAs<ServerToolMetadata>())
+        val result = checkNotNull(meta.result)
+        val wire = GoogleWire()
+        for (bad in listOf(meta.copy(result = null), meta.copy(call = null),
+            meta.copy(result = json.parseToJsonElement(result.toString().replace("server-1", "other")).jsonObject),
+            meta.copy(result = json.parseToJsonElement(result.toString().replace("GOOGLE_SEARCH_WEB", "OTHER")).jsonObject))) {
+            val damaged = assistant.copy(parts = listOf(server.copy(metadata = bad.toMetadata())) + assistant.parts.drop(1))
+            val body = wire.send(route, step.messages.dropLast(1) + damaged, step.params).body.toString()
+            assertFalse("toolCall" in body || "toolResponse" in body || "private-query" in body)
+            assertTrue("Historical server tool evidence" in body && "verified-weather" in body)
+        }
     }
 
     @Test
@@ -324,7 +378,8 @@ class GoogleSignatureRecoveryTest {
             UIMessagePart.Text("answer"),
         ), ignoreGoogleThoughtSignatures = true)
         val body = InteractionsAPI(OkHttpClient()).buildRequestBody(
-            listOf(UIMessage.user("q"), reply), TextGenerationParams(model = model), stream = true,
+            listOf(UIMessage.user("q"), reply),
+            GoogleRequestOptions(vertex.copy(useInteractionsApi = true), TextGenerationParams(model)), stream = true,
         )
         assertTrue(body.toString().contains("summary"))
         assertTrue(body.toString().contains("function_result"))

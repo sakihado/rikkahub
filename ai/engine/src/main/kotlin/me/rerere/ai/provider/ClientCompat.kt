@@ -63,7 +63,7 @@ object ClientCompatRegistry {
 
     /**
      * 生成与请求会话无关的静态客户端标识头（用于对话、模型列表、文件上传、额度查询等所有出站请求）。
-     * 优先级低于渠道 customHeaders 与模型/助手 customHeaders。
+     * [effectiveHeaders] 按实际连接合并：Google 模拟固定身份，其余连接允许自定义头覆盖。
      */
     fun staticHeadersFor(profile: ClientCompatProfile): List<CustomHeader> = when (profile) {
         ClientCompatProfile.NONE -> emptyList()

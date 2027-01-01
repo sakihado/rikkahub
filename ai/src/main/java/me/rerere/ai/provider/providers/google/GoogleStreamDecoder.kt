@@ -40,6 +40,8 @@ internal class GoogleStreamDecoder(
     private val snapshots = UsageSnapshots()
     private var finished = false
     private var toolSequence = 0
+    // Match the non-streaming parts array: SSE events are fragments of one response.
+    private var nextPartIndex = 0
 
     override fun accept(event: SseEvent): DecodeResult {
         if (finished) return DecodeResult(completed = true)
@@ -73,8 +75,8 @@ internal class GoogleStreamDecoder(
 
     private fun parseMessage(content: JsonObject, groundingMetadata: JsonObject?): UIMessage = UIMessage(
         role = MessageRole.ASSISTANT,
-        parts = content["parts"]?.jsonArray?.mapIndexedNotNull { index, part ->
-            parsePart(part.jsonObject, index)
+        parts = content["parts"]?.jsonArray?.mapNotNull { part ->
+            parsePart(part.jsonObject, nextPartIndex++)
         }.orEmpty(),
         annotations = parseAnnotations(groundingMetadata),
     )

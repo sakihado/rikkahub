@@ -1,6 +1,6 @@
 # 会话协作：已有会话之间的持续授权与单次委派
 
-**D04 返修后已验收。D05 已实施，停在专项整体验收。** 接在[内核独立化](core-decoupling-design.md#施工地图) K09 验收后、K10 前，单独授权。先读「业务定案」「职责与提交」「施工地图」，再读获准批次。代码入口按 `67295359` 定位，开工时以届时主线和 K07–K09 的真实消费者为准。本文不是当前功能说明，也不授权现在跳过前置批次。
+**D05 整体验收已通过（`87ef15a4`，用户确认）。** 接在[内核独立化](core-decoupling-design.md#施工地图) K09 验收后、K10 前，单独授权。先读「业务定案」「职责与提交」「施工地图」，再读获准批次。代码入口按 `67295359` 定位，开工时以届时主线和 K07–K09 的真实消费者为准。本文不是当前功能说明，也不授权现在跳过前置批次。
 
 ## 业务定案
 
@@ -41,7 +41,7 @@
 
 「做 D01」只做该批；「做到 D05」默认沿途停审，明确允许连续推进才越过中间停点。遵循[主线共同约定](core-decoupling-design.md#共同约定)，每批带真实路径回归。未具备撤销、失效和回执保护的中间能力不对日常用户开放。开工先看 K09 后能否不经诊断权限受控发送、观察执行并核对提交；缺口在所属职责处补，不把 `ChatService` 或完整 Settings 塞给工具。
 
-**当前停点 D05**（专项基线 `155353cf`，D02 返工 `461ce140`、D04 返工 `a733d15b` 已验收）。先从 Android 聊天页「更多 → 会话协作」核对[授权、接收与回报](mechanisms/execution.md#已有会话间的授权与接收)，再对照下文 [D05](#d05-最小入口与整体收官) 的完整场景。脚本化验收入口是 `./tools/fast-check.sh app --tests '*SessionCollaborationTest'`；只查新增场景可用 `'*SessionCollaborationTest*D05*'`。同组还覆盖撤权、接管、额度、提交异常、乱序和迟到。相邻路径看 `OriginalTurnTest`、`SessionWorkTest`、`ConversationForkTest`、`ConversationCheckpointPersistenceTest`、`CrossSessionCoordinatorTest`、`ChatDiagnosticsTest`、`SubagentRuntimeTest`，均在 App 核心组。设备组和脚本均不能代替实际点选、目标审批或真实工程试用。
+**D05 回归入口**（专项基线 `155353cf`，D02 返工 `461ce140`、D04 返工 `a733d15b` 已验收）。先从 Android 聊天页「更多 → 会话协作」核对[授权、接收与回报](mechanisms/execution.md#已有会话间的授权与接收)，再对照下文 [D05](#d05-最小入口与整体收官) 的完整场景。脚本化验收入口是 `./tools/fast-check.sh app --tests '*SessionCollaborationTest'`；只查新增场景可用 `'*SessionCollaborationTest*D05*'`。同组还覆盖撤权、接管、额度、提交异常、乱序和迟到。相邻路径看 `OriginalTurnTest`、`SessionWorkTest`、`ConversationForkTest`、`ConversationCheckpointPersistenceTest`、`CrossSessionCoordinatorTest`、`ChatDiagnosticsTest`、`SubagentRuntimeTest`，均在 App 核心组。设备组和脚本均不能代替实际点选、目标审批或真实工程试用。
 
 **D04 复审对照**：`75101125` 的以下五项阻塞问题在 `5e2398bc` 已通过复审。`a733d15b` 处理 B 必要结果被另一普通通知轮读完的 P1。用 `SessionCollaborationTest` 经真实 `BackgroundShellManager` 和 `workspace_shell_output` 分别卡在退出通知发布前后。两种顺序都不能重唤 B、转交旧进度或无关回答；核对 A 收到的待核实项、剩余额度和 B 再次受理。对照同回复读完、无关轮未读、正常续行以及 A 跨回复读完。
 

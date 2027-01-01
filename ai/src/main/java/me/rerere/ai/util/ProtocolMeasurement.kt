@@ -1,11 +1,13 @@
 package me.rerere.ai.util
 
 import androidx.core.net.toUri
+import me.rerere.ai.provider.GoogleCompatibility
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.providers.google.isInteractionsServerToolCall
 import me.rerere.ai.provider.providers.google.isInteractionsServerToolResult
 import me.rerere.ai.provider.providers.google.thoughtSignatureOrigin
+import me.rerere.ai.provider.providers.google.toolFields
 import me.rerere.ai.provider.providers.openai.ReasoningReplayFormat
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.claude.isClaudeServerToolResultType
@@ -31,6 +33,7 @@ internal fun ProviderSetting.requestHistory(messages: List<UIMessage>, params: T
 fun ProviderSetting?.replayTarget(params: TextGenerationParams? = null) = ReplayTarget(
     this, params, ProviderSetting.Google::thoughtSignatureOrigin,
     generationOverrides = this::generationOverrides,
+    googleToolFields = GoogleCompatibility::toolFields,
     nativeServer = ::nativeServer,
     chatReasoningIndices = ::chatReasoningIndices,
 ) {
@@ -59,7 +62,9 @@ private fun nativeServer(tool: UIMessagePart.ServerTool, protocol: ProviderProto
             val request = call["toolCall"] as? JsonObject ?: return false
             val response = result?.get("toolResponse") as? JsonObject ?: return false
             meta.protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT && meta.signatureOrigin == googleOrigin &&
-                request.field("id") == tool.toolCallId && response.field("id") == tool.toolCallId
+                tool.toolCallId.isNotBlank() && request.field("id") == tool.toolCallId && response.field("id") == tool.toolCallId &&
+                request.field("toolType")?.let { it == tool.toolName } != false &&
+                response.field("toolType")?.let { it == tool.toolName } != false
         }
         else -> false
     }
