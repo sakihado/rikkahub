@@ -29,6 +29,10 @@ internal class CollaborationGrant(val proposal: CollaborationProposal) {
     /** Only one assignment can be in progress at a receiver. Follow its newest opening,
      * including a pending background continuation, not an earlier progress response. */
     fun occupied(receiver: Uuid): Boolean {
+        // A director remains the destination of its own chain between turns, including
+        // approval, required background work and queued reports. Accepting a worker input
+        // would detach it in historyChanged. An unused proposal has no chain to displace.
+        if (proposal.source.id == receiver) return scheduling && visits.isNotEmpty()
         val latest = visits.values.lastOrNull { it.order?.receiver == receiver } ?: return false
         return latest.order?.call !in ended && !latest.finalized
     }

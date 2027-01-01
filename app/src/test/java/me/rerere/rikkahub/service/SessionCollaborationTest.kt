@@ -277,12 +277,13 @@ class SessionCollaborationTest {
         session: ConversationSession, claim: ReplyClaim? = null, confirmed: Conversation? = null,
         guard: PendingTurnStart? = null, regenerate: Uuid? = null,
     ) = engine.runTurn(session, Uuid.random().toString(), claim = claim, confirmed = confirmed, regenerateNodeId = regenerate) { chat ->
-        val access = chat.turnAccess(regenerate = regenerate, claim = claim)
+        val access = chat.turnAccess(regenerate = regenerate, claim = claim,
+            grantAtStart = collaboration.directorGrant(session.id))
         val factory = factory(session)
         val turn = factory.createContext(settings.chatInputs(chat), chat,
             live = { settings.liveTurn(session.chat, checkNotNull(chat.config)) }, replyId = { session.replyMessageId.value },
             allowDelegation = access.canDirect, pendingStart = guard)
-        val tools = collaboration.executors(session, access, turn)
+        val tools = collaboration.executors(session, access, turn).tools
         val maintenance = SessionContext(session, turn, { bound, messages, prompt, trace ->
             factory.generateCompressionSummary(bound, messages, prompt, trace)
         }, "compressing")
@@ -474,7 +475,7 @@ class SessionCollaborationTest {
     @Test fun `one opening original per local call and no recursive authority on either approval turn`() = fixture {
         val turn = factory(a).createContext(settings.chatInputs(a.chat), a.chat,
             live = { settings.liveTurn(a.chat, checkNotNull(a.chat.config)) })
-        assertFalse(collaboration.executors(a, a.chat.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
+        assertFalse(collaboration.executors(a, a.chat.turnAccess(), turn).tools.any { it.name == ASSIGN_SESSION })
         val grant = allow()
         collaboration.confirm(collaboration.prepare(b.id, mapOf("C" to c.id), "independent task", 1))
         needsApproval = true
@@ -829,7 +830,8 @@ class SessionCollaborationTest {
         assertNull(collaboration.dispatch(a))
         val turn = factory(a).createContext(settings.chatInputs(restored), restored,
             live = { settings.liveTurn(a.chat, checkNotNull(restored.config)) })
-        assertFalse(collaboration.executors(a, restored.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
+        val access = restored.turnAccess(grantAtStart = collaboration.directorGrant(a.id))
+        assertFalse(collaboration.executors(a, access, turn).tools.any { it.name == ASSIGN_SESSION })
     }
 
     @Test fun `limited answer identifies truncation not a completed report`() = fixture {
@@ -1233,7 +1235,8 @@ class SessionCollaborationTest {
         fork.initialize(load = { copy })
         val turn = factory(fork).createContext(settings.chatInputs(copy), copy,
             live = { settings.liveTurn(copy, checkNotNull(copy.config)) })
-        assertFalse(collaboration.executors(fork, copy.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
+        val access = copy.turnAccess(grantAtStart = collaboration.directorGrant(fork.id))
+        assertFalse(collaboration.executors(fork, access, turn).tools.any { it.name == ASSIGN_SESSION })
         assertNull(collaboration.dispatch(fork))
     }
 

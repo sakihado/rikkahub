@@ -63,6 +63,10 @@ internal class CollaborationProposal internal constructor(
         chat.branchKey(prefix) == branch
 }
 
+/** One decision for tools and optional post-turn requests. The grant may already be
+ * closed by the time post-processing runs, even on an ordinary-looking director reply. */
+internal class TurnExecutors(val tools: List<Tool>, val metadataTarget: String?)
+
 /** One owner per application, not per chat page or cached session. This is intentionally not a
  * ConversationAction: neither Web, diagnostics, restored history nor a tool can confirm a grant. */
 internal class SessionCollaboration(
@@ -248,6 +252,8 @@ internal class SessionCollaboration(
         publishChange()
     }
 
+    @Synchronized fun directorGrant(id: Uuid): Uuid? = grants[id]?.takeIf(::current)?.id
+
     @Synchronized private fun available(grant: CollaborationGrant) = current(grant) &&
         grant.dispatches.size < grant.proposal.limit && grant.wakes.size < grant.proposal.wakeLimit
 
@@ -280,15 +286,21 @@ internal class SessionCollaboration(
 
     /** Add only collaboration tools here: an authorized result may direct the next work order,
      * but does not inherit personal-only diagnostics, approval interception or subagents. */
-    suspend fun executors(session: ConversationSession, access: TurnAccess, turn: ChatTurnContext): List<Tool> {
+    suspend fun executors(session: ConversationSession, access: TurnAccess, turn: ChatTurnContext): TurnExecutors {
         val base = turn.executorsForTurn(!access.canDirect)
-        val opening = access.opening ?: return base
+        fun bind(tools: List<Tool>, controlled: Boolean): TurnExecutors {
+            val key = if (controlled || turn.inputSource.containsCollaborationMaterial()) turn.target.requestKey else null
+            return TurnExecutors(tools, key)
+        }
+        val opening = access.opening ?: return bind(base, false)
         val visit = synchronized(this) {
             if (access.diagnostic || access.regenerated) null else {
                 val bound = grants.values.firstNotNullOfOrNull { it.visits[session.id to opening] }
                 if (bound != null) bound.takeIf { current(it) && it.terminal == null }
-                else grants[session.id]?.takeIf { access.canDirect && it.proposal.matches(turn.inputSource) }
-                    ?.let { it.visit(it.proposal.source, opening) }
+                // Resumes (including approval and denial) may use an existing visit only.
+                else grants[session.id]?.takeIf {
+                    it.id == access.newDirectorGrant && current(it) && it.proposal.matches(turn.inputSource)
+                }?.let { it.visit(it.proposal.source, opening) }
             }
         }?.takeIf {
             val matches = it.endpoint.matches(turn)
@@ -302,7 +314,7 @@ internal class SessionCollaboration(
             synchronized(this) { visit.workerSlot = slot; publishChange() }
         }
         val controlled = visit != null || access.origin is InputOrigin.Assignment || access.origin is InputOrigin.Report
-        if (!controlled || turn.options?.exposed?.functions != true) return base
+        if (!controlled || turn.options?.exposed?.functions != true) return bind(base, controlled)
         val tools = base.map { tool ->
             if (tool.name != "workspace_shell") tool else tool.copy(
                 description = if (visit?.order == null) tool.description else tool.description +
@@ -314,7 +326,7 @@ internal class SessionCollaboration(
                 },
             )
         }.toMutableList()
-        if (visit == null) return tools
+        if (visit == null) return bind(tools, controlled)
         fun add(tool: Tool) {
             if (tools.none { it.name == tool.name }) tools.add(tool)
         }
@@ -336,7 +348,7 @@ internal class SessionCollaboration(
                 listOf(UIMessagePart.Text("Collaboration closed. Independent work was not stopped."))
             }.copy(executionScope = grant.id.toString()))
         }
-        return tools.sortedBy { it.name }
+        return bind(tools.sortedBy { it.name }, controlled)
     }
 
     private fun waitTool(session: ConversationSession, visit: CollaborationVisit, turn: ChatTurnContext) = typedTool(

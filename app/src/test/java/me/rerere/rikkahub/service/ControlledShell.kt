@@ -22,7 +22,7 @@ internal class ControlledShell(private val readFirst: Boolean) : WorkspaceBackgr
     override fun outputSize() = log.size.toLong()
     override fun readOutput(offset: Long, maxBytes: Int) = log.copyOfRange(offset.toInt(), offset.toInt() + maxBytes)
 
-    private val manager = BackgroundShellManager(
+    val manager = BackgroundShellManager(
         startCommand = { _, _, _, _, _ -> this },
         acquire = { _, _ -> },
         release = { published.countDown() },

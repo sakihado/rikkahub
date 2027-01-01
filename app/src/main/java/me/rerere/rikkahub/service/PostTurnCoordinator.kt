@@ -166,9 +166,14 @@ internal class PostTurnCoordinator(
     private val host: PostTurnHost,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    fun onTurnCompleted(conversationId: Uuid, enableMemory: Boolean, committed: Conversation) {
-        host.launchWithSession(conversationId) { generateTitle(conversationId, force = false) }
-        host.launchWithSession(conversationId) { generateSuggestion(conversationId) }
+    fun onTurnCompleted(
+        conversationId: Uuid, enableMemory: Boolean, committed: Conversation, onlyTarget: String?,
+    ) {
+        // A fast-model preference is not authorization to share collaboration material.
+        // Bind both optional tasks to the completed branch and its actual main request key.
+        val source = MetadataSource(committed, onlyTarget)
+        host.launchWithSession(conversationId) { generateTitle(conversationId, force = false, source) }
+        host.launchWithSession(conversationId) { generateSuggestion(conversationId, source) }
         if (enableMemory) {
             host.scheduleMemoryOnTurnFinished(committed)
         }
@@ -182,9 +187,15 @@ internal class PostTurnCoordinator(
         host.notifyMemoryConversationForked(fork)
     }
 
-    suspend fun generateTitle(
-        conversationId: Uuid,
-        force: Boolean = false,
+    private class MetadataSource(val committed: Conversation, val onlyTarget: String?) {
+        fun allows(chat: Conversation, request: AuxiliaryRequest): Boolean =
+            committed.messageNodes == chat.messageNodes && (onlyTarget == null || request.target?.requestKey == onlyTarget)
+    }
+
+    suspend fun generateTitle(conversationId: Uuid, force: Boolean = false) = generateTitle(conversationId, force, null)
+
+    private suspend fun generateTitle(
+        conversationId: Uuid, force: Boolean, source: MetadataSource?,
     ): Unit = withContext(ioDispatcher) {
         host.withLoadedSession(conversationId) { session ->
             val incarnation = session.incarnation
@@ -192,6 +203,7 @@ internal class PostTurnCoordinator(
             if (!force && conversation.title.isNotBlank()) return@withLoadedSession
 
             val request = host.titleRequest(force) ?: return@withLoadedSession
+            if (source != null && !source.allows(conversation, request)) return@withLoadedSession
             runCatching {
                 val title = host.requestTitle(request, conversation)
                 session.updateMetadata(
@@ -207,14 +219,16 @@ internal class PostTurnCoordinator(
         }
     }
 
-    suspend fun generateSuggestion(conversationId: Uuid): Unit = withContext(ioDispatcher) {
+    private suspend fun generateSuggestion(conversationId: Uuid, source: MetadataSource): Unit = withContext(ioDispatcher) {
         host.withSession(conversationId) { session ->
             runCatching {
                 val request = host.suggestionRequest() ?: return@runCatching
 
                 host.ensureInitialized(session)
                 val incarnation = session.incarnation
-                val suggestions = host.requestSuggestions(request, session.committed.value)
+                val conversation = session.committed.value
+                if (!source.allows(conversation, request)) return@runCatching
+                val suggestions = host.requestSuggestions(request, conversation)
                     ?: return@runCatching
 
                 session.updateMetadata(

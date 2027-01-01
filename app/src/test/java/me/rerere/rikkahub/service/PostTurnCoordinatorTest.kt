@@ -166,6 +166,7 @@ class PostTurnCoordinatorTest {
             conversationId = initial.id,
             enableMemory = true,
             committed = harness.session.committed.value,
+            onlyTarget = null,
         )
         assertEquals(1, harness.scheduledMemories.size)
         coordinator.onConversationForked(initial)

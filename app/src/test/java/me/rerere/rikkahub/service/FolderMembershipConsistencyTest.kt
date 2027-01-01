@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -71,9 +72,11 @@ class FolderMembershipConsistencyTest {
         encoded: MutableList<Uuid>? = null,
     ) : AutoCloseable {
         val connection: Connection = DriverManager.getConnection("jdbc:sqlite:${file?.absolutePath ?: ":memory:"}")
-        val inTransaction get() = transactionDepth > 0
+        // The production service writes from multiple coroutines. Only the transaction's
+        // own context may re-enter this one SQLite connection, not another IO worker.
+        private val transaction = ThreadLocal<Boolean>()
+        val inTransaction get() = transaction.get() == true
         private val dbMutex = Mutex()
-        private var transactionDepth = 0
         private val projectsFlow = MutableStateFlow<List<ProjectEntity>>(emptyList())
 
         val toolOutputStore = ToolOutputStore.inDirectory(File(tempDir, "tool_outputs"))
@@ -100,19 +103,11 @@ class FolderMembershipConsistencyTest {
         }
 
         suspend fun <T> runInTransaction(block: suspend () -> T): T {
-            if (transactionDepth > 0) {
-                transactionDepth++
-                return try {
-                    block()
-                } finally {
-                    transactionDepth--
-                }
-            }
+            if (inTransaction) return block()
             return dbMutex.withLock {
                 connection.createStatement().use { it.execute("BEGIN IMMEDIATE") }
-                transactionDepth = 1
                 try {
-                    val result = block()
+                    val result = kotlinx.coroutines.withContext(transaction.asContextElement(true)) { block() }
                     connection.createStatement().use { it.execute("COMMIT") }
                     result
                 } catch (e: Throwable) {
@@ -121,14 +116,12 @@ class FolderMembershipConsistencyTest {
                     } catch (_: Exception) {
                     }
                     throw e
-                } finally {
-                    transactionDepth = 0
                 }
             }
         }
 
         private suspend fun <T> runSql(block: () -> T): T =
-            if (transactionDepth > 0) block() else dbMutex.withLock { block() }
+            if (inTransaction) block() else dbMutex.withLock { block() }
 
         private fun queryProjectsLocked(): List<ProjectEntity> =
             connection.prepareStatement(
@@ -380,8 +373,17 @@ class FolderMembershipConsistencyTest {
             override suspend fun deleteById(id: String) = error("unused")
             override suspend fun deleteAll() = error("unused")
             override suspend fun updatePinStatus(id: String, isPinned: Boolean) = error("unused")
-            override suspend fun updateTitle(id: String, title: String) = error("unused")
-            override suspend fun updateChatSuggestions(id: String, chatSuggestions: String) = error("unused")
+            override suspend fun updateTitle(id: String, title: String) = updateMetadata("title", id, title)
+            override suspend fun updateChatSuggestions(id: String, chatSuggestions: String) =
+                updateMetadata("suggestions", id, chatSuggestions)
+
+            private suspend fun updateMetadata(column: String, id: String, value: String) = runSql {
+                connection.prepareStatement("UPDATE ConversationEntity SET $column = ? WHERE id = ?").use {
+                    it.setString(1, value)
+                    it.setString(2, id)
+                    check(it.executeUpdate() == 1)
+                }
+            }
             override suspend fun updateConfig(assistantId: String, dataScopeId: String?, originalConfig: String?, id: String, config: String, customSystemPrompt: String, modeInjectionIds: String, lorebookIds: String, workspaceCwd: String): Int = error("unused")
             override suspend fun countAll(): Int = error("unused")
             override suspend fun countByAssistant(): List<AssistantConversationCount> = error("unused")

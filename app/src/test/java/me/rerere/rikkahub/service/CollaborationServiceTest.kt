@@ -1,0 +1,535 @@
+package me.rerere.rikkahub.service
+
+import android.app.Application
+import android.content.Intent
+import android.util.Log
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ThreadContextElement
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.data.ai.ChatRequestFactory
+import me.rerere.rikkahub.data.ai.ChatRequestHost
+import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
+import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
+import me.rerere.rikkahub.data.ai.GeneratedMediaSaver
+import me.rerere.rikkahub.data.ai.HistoryActionScopes
+import me.rerere.rikkahub.data.ai.LiveTurn
+import me.rerere.rikkahub.data.ai.LocalOptions
+import me.rerere.rikkahub.data.ai.LocalResources
+import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.TranslationHandler
+import me.rerere.rikkahub.data.ai.UsageRecorder
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.LocalTurnScope
+import me.rerere.rikkahub.data.ai.context.personalInput
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.createSettingsDataStore
+import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.repository.HistoryDatabase
+import me.rerere.rikkahub.utils.JsonInstant
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.mockito.MockedStatic
+import org.mockito.Mockito
+
+/** No page, diagnostic grant or live provider. Drive the production inbox, approvals,
+ * turn/post-turn hosts, shell manager and file-backed SQLite through ChatService. */
+class CollaborationServiceTest {
+    private val a = Uuid.random()
+    private val b = Uuid.random()
+    private val c = Uuid.random()
+    private val models = listOf("alpha", "beta", "gamma").map { Model(it, abilities = listOf(ModelAbility.TOOL)) }
+    private val main = ProviderSetting.OpenAI(apiKey = "test", baseUrl = "https://main.invalid/v1", models = models)
+    private val fast = Model("secretary")
+    private val other = ProviderSetting.OpenAI(apiKey = "test", baseUrl = "https://other.invalid/v1", models = listOf(fast))
+    private val shell = ControlledShell(readFirst = false)
+    private val dir = Files.createTempDirectory("collaboration").toFile()
+    private val product = dir.resolve("product")
+    private val writes = mutableListOf<Uuid>()
+    private var onInspect: suspend (Uuid) -> Unit = {}
+    private val reads = mutableListOf<Pair<Uuid, String>>()
+    private lateinit var parent: Job
+    private lateinit var residents: Set<Job>
+    private lateinit var store: SettingsStore
+    private lateinit var service: ChatService
+    private lateinit var db: HistoryDatabase
+    private val port get() = service.collaboration
+    private data class Request(val model: String, val host: String, val body: String, val tools: Set<String>)
+    private val sent = CopyOnWriteArrayList<Request>()
+    private val auxiliary get() = sent.filter { it.tools.isEmpty() }
+    private fun turns(name: String) = sent.filter { it.tools.isNotEmpty() && it.model == name }
+    private fun text(value: String) = listOf(UIMessagePart.Text(value))
+    private fun assign(name: String, task: String = "order-from-director") =
+        ASSIGN_SESSION to """{"target":"$name","task":"$task","deliverable":"evidence"}"""
+    private val write = "write" to "{}"
+    private val inspect = "inspect" to "{}"
+    private val close = END_COLLABORATION to """{"conclusion":"checked"}"""
+    private val start = "workspace_shell" to "{}"
+    private val wait get() = WAIT_BACKGROUND to """{"task_id":"${shell.id}","version":"sha-v1 run 73"}"""
+    private val read get() = "workspace_shell_output" to """{"task_id":"${shell.id}"}"""
+    private var script: (String, Int) -> Pair<String, String>? = { model, n ->
+        if (model == "alpha" && n == 1) assign("B") else null
+    }
+    private var answer: (String, Int) -> String = { name, _ -> "$name-final-result" }
+
+    private fun transport(): ProviderManager {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val json = JsonInstant.parseToJsonElement(body).jsonObject
+            val name = json.getValue("model").jsonPrimitive.content
+            val tools = json["tools"]?.jsonArray.orEmpty().mapTo(mutableSetOf()) {
+                it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
+            }
+            sent += Request(name, chain.request().url.host, body, tools)
+            val n = turns(name).size
+            val call = if (tools.isEmpty()) null else script(name, n)?.takeIf { it.first in tools }
+            val output = if (call == null) {
+                val value = if (tools.isEmpty()) "metadata" else answer(name, n)
+                "\"content\":${JsonInstant.encodeToString(value)}"
+            } else {
+                val args = JsonInstant.encodeToString(call.second)
+                """"tool_calls":[{"id":"$name-$n","type":"function","function":{"name":"${call.first}","arguments":$args}}]"""
+            }
+            val reason = if (call == null) "stop" else "tool_calls"
+            val response = """{"id":"test","choices":[{"index":0,"message":{"role":"assistant",$output},"finish_reason":"$reason"}]}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(response.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        return ProviderManager(client, null) { _, _ -> error("no account") }
+    }
+
+    private val host = object : ChatRequestHost {
+        override val context get() = error("no document rendering")
+        override val workspaces get() = error("no external workspace")
+        override val hostReady = false
+        override val media = GeneratedMediaSaver { error("no images") }
+        override suspend fun memory(id: String) = error("no memory")
+        override suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean) =
+            chat.options(inputs, switchable, ToolEnvironment())
+        override suspend fun tools(
+            resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
+            live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
+        ) = shell.tools(conversationId) + listOf(
+            Tool("write", "write product", needsApproval = { true }) {
+                writes += conversationId
+                product.writeText("artifact-v${writes.size}")
+                text("ok")
+            },
+            Tool("inspect", "read product") {
+                onInspect(conversationId)
+                val actual = product.readText()
+                reads += conversationId to actual
+                text(actual)
+            },
+        )
+    }
+
+    private inline fun <reified T> mock(): T = Mockito.mock(T::class.java)
+
+    // Static mocks are thread local. The backend moves the collector to Dispatchers.IO.
+    private object AndroidLog : ThreadContextElement<MockedStatic<Log>?>,
+        AbstractCoroutineContextElement(Key) {
+        object Key : CoroutineContext.Key<AndroidLog>
+        override fun updateThreadContext(context: CoroutineContext): MockedStatic<Log>? =
+            if (Mockito.mockingDetails(Log::class.java).isMock) null else Mockito.mockStatic(Log::class.java)
+        override fun restoreThreadContext(context: CoroutineContext, oldState: MockedStatic<Log>?) {
+            oldState?.close()
+        }
+    }
+
+    private fun fixture(metadata: Boolean = false, block: suspend () -> Unit) = runBlocking {
+        Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
+        val appContext = AppScope().coroutineContext + AndroidLog
+        val scope = mock<AppScope>()
+        Mockito.`when`(scope.coroutineContext).thenReturn(appContext)
+        parent = checkNotNull(appContext[Job])
+        db = HistoryDatabase()
+        // Only Android's service lifetime, logging, resources and unused peripherals are mocked.
+        try {
+            Mockito.mockStatic(Log::class.java).use {
+                Mockito.mockConstruction(Intent::class.java).use {
+                    val app = mock<Application>()
+                    Mockito.`when`(app.noBackupFilesDir).thenReturn(dir)
+                    Mockito.`when`(app.filesDir).thenReturn(dir)
+                    Mockito.`when`(app.getString(Mockito.anyInt())).thenReturn("test")
+                    db.create()
+                    store = SettingsStore(createSettingsDataStore(dir.resolve("settings.preferences_pb"), scope), scope)
+                    val roles = models.map { model -> Assistant(name = model.modelId, chatModelId = model.id, streamOutput = false) }
+                    store.update { settings -> settings.copy(
+                        enableAutoTitle = metadata, enableSuggestion = metadata,
+                        titlePrompt = "TITLE {content}", suggestionPrompt = "SUGGEST {content}",
+                        providers = listOf(main, other), assistants = roles, assistantId = roles.first().id,
+                        chatModelId = models.first().id, fastModelId = models.first().id,
+                    ) }
+                    val transport = transport()
+                    val usage = UsageRecorder(FakeUsageRecordDAO(), scope)
+                    service = ChatService(app, scope, AppEventBus(), store, db.repo,
+                        ChatRequestFactory(transport, usage, AppRequestMeter, host),
+                        MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
+                        ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,
+                        ChatDraftManager(dir.resolve("drafts"), scope), diagnostics = ChatDiagnostics(scope) { dir })
+                    for ((index, id) in listOf(a, b, c).withIndex()) {
+                        val chat = store.awaitLoaded().newConversation(id, roles[index].id, null, models[index].id)
+                        db.repo.insertConversation(chat)
+                    }
+                    residents = parent.children.toSet()
+                    withTimeout(30000) { block() }
+                }
+            }
+        } finally {
+            shell.close()
+            if (::service.isInitialized) service.cleanup()
+            parent.cancelAndJoin()
+            Dispatchers.resetMain()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    private suspend fun allow(from: Uuid = a, name: String = "B", to: Uuid = b) =
+        port.confirm(port.prepare(from, mapOf(name to to), "review and close", 3, 4))
+
+    private suspend fun chat(id: Uuid) = checkNotNull(service.getConversation(id))
+    private suspend fun send(id: Uuid = a) {
+        service.perform(id, ConversationAction.Send(text("personal-start")))
+        settle()
+    }
+    private suspend fun approve(id: Uuid, allowed: Boolean = true) {
+        val card = chat(id).pendingToolCalls.single()
+        assertTrue(service.handleToolApproval(id, card.approvalId, allowed).await())
+        settle()
+    }
+    private suspend fun settle() {
+        // Work runs without a page. Take temporary references only at the assertion barrier
+        // to exclude idle-eviction timers when joining post-turn and inbox children.
+        yield()
+        service.observeRunningIds().first { it.isEmpty() }
+        val ids = listOf(a, b, c)
+        ids.forEach(service::addConversationReference)
+        try {
+            while (true) {
+                val pending = parent.children.filterNot { it in residents }.toList()
+                if (pending.isEmpty()) break
+                pending.joinAll()
+            }
+        } finally {
+            ids.forEach(service::removeConversationReference)
+        }
+        check(service.errors.value.isEmpty()) { service.errors.value.joinToString { it.detail.toString() } }
+    }
+
+    @Test fun `normal conversation still uses configured fast route`() = fixture(metadata = true) {
+        store.update { it.copy(fastModelId = fast.id) }
+        send()
+        assertEquals(2, auxiliary.count { it.host == "other.invalid" && "personal-start" in it.body })
+        assertTrue(turns("beta").isEmpty())
+    }
+
+    private suspend fun checkMetadata(beforeConfirmation: Boolean, rebind: Boolean = false) {
+        if (rebind) store.update { it.copy(fastModelId = fast.id) }
+        val proposal = port.prepare(a, mapOf("B" to b), "check scope", 1)
+        if (!beforeConfirmation) port.confirm(proposal)
+        store.update {
+            if (rebind) it.copy(providers = listOf(main, other.copy(baseUrl = "https://changed.invalid/v1")))
+            else it.copy(fastModelId = fast.id)
+        }
+        if (beforeConfirmation) port.confirm(proposal)
+        send()
+        val remote = auxiliary.filter { it.host != "main.invalid" }
+        val counts = listOf("order-from-director", "beta-final-result", "Work report for receipt").map { mark ->
+            remote.count { mark in it.body }
+        }
+        println("auxiliary ${remote.map { it.host }} order/result/report=$counts")
+        assertEquals(1, turns("beta").size)
+        assertEquals(1, db.reopen(a).collaborationHistory().reports.size)
+        assertEquals(listOf(0, 0, 0), counts)
+        assertTrue(remote.isEmpty())
+    }
+
+    @Test fun `fast override during preview cannot take materials`() = fixture(true) { checkMetadata(true) }
+    @Test fun `fast override after confirmation cannot take materials`() = fixture(true) { checkMetadata(false) }
+    @Test fun `same fast model id with replaced endpoint cannot take materials`() = fixture(true) { checkMetadata(false, true) }
+    @Test fun `same confirmed route still generates suggestions and title`() = fixture(true) {
+        allow()
+        send()
+        assertTrue(auxiliary.all { it.host == "main.invalid" })
+        assertTrue(auxiliary.any { "TITLE" in it.body })
+        assertTrue(auxiliary.any { "SUGGEST" in it.body && "Work report for receipt" in it.body })
+    }
+
+    @Test fun `worker metadata remains enabled for its exact main route only`() = fixture(true) {
+        store.update { it.copy(fastModelId = models[1].id) }
+        allow()
+        send()
+        assertEquals(2, auxiliary.size)
+        assertTrue(auxiliary.all { it.model == "beta" && it.host == "main.invalid" &&
+            "order-from-director" in it.body && "beta-final-result" in it.body })
+        assertTrue(auxiliary.none { "Work report for receipt" in it.body })
+        assertTrue(auxiliary.any { "TITLE" in it.body })
+        assertTrue(auxiliary.any { "SUGGEST" in it.body })
+    }
+
+    @Test fun `a confirmation at a paused card is usable on the next personal send only`() = fixture {
+        script = { name, step -> if (name == "alpha" && step == 1) write else null }
+        send()
+        val grant = allow()
+        approve(a, false)
+        assertTrue(turns("alpha").all { ASSIGN_SESSION !in it.tools })
+        assertTrue(turns("beta").isEmpty())
+        assertEquals(0, writes.size)
+        script = { name, step -> if (name == "alpha" && step == 3) assign("B") else null }
+        send()
+        assertEquals(1, turns("beta").size)
+        assertEquals(grant, db.reopen(a).collaborationHistory().reports.single().assignment.grantId)
+    }
+
+    private suspend fun approvalCase(prior: Boolean, grantAtCard: Boolean, accepted: Boolean) {
+        if (prior) allow()
+        script = { model, step -> when {
+            model == "alpha" && step == 1 -> write
+            model == "alpha" && step == 2 -> assign("B")
+            else -> null
+        } }
+        send()
+        assertEquals(prior, ASSIGN_SESSION in turns("alpha").single().tools)
+        if (grantAtCard) allow()
+        approve(a, accepted)
+        val received = db.reopen(b).collaborationHistory().received.size
+        val reports = db.reopen(a).collaborationHistory().reports.size
+        val actual = listOf(writes.size, turns("beta").size, received, reports)
+        println("approval prior=$prior atCard=$grantAtCard accepted=$accepted writes/B requests/receipts/reports=$actual")
+        val dispatched = if (prior && !grantAtCard) 1 else 0
+        assertEquals(listOf(if (accepted) 1 else 0, dispatched, dispatched, dispatched), actual)
+        assertEquals(dispatched == 1, ASSIGN_SESSION in turns("alpha")[1].tools)
+    }
+
+    @Test fun `old approved card cannot start a new collaboration`() = fixture { approvalCase(false, true, true) }
+    @Test fun `old denied card cannot start a new collaboration`() = fixture { approvalCase(false, true, false) }
+    @Test fun `replacement scope cannot adopt a paused reply`() = fixture { approvalCase(true, true, true) }
+    @Test fun `approval without grant stays local`() = fixture { approvalCase(false, false, true) }
+    @Test fun `continuing an admitted approval keeps the grant`() = fixture { approvalCase(true, false, true) }
+
+    private suspend fun directorCase(interrupt: Boolean, background: Boolean = false) {
+        allow(b, "C", c)
+        allow()
+        script = { model, step -> when {
+            model == "beta" && step == 1 -> assign("C")
+            model == "beta" && step == 3 -> close
+            model == "gamma" && step == 1 -> if (background) start else write
+            model == "gamma" && step == 2 && background -> wait
+            model == "alpha" && step == 1 -> assign("B")
+            else -> null
+        } }
+        send(b)
+        val phase = port.observe(b).first().work.single().phase
+        assertEquals(if (background) WorkPhase.WAITING else WorkPhase.APPROVAL, phase)
+        if (interrupt) send()
+        val used = port.observe(a).first().grant?.dispatched
+        if (background) { shell.finish(); settle() } else approve(c)
+        val original = chat(b).collaborationHistory()
+        val actual = listOf(used, original.received.size, writes.size, original.reports.size, original.unresolved.size)
+        println("director interrupt=$interrupt background=$background A charges/B orders/C writes/B reports/unresolved=$actual")
+        assertEquals(listOf(0, 0, if (background) 0 else 1, 1, 0), actual)
+        assertTrue(port.observe(b).first().grant == null)
+        if (interrupt) {
+            assertTrue(chat(a).collaborationHistory().outgoing.single().rejected)
+            assertTrue("not accepted" in turns("alpha").last().body)
+        } else {
+            send()
+            assertEquals(1, db.reopen(a).collaborationHistory().reports.size)
+            assertEquals(1, db.reopen(b).collaborationHistory().received.size)
+        }
+    }
+
+    @Test fun `director waiting for approval is not an idle receiver`() = fixture { directorCase(true) }
+    @Test fun `director waiting for required exit is not an idle receiver`() = fixture { directorCase(true, true) }
+    @Test fun `closed director can be reused as worker`() = fixture { directorCase(false) }
+
+    private suspend fun revisionCase(id: Uuid) {
+        allow()
+        send()
+        val order = chat(b).collaborationHistory().received.single()
+        val node = chat(id).messageNodes.single { node ->
+            val origin = node.selectedCandidate?.inputOrigin
+            origin == order || origin is InputOrigin.Report
+        }
+        val input = node.selectedId
+        suspend fun version(candidate: Uuid) = checkNotNull(ContextHistory(chat(id)).statusFor(candidate)?.version)
+        suspend fun count() = if (id == a) db.repo.reportReceipts(setOf(order)).size
+            else db.repo.assignmentReceipts(setOf(order.call)).size
+        fun visible(chat: Conversation) = chat.collaborationHistory().let { it.received.size + it.reports.size }
+        val fork = checkNotNull(chat(id).fork(input, emptySet()) { it })
+        db.repo.insertFork(id, fork)
+        assertTrue(fork.collaborationHistory().localInputs.isEmpty())
+        assertFalse(port.observe(fork.id).first().active)
+        val before = count()
+        service.perform(id, ConversationAction.Edit(input, text("altered"), version = version(input)))
+        val edited = chat(id)
+        val revised = edited.messageNodes.single { it.id == node.id }
+        val copy = revised.selectedId
+        assertEquals(input, revised.selectedCandidate?.authored?.revised)
+        assertFalse(edited.turnAccess().canDirect)
+        assertTrue(edited.collaborationHistory().localInputs.isEmpty())
+        val after = count()
+        assertFalse(ContextHistory(edited).byId.getValue(copy).personalInput)
+        service.perform(id, ConversationAction.Select(node.id, node.selectIndex, version(copy)))
+        assertEquals(1, visible(chat(id)))
+        assertEquals(input, chat(id).collaborationHistory().localInputs[order]?.id)
+        service.perform(id, ConversationAction.Delete(input, HistoryActionScopes(chat(id)).truncation))
+        settle()
+        val reopened = db.reopen(id)
+        val evidence = listOf(before, after, visible(edited), count(), visible(reopened))
+        println("revisions report=${id == a} before/edited/selected/after delete/reopened=$evidence")
+        assertFalse(ContextHistory(reopened).byId.getValue(copy).personalInput)
+        assertEquals(listOf(1, 1, 0, 0, 0), evidence)
+        assertEquals(input, reopened.messageNodes.single { it.id == node.id }.selectedCandidate?.authored?.revised)
+        val peer = db.reopen(if (id == a) b else a).collaborationHistory()
+        val query = peer.query(CollaborationSnapshot())
+        val checked = query.resolve(db.repo.assignmentReceipts(setOf(order.call)), db.repo.reportReceipts(setOf(order)))
+        if (id == a) assertEquals(WorkPhase.VERIFY, checked.single().phase)
+        else assertTrue(checked.isEmpty())
+        assertEquals(0, visible(db.reopen(fork.id)))
+    }
+
+    @Test fun `report edit does not mint or replace delivery evidence`() = fixture { revisionCase(a) }
+    @Test fun `order edit does not mint or replace acceptance evidence`() = fixture { revisionCase(b) }
+
+    private suspend fun integrated(withdraw: Boolean) {
+        val grant = port.confirm(port.prepare(a, mapOf("B" to b, "C" to c), "verify once then repair and stop", 3, 4))
+        var quota: Pair<Int, Int>? = null
+        onInspect = { id -> if (id == a && writes.size == 2) {
+            val view = checkNotNull(port.observe(a).first().grant)
+            quota = view.dispatched to view.woken
+        } }
+        script = { model, n -> when (model) {
+            "alpha" -> when (n) {
+                1 -> assign("B", "build sha-v1")
+                3, 8 -> inspect
+                4 -> assign("C", "review artifact-v1 independently")
+                6 -> assign("B", "repair blocker after run 73")
+                9 -> close
+                else -> null
+            }
+            "beta" -> when (n) {
+                1, 7 -> write
+                2 -> start
+                3 -> wait
+                5 -> read
+                else -> null
+            }
+            else -> if (n == 1) inspect else null
+        } }
+        answer = { name, n -> when {
+            name == "beta" && n == 4 -> "progress-private-awaiting-CI"
+            name == "beta" && n == 6 -> "sha-v1 run 73 failed exit 7"
+            name == "beta" -> "repair-complete"
+            name == "gamma" -> "blocking-finding"
+            n == 10 -> "verified and closed"
+            else -> "yield"
+        } }
+        send()
+        assertEquals(0, writes.size)
+        assertEquals(2, turns("alpha").size)
+        assertEquals(1, turns("beta").size)
+        val oldCard = chat(b).pendingToolCalls.single().approvalId
+        approve(b)
+        assertEquals(listOf(b), writes)
+        assertEquals(WorkPhase.WAITING, port.observe(a).first().work.single().phase)
+        assertTrue(service.observeRunningIds().first().isEmpty())
+        assertEquals(4, turns("beta").size)
+        assertEquals(2, turns("alpha").size)
+        assertTrue(turns("gamma").isEmpty())
+        assertTrue(chat(a).collaborationHistory().reports.isEmpty())
+        if (withdraw) port.revoke(a, grant)
+        shell.finish()
+        settle()
+        if (withdraw) {
+            assertFalse(service.handleToolApproval(b, oldCard, true).await())
+            assertEquals(listOf(b), writes)
+            assertEquals(4, turns("beta").size)
+            assertEquals(2, turns("alpha").size)
+            assertTrue(db.reopen(a).collaborationHistory().reports.isEmpty())
+            return
+        }
+        assertEquals(7, turns("beta").size)
+        assertTrue("sha-v1 run 73" in turns("beta")[4].body)
+        assertTrue("private-build-log" in turns("beta")[5].body)
+        assertTrue("sha-v1 run 73 failed exit 7" in turns("alpha")[2].body)
+        assertTrue("artifact-v1" in turns("alpha")[3].body)
+        assertTrue("artifact-v1" in turns("gamma")[1].body)
+        assertTrue("blocking-finding" in turns("alpha")[5].body)
+        assertTrue("repair blocker after run 73" in turns("beta")[6].body)
+        assertFalse(service.handleToolApproval(b, oldCard, true).await())
+        assertEquals(listOf(b), writes)
+        approve(b)
+        val director = turns("alpha")
+        assertEquals(10, director.size)
+        assertEquals(8, turns("beta").size)
+        assertEquals(2, turns("gamma").size)
+        assertTrue(sent.filter { it.model != "beta" }.none {
+            "progress-private-awaiting-CI" in it.body || "private-build-log" in it.body
+        })
+        assertTrue(turns("beta").none { ASSIGN_SESSION in it.tools })
+        assertTrue(turns("gamma").none { ASSIGN_SESSION in it.tools })
+        assertTrue("repair-complete" in director[7].body && "artifact-v2" in director[8].body)
+        assertEquals(listOf(b, b), writes)
+        assertEquals(listOf(a to "artifact-v1", c to "artifact-v1", a to "artifact-v2"), reads)
+        assertEquals(3 to 4, quota)
+        assertFalse(port.observe(a).first().active)
+        val saved = db.reopen(a)
+        val calls = saved.messageNodes.last().selectedCandidate!!.calls.values
+        assertEquals(listOf("inspect", END_COLLABORATION), calls.map { it.declaration.name })
+        assertTrue(calls.all { it.result?.outcome == LocalResult.Outcome.SUCCESS })
+        val history = saved.collaborationHistory()
+        assertEquals(listOf(b, c, b), history.reports.map { it.assignment.receiver })
+        assertEquals(3, history.outgoing.size)
+        assertTrue(history.unresolved.isEmpty())
+        assertEquals(1, db.reopen(b).messageNodes.count { it.selectedCandidate?.inputOrigin == InputOrigin.Runtime })
+        println("workflow requests A/B/C=10/8/2, orders/wakes=$quota writes=${writes.size} reports=${history.reports.size}")
+    }
+
+    @Test fun `approval CI exit review repair and close on the real service`() = fixture { integrated(false) }
+    @Test fun `revocation during CI rejects late exit and spent approval`() = fixture { integrated(true) }
+}

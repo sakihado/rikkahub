@@ -165,6 +165,9 @@ internal class ConversationTurnCoordinator(
     }
 
     fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
+        // Only dequeue can start a new director visit. Capture before persistence or
+        // tool discovery suspends; re-check this exact grant at admission.
+        val grantAtStart = collaboration.directorGrant(session.id)
         val conversationId = session.id
         diagnostics.record(
             targetId = conversationId,
@@ -225,6 +228,7 @@ internal class ConversationTurnCoordinator(
                             session,
                             diagnostic = queued.diagnostic,
                             firstSend = firstSend,
+                            grantAtStart = grantAtStart,
                         )
                     } else null
                 }
@@ -446,6 +450,7 @@ internal class ConversationTurnCoordinator(
         firstSend: Boolean = false,
         confirmed: Conversation? = null,
         pendingStart: PendingTurnStart? = null,
+        grantAtStart: Uuid? = null,
     ): TurnOutcome {
         val conversationId = session.id
         val debugRequestId = diagnostic?.send ?: continuationReceipt
@@ -568,7 +573,7 @@ internal class ConversationTurnCoordinator(
                     "诊断授权范围已变化，请重新确认"
                 }
             }
-            val access = conversation.turnAccess(regenerateNodeId, claim, diagnostic)
+            val access = conversation.turnAccess(regenerateNodeId, claim, diagnostic, grantAtStart)
             val turn = requestFactory.createContext(
                 inputs, conversation,
                 live = {
@@ -627,7 +632,7 @@ internal class ConversationTurnCoordinator(
                     messages = history,
                     processingStatus = session.processingStatus,
                     takePendingParts = session.inbox::takeNotices,
-                    executorTools = executors,
+                    executorTools = executors.tools,
                     prepareContext = maintenance::prepare,
                     validateBudget = maintenance::validateBudget,
                 )
@@ -637,11 +642,13 @@ internal class ConversationTurnCoordinator(
                 diagnostic = diagnostic != null,
                 approvalHandler = if (access.canDirect) turnApprovalHandler(conversationId) else NoOpTurnApprovalHandler,
                 senderName = senderName,
-                resumeTarget = turn.resumeTarget(executors),
+                resumeTarget = turn.resumeTarget(executors.tools),
                 reasoning = turn.options?.reasoning,
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
-                    postTurnCoordinator.onTurnCompleted(conversationId, turn.scope.memoryId != null, committed)
+                    postTurnCoordinator.onTurnCompleted(
+                        conversationId, turn.scope.memoryId != null, committed, executors.metadataTarget,
+                    )
                 },
             )
         }
@@ -747,12 +754,14 @@ internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Setting
  * permission to dispatch *another* conversation never comes from an approval receipt. */
 internal class TurnAccess(
     val origin: InputOrigin?, val opening: Uuid?, val diagnostic: Boolean, val regenerated: Boolean,
+    val newDirectorGrant: Uuid?,
 ) {
     val canDirect = !diagnostic && origin == InputOrigin.User
 }
 
 internal fun Conversation.turnAccess(
     regenerate: Uuid? = null, claim: ReplyClaim? = null, diagnostic: DiagnosticDispatch? = null,
+    grantAtStart: Uuid? = null,
 ): TurnAccess {
     val reply = regenerate ?: claim?.node?.id ?: replyNode?.id
     val position = if (reply == null) messageNodes.size else messageNodes.indexOfFirst { it.id == reply }
@@ -760,5 +769,6 @@ internal fun Conversation.turnAccess(
     val continued = if (regenerate == null) messageNodes.getOrNull(position)?.selectedCandidate else null
     val origin = opening?.inputOrigin.takeIf { continued == null ||
         !continued.questionRemoved && continued.questionId == opening?.id }
-    return TurnAccess(origin, opening?.id, diagnostic != null || continued?.execution?.diagnostic == true, regenerate != null)
+    return TurnAccess(origin, opening?.id, diagnostic != null || continued?.execution?.diagnostic == true,
+        regenerate != null, grantAtStart.takeIf { reply == null && origin == InputOrigin.User })
 }

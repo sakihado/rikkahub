@@ -26,8 +26,7 @@ internal class OriginalHistory(
      * the original identity and the receiving database row. Text matches alone prove nothing. */
     fun assignments(calls: Set<Uuid>): List<InputOrigin.Assignment> = calls.chunked(500).flatMap { batch ->
         openings("candidate_id IN (${batch.joinToString { "?" }})", batch.map(Uuid::toString)) { id, input ->
-            val order = input.origin as? InputOrigin.Assignment
-            order?.takeIf { it.receiver == id && it.call == input.id }
+            input.receiptIn(id) as? InputOrigin.Assignment
         }
     }
 
@@ -38,8 +37,8 @@ internal class OriginalHistory(
             // Use the sender index. The receiver ID is just a prefilter on input rows.
             openings("conversation_id = ? AND instr(payload, ?) > 0",
                 listOf(sender.toString(), receiver.toString())) { id, input ->
-                val report = input.origin as? InputOrigin.Report
-                report?.takeIf { it.assignment.sender == id && it.assignment in orders }
+                val report = input.receiptIn(id) as? InputOrigin.Report
+                report?.takeIf { it.assignment in orders }
             }
         }
 

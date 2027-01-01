@@ -39,9 +39,6 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.HistoryInput
-import me.rerere.rikkahub.data.model.InputOrigin
-import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.service.CollaborationEndpoint
 import me.rerere.rikkahub.service.CollaborationPeer
 import me.rerere.rikkahub.service.CollaborationProposal
@@ -117,17 +114,11 @@ internal fun SessionCollaborationSheet(
         if (peer == null) error = R.string.collaboration_lookup_failed else onOpen(peer)
     }
     val records = remember(history, snapshot, receipts) { history.records(snapshot, receipts) }
-    // Show only this side's own material, not a fetched transcript of the peer.
-    val localText = remember(chat.messageNodes) {
-        chat.messageNodes.mapNotNull { node ->
-            val input = node.selectedCandidate?.originals?.singleOrNull() as? HistoryInput ?: return@mapNotNull null
-            val order = when (val origin = input.origin) {
-                is InputOrigin.Report -> origin.assignment
-                is InputOrigin.Assignment -> origin
-                else -> return@mapNotNull null
-            }
-            order to input.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-        }.toMap()
+    // Use precisely the same validated openings for status and local text.
+    val localText = remember(history) {
+        history.localInputs.mapValues { (_, input) ->
+            input.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+        }
     }
     ModalBottomSheet(
         sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),

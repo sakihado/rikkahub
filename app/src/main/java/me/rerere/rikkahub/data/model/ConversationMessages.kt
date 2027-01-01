@@ -119,7 +119,9 @@ internal fun Conversation.editMessage(
         // A diagnostic replacement of a preset USER row is itself delegated, never personal.
         val origin = if (candidate.role == MessageRole.USER && delegatedBy != null) {
             InputOrigin.Delegated(delegatedBy)
-        } else candidate.inputOrigin
+        } else candidate.inputOrigin?.takeUnless { it is InputOrigin.Assignment || it is InputOrigin.Report }
+        // An edit of a delivered message is an authored quotation linked to its source,
+        // not another opening from the sender or a personal instruction.
         val next = if (origin != null) {
             HistoryCandidate.input(HistoryInput(origin, parts))
         } else {

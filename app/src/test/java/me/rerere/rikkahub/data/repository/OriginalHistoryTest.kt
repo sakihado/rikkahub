@@ -6,11 +6,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.context.encodedOriginal
+import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.context.OriginalRef
 import me.rerere.rikkahub.data.ai.context.original
 import me.rerere.rikkahub.data.ai.context.version
@@ -24,6 +28,7 @@ import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.ReportSource
 import me.rerere.rikkahub.data.model.ResponseBlock
 import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.rikkahub.data.model.appendOriginals
@@ -31,6 +36,7 @@ import me.rerere.rikkahub.service.ConversationSession
 import me.rerere.rikkahub.service.InboxTurn
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.service.asHistoryInput
+import me.rerere.rikkahub.service.collaborationHistory
 import me.rerere.rikkahub.service.attachmentUrls
 import me.rerere.rikkahub.service.diffRemovedReferences
 import me.rerere.rikkahub.service.toolArchiveIds
@@ -62,6 +68,44 @@ class OriginalHistoryTest {
 
     private fun isolated(test: suspend HistoryDatabase.() -> Unit) = runTest {
         HistoryDatabase().use { it.create(); it.test() }
+    }
+
+    @Test fun `legacy reports remain readable but neither old edits nor copied fields prove receipt`() = isolated {
+        val sender = initial.id
+        val receiver = Uuid.random()
+        val order = InputOrigin.Assignment(Uuid.random(), sender, answer.id, run, "branch", Uuid.random(), receiver)
+        val result = ReportSource(order.call, Uuid.random(), Uuid.random(), Uuid.random(), AssistantStopReason.COMPLETED)
+        val report = HistoryInput(InputOrigin.Report(order, result), question.parts)
+        val old = report.encodedOriginal()
+        assertFalse("\"receipt\"" in old)
+        val copy = report.copy(id = Uuid.random())
+        val node = Uuid.random()
+        val legacy = initial.addCandidate(node, HistoryCandidate.input(report)).addCandidate(node, HistoryCandidate.input(copy))
+        repo.insertConversation(legacy)
+        val loaded = reopen(sender)
+        assertEquals(legacy.messageNodes, loaded.messageNodes)
+        assertEquals(old, loaded.messageNodes.last().candidates!!.first().originals.single().encodedOriginal())
+        assertTrue(repo.reportReceipts(setOf(order)).isEmpty())
+        assertTrue(loaded.collaborationHistory().reports.isEmpty())
+        assertTrue(loaded.collaborationHistory().localInputs.isEmpty())
+        val last = loaded.messageNodes.last()
+        for ((index, row) in listOf(report, copy).withIndex()) {
+            val branch = loaded.copy(messageNodes = loaded.messageNodes.dropLast(1) + last.copy(selectIndex = index))
+            assertFalse(ContextHistory(branch).byId.getValue(row.id).personalInput)
+            assertTrue(branch.collaborationHistory().reports.isEmpty())
+        }
+
+        val genuine = report.copy(origin = InputOrigin.Report(order, result, report.id))
+        val copied = genuine.copy(id = Uuid.random())
+        assertEquals(genuine.origin, genuine.receiptIn(sender))
+        assertNull(copied.receiptIn(sender))
+        assertNull(genuine.receiptIn(Uuid.random()))
+        val workerCopy = HistoryInput(order, question.parts)
+        assertNull(workerCopy.receiptIn(receiver))
+        val worker = Conversation.ofId(receiver).addCandidate(Uuid.random(), HistoryCandidate.input(workerCopy))
+        repo.insertConversation(worker)
+        assertTrue(reopen(receiver).collaborationHistory().received.isEmpty())
+        assertTrue(repo.assignmentReceipts(setOf(order.call)).isEmpty())
     }
 
     @Test fun debugSamplesPersistAsAuthoredMaterialNotPersonalInputOrModelUsage() = isolated {

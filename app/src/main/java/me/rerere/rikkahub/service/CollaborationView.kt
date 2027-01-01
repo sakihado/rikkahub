@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ExecutionStart
+import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.selectedCandidate
@@ -128,6 +129,7 @@ internal data class CollaborationHistory(
     val received: List<InputOrigin.Assignment>,
     val reports: List<InputOrigin.Report>,
     val outgoing: List<DispatchSite>,
+    val localInputs: Map<InputOrigin.Assignment, HistoryInput>,
 ) {
     val unresolved get() = outgoing.filter { site -> !site.rejected && reports.none { site.matches(it.assignment) } }
 
@@ -173,11 +175,19 @@ internal fun Conversation.collaborationHistory(): CollaborationHistory {
     val received = mutableListOf<InputOrigin.Assignment>()
     val reports = mutableListOf<InputOrigin.Report>()
     val outgoing = mutableListOf<DispatchSite>()
+    val inputs = mutableMapOf<InputOrigin.Assignment, HistoryInput>()
     for (node in messageNodes) {
         val candidate = node.selectedCandidate ?: continue
-        when (val origin = candidate.inputOrigin) {
-            is InputOrigin.Assignment -> if (origin.receiver == id) received.add(origin)
-            is InputOrigin.Report -> if (origin.assignment.sender == id) reports.add(origin)
+        val input = candidate.originals.singleOrNull() as? HistoryInput
+        if (input != null) when (val origin = input.receiptIn(id)) {
+            is InputOrigin.Assignment -> {
+                received.add(origin)
+                inputs[origin] = input
+            }
+            is InputOrigin.Report -> {
+                reports.add(origin)
+                inputs[origin.assignment] = input
+            }
             else -> Unit
         }
         for ((call, item) in candidate.calls) {
@@ -190,5 +200,5 @@ internal fun Conversation.collaborationHistory(): CollaborationHistory {
             outgoing.add(DispatchSite(id, candidate.id, execution, run.branchKey, call, scope, rejected))
         }
     }
-    return CollaborationHistory(received, reports, outgoing)
+    return CollaborationHistory(received, reports, outgoing, inputs)
 }

@@ -41,6 +41,11 @@ sealed interface InputOrigin {
         @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
         val result: ReportSource? = null,
+        // Old reports and their edits had identical provenance. Keep them readable,
+        // but never infer a delivery identity from their text or position.
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val receipt: Uuid? = null,
     ) : InputOrigin
 }
 
@@ -63,6 +68,13 @@ data class HistoryInput(
     override val id: Uuid = Uuid.random(),
     override val at: Instant = Clock.System.now(),
 ) : HistoryOriginal {
+    /** Origin is provenance, not a receipt. The same material can be edited or forked. */
+    fun receiptIn(conversation: Uuid): InputOrigin? = when (val source = origin) {
+        is InputOrigin.Assignment -> source.takeIf { it.receiver == conversation && it.call == id }
+        is InputOrigin.Report -> source.takeIf { it.assignment.sender == conversation && it.receipt == id }
+        else -> null
+    }
+
     init {
         require(parts.isNotEmpty())
         require(parts.all { it.isMaterial() && (it is UIMessagePart.Notice) == (origin == InputOrigin.Runtime) })
