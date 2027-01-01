@@ -587,15 +587,7 @@ internal class ChatService(
             }
             is ConversationAction.Send -> {
                 if (diagnostic != null) submit(id, action, diagnostic)
-                else return sessionManager.withSession(id) { session ->
-                    require(!action.parts.isEmptyInputMessage())
-                    val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
-                    val receipt = session.enqueuePersonal(input) {
-                        initializeSession(session, newConversationAssistantId = action.assistantId, projectId = action.projectId)
-                    }
-                    dispatchInbox(id)
-                    ActionResult(queue = receipt)
-                }
+                else return sendPersonal(id, action)
             }
             is ConversationAction.EditQueued -> return changeQueue(id, action.itemId, action.parts, requestId)
             is ConversationAction.RemoveQueued -> return changeQueue(id, action.itemId, null, requestId)
@@ -740,6 +732,20 @@ internal class ChatService(
         dispatchInbox(conversationId)
     }
 
+    private suspend fun sendPersonal(id: Uuid, action: ConversationAction.Send): ActionResult {
+        // Sample before waiting for initialization, the writer or any earlier approval.
+        val submittedGrant = collaboration.directorGrant(id)
+        require(!action.parts.isEmptyInputMessage())
+        val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
+        return sessionManager.withSession(id) { session ->
+            val receipt = session.enqueuePersonal(input, submittedGrant = submittedGrant) {
+                initializeSession(session, newConversationAssistantId = action.assistantId, projectId = action.projectId)
+            }
+            dispatchInbox(id)
+            ActionResult(queue = receipt)
+        }
+    }
+
     private fun sendDelegated(
         conversationId: Uuid,
         content: List<UIMessagePart>,
@@ -757,6 +763,7 @@ internal class ChatService(
     }
 
     override fun enqueueVoiceMessage(conversationId: Uuid, text: String): Deferred<String?> {
+        val submittedGrant = collaboration.directorGrant(conversationId)
         val session = sessionManager.getOrCreate(conversationId)
         val reply = CompletableDeferred<String?>()
         synchronized(session) {
@@ -768,7 +775,7 @@ internal class ChatService(
                 context.getString(R.string.chat_page_voice_tools_before_resume)
             }
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), reply = reply)
+            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), reply = reply, submittedGrant = submittedGrant)
             dispatchInbox(conversationId)
         }
         return reply

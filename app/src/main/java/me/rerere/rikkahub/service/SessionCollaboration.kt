@@ -65,7 +65,10 @@ internal class CollaborationProposal internal constructor(
 
 /** One decision for tools and optional post-turn requests. The grant may already be
  * closed by the time post-processing runs, even on an ordinary-looking director reply. */
-internal class TurnExecutors(val tools: List<Tool>, val metadataTarget: String?)
+internal class TurnExecutors(val tools: List<Tool>, private val controlled: Boolean, private val mainTarget: String) {
+    fun metadataTarget(committed: Conversation): String? =
+        mainTarget.takeIf { controlled || committed.requiresBoundMetadata() }
+}
 
 /** One owner per application, not per chat page or cached session. This is intentionally not a
  * ConversationAction: neither Web, diagnostics, restored history nor a tool can confirm a grant. */
@@ -288,10 +291,7 @@ internal class SessionCollaboration(
      * but does not inherit personal-only diagnostics, approval interception or subagents. */
     suspend fun executors(session: ConversationSession, access: TurnAccess, turn: ChatTurnContext): TurnExecutors {
         val base = turn.executorsForTurn(!access.canDirect)
-        fun bind(tools: List<Tool>, controlled: Boolean): TurnExecutors {
-            val key = if (controlled || turn.inputSource.containsCollaborationMaterial()) turn.target.requestKey else null
-            return TurnExecutors(tools, key)
-        }
+        fun bind(tools: List<Tool>, controlled: Boolean) = TurnExecutors(tools, controlled, turn.target.requestKey)
         val opening = access.opening ?: return bind(base, false)
         val visit = synchronized(this) {
             if (access.diagnostic || access.regenerated) null else {

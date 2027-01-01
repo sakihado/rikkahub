@@ -139,7 +139,8 @@ class ConversationInboxTest {
     fun `editing a voice message preserves its reply observer and queue position`() {
         val queue = ConversationInbox()
         val reply = CompletableDeferred<String?>()
-        queue.enqueue(text("original"), reply = reply)
+        val grant = Uuid.random()
+        queue.enqueue(text("original"), reply = reply, submittedGrant = grant)
         queue.enqueue(text("later"))
         val id = queue.state.value.messages.first().id
         queue.beginEdit(id)
@@ -148,6 +149,7 @@ class ConversationInboxTest {
         val dispatched = queue.nextMessage()!!
         assertEquals(text("edited"), dispatched.parts)
         assertTrue(dispatched.reply === reply)
+        assertEquals(grant, dispatched.submittedGrant)
         assertFalse(reply.isCompleted)
         assertEquals(text("later"), queue.nextMessage()!!.parts)
     }

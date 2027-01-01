@@ -47,14 +47,18 @@ class ConversationCheckpointPersistenceTest {
         }
         try {
             open { h ->
-                enqueuePersonal(a)
+                val grant = Uuid.random()
+                enqueuePersonal(a, submittedGrant = grant)
                 enqueuePersonal(b)
+                assertEquals(grant, inbox.state.value.messages.first().submittedGrant)
+                assertEquals(listOf(a, b), h.conversationRepo.readQueue(id))
                 assertTrue(h.conversationRepo.hasFileReference(shared))
                 assertTrue(committed.value.messageNodes.isEmpty())
                 assertEquals(a.id, take().id)
             }
             open { h ->
                 assertEquals(listOf(a, b), inbox.state.value.messages.map { it.durable() })
+                assertTrue(inbox.state.value.messages.all { it.submittedGrant == null })
                 repeat(2) { assertEquals(null, inbox.takeNext()) }
                 val input = take()
                 h.execSql("CREATE TRIGGER block_remove BEFORE DELETE ON conversation_queue BEGIN SELECT RAISE(ABORT,'fail'); END")
@@ -103,10 +107,12 @@ class ConversationCheckpointPersistenceTest {
                 val held = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
                 assertEquals(QueueReceipt.REMOVED, changeQueued(held, null, null))
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
-                enqueuePersonal(a.copy(id = Uuid.random()))
+                enqueuePersonal(a.copy(id = Uuid.random()), submittedGrant = Uuid.random())
                 val edited = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
+                assertTrue(edited.submittedGrant != null)
                 assertEquals(QueueReceipt.TRANSIENT, changeQueued(edited, revised.parts, "debug"))
                 assertTrue(inbox.state.value.messages.single().isDelegated)
+                assertEquals(null, inbox.state.value.messages.single().submittedGrant)
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
             }
             open { h ->

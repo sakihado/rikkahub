@@ -351,6 +351,160 @@ class CollaborationServiceTest {
     @Test fun `approval without grant stays local`() = fixture { approvalCase(false, false, true) }
     @Test fun `continuing an admitted approval keeps the grant`() = fixture { approvalCase(true, false, true) }
 
+    private enum class GrantTiming { NONE, BEFORE, AFTER, REPLACED }
+
+    /** The approval continuation and the input behind it are two different starts. */
+    private fun queuedAtCard(
+        timing: GrantTiming, approved: Boolean = false, edit: Boolean = false, restore: Boolean = false,
+    ) = fixture {
+        script = { model, step -> when {
+            model == "alpha" && step == 1 -> write
+            model == "alpha" && step == 3 -> assign("B", "queued-old-task")
+            else -> null
+        } }
+        send()
+        assertEquals(1, chat(a).pendingToolCalls.size)
+        if (timing == GrantTiming.BEFORE || timing == GrantTiming.REPLACED) allow()
+        val queued = service.perform(a, ConversationAction.Send(text("queued-before-card-decision")))
+        settle()
+        assertEquals(QueueReceipt.ACCEPTED, queued.queue)
+        val id = db.repo.readQueue(a).single().id
+        if (restore) {
+            service.cleanup().getOrThrow()
+            service.initialize(a)
+            val restored = service.getInboxFlow(a).value
+            assertTrue(restored.paused)
+            assertEquals(id, restored.messages.single().id)
+            assertFalse(port.observe(a).first().active)
+        }
+        if (timing == GrantTiming.AFTER || timing == GrantTiming.REPLACED) allow()
+        val grant = port.observe(a).first().grant
+        if (edit) {
+            checkNotNull(service.beginEditQueuedMessage(a, id))
+            service.perform(a, ConversationAction.EditQueued(id, text("edited-in-place")))
+            assertEquals(id, db.repo.readQueue(a).single().id)
+        }
+        assertEquals(1, turns("alpha").size)
+        assertTrue(turns("beta").isEmpty())
+        approve(a, approved)
+        if (restore) {
+            assertEquals(2, turns("alpha").size)
+            assertTrue(service.getInboxFlow(a).value.paused)
+            service.perform(a, ConversationAction.ResumeQueue)
+            settle()
+        }
+        val requests = turns("alpha")
+        assertTrue(db.repo.readQueue(a).isEmpty())
+        assertEquals(if (approved) listOf(a) else emptyList<Uuid>(), writes)
+        assertFalse(ASSIGN_SESSION in requests[1].tools)
+        assertTrue((if (edit) "edited-in-place" else "queued-before-card-decision") in requests[2].body)
+        suspend fun counts() = listOf(turns("beta").size, chat(b).collaborationHistory().received.size,
+            chat(a).collaborationHistory().reports.size)
+        val old = counts()
+        println("queue $timing approve=$approved edit=$edit restore=$restore tools=${requests.map { ASSIGN_SESSION in it.tools }} old=$old")
+        val eligible = timing == GrantTiming.BEFORE
+        assertEquals(List(3) { if (eligible) 1 else 0 }, old)
+        assertEquals(eligible, ASSIGN_SESSION in requests[2].tools)
+        if (!eligible && grant != null) {
+            assertEquals(0, port.observe(a).first().grant?.dispatched)
+            script = { model, step -> if (model == "alpha" && step == 4) assign("B", "fresh-task") else null }
+            send()
+            assertTrue("fresh-task" in turns("beta").single().body)
+            println("queue $timing approve=$approved edit=$edit restore=$restore fresh=${counts()}")
+            assertEquals(listOf(1, 1, 1), counts())
+        }
+        val orders = db.reopen(b).collaborationHistory().received
+        val reports = db.reopen(a).collaborationHistory().reports
+        assertEquals(listOfNotNull(grant?.id), orders.map { it.grantId })
+        assertEquals(orders, reports.map { it.assignment })
+    }
+
+    @Test fun `queued before grant and old card approved`() = queuedAtCard(GrantTiming.AFTER, approved = true)
+    @Test fun `queued before grant and old card denied`() = queuedAtCard(GrantTiming.AFTER)
+    @Test fun `queued before replacement grant`() = queuedAtCard(GrantTiming.REPLACED)
+    @Test fun `queued without grant stays local`() = queuedAtCard(GrantTiming.NONE)
+    @Test fun `queued under unchanged grant can dispatch`() = queuedAtCard(GrantTiming.BEFORE)
+    @Test fun `editing old queue item does not adopt a grant`() = queuedAtCard(GrantTiming.AFTER, edit = true)
+    @Test fun `editing an admitted item preserves its own grant`() = queuedAtCard(GrantTiming.BEFORE, edit = true)
+    @Test fun `restored queue resume cannot adopt replacement grant`() =
+        queuedAtCard(GrantTiming.REPLACED, edit = true, restore = true)
+
+    private enum class OrderChange { ORIGINAL, EDIT, REPLACE, DELETE, EDIT_AND_DELETE }
+
+    /** No new personal turn: a runtime notice can cause metadata to sample earlier materials. */
+    private fun noticeAfterOrder(
+        change: OrderChange, reload: Boolean = false, fork: Boolean = false, sameRoute: Boolean = false,
+    ) = fixture(metadata = true) {
+        store.update { it.copy(fastModelId = fast.id) }
+        val result = "result-for-first-order-only"
+        answer = { model, n -> if (model == "beta" && n == 1) result else "not-sensitive" }
+        val grant = allow()
+        send()
+        assertTrue(auxiliary.isEmpty())
+        val order = chat(b).collaborationHistory().received.single()
+        assertEquals(order, chat(a).collaborationHistory().reports.single().assignment)
+        port.revoke(a, grant)
+        val node = chat(b).messageNodes.first()
+        suspend fun version(id: Uuid) = checkNotNull(ContextHistory(chat(b)).statusFor(id)?.version)
+        if (change != OrderChange.ORIGINAL && change != OrderChange.DELETE) {
+            val original = node.currentMessage.toText()
+            val replacement = if (change == OrderChange.REPLACE) "other text" else "$original [reviewed]"
+            service.perform(b, ConversationAction.Edit(order.call, text(replacement), version = version(order.call)))
+            val revision = chat(b).messageNodes.first().selectedId
+            assertFalse(ContextHistory(chat(b)).byId.getValue(revision).personalInput)
+            if (change == OrderChange.EDIT_AND_DELETE) {
+                service.perform(b, ConversationAction.Select(node.id, node.selectIndex, version(revision)))
+            }
+        }
+        val removed = change == OrderChange.EDIT_AND_DELETE || change == OrderChange.DELETE
+        if (removed) service.perform(b, ConversationAction.Delete(order.call, HistoryActionScopes(chat(b)).truncation))
+        settle()
+        val subject = if (fork) {
+            val source = chat(b)
+            val copy = checkNotNull(source.fork(source.messageNodes.last().selectedId, emptySet()) { it })
+            db.repo.insertFork(b, copy.copy(title = ""))
+            copy.id
+        } else b
+        if (reload) {
+            service.cleanup().getOrThrow()
+            service.initialize(subject)
+        }
+        assertFalse(port.observe(subject).first().active)
+        assertTrue(auxiliary.isEmpty())
+        if (sameRoute) store.update { it.copy(fastModelId = models[1].id) }
+        service.postNotice(subject, "ordinary-task", UIMessagePart.Notice("ordinary", "unrelated-background-notice"))
+        settle()
+        val primary = turns("beta")
+        assertEquals(2, primary.size)
+        assertTrue("unrelated-background-notice" in primary.last().body)
+        assertTrue(primary.all { it.host == "main.invalid" && ASSIGN_SESSION !in it.tools })
+        val external = sent.filter { it.host == "other.invalid" }
+        val hits = listOf("order-from-director", result).map { marker -> external.count { marker in it.body } }
+        val records = db.repo.assignmentReceipts(setOf(order.call))
+        val saved = db.reopen(subject)
+        println("notice $change reload=$reload fork=$fork same=$sameRoute B=${primary.size} aux=${auxiliary.size} " +
+            "external=${external.size} order/result=$hits receipts=${records.size} selected=${saved.collaborationHistory().received.size}")
+        assertEquals(if (removed) emptyList() else listOf(order), records)
+        assertEquals(if (change == OrderChange.ORIGINAL && !fork) 1 else 0, saved.collaborationHistory().received.size)
+        assertEquals(1, saved.messageNodes.count { it.selectedCandidate?.inputOrigin == InputOrigin.Runtime })
+        assertEquals(listOf(order), db.reopen(a).collaborationHistory().reports.map { it.assignment })
+        assertEquals(listOf(0, 0), hits)
+        assertTrue(external.isEmpty())
+        assertEquals(if (sameRoute) 2 else 0, auxiliary.size)
+        if (sameRoute) assertTrue(auxiliary.all { it.model == "beta" && result in it.body })
+    }
+
+    @Test fun `notice with original order`() = noticeAfterOrder(OrderChange.ORIGINAL)
+    @Test fun `notice with revised order`() = noticeAfterOrder(OrderChange.EDIT)
+    @Test fun `notice with unrelated replacement and retained answer`() = noticeAfterOrder(OrderChange.REPLACE)
+    @Test fun `notice after deleting just the order`() = noticeAfterOrder(OrderChange.DELETE)
+    @Test fun `notice with revision after deleting its original`() = noticeAfterOrder(OrderChange.EDIT_AND_DELETE)
+    @Test fun `notice after reloading orphaned order answer`() = noticeAfterOrder(OrderChange.DELETE, reload = true)
+    @Test fun `notice in reloaded fork with original and revision`() =
+        noticeAfterOrder(OrderChange.EDIT, reload = true, fork = true)
+    @Test fun `notice can still use same route for revised material`() =
+        noticeAfterOrder(OrderChange.EDIT_AND_DELETE, reload = true, sameRoute = true)
+
     private suspend fun directorCase(interrupt: Boolean, background: Boolean = false) {
         allow(b, "C", c)
         allow()

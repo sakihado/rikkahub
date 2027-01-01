@@ -44,11 +44,14 @@ data class QueuedMessage(
     internal val assignment: InputOrigin.Assignment? = null,
     internal val savedPersonal: Boolean = false,
     internal val delivery: HistoryInput? = null,
+    // Upper bound on eligibility, not authority. Neither durable() nor restore carries it.
+    internal val submittedGrant: Uuid? = null,
 ) : InboxItem {
     val debugRequestId get() = diagnostic?.send
     val editedBy get() = diagnostic?.edit
     val isDelegated get() = diagnostic != null || assignment != null || delivery != null
     init {
+        require(submittedGrant == null || !isDelegated)
         if (delivery != null) {
             require(delivery.origin is InputOrigin.Report || delivery.origin == InputOrigin.Runtime)
             require(id == delivery.id && parts == delivery.parts && assignment == null && answer &&
@@ -164,10 +167,11 @@ class ConversationInbox {
     internal fun emptyPause(): Long? = stopNumber.takeIf { state.value.paused && state.value.messages.isEmpty() }
 
     @Synchronized
-    internal fun accepted(input: QueuedInput, resume: Long?): QueueReceipt {
+    internal fun accepted(input: QueuedInput, resume: Long?, submittedGrant: Uuid?): QueueReceipt {
         val current = state.value
         mutableState.value = current.copy(
-            items = current.items + QueuedMessage(input.id, input.parts, input.answer, savedPersonal = true),
+            items = current.items + QueuedMessage(input.id, input.parts, input.answer,
+                savedPersonal = true, submittedGrant = submittedGrant),
             paused = current.paused && (resume == null || resume != emptyPause()),
         )
         return if (state.value.paused) QueueReceipt.PAUSED else QueueReceipt.ACCEPTED
@@ -179,6 +183,7 @@ class ConversationInbox {
         answer: Boolean = true,
         reply: CompletableDeferred<String?>? = null,
         diagnostic: DiagnosticDispatch? = null,
+        submittedGrant: Uuid? = null,
     ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
@@ -190,6 +195,7 @@ class ConversationInbox {
                 answer = answer,
                 reply = reply,
                 diagnostic = diagnostic,
+                submittedGrant = submittedGrant,
             ),
         )
     }
@@ -275,6 +281,7 @@ class ConversationInbox {
                 if (it.id == id) {
                     previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false,
                         diagnostic = editor?.let { DiagnosticDispatch(previous.debugRequestId, it) } ?: previous.diagnostic,
+                        submittedGrant = previous.submittedGrant.takeIf { editor == null },
                         savedPersonal = previous.savedPersonal && editor == null)
                 } else {
                     it

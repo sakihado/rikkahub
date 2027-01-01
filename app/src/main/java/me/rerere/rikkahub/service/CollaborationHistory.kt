@@ -2,6 +2,7 @@ package me.rerere.rikkahub.service
 
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UserOrigin
 import me.rerere.rikkahub.data.ai.branchKey
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ExecutionStart
@@ -18,15 +19,41 @@ import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.model.settlement
 import kotlin.uuid.Uuid
 
-/** Optional metadata can include an earlier order or report, including on a runtime wake.
- * Do not infer this from a live grant: end_collaboration can already have removed it. */
-internal fun Conversation.containsCollaborationMaterial() = messageNodes.any { node ->
-    val entry = node.selectedCandidate ?: return@any false
-    when (entry.inputOrigin) {
-        is InputOrigin.Assignment, is InputOrigin.Report -> true
-        else -> entry.calls.values.any { it.declaration.name == ASSIGN_SESSION && it.declaration.executionScope != null }
+/** Optional metadata reads the completed branch, not just the latest opening. A selected
+ * answer can still refer to an unselected question, and an edit can quote another edit.
+ * Only follow evidence here: this classification never establishes receipt or authority. */
+internal fun Conversation.requiresBoundMetadata(): Boolean {
+    // Questions precede replies, and edits append alternatives. Only admit a candidate
+    // once both its sources are known safe. A missing/deleted link stays unproven.
+    val ordinary = hashSetOf<Uuid>()
+    for (node in messageNodes) {
+        val candidates = node.candidates
+        if (candidates == null) {
+            if (node.currentMessage.originalSite?.origin.isCollaboration()) return true
+            continue
+        }
+        for (entry in candidates) {
+            if (entry.questionRemoved || entry.questionId?.let { it !in ordinary } == true) continue
+            if (entry.authored?.revised?.let { it !in ordinary } == true) continue
+            if (entry.hasCollaborationSource()) continue
+            ordinary.add(entry.id)
+        }
+        if (node.selectedId !in ordinary) return true
+    }
+    return false
+}
+
+private fun HistoryCandidate.hasCollaborationSource(): Boolean {
+    val source = inputOrigin
+    if (source is InputOrigin.Assignment || source is InputOrigin.Report || imported?.origin.isCollaboration()) return true
+    return calls.values.any { call ->
+        val name = call.declaration.name
+        call.declaration.executionScope != null &&
+            (name == ASSIGN_SESSION || name == WAIT_BACKGROUND || name == END_COLLABORATION)
     }
 }
+
+private fun UserOrigin?.isCollaboration() = this == UserOrigin.ASSIGNMENT || this == UserOrigin.REPORT
 
 /** Recheck the actual issuer and its acknowledgement, not just the original proposal prefix.
  * Other results may already have appended new turns. A missing acknowledgement stays unknown. */

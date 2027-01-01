@@ -678,6 +678,7 @@ class ConversationSession(
     internal suspend fun enqueuePersonal(
         input: QueuedInput,
         expected: Int = incarnation,
+        submittedGrant: Uuid? = null,
         initialize: suspend () -> Unit = {},
     ): QueueReceipt {
         // Only the pause observed at submission may be lifted. Loading, waiting for another
@@ -690,7 +691,7 @@ class ConversationSession(
                 check(expected == incarnation && isInitialized && !deleted)
                 if (!existsInDatabase) flushLocked(ConversationWriteReason.USER_EDIT, {}, retainDraft = true)
                 store.changeQueue(id, null, input)
-                inbox.accepted(input, resume)
+                inbox.accepted(input, resume, submittedGrant)
             }
         }
     }

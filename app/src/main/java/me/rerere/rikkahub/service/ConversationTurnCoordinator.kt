@@ -165,9 +165,6 @@ internal class ConversationTurnCoordinator(
     }
 
     fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
-        // Only dequeue can start a new director visit. Capture before persistence or
-        // tool discovery suspends; re-check this exact grant at admission.
-        val grantAtStart = collaboration.directorGrant(session.id)
         val conversationId = session.id
         diagnostics.record(
             targetId = conversationId,
@@ -228,7 +225,8 @@ internal class ConversationTurnCoordinator(
                             session,
                             diagnostic = queued.diagnostic,
                             firstSend = firstSend,
-                            grantAtStart = grantAtStart,
+                            // A queued, edited or restored input cannot acquire a later grant.
+                            grantAtStart = queued.submittedGrant,
                         )
                     } else null
                 }
@@ -647,7 +645,7 @@ internal class ConversationTurnCoordinator(
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
                     postTurnCoordinator.onTurnCompleted(
-                        conversationId, turn.scope.memoryId != null, committed, executors.metadataTarget,
+                        conversationId, turn.scope.memoryId != null, committed, executors.metadataTarget(committed),
                     )
                 },
             )
