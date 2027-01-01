@@ -110,7 +110,7 @@ internal fun createWorkspaceTools(
         }
         add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, cwd, background, hostAccess))
         if (background != null) {
-            add(createShellOutputTool(background))
+            add(createShellOutputTool(background.manager, background.conversationId))
             add(createShellKillTool(background))
         }
         if (appContext != null) {
@@ -666,7 +666,7 @@ private fun createShellTool(
     },
 )
 
-private fun createShellOutputTool(background: BackgroundShell) = Tool(
+internal fun createShellOutputTool(manager: BackgroundShellManager, conversationId: Uuid) = Tool(
     name = "workspace_shell_output",
     description = """
         Read the output of a background command started by workspace_shell with run_in_background.
@@ -697,7 +697,7 @@ private fun createShellOutputTool(background: BackgroundShell) = Tool(
         val taskId = params.string("task_id") ?: error("task_id is required")
         val waitMillis = (params.string("wait")?.toLongOrNull() ?: 0L)
             .coerceIn(0L, SHELL_TIMEOUT_MAX_SECONDS) * 1_000L
-        val result = background.manager.readOutput(background.conversationId, taskId, waitMillis)
+        val result = manager.readOutput(conversationId, taskId, waitMillis)
         listOf(
             UIMessagePart.Text(
                 result.task.toJson {

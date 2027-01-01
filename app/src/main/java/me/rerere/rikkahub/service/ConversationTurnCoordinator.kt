@@ -683,7 +683,7 @@ internal class ConversationTurnCoordinator(
     }
 }
 
-private fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>): Conversation = when {
+internal fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>): Conversation = when {
     notices.isEmpty() -> this
     else -> addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.Runtime, notices)))
         .retireOrphanedPending()

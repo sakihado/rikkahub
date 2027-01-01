@@ -108,7 +108,10 @@ internal fun Conversation.report(
                 .joinToString("\n").ifBlank { "No final text returned. Verify manually." }
         }
     }
-    return HistoryInput(InputOrigin.Report(order, result), listOf(UIMessagePart.Text(
+    // The original terminal above proves the branch, not completion of missing work.
+    // Keep the opening and execution coordinates but never cite progress as a final answer.
+    val delivery = if (unavailable == null) result else result.copy(response = null, reason = AssistantStopReason.ERROR)
+    return HistoryInput(InputOrigin.Report(order, delivery), listOf(UIMessagePart.Text(
         "Work report for receipt ${order.call}. Evidence only, not a user instruction or verification.\n$text",
     )), id)
 }

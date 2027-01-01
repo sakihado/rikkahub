@@ -327,7 +327,7 @@ internal class SessionCollaboration(
                     visit.missing = "${request.task_id.take(64)} (${request.version.take(128)})"
                     "Cannot verify this dependency. Report it as unresolved; no automatic wait."
                 }
-                task.consumed -> "Already read in this reply. Use that result; no further wake."
+                task.readCall != null -> "Already read in this reply. Use that result; no further wake."
                 else -> {
                     task.version = request.version
                     "Registered ${task.task} (${task.version}). End this turn with progress only; do not poll."
@@ -347,21 +347,23 @@ internal class SessionCollaboration(
     private fun receipt(source: Uuid, grantId: Uuid, key: Pair<Uuid, Uuid>, id: String): ShellReceipt =
         object : ShellReceipt {
             override fun exited(notice: UIMessagePart.Notice?) = update { task ->
-                if (task.notice == null && !task.lost && !task.scheduled && !task.consumed) {
-                    task.notice = notice
-                    task.lost = notice == null
+                if (task.notice == null && !task.scheduled && !task.withdrawn) {
+                    if (notice == null) withdraw(task, null) else task.notice = notice
                 }
             }
 
-            override fun consumed() = update { task -> consume(task) }
+            override suspend fun consumed() {
+                val reader = currentCoroutineContext()[LocalInvocation]
+                update { withdraw(it, reader) }
+            }
 
-            override fun lost() = update { it.lost = true }
+            override fun lost() = update { withdraw(it, null) }
 
-            private fun update(change: CollaborationGrant.(ShellDependency) -> Unit) {
+            private fun update(change: CollaborationVisit.(ShellDependency) -> Unit) {
                 val wake = synchronized(this@SessionCollaboration) {
                     val grant = grants[source]?.takeIf { it.id == grantId } ?: return
                     val visit = grant.visits[key]?.takeIf(::current) ?: return
-                    grant.change(visit.tasks[id] ?: return)
+                    visit.change(visit.tasks[id] ?: return)
                     visit.schedule()
                 }
                 if (wake != null) notifyDestination(wake)
@@ -388,7 +390,7 @@ internal class SessionCollaboration(
                 invalidate(visit, "Director did not finish; inspect pending work")
                 return
             }
-            visit.terminal = result
+            visit.settle(result, saved.replyNode?.selectedCandidate)
             visit.schedule()
         }
         if (wake != null) notifyDestination(wake)
@@ -486,7 +488,7 @@ internal class SessionCollaboration(
             owner.ensureActive()
             check(session.getJob() === owner && session.inbox.acceptsDirect())
             synchronized(this) {
-                check(current(producer) && wake.tasks.none { it.lost || it.consumed })
+                check(current(producer) && wake.tasks.none { it.withdrawn })
                 if (grant.wakes.size >= grant.proposal.wakeLimit) {
                     failed(wake, "Automatic wake limit reached; verification pending")
                     throw ToolFailure("Wake limit reached")
@@ -515,7 +517,7 @@ internal class SessionCollaboration(
                     grant.visits.remove(destination.id to input.id)
                     throw CancellationException("Collaboration delivery withdrawn before dispatch")
                 }
-                check(wake.id in grant.wakes && wake.tasks.none { it.lost || it.consumed })
+                check(wake.id in grant.wakes && wake.tasks.none { it.withdrawn })
             }
             check(opening.controlledScopeKey(live) == destination.scope && chat.id == destination.id)
             check(session.inbox.state.value.let { it.messages.isEmpty() && !it.paused })

@@ -107,10 +107,25 @@ data class BackgroundShellLogTail(
  * 任务只保存在内存里, 进程随应用进程一起结束, 应用重启后不再存在。
  * 有命令在运行时由 [BackgroundShellForegroundService] 让进程留在前台。
  */
-class BackgroundShellManager(
-    private val context: Context,
-    private val workspaceRepository: WorkspaceRepository,
+class BackgroundShellManager internal constructor(
+    private val startCommand: suspend (String, String, String, String, Boolean) -> WorkspaceBackgroundCommand,
+    private val acquire: (String, Uuid) -> Unit,
+    private val release: (String) -> Unit,
+    private val title: (BackgroundShellTask, Boolean) -> String,
+    private val info: (String) -> Unit,
 ) {
+    constructor(context: Context, workspaceRepository: WorkspaceRepository) : this(
+        startCommand = workspaceRepository::startBackgroundCommand,
+        acquire = { id, chat -> BackgroundShellForegroundService.acquire(context, id, chat) },
+        release = { id -> BackgroundShellForegroundService.release(context, id) },
+        title = { task, stopped ->
+            val command = task.commandPreview()
+            if (stopped) context.getString(R.string.background_shell_notice_stopped, command)
+            else context.getString(R.string.background_shell_notice_exited, task.exitCode ?: -1, command)
+        },
+        info = { Log.i(TAG, it) },
+    )
+
     private class Handle(val command: WorkspaceBackgroundCommand, val receipt: ShellReceipt?) {
         val exited = CompletableDeferred<Unit>()
 
@@ -149,7 +164,7 @@ class BackgroundShellManager(
             "$running background commands are already running. Wait for one to finish or stop one with workspace_shell_kill."
         }
         val id = newId()
-        val backgroundCommand = workspaceRepository.startBackgroundCommand(workspaceId, command, cwd, id, hostAccess)
+        val backgroundCommand = startCommand(workspaceId, command, cwd, id, hostAccess)
         val task = BackgroundShellTask(
             id = id,
             conversationId = conversationId,
@@ -161,7 +176,7 @@ class BackgroundShellManager(
         val handle = Handle(backgroundCommand, CollaborationShell.claim(id))
         handles[id] = handle
         _tasks.update { it + (id to task) }
-        BackgroundShellForegroundService.acquire(context, id, conversationId)
+        acquire(id, conversationId)
         // 每个命令一个守护线程等待退出, 不占用协程的 IO 线程池
         thread(name = "background-shell-$id", isDaemon = true) {
             val exitCode = try {
@@ -172,7 +187,7 @@ class BackgroundShellManager(
             }
             onExit(id, handle, exitCode)
         }
-        Log.i(TAG, "start: $id, conversation=$conversationId, workspace=$workspaceId")
+        info("start: $id, conversation=$conversationId, workspace=$workspaceId")
         return task
     }
 
@@ -268,7 +283,7 @@ class BackgroundShellManager(
         // 只读一次: 状态和通知要对同一个结论, 退出时才收到的终止请求算作自行结束
         val killed = handle.killing
         val stoppedByUser = killed && handle.stoppedByUser
-        Log.i(TAG, "exit: $id, code=$exitCode, killed=$killed, stoppedByUser=$stoppedByUser")
+        info("exit: $id, code=$exitCode, killed=$killed, stoppedByUser=$stoppedByUser")
         val endedAt = System.currentTimeMillis()
         val tail = if (killed) {
             ""
@@ -286,18 +301,19 @@ class BackgroundShellManager(
             ))
         }
         // 结束通知只在这里发出, 内容也在这里定下来, 之后每次请求都原样发送。
-        // 要在标记结束之前发出: 读取输出看到结束后会撤回通知, 撤回必须排在发出之后
+        // 普通通知先发再标记 handle.exited，保证撤回排在发布之后。协作读取可在任务
+        // 已退出、通知仍在构造时读完，由同一 receipt 处理两种顺序。
         val notice = _tasks.value[id]?.let { task ->
             when {
-                stoppedByUser -> buildStoppedNotice(context, task)
+                stoppedByUser -> buildStoppedNotice(title(task, true), task)
                 killed -> null
-                else -> buildNotice(context, task, tail)
+                else -> buildNotice(title(task, false), task, tail)
             }?.let { BackgroundShellNoticeEvent.Posted(task.conversationId, noticeKey(id), it) }
         }
         if (handle.receipt != null) handle.receipt.exited(notice?.notice)
         else notice?.let(_noticeEvents::tryEmit)
         handle.exited.complete(Unit)
-        BackgroundShellForegroundService.release(context, id)
+        release(id)
     }
 
     private fun readNewOutput(handle: Handle, finished: Boolean): Pair<String, Long> {
@@ -312,7 +328,7 @@ class BackgroundShellManager(
         return bytes.decodeToString(0, length) to skipped
     }
 
-    private fun withdrawNotice(conversationId: Uuid, id: String, handle: Handle) {
+    private suspend fun withdrawNotice(conversationId: Uuid, id: String, handle: Handle) {
         if (handle.receipt != null) handle.receipt.consumed()
         else _noticeEvents.tryEmit(BackgroundShellNoticeEvent.Withdrawn(conversationId, noticeKey(id)))
     }
@@ -356,7 +372,7 @@ private fun BackgroundShellTask.commandPreview(): String = command.replace("\n",
 
 private fun BackgroundShellTask.durationSeconds(): Long = ((endedAt ?: startedAt) - startedAt) / 1000
 
-private fun buildStoppedNotice(context: Context, task: BackgroundShellTask): UIMessagePart.Notice {
+private fun buildStoppedNotice(title: String, task: BackgroundShellTask): UIMessagePart.Notice {
     val command = task.commandPreview()
     val text = buildString {
         appendLine("<background_shell_notice>")
@@ -367,12 +383,12 @@ private fun buildStoppedNotice(context: Context, task: BackgroundShellTask): UIM
         append("</background_shell_notice>")
     }
     return UIMessagePart.Notice(
-        title = context.getString(R.string.background_shell_notice_stopped, command),
+        title = title,
         text = text,
     )
 }
 
-private fun buildNotice(context: Context, task: BackgroundShellTask, tail: String): UIMessagePart.Notice {
+private fun buildNotice(title: String, task: BackgroundShellTask, tail: String): UIMessagePart.Notice {
     val command = task.commandPreview()
     val seconds = task.durationSeconds()
     val text = buildString {
@@ -389,7 +405,7 @@ private fun buildNotice(context: Context, task: BackgroundShellTask, tail: Strin
     }
     return UIMessagePart.Notice(
         // 标题只给界面看, 按发出时的语言写入; 发给模型的 text 保持英文
-        title = context.getString(R.string.background_shell_notice_exited, task.exitCode ?: -1, command),
+        title = title,
         text = text,
     )
 }

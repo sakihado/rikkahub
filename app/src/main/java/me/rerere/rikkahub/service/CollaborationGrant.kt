@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.ai.agent.LocalInvocation
 import me.rerere.ai.ui.AssistantStopReason
+import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ReportSource
 import kotlin.uuid.Uuid
 
@@ -30,16 +33,6 @@ internal class CollaborationGrant(val proposal: CollaborationProposal) {
         return latest.order?.call !in ended && !latest.finalized
     }
 
-    /** A read is final even before the exit callback or in a later turn. Once dispatch
-     * claims a batch, its own session slot excludes a competing reader. No quota refund. */
-    fun consume(task: ShellDependency) {
-        task.consumed = true
-        task.notice = null
-        val id = task.wakeId ?: return
-        val queued = pending[id] ?: return
-        if (queued.withdraw(task)) pending.remove(id)
-    }
-
     fun end(call: Uuid) {
         ended.add(call)
         pending.values.removeAll { it.visit.order?.call == call }
@@ -60,32 +53,68 @@ internal class CollaborationVisit(
     val tasks = mutableMapOf<String, ShellDependency>()
     var missing: String? = null
     var terminal: ReportSource? = null
-    private var handedOff = false
-    val finalized get() = handedOff && tasks.values.none { it.scheduled }
+        private set
+    // Only a report releases the worker. A queued continuation is not a final handoff.
+    private var handoff: CollaborationWake? = null
+    val finalized get() = handoff?.report == true
+
+    fun settle(result: ReportSource, reply: HistoryCandidate?) {
+        terminal = result
+        for (task in tasks.values) {
+            val read = task.readCall ?: continue
+            val call = reply?.calls?.get(read)
+            if (reply?.id != task.reply || call?.declaration?.name != "workspace_shell_output" ||
+                call.result?.outcome != LocalResult.Outcome.SUCCESS) {
+                task.readCall = null
+                task.lost = true
+            }
+        }
+    }
+
+    /** The manager authenticates the task, not the assignment of its reader. Once progress
+     * is sealed, no read can retroactively make it a final answer. A worker wake is one
+     * prerequisite set; replace the whole pending set with a verification report on loss.
+     * A director batch instead consists of independent events. Never touch a claimed wake. */
+    fun withdraw(task: ShellDependency, reader: LocalInvocation?) {
+        if (task.withdrawn) return
+        task.notice = null
+        if (terminal == null && reader != null && reader.replyId == task.reply) task.readCall = reader.callId
+        else task.lost = true
+        val queued = grant.pending[task.wakeId ?: return] ?: return
+        if (order == null) {
+            if (queued.emptyAfterRemoving(task)) grant.pending.remove(queued.id)
+        } else {
+            check(handoff === queued)
+            grant.pending.remove(queued.id)
+            handoff = null
+        }
+    }
 
     /** Selection and queue insertion share the grant monitor with consumption. There is no
      * gap where a scheduled task is neither withdrawable nor owned by the destination. */
-    fun schedule(): CollaborationWake? = next()?.also { grant.pending[it.id] = it }
+    fun schedule(): CollaborationWake? = next()?.also {
+        if (order != null) handoff = it
+        grant.pending[it.id] = it
+    }
 
     private fun next(): CollaborationWake? {
         val result = terminal ?: return null
-        if (handedOff) return null
+        if (handoff != null) return null
         if (order == null) {
-            val ready = tasks.values.filter { !it.scheduled && !it.consumed && !it.lost && it.notice != null }
+            val ready = tasks.values.filter { !it.scheduled && !it.withdrawn && it.notice != null }
             if (ready.isEmpty() || result.reason != AssistantStopReason.COMPLETED) return null
             return CollaborationWake(this, result, ready)
         }
         if (result.reason == AssistantStopReason.COMPLETED) {
-            val required = tasks.values.filter { it.version != null && !it.consumed }
-            val lost = required.firstOrNull { it.lost }
-            if (lost != null) missing = "${lost.task} (${lost.version})"
+            val required = tasks.values.filter { it.version != null && it.readCall == null }
+            if (required.any { it.lost }) {
+                missing = required.joinToString { "${it.task} (${it.version})" }
+            }
             if (missing == null && required.isNotEmpty()) {
                 if (!required.all { it.notice != null }) return null
-                handedOff = true
                 return CollaborationWake(this, result, required)
             }
         }
-        handedOff = true
         return CollaborationWake(this, result, emptyList())
     }
 }
@@ -107,7 +136,7 @@ internal class CollaborationWake(
     init { tasks.forEach { it.wakeId = id } }
 
     /** A batch keeps its other tasks and its original place in line. */
-    fun withdraw(task: ShellDependency): Boolean = remaining.remove(task) && remaining.isEmpty()
+    fun emptyAfterRemoving(task: ShellDependency): Boolean = remaining.remove(task) && remaining.isEmpty()
 
     fun notice() = HistoryInput(InputOrigin.Runtime, tasks.map { it.inputPart() }, id)
 }

@@ -111,6 +111,7 @@ class SessionCollaborationTest {
     private var beforeStart: suspend () -> Unit = {}
     private var afterFence: suspend (Conversation) -> Unit = {}
     private var usage = ""
+    private var managed: ControlledShell? = null
     private var shell = false
     private val imageHosts = mutableListOf<String>()
     private var beforeRead: () -> Unit = {}
@@ -184,7 +185,7 @@ class SessionCollaborationTest {
                 } else null,
                 Tool("write", "local effect", needsApproval = { true }) { effects++; text("ok") },
                 if (debugEnabled) buildDebugReadTool { error("no diagnostic read") } else null,
-            )
+            ) + managed?.tools(conversationId).orEmpty()
         })
     }
 
@@ -863,7 +864,9 @@ class SessionCollaborationTest {
         receipt.exited(exited)
         drain()
         assertEquals(3, requests.getValue(b.id).size)
-        val report = (a.chat.reports.single().parts.single() as UIMessagePart.Text).text
+        val input = a.chat.reports.single()
+        assertEquals(AssistantStopReason.ERROR, (input.origin as InputOrigin.Report).result?.reason)
+        val report = (input.parts.single() as UIMessagePart.Text).text
         assertTrue("unavailable" in report && "build-1" in report && "abc123" in report)
         assertTrue("worker progress" !in report)
     }
@@ -1552,5 +1555,169 @@ class SessionCollaborationTest {
         assertEquals(AssistantStopReason.ERROR, report.reason)
         assertTrue(requests.getValue(a.id).none { "worker progress" in it || "CI-EXIT-1" in it })
         assertTrue(db.reopen(b.id).includes(report))
+    }
+
+    private suspend fun ordinaryNotice() {
+        b.inbox.post("ordinary", UIMessagePart.Notice("other", "ordinary-notice"))
+        assertEquals(InboxTurn.Notices, b.inbox.takeNext())
+        val turn = scope.async(start = CoroutineStart.LAZY) {
+            b.update { it.appendNotices(b.inbox.takeNotices()) }
+            b.flush()
+            run(b)
+        }
+        b.setJob(turn)
+        assertEquals(TurnOutcome.Completed, turn.await())
+        drain()
+    }
+
+    private suspend fun withManagedBuild(readFirst: Boolean, block: suspend (ControlledShell) -> Unit) {
+        val process = ControlledShell(readFirst)
+        managed = process
+        script = { id, step -> when {
+            id != b.id -> null
+            step == 1 -> listOf("workspace_shell" to "{}")
+            step == 2 -> listOf(WAIT_BACKGROUND to """{"task_id":"${process.id}","version":"commit-abc run 78"}""")
+            else -> emptyList()
+        } }
+        content = { id, step -> when {
+            id != b.id -> "director"
+            step == 3 -> "old-progress-only"
+            step == 5 -> "unrelated-private-answer"
+            else -> "fixed by new order"
+        } }
+        try { block(process) } finally { process.close() }
+    }
+
+    private suspend fun foreignRead(readFirst: Boolean) = withManagedBuild(readFirst) { process ->
+        allow(2, 2) // one unresolved report and one new assignment's report, no spare wake
+        val initial = script
+        script = { id, step -> when {
+            id == b.id && step == 4 -> listOf("workspace_shell_output" to """{"task_id":"${process.id}"}""")
+            id == a.id && step == 3 -> listOf(ASSIGN_SESSION to
+                """{"target":"B","task":"repair","deliverable":"new evidence"}""")
+            else -> initial(id, step)
+        } }
+        send(); drain()
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(3, requests.getValue(b.id).size)
+        val first = b.chat.order
+        a.inbox.pause()
+        ordinaryNotice()
+        val sent = requests.getValue(b.id)
+        assertEquals(5, sent.size)
+        assertTrue("ordinary-notice" in sent[3] && "private-build-log" in sent[4])
+        assertEquals(1, b.chat.messageNodes.count { it.selectedCandidate?.inputOrigin == InputOrigin.Runtime })
+        assertTrue(a.chat.reports.isEmpty())
+        a.inbox.resume()
+        collaboration.dispatch(a)?.join(); drain()
+        val reports = a.chat.reports
+        val evidence = reports.firstOrNull()
+        val returned = evidence?.origin as? InputOrigin.Report
+        val summary = "reports=${reports.size}, first=${returned?.result?.reason}, body=${evidence?.parts}, starts=$starts"
+        assertEquals(summary, 2, reports.size)
+        assertEquals(summary, 2, starts)
+        assertEquals(first, returned!!.assignment)
+        assertEquals(summary, AssistantStopReason.ERROR, returned.result?.reason)
+        assertNull(returned.result?.response)
+        val text = (evidence!!.parts.single() as UIMessagePart.Text).text
+        assertTrue(summary, "verify manually" in text && process.id in text && "commit-abc run 78" in text)
+        assertTrue(requests.getValue(a.id).none {
+            "old-progress-only" in it || "unrelated-private-answer" in it || "ordinary-notice" in it || "private-build-log" in it
+        })
+        assertTrue((reports.last().parts.single() as UIMessagePart.Text).text.endsWith("fixed by new order"))
+        assertEquals(5, requests.getValue(a.id).size)
+        assertEquals(6, sent.size)
+        assertTrue(collaboration.issues(a.id).isEmpty())
+        assertEquals(reports, db.reopen(a.id).reports)
+    }
+
+    @Test fun `ordinary notice reads required task after publication without stranding worker`() = fixture {
+        foreignRead(readFirst = false)
+    }
+
+    @Test fun `ordinary notice reads required task before publication without completing progress`() = fixture {
+        foreignRead(readFirst = true)
+    }
+
+    @Test fun `managed task read by its own reply can finish without a separate worker wake`() = fixture {
+        allow(1, 1)
+        withManagedBuild(readFirst = true) { process ->
+            val initial = script
+            script = { id, step -> if (id == b.id && step == 3)
+                listOf("workspace_shell_output" to """{"task_id":"${process.id}"}""") else initial(id, step) }
+            content = { _, _ -> "verified via own read" }
+            send(); drain()
+            assertEquals(4, requests.getValue(b.id).size)
+            assertTrue("private-build-log" in requests.getValue(b.id).last())
+            assertEquals(3, requests.getValue(a.id).size)
+            assertTrue((a.chat.reports.single().parts.single() as UIMessagePart.Text).text.endsWith("verified via own read"))
+        }
+    }
+
+    @Test fun `ordinary notice without a read does not take over the managed continuation`() = fixture {
+        allow(1, 2)
+        withManagedBuild(readFirst = false) { process ->
+            send(); drain()
+            ordinaryNotice()
+            assertTrue(a.chat.reports.isEmpty())
+            content = { _, _ -> "verified on authorized continuation" }
+            process.finish(); drain()
+            assertEquals(5, requests.getValue(b.id).size)
+            assertTrue("commit-abc run 78" in requests.getValue(b.id).last())
+            assertTrue((a.chat.reports.single().parts.single() as UIMessagePart.Text).text.endsWith("verified on authorized continuation"))
+            assertEquals(3, requests.getValue(a.id).size)
+        }
+    }
+
+    @Test fun `ending a wait after the unrelated read cancels the pending verification only`() = fixture {
+        allow(2, 2)
+        withManagedBuild(readFirst = false) { process ->
+            val start = script
+            script = { id, step -> if (id == b.id && step == 4) listOf(
+                "workspace_shell_output" to """{"task_id":"${process.id}"}""",
+            ) else start(id, step) }
+            send(); drain()
+            a.inbox.pause()
+            ordinaryNotice()
+            collaboration.end(b.chat.order)
+            a.inbox.resume()
+            assertNull(collaboration.dispatch(a))
+            drain()
+            assertEquals(2, requests.getValue(a.id).size)
+            assertEquals(5, requests.getValue(b.id).size)
+            assertTrue(a.chat.reports.isEmpty())
+        }
+    }
+
+    @Test fun `withdrawn worker batch reports all unprocessed references once without consuming worker quota`() = fixture {
+        allow(1, 1)
+        shell = true
+        script = { id, step -> when {
+            id != b.id -> null
+            step == 1 -> listOf("workspace_shell" to "{}", "workspace_shell" to """{"second":true}""")
+            step == 2 -> listOf(
+                WAIT_BACKGROUND to """{"task_id":"build-1","version":"CI 78"}""",
+                WAIT_BACKGROUND to """{"task_id":"build-2","version":"CI 79"}""",
+            )
+            step == 4 -> listOf("workspace_shell_output" to "{}", "workspace_shell_output" to "{}")
+            else -> emptyList()
+        } }
+        beforeRead = {
+            receipt.exited(exited)
+            checkNotNull(secondReceipt).exited(exited.copy(text = "other result"))
+        }
+        send(); drain()
+        assertTrue(a.chat.reports.isEmpty())
+        ordinaryNotice()
+        checkNotNull(secondReceipt).lost()
+        receipt.exited(exited)
+        drain()
+        assertEquals(5, requests.getValue(b.id).size)
+        assertEquals(3, requests.getValue(a.id).size)
+        val returned = a.chat.reports.single()
+        val message = (returned.parts.single() as UIMessagePart.Text).text
+        assertTrue(message, "verify manually" in message && "build-1 (CI 78)" in message && "build-2 (CI 79)" in message)
+        assertEquals(AssistantStopReason.ERROR, (returned.origin as InputOrigin.Report).result!!.reason)
+        assertTrue(collaboration.issues(a.id).isEmpty())
     }
 }
