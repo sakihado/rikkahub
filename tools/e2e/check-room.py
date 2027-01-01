@@ -48,6 +48,8 @@ SUITES = {
         'launchCountStaysInSettingsJsonThroughBackupAndStaging',
         'archiveWithoutLaunchCountRestoresItAsZero',
         'mediaCreationFilesKeepTheirDirectoriesAndSkipUnfinishedDownloads',
+        'snapshotProtectsAttachmentsUntilTheLastCopy',
+        'corruptLiveCopyIsNeverRecreated',
         'unsupportedSchemaIsRejectedBeforePublishing',
     },
 }

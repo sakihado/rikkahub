@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.ai.HistoryActionScopes
+import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.recoverInterruptedTurn
 import me.rerere.rikkahub.data.model.replyNode
@@ -229,6 +230,25 @@ class ConversationSession(
 
     private fun acknowledge(current: Conversation) {
         written.value = ConversationRevision(incarnation, written.value.commitSeq + 1, current)
+    }
+
+    /** Called inside the attachment copy guard. A staged result may still roll back. Never
+     * switch to another candidate, or export a provisional result, while a write is suspended. */
+    @Synchronized
+    internal fun forkSource(messageId: Uuid, expectedPrefix: String?): Conversation {
+        val prefix = committed.value.prefixKey(messageId)
+            ?: throw ConversationRejected.Missing("Message not found on this branch")
+        if (!existsInDatabase || deleted || expectedPrefix != null && prefix != expectedPrefix ||
+            lastWritten.prefixKey(messageId) != prefix) {
+            throw ConversationRejected.Stale("Branch not confirmed for fork")
+        }
+        return lastWritten
+    }
+
+    @Synchronized
+    internal fun liveAttachmentUrls(): Set<String> {
+        val pending = inbox.state.value.messages + listOfNotNull(submittingMessage)
+        return committed.value.attachmentUrls() + pending.flatMap { it.parts }.localFileUrls()
     }
 
     @Synchronized
@@ -719,7 +739,8 @@ class ConversationSession(
         if (queued.savedPersonal && !deleted) inbox.holdUnsent(queued)
     }
 
-    @Volatile private var deleted = false
+    @Volatile internal var deleted = false
+        private set
 
     /** Context edits have no optimistic readers. Only a successful primary write publishes
      * the proposed projection, under the same mutex as original checkpoints and normal saves. */
@@ -755,7 +776,7 @@ class ConversationSession(
             return committed.value
         }
         val latest = committed.value
-        if (retainDraft && (expectedDraft != incarnation || existsInDatabase)) return latest
+        if (retainDraft && (deleted || expectedDraft != incarnation || existsInDatabase)) return latest
         // A preset on a new chat is not a committed baseline for the agent.
         if (contextEdit == null && latest === lastWritten && (!(checkpoint || retainDraft) || existsInDatabase)) {
             val drained = synchronized(this) {

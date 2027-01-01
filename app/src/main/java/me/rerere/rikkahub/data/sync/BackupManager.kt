@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.sync
 
 import android.content.Context
+import me.rerere.rikkahub.data.files.AttachmentCopies
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -46,14 +47,20 @@ class BackupManager(
     private val settingsStore: SettingsStore,
     private val json: Json,
     private val drafts: ChatDraftManager? = null,
+    private val copies: AttachmentCopies = AttachmentCopies(),
 ) {
     private val restoreMutex = Mutex()
 
     suspend fun createBackup(includeDatabase: Boolean, includeFiles: Boolean): File = withContext(Dispatchers.IO) {
+        if (includeFiles) copies.copying { writeBackup(includeDatabase, includeFiles) }
+        else writeBackup(includeDatabase, includeFiles)
+    }
+
+    private suspend fun writeBackup(includeDatabase: Boolean, includeFiles: Boolean): File {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val archive = File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
         val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
-        try {
+        return try {
             val settings = settingsStore.awaitLoaded()
             ZipOutputStream(FileOutputStream(archive)).use { zip ->
                 zip.putNextEntry(ZipEntry("settings.json"))

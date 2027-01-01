@@ -87,5 +87,6 @@ class DatabaseBackupTest {
             failed = true
         }
         assertTrue("Corrupt backup must not be published", failed)
+        assertEquals("not a SQLite database", file.readText())
     }
 }

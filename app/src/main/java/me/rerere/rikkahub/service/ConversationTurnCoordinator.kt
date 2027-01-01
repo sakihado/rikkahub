@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.regenerateScope
@@ -197,7 +198,7 @@ internal class ConversationTurnCoordinator(
                     synchronized(session) {
                         if (session.submittingMessage?.id == queued.id) session.submittingMessage = null
                     }
-                    conversationStore.cleanupQueuedAttachments(queued)
+                    conversationStore.cleanupUnreferencedAttachmentUrls(queued.parts.localFileUrls())
                     return@launchGenerationJob
                 }
                 // Refuse an incompatible opening before consuming the durable row (including ACP).

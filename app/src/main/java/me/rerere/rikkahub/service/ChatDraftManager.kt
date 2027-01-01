@@ -126,6 +126,7 @@ class ChatDraftManager(
     private val saveJobLock = Any()
     private val diskWriteLock = Any()
     private var loaded = false
+    private var unknownReferences = false
     private var saveJob: Job? = null
     private val drafts = LinkedHashMap<DraftKey, ChatDraft>()
     private val activeOwners = HashMap<DraftKey, ActiveOwner>()
@@ -347,7 +348,8 @@ class ChatDraftManager(
     /** 当前所有草稿（含活跃输入框）引用的本地 `file://` 附件集合，用于防止垃圾清理误删 */
     fun allReferencedLocalFileUrls(): Set<String> = synchronized(lock) {
         ensureLoadedLocked()
-        allReferencedUrlsLocked()
+        check(!unknownReferences) { "Cannot determine references in damaged drafts" }
+        allReferencedUrlsLocked(strict = true)
     }
 
     private fun snapshot() = synchronized(lock) {
@@ -430,6 +432,7 @@ class ChatDraftManager(
                     drafts[key] = draft
                 }
         } catch (e: Exception) {
+            unknownReferences = true
             preserveOriginal()
             logWarning("Failed to read chat drafts from ${storageFile.absolutePath}, resetting", e)
             drafts.clear()
@@ -507,12 +510,11 @@ class ChatDraftManager(
         return if (url.startsWith("file:")) fileExists(url) else true
     }
 
-    private fun allReferencedUrlsLocked(): Set<String> = buildSet {
+    private fun allReferencedUrlsLocked(strict: Boolean = false): Set<String> = buildSet {
         drafts.values.forEach { addAll(it.localAttachmentUrls()) }
         activeOwners.values.forEach { owner ->
-            runCatching { owner.snapshotProvider().localAttachmentUrls() }
-                .getOrNull()
-                ?.let(::addAll)
+            val snapshot = runCatching { owner.snapshotProvider().localAttachmentUrls() }
+            if (strict) addAll(snapshot.getOrThrow()) else snapshot.getOrNull()?.let(::addAll)
         }
     }
 }

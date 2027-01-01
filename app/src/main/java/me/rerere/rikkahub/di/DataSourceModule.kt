@@ -234,7 +234,7 @@ fun dataSourceModule(loadedStore: SettingsStore) = module {
         ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>())
     }
 
-    single { BackupManager(context = get(), database = get(), settingsStore = get(), json = get(), drafts = get()) }
+    single { BackupManager(context = get(), database = get(), settingsStore = get(), json = get(), drafts = get(), copies = get()) }
 
     single {
         WebDavSync(

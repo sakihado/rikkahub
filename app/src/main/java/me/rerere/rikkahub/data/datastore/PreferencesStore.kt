@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.datastore
 
+import me.rerere.rikkahub.service.referencedLocalFileUrls
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.CorruptionException
@@ -250,6 +251,15 @@ class SettingsStore internal constructor(
     // 启动后第一次写入前是 null，那一次整份写入：读盘时规整过、补出来的值要固定到盘上，不能只留在内存里
     private var persisted: Settings? = null
     private val persistMutex = Mutex()
+    @Volatile internal var onAttachmentsRemoved: ((Set<String>) -> Unit)? = null
+    // Keep disk as well as memory protected if a settings update has not committed yet.
+    @Volatile private var storedAttachments: Set<String> = emptySet()
+
+    internal suspend fun attachmentReferences(): Set<String> {
+        val settings = awaitLoaded()
+        check(isolationNotice == null) { "Cannot determine references from isolated settings" }
+        return settings.referencedLocalFileUrls() + storedAttachments
+    }
 
     init {
         // 整份设置的 JSON 解码很重，不能放在主线程
@@ -258,6 +268,7 @@ class SettingsStore internal constructor(
                 val settings = preferencesFlow.first().validatedSettings(references) { isolationNotice = it }
                 // update() cannot edit or remove a template until old conversations have captured it.
                 beforePublish(settings)
+                storedAttachments = settings.referencedLocalFileUrls()
                 state.value = settings
                 loaded.complete(Unit)
             } catch (e: Exception) {
@@ -310,6 +321,12 @@ class SettingsStore internal constructor(
                 if (latest !== base) {
                     dataStore.edit { preferences -> preferences.putSettings(latest, base) }
                     persisted = latest
+                    if (base?.assistants !== latest.assistants || base?.displaySetting !== latest.displaySetting) {
+                        val old = storedAttachments
+                        storedAttachments = latest.referencedLocalFileUrls()
+                        val removed = old - storedAttachments
+                        if (removed.isNotEmpty()) onAttachmentsRemoved?.invoke(removed)
+                    }
                 }
             }
         }

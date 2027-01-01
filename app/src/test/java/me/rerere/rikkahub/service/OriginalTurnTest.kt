@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.generateCompression
 import me.rerere.rikkahub.data.ai.requireHandoff
@@ -3575,6 +3576,32 @@ class OriginalTurnTest {
         live.flush()
         reopen()
         assertEquals(listOf(SupplementState.UNKNOWN), chat.supplements().map { it.state })
+    }
+
+    @Test fun `fork cannot export a provisional tool result rolled back behind its checkpoint`() = scenario {
+        tools = listOf(write())
+        send = { listOf(writeCall) }
+        var checked = false
+        fault = { snapshot ->
+            if (snapshot.answer.originals.lastOrNull() is LocalResult) {
+                val id = snapshot.answer.id
+                // A valid confirmed prefix is allowed; a stale selection can also be rejected.
+                val source = try { live.forkSource(id, snapshot.prefixKey(id)) }
+                    catch (_: ConversationRejected.Stale) { null }
+                if (source != null) {
+                    val fork = checkNotNull(source.fork(id, emptySet()) { it })
+                    database.repo.insertFork(source.id, fork)
+                    assertTrue(checkNotNull(database.repo.getConversationById(fork.id)).answer.originals.none { it is LocalResult })
+                }
+                checked = true
+                fault = {}
+                throw IOException("result commit failed")
+            }
+        }
+        assertTrue(turn() is TurnOutcome.Failed)
+        assertTrue(checked)
+        assertTrue(reopen().originals.none { it is LocalResult })
+        assertEquals(1, writes)
     }
 
     @Test fun `SQL acknowledgement and rejection preserve the next edit without publishing failed context`() = scenario {

@@ -31,6 +31,22 @@ import java.io.IOException
 import kotlin.uuid.Uuid
 
 class ConversationReferenceCleanupTest {
+    @Test fun `backup keeps files between snapshot and last copy and releases even on failure`() = runTest {
+        val copies = me.rerere.rikkahub.data.files.AttachmentCopies()
+        var deleted = false
+        suspend fun cleanup() = copies.reclaim { deleted = true; true }
+        val failure = runCatching {
+            copies.copying {
+                assertFalse(cleanup())
+                assertFalse(deleted)
+                error("copy failed")
+            }
+        }
+        assertEquals("copy failed", failure.exceptionOrNull()?.message)
+        assertTrue(cleanup())
+        assertTrue(deleted)
+    }
+
     @get:Rule
     val temporary = TemporaryFolder()
 

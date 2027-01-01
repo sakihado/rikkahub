@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.history
 
 import android.content.Context
+import me.rerere.rikkahub.service.isValidToolArchiveId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -60,7 +61,7 @@ class ToolOutputStore private constructor(
         prefix: String = "",
         block: suspend HistoryText.() -> T,
     ): T = withContext(Dispatchers.IO) {
-        if (!isValidArchiveId(archiveId)) throw IOException("Invalid archive id")
+        if (!isValidToolArchiveId(archiveId)) throw IOException("Invalid archive id")
         val file = archiveFile(conversationId.toString(), archiveId)
         if (!file.isFile || expectedBytes != null && expectedBytes != file.length()) {
             throw IOException("Tool output archive is missing or damaged")
@@ -87,11 +88,11 @@ class ToolOutputStore private constructor(
     suspend fun deleteArchives(conversationId: Uuid, archiveIds: Set<String>): Boolean = withContext(Dispatchers.IO) {
         if (archiveIds.isEmpty()) return@withContext true
         val dirId = conversationId.toString()
-        if (!isSafeSegment(dirId)) return@withContext true
+        if (!isValidToolArchiveId(dirId)) return@withContext true
         var allDeleted = true
         for (archiveId in archiveIds) {
             ensureActive()
-            if (!isSafeSegment(archiveId)) continue
+            if (!isValidToolArchiveId(archiveId)) continue
             val file = archiveFile(dirId, archiveId)
             if (file.exists() && (!file.delete() || file.exists())) {
                 allDeleted = false
@@ -112,28 +113,23 @@ class ToolOutputStore private constructor(
         entries.asSequence()
             .filter { it.isFile && it.name.endsWith(".txt") }
             .map { it.name.removeSuffix(".txt") }
-            .filter(::isSafeSegment)
+            .filter(::isValidToolArchiveId)
             .toSet()
     }
 
     private fun conversationDirectory(conversationId: String): File {
-        require(isSafeSegment(conversationId)) { "Invalid conversation id" }
+        require(isValidToolArchiveId(conversationId)) { "Invalid conversation id" }
         return File(root, conversationId)
     }
 
     private fun archiveFile(conversationId: String, archiveId: String): File {
-        require(isSafeSegment(archiveId)) { "Invalid archive id" }
+        require(isValidToolArchiveId(archiveId)) { "Invalid archive id" }
         return File(conversationDirectory(conversationId), "$archiveId.txt")
     }
-
-    private fun isSafeSegment(value: String): Boolean =
-        value.isNotBlank() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
     companion object {
         internal const val DIRECTORY = "conversation_tool_archives"
         internal fun inDirectory(root: File) = ToolOutputStore(root)
-        internal fun isValidArchiveId(value: String): Boolean =
-            value.isNotBlank() && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
     }
 }
 
