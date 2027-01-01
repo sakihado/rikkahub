@@ -28,6 +28,9 @@ import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.ASSIGN_SESSION
+import me.rerere.rikkahub.service.END_COLLABORATION
+import me.rerere.rikkahub.service.WAIT_BACKGROUND
 import me.rerere.rikkahub.service.DEBUG_SESSIONS_TOOL_NAME
 import me.rerere.rikkahub.service.DEBUG_CONVERSATION_TOOL_NAME
 import me.rerere.rikkahub.service.DEBUG_READ_TOOL_NAME
@@ -72,6 +75,9 @@ interface ToolUIRenderer {
     @Composable
     fun title(context: ToolUIContext): String =
         when (context.tool.toolName) {
+            ASSIGN_SESSION -> stringResource(R.string.collaboration_dispatch)
+            WAIT_BACKGROUND -> stringResource(R.string.collaboration_wait)
+            END_COLLABORATION -> stringResource(R.string.collaboration_close)
             DEBUG_SESSIONS_TOOL_NAME -> stringResource(R.string.chat_message_debug_sessions)
             DEBUG_CONVERSATION_TOOL_NAME, DEBUG_READ_TOOL_NAME -> stringResource(R.string.chat_message_debug_conversation)
             DEBUG_RENDER_TOOL_NAME -> stringResource(R.string.chat_message_debug_render)

@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localProblem
 import android.app.Application
 import me.rerere.rikkahub.data.model.AcpConfig
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.service.acp.AcpPermission
 import me.rerere.rikkahub.service.acp.AcpTurnHost
@@ -187,14 +188,16 @@ internal class ChatService(
         },
     )
 
-    // Local confirmation port only. No public action or everyday UI until the D05 gate.
-    internal val collaboration: SessionCollaboration = SessionCollaboration(
+    // The local confirmation port is deliberately absent from ConversationFacade.
+    override val collaboration: SessionCollaboration = SessionCollaboration(
         sessions = sessionManager,
         loadExisting = { initializeSession(it, createIfMissing = false) },
         resources = { settingsStore.settingsFlow.value.localResources(it) },
         workspace = { chat ->
             val options = requestFactory.options(settingsStore.settingsFlow.value.localOptions(chat), chat, false)
-            options.environment.workspaceKey?.takeIf { options.environment.workspaceReady }
+            val key = options.environment.workspaceKey?.takeIf { options.environment.workspaceReady }
+            if (key == null) null else workspaceRepository?.getById(options.selected.workspaceId.toString())
+                ?.collaborationWorkspace()?.takeIf { it.key == key }
         },
         launchJob = { id, block -> launchGenerationJob(id, block = block) },
         runReceived = { session, committed, pendingStart ->
@@ -392,6 +395,17 @@ internal class ChatService(
 
     override fun observeDebugLeases(observer: Uuid) = crossSessionCoordinator.debugLeases.map { all ->
         all.filterKeys { it.first == observer }.mapKeys { it.key.second }
+    }
+
+    override fun collaborationDirectory() = conversationRepo.observeDirectory()
+
+    override suspend fun assignmentReceipts(calls: Set<Uuid>) = conversationRepo.assignmentReceipts(calls)
+
+    override suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>) = conversationRepo.reportReceipts(orders)
+
+    override suspend fun collaborationPeer(id: Uuid, candidate: Uuid?): CollaborationPeer? {
+        val chat = getConversation(id) ?: return null
+        return CollaborationPeer(id, candidate?.let { chat.getMessageNodeByMessageId(it)?.id })
     }
 
     override suspend fun diagnosticCandidates(observer: Uuid) = conversationRepo.diagnosticCandidates(observer)

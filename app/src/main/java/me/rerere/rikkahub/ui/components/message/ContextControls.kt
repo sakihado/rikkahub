@@ -67,6 +67,8 @@ internal fun ContextLabel(message: UIMessage) {
     val controls = LocalContextControls.current
     val status = controls?.history?.statusFor(message.id)
     val source = when (status?.origin ?: message.userOrigin) {
+        UserOrigin.ASSIGNMENT -> stringResource(R.string.collaboration_assignment)
+        UserOrigin.REPORT -> stringResource(R.string.collaboration_report)
         UserOrigin.DELEGATED -> stringResource(R.string.chat_message_debug_send_source)
         UserOrigin.AUTHORED -> stringResource(R.string.chat_message_authored_source)
         else -> null

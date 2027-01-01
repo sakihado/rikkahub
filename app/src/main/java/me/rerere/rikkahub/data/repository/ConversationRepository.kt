@@ -32,6 +32,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.files
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.ConversationFilter
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.ConversationSummary
 import me.rerere.rikkahub.data.ai.context.readContext
 import me.rerere.rikkahub.data.model.MessageNode
@@ -83,6 +84,11 @@ class ConversationRepository internal constructor(
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
     }
+
+    internal suspend fun assignmentReceipts(calls: Set<Uuid>) = runTransaction { originals.assignments(calls) }
+
+    internal suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>) =
+        runTransaction { originals.reports(orders) }
 
     internal suspend fun readQueue(id: Uuid) = runTransaction { originals.queued(id.toString()) }
 

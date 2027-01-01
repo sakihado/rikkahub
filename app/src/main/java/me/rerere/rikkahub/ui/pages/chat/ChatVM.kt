@@ -51,6 +51,8 @@ import me.rerere.rikkahub.service.DebugCardDecision
 import me.rerere.rikkahub.service.DebugGrantOptions
 import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.service.ChatControls
+import me.rerere.rikkahub.service.CollaborationProposal
+import me.rerere.rikkahub.service.ReceiptQuery
 import me.rerere.rikkahub.service.nextReasoning
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.service.acp.AcpPermission
@@ -492,6 +494,26 @@ class ChatVM internal constructor(
         analytics.logEvent("ai_tool_answer", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }
+
+    internal val collaboration = chatService.collaboration
+    internal val collaborationView = collaboration.observe(_conversationId)
+    internal val collaborationDirectory = chatService.collaborationDirectory()
+    internal suspend fun saveEmptyConversation() {
+        chatService.perform(_conversationId, ConversationAction.RetainDraft)
+    }
+    internal suspend fun prepareCollaboration(targets: Map<String, Uuid>, goal: String, limit: Int, wakes: Int) =
+        withContext(Dispatchers.Default) { collaboration.prepare(_conversationId, targets, goal, limit, wakes) }
+    internal suspend fun confirmCollaboration(proposal: CollaborationProposal) = withContext(Dispatchers.Default) {
+        check(proposal.source.id == _conversationId)
+        collaboration.confirm(proposal)
+    }
+    internal suspend fun collaborationReceipts(query: ReceiptQuery) = withContext(Dispatchers.Default) {
+        val calls = query.outgoing.mapTo(mutableSetOf()) { it.call }
+        val orders = if (calls.isEmpty()) emptyList() else chatService.assignmentReceipts(calls)
+        val reports = if (query.incoming.isEmpty()) emptyList() else chatService.reportReceipts(query.incoming)
+        query.resolve(orders, reports)
+    }
+    internal suspend fun collaborationPeer(id: Uuid, candidate: Uuid?) = chatService.collaborationPeer(id, candidate)
 
     internal val debugLeases = chatService.observeDebugLeases(_conversationId)
 

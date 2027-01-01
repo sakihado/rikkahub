@@ -9,6 +9,8 @@ import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryOriginal
+import me.rerere.rikkahub.data.model.HistoryInput
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.uuid.Uuid
@@ -19,6 +21,44 @@ internal class OriginalHistory(
     private val encode: (HistoryOriginal) -> String = HistoryOriginal::encodedOriginal,
 ) {
     private fun transaction() = database().also { check(it.inTransaction()) }
+
+    /** On-demand reconciliation. The same candidate may be present in forks: bind both
+     * the original identity and the receiving database row. Text matches alone prove nothing. */
+    fun assignments(calls: Set<Uuid>): List<InputOrigin.Assignment> = calls.chunked(500).flatMap { batch ->
+        openings("candidate_id IN (${batch.joinToString { "?" }})", batch.map(Uuid::toString)) { id, input ->
+            val order = input.origin as? InputOrigin.Assignment
+            order?.takeIf { it.receiver == id && it.call == input.id }
+        }
+    }
+
+    /** A worker can locate a recorded report after the grant has gone. Only return the
+     * corresponding coordinates, not the sender's answer, context or other orders. */
+    fun reports(orders: Set<InputOrigin.Assignment>): List<InputOrigin.Report> =
+        orders.groupBy { it.sender to it.receiver }.keys.flatMap { (sender, receiver) ->
+            // Use the sender index. The receiver ID is just a prefilter on input rows.
+            openings("conversation_id = ? AND instr(payload, ?) > 0",
+                listOf(sender.toString(), receiver.toString())) { id, input ->
+                val report = input.origin as? InputOrigin.Report
+                report?.takeIf { it.assignment.sender == id && it.assignment in orders }
+            }
+        }
+
+    private fun <T : Any> openings(
+        where: String, args: List<String>, select: (Uuid, HistoryInput) -> T?,
+    ): List<T> = transaction().query(
+        """SELECT conversation_id, candidate_id, version, payload FROM history_original
+            WHERE position = 0 AND id = candidate_id AND $where""", args.toTypedArray(),
+    ).use { rows ->
+        buildList {
+            while (rows.moveToNext()) {
+                val payload = rows.getString(3)
+                if (fingerprint(payload) != rows.getString(2)) continue
+                val input = JsonInstant.decodeFromString<HistoryOriginal>(payload) as? HistoryInput ?: continue
+                if (input.id.toString() != rows.getString(1)) continue
+                select(Uuid.parse(rows.getString(0)), input)?.let(::add)
+            }
+        }
+    }
 
     fun queued(id: String): List<QueuedInput> = transaction().query(
         "SELECT item_id, payload FROM conversation_queue WHERE conversation_id = ? ORDER BY sequence", arrayOf(id),

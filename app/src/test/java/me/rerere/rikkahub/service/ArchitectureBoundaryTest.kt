@@ -15,7 +15,7 @@ class ArchitectureBoundaryTest {
             "data/ai/ChatRequestFactory", "data/ai/context/LocalTurnScope", "data/ai/tools/ChatToolFactory",
             "data/ai/subagent/DelegationBinding", "service/ConversationOptions", "service/ReplyContinuation",
             "service/DebugActions", "service/DebugApproval", "service/DebugRead", "service/CrossSessionCoordinator",
-            "service/SessionCollaboration", "service/CollaborationGrant", "service/CollaborationHistory", "service/CollaborationShell",
+            "service/CollaborationView", "service/SessionCollaboration", "service/CollaborationGrant", "service/CollaborationHistory", "service/CollaborationShell",
         )) {
             val imports = root.resolve("$name.kt").readLines().filter { forbidden.containsMatchIn(it) }
             assertTrue("$name must take resolved inputs, not $imports", imports.isEmpty())

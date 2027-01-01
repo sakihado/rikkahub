@@ -50,6 +50,10 @@ internal class CollaborationVisit(
     // Updated only by an admitted execution, including an actual approval continuation.
     // Another Job regenerating the same historical opening does not inherit this slot.
     var workerSlot: Uuid? = null
+    // Presentation only. Admission, scheduling and delivery never consult these indicators.
+    var receipt = WorkPhase.SUBMITTING
+    var awaitingApproval = false
+    var reportReceived = false
     val tasks = mutableMapOf<String, ShellDependency>()
     var missing: String? = null
     var terminal: ReportSource? = null

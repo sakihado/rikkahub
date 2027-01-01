@@ -6,6 +6,8 @@ import me.rerere.rikkahub.data.ai.subagent.SourceLine
 import me.rerere.rikkahub.data.ai.subagent.SourceSelection
 import me.rerere.rikkahub.data.ai.subagent.SubagentTask
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationSummary
+import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
 
@@ -34,6 +36,12 @@ internal interface ChatControls : ConversationFacade {
     fun selectAcpPermission(id: Uuid, request: AcpPermission, option: AcpPermission.Option): Boolean
     suspend fun stopPermission(id: Uuid, request: AcpPermission)
     suspend fun configureAcp(id: Uuid, enable: Boolean, expectedWorkspace: Uuid?)
+
+    val collaboration: CollaborationControls
+    fun collaborationDirectory(): Flow<List<ConversationSummary>>
+    suspend fun assignmentReceipts(calls: Set<Uuid>): List<InputOrigin.Assignment>
+    suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>): List<InputOrigin.Report>
+    suspend fun collaborationPeer(id: Uuid, candidate: Uuid?): CollaborationPeer?
 
     fun observeDebugLeases(observer: Uuid): Flow<Map<Uuid, DebugLease>>
     suspend fun diagnosticCandidates(observer: Uuid): List<Conversation>

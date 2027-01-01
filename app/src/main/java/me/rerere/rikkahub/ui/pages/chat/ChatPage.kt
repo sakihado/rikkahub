@@ -47,6 +47,8 @@ import me.rerere.rikkahub.service.RunningExecution
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.CollaborationSnapshot
+import me.rerere.rikkahub.service.WorkPhase
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
@@ -223,6 +225,8 @@ private fun ChatPageContent(
     val sessionActivity = execution?.activity
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
+    val collaboration by vm.collaborationView.collectAsStateWithLifecycle(initialValue = CollaborationSnapshot())
+    var showCollaboration by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showDiagnosticTargetDialog by remember { mutableStateOf(false) }
     val debugLeases by vm.debugLeases.collectAsStateWithLifecycle(initialValue = emptyMap())
     val selectionState = remember(conversation.id) { ChatSelectionState() }
@@ -328,6 +332,14 @@ private fun ChatPageContent(
                         },
                         onDelete = { showDeleteConfirm = true },
                         continuousActive = debugLeases.isNotEmpty(),
+                        onCollaboration = { showCollaboration = true },
+                        collaborationLabel = when {
+                            collaboration.work.any { it.phase == WorkPhase.APPROVAL } -> stringResource(R.string.collaboration_approval)
+                            collaboration.work.any { it.phase == WorkPhase.WAITING } -> stringResource(R.string.collaboration_waiting)
+                            collaboration.work.any { it.phase == WorkPhase.WORKING } -> stringResource(R.string.collaboration_working)
+                            collaboration.active -> stringResource(R.string.collaboration_active)
+                            else -> null
+                        },
                         onSelectDiagnosticTarget = { showDiagnosticTargetDialog = true },
                         onUpdateTitle = vm::updateTitle,
                     )
@@ -518,6 +530,15 @@ private fun ChatPageContent(
                 )
             }
 
+            if (showCollaboration) {
+                SessionCollaborationSheet(vm, conversation, collaboration, execution?.id,
+                    onDismiss = { showCollaboration = false },
+                    onOpen = { peer ->
+                        showCollaboration = false
+                        navigateToChatPage(navController, chatId = peer.id, nodeId = peer.node)
+                    },
+                )
+            }
             if (showDiagnosticTargetDialog) {
                 DiagnosticTargetSheet(vm, setting, onDismiss = { showDiagnosticTargetDialog = false })
             }

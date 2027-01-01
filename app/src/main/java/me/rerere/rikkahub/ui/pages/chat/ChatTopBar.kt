@@ -40,6 +40,7 @@ import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
+import me.rerere.hugeicons.stroke.Link01
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Share04
@@ -73,6 +74,8 @@ internal fun ChatTopBar(
     onDelete: () -> Unit,
     continuousActive: Boolean,
     onSelectDiagnosticTarget: () -> Unit,
+    onCollaboration: () -> Unit,
+    collaborationLabel: String?,
     onUpdateTitle: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -126,6 +129,10 @@ internal fun ChatTopBar(
                         style = MaterialTheme.typography.titleSmallEmphasized,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (collaborationLabel != null) {
+                        Text(collaborationLabel, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (chatModel != null && provider != null) {
                         val presetName = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
                         Text(
@@ -152,6 +159,11 @@ internal fun ChatTopBar(
                 showBackground = showCapsuleBackground,
                 modifier = Modifier.padding(start = 4.dp, end = 8.dp),
             ) {
+                if (collaborationLabel != null) {
+                    IconButton(onClick = onCollaboration) {
+                        Icon(HugeIcons.Link01, collaborationLabel, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 IconButton(onClick = onNewChat) {
                     Icon(HugeIcons.MessageAdd01, stringResource(R.string.chat_page_new_conversation))
                 }
@@ -162,6 +174,7 @@ internal fun ChatTopBar(
                     onDelete = onDelete,
                     continuousActive = continuousActive,
                     onSelectDiagnosticTarget = onSelectDiagnosticTarget,
+                    onCollaboration = onCollaboration,
                 )
             }
         },
@@ -193,6 +206,7 @@ private fun ChatPageMenu(
     onDelete: () -> Unit,
     continuousActive: Boolean,
     onSelectDiagnosticTarget: () -> Unit,
+    onCollaboration: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -251,10 +265,18 @@ private fun ChatPageMenu(
             Spacer(Modifier.height(MenuDefaults.GroupSpacing))
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 1, count = 3)) {
                 MenuItem(
+                    text = stringResource(R.string.collaboration_title),
+                    icon = HugeIcons.Link01,
+                    index = 0,
+                    count = 2,
+                    itemEnabled = true,
+                    onClick = onCollaboration,
+                )
+                MenuItem(
                     text = stringResource(if (continuousActive) R.string.chat_debug_active_title else R.string.chat_page_diagnostic_target),
                     icon = HugeIcons.Tools,
-                    index = 0,
-                    count = 1,
+                    index = 1,
+                    count = 2,
                     itemEnabled = true,
                     onClick = onSelectDiagnosticTarget,
                 )

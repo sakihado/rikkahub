@@ -6,6 +6,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import me.rerere.ai.agent.LocalInvocation
 import me.rerere.ai.core.ApprovalGate.Requirement
@@ -44,11 +47,6 @@ internal data class WorkStop(val receiver: Uuid, val opening: Uuid, val executio
 @Serializable
 private data class AssignmentRequest(val target: String, val task: String, val deliverable: String)
 
-/** Local confirmation covers the actual destination, not a mutable alias, preset or workspace name. */
-internal data class CollaborationEndpoint(
-    val id: Uuid, val scope: String, val workspace: String?,
-)
-
 internal class CollaborationProposal internal constructor(
     val source: CollaborationEndpoint,
     targets: Map<String, CollaborationEndpoint>,
@@ -57,6 +55,7 @@ internal class CollaborationProposal internal constructor(
     val wakeLimit: Int,
     internal val prefix: Int,
     internal val branch: String,
+    internal val previous: Uuid?,
 ) {
     val targets: Map<String, CollaborationEndpoint> = java.util.Collections.unmodifiableMap(targets.toMap())
 
@@ -70,16 +69,23 @@ internal class SessionCollaboration(
     private val sessions: ConversationSessionManager,
     private val loadExisting: suspend (ConversationSession) -> Unit,
     private val resources: (Conversation) -> LocalResources,
-    private val workspace: suspend (Conversation) -> String?,
+    private val workspace: suspend (Conversation) -> CollaborationWorkspace?,
     private val launchJob: (Uuid, suspend () -> Unit) -> Job,
     private val runReceived: suspend (ConversationSession, Conversation, PendingTurnStart) -> Unit,
-) {
+) : CollaborationControls {
     private val grants = mutableMapOf<Uuid, CollaborationGrant>()
+    private val revision = MutableStateFlow(0L)
 
-    private fun scope(chat: Conversation): String? {
+    override fun observe(id: Uuid) = revision.map {
+        synchronized(this) { grants.snapshot(id) }
+    }.distinctUntilChanged()
+
+    // Conflated invalidation; never holds sessions or drives execution.
+    private fun publishChange() { revision.value++ }
+
+    private fun scope(chat: Conversation, inputs: LocalResources = resources(chat)): String? {
         val config = chat.config ?: return null
         if (config.acp != null || config.localProblem != null) return null
-        val inputs = resources(chat)
         if (inputs.target == null) return null
         return chat.controlledScopeKey(inputs)
     }
@@ -88,8 +94,9 @@ internal class SessionCollaboration(
         val fileScope = if (chat.config?.workspaceId == null) null else checkNotNull(workspace(chat)) {
             "Workspace unavailable"
         }
-        val key = checkNotNull(scope(chat)) { "Unavailable local conversation" }
-        return CollaborationEndpoint(chat.id, key, fileScope)
+        val inputs = resources(chat)
+        val key = checkNotNull(scope(chat, inputs)) { "Unavailable local conversation" }
+        return chat.collaborationEndpoint(key, inputs, fileScope)
     }
 
     private suspend fun existing(id: Uuid): Conversation = sessions.withSession(id) { session ->
@@ -98,32 +105,55 @@ internal class SessionCollaboration(
         session.committed.value
     }
 
-    suspend fun prepare(
-        source: Uuid, targets: Map<String, Uuid>, objective: String, limit: Int, wakeLimit: Int = limit,
+    override suspend fun prepare(
+        source: Uuid, targets: Map<String, Uuid>, objective: String, limit: Int, wakeLimit: Int,
     ): CollaborationProposal {
         val names = targets.toMap()
         require(objective.isNotBlank() && limit > 0 && wakeLimit > 0 && names.isNotEmpty() && source !in names.values)
         require(names.values.distinct().size == names.size && names.keys.all { it.matches(Regex("[a-zA-Z0-9_-]{1,32}")) })
+        val previous = synchronized(this) { grants[source]?.id }
         val chat = existing(source)
         return CollaborationProposal(endpoint(chat), names.mapValues { endpoint(existing(it.value)) }, objective,
-            limit, wakeLimit, chat.messageNodes.size, chat.branchKey(chat.messageNodes.size))
+            limit, wakeLimit, chat.messageNodes.size, chat.branchKey(chat.messageNodes.size), previous)
     }
 
     /** Re-read after the confirmation delay. A renewal always gets a new execution scope. */
-    suspend fun confirm(proposal: CollaborationProposal): Uuid {
+    override suspend fun confirm(proposal: CollaborationProposal): Uuid {
         val chat = existing(proposal.source.id)
         check(proposal.matches(chat) && endpoint(chat) == proposal.source)
         for (target in proposal.targets.values) check(endpoint(existing(target.id)) == target)
         val grant = CollaborationGrant(proposal)
-        synchronized(this) { grants[chat.id] = grant }
+        synchronized(this) {
+            // Another visible page might have revoked/replaced this scope during confirmation.
+            check(grants[chat.id]?.id == proposal.previous)
+            grants[chat.id] = grant
+            publishChange()
+        }
         return grant.id
     }
 
-    @Synchronized fun revoke(source: Uuid, grantId: Uuid) {
-        if (grants[source]?.id == grantId) grants.remove(source)
+    /** Capture the admitted slots atomically with disconnection. Never acquire a session
+     * monitor under the grant monitor; check the slot before asking and again on consent. */
+    private fun CollaborationGrant.stops(only: InputOrigin.Assignment? = null) = visits.values.mapNotNull {
+        val order = it.order ?: return@mapNotNull null
+        if ((only != null && order != only) || order.call in ended || it.terminal != null) null
+        else it.workerSlot?.let { slot -> WorkStop(order.receiver, it.opening, slot) }
     }
 
-    @Synchronized fun clear() = grants.clear()
+    private fun WorkStop.running() = sessions.get(receiver)?.runningFor(opening) == execution
+
+    @Synchronized private fun disconnect(source: Uuid, grantId: Uuid): CollaborationGrant? {
+        val grant = grants[source]?.takeIf { it.id == grantId } ?: return null
+        grants.remove(source)
+        publishChange()
+        return grant
+    }
+
+    override fun revoke(source: Uuid, grantId: Uuid): List<WorkStop> = synchronized(this) {
+        disconnect(source, grantId)?.stops().orEmpty()
+    }.filter { it.running() }
+
+    @Synchronized fun clear() { grants.clear(); publishChange() }
 
     @Synchronized fun forget(id: Uuid) {
         grants.remove(id)
@@ -134,6 +164,7 @@ internal class SessionCollaboration(
                 if (visit.order?.receiver == id) grant.end(visit.order.call)
             }
         }
+        publishChange()
     }
 
     private fun authorized(grant: CollaborationGrant) = grants[grant.proposal.source.id] === grant
@@ -142,10 +173,14 @@ internal class SessionCollaboration(
     private fun current(visit: CollaborationVisit) = current(visit.grant) &&
         visit.order?.call !in visit.grant.ended
 
-    @Synchronized fun end(order: InputOrigin.Assignment) {
-        val grant = grants[order.sender] ?: return
-        if (grant.id == order.grantId && grant.visits[order.receiver to order.call]?.order == order) grant.end(order.call)
-    }
+    override fun end(order: InputOrigin.Assignment): List<WorkStop> = synchronized(this) {
+        val grant = grants[order.sender] ?: return emptyList()
+        if (grant.id != order.grantId || grant.visits[order.receiver to order.call]?.order != order) return emptyList()
+        val targets = grant.stops(order)
+        grant.end(order.call)
+        publishChange()
+        targets
+    }.filter { it.running() }
 
     @Synchronized fun issues(source: Uuid): Map<Uuid, String> = grants[source]?.issues?.toMap().orEmpty()
 
@@ -159,23 +194,14 @@ internal class SessionCollaboration(
             grant.scheduling = false
             grant.pending.clear()
         }
+        publishChange()
     }
 
-    /** Capture under the receiver monitor. Revoking, ending and confirming a stop are independent. */
-    fun stopTarget(order: InputOrigin.Assignment): WorkStop? {
-        val session = sessions.get(order.receiver) ?: return null
-        return synchronized(session) {
-            val opening = session.committed.value.turnAccess().opening ?: return null
-            val slot = session.runningFor(opening) ?: return null
-            synchronized(this) {
-                val visit = grants[order.sender]?.visits?.get(order.receiver to opening) ?: return null
-                if (visit.order != order || visit.workerSlot != slot || !current(visit) || visit.terminal != null) return null
-                WorkStop(order.receiver, opening, slot)
-            }
-        }
-    }
+    fun stopTarget(order: InputOrigin.Assignment): WorkStop? = synchronized(this) {
+        grants[order.sender]?.takeIf(::current)?.stops(order)?.singleOrNull()
+    }?.takeIf { it.running() }
 
-    suspend fun stopConfirmed(target: WorkStop): Boolean {
+    override suspend fun stopConfirmed(target: WorkStop): Boolean {
         val job = sessions.get(target.receiver)?.stopWork(target.opening, target.execution) ?: return false
         job.join()
         return true
@@ -202,16 +228,24 @@ internal class SessionCollaboration(
             nodes.subList(old.size, nodes.size).mapNotNull { it.selectedCandidate?.inputOrigin }
         val takeover = added.any { it == InputOrigin.User || it is InputOrigin.Delegated }
         val assigned = added.any { it is InputOrigin.Assignment }
+        if (next != null && before.isAwaitingToolApproval != next.isAwaitingToolApproval) {
+            val opening = next.turnAccess().opening
+            for (grant in grants.values) {
+                val visit = grant.visits[id to opening] ?: continue
+                visit.awaitingApproval = next.isAwaitingToolApproval
+                publishChange()
+            }
+        }
         if (!changed && !takeover && !assigned) return
         val source = grants[id]
         if (source != null && (changed || assigned || source.visits.isNotEmpty())) grants.remove(id)
-        if (!changed && !takeover) return
-        for (grant in grants.values) {
+        if (changed || takeover) for (grant in grants.values) {
             for (visit in grant.visits.values) {
                 val order = visit.order ?: continue
                 if (order.receiver == id) grant.end(order.call)
             }
         }
+        publishChange()
     }
 
     @Synchronized private fun available(grant: CollaborationGrant) = current(grant) &&
@@ -226,6 +260,7 @@ internal class SessionCollaboration(
         if (!available(grant) || receiver.id in grant.unavailable || grants.values.any { it.occupied(receiver.id) } ||
             !grant.dispatches.add(order.call)) rejected()
         grant.visit(receiver, order.call, order)
+        publishChange()
     }
 
     /** Bind the approved endpoint to the producer of this tool call, not the composer for
@@ -264,7 +299,7 @@ internal class SessionCollaboration(
             // Only a live receiver or its admitted continuation binds the actual slot. Never
             // infer execution ownership from a selected historical input when a stop arrives.
             val slot = session.executionIdFor(checkNotNull(currentCoroutineContext()[Job]))
-            synchronized(this) { visit.workerSlot = slot }
+            synchronized(this) { visit.workerSlot = slot; publishChange() }
         }
         val controlled = visit != null || access.origin is InputOrigin.Assignment || access.origin is InputOrigin.Report
         if (!controlled || turn.options?.exposed?.functions != true) return base
@@ -297,7 +332,7 @@ internal class SessionCollaboration(
             ) {
                 val invocation = currentCoroutineContext()[LocalInvocation] ?: rejected()
                 session.controlledCall(invocation, grant.id, opening, END_COLLABORATION, turn.target.source) ?: rejected()
-                revoke(session.id, grant.id)
+                disconnect(session.id, grant.id)
                 listOf(UIMessagePart.Text("Collaboration closed. Independent work was not stopped."))
             }.copy(executionScope = grant.id.toString()))
         }
@@ -364,7 +399,7 @@ internal class SessionCollaboration(
                     val grant = grants[source]?.takeIf { it.id == grantId } ?: return
                     val visit = grant.visits[key]?.takeIf(::current) ?: return
                     visit.change(visit.tasks[id] ?: return)
-                    visit.schedule()
+                    visit.schedule().also { publishChange() }
                 }
                 if (wake != null) notifyDestination(wake)
             }
@@ -391,7 +426,7 @@ internal class SessionCollaboration(
                 return
             }
             visit.settle(result, saved.replyNode?.selectedCandidate)
-            visit.schedule()
+            visit.schedule().also { publishChange() }
         }
         if (wake != null) notifyDestination(wake)
     }
@@ -421,6 +456,7 @@ internal class SessionCollaboration(
         grant.pending.remove(wake.id)
         grant.issues.putIfAbsent(wake.order?.call ?: wake.id, reason)
         wake.order?.let { grant.end(it.call) }
+        publishChange()
     }
 
     /** Last lane in dispatchInbox. Leaving a busy/paused lane untouched is important: a job
@@ -461,7 +497,7 @@ internal class SessionCollaboration(
         check(origin.includes(wake.result))
         if (!wake.report && order != null) {
             val sender = existing(source.id)
-            check(grant.proposal.matches(sender) && endpoint(sender) == source)
+            check(grant.proposal.matches(sender) && endpoint(sender).sameDestination(source))
         }
         val input = if (wake.report) {
             origin.report(checkNotNull(order), wake.result, wake.id, producer.missing)
@@ -482,7 +518,7 @@ internal class SessionCollaboration(
             if (!wake.report) check(chat.includes(wake.result))
         }
         val saved = session.acceptInput(message, checkpoint = true, beforeCommit = {
-            check(endpoint(session.committed.value) == destination)
+            check(endpoint(session.committed.value).sameDestination(destination))
             check(scope(session.committed.value) == destination.scope)
             eligible(session.committed.value)
             owner.ensureActive()
@@ -494,6 +530,7 @@ internal class SessionCollaboration(
                     throw ToolFailure("Wake limit reached")
                 }
                 check(grant.wakes.add(wake.id))
+                publishChange()
             }
         }) { chat ->
             eligible(chat)
@@ -506,7 +543,9 @@ internal class SessionCollaboration(
         synchronized(this) {
             if (!current(producer)) return // Accepted in SQL; no permission to open a turn.
             wake.tasks.forEach { it.notice = null }
-            grant.visit(destination, input.id, order.takeUnless { wake.report })
+            grant.visit(destination, input.id, order.takeUnless { wake.report }).receipt = WorkPhase.ACCEPTED
+            if (wake.report) producer.reportReceived = true
+            publishChange()
         }
         runReceived(session, saved, PendingTurnStart(destination.workspace) { opening, live, chat ->
             // Before first dispatch the *delivery* still owns admission. Withdrawing it is
@@ -582,7 +621,7 @@ internal class SessionCollaboration(
                 val saved = try {
                     target.commitAssignment(message) { checkSlot ->
                         beforeToolEffect("Authorization or destination changed; not accepted") {
-                            check(endpoint(target.committed.value) == receiver)
+                            check(endpoint(target.committed.value).sameDestination(receiver))
                             check(proposal.source.matches(turn))
                             issuer.ensureActive()
                             check(proposal.matches(source.committed.value))
@@ -601,6 +640,10 @@ internal class SessionCollaboration(
                     accepted.completeExceptionally(e)
                     return@launchJob
                 }
+                synchronized(this@SessionCollaboration) {
+                    grant.visits[receiver.id to assignment.call]?.receipt = WorkPhase.ACCEPTED
+                    publishChange()
+                }
                 accepted.complete(Unit)
                 runReceived(target, saved, PendingTurnStart(receiver.workspace) { opening, live, chat ->
                     check(opening.id == receiver.id && opening.controlledScopeKey(live) == receiver.scope)
@@ -616,7 +659,20 @@ internal class SessionCollaboration(
         job.invokeOnCompletion { cause ->
             if (!accepted.isCompleted) accepted.completeExceptionally(IllegalStateException("Assignment receipt unknown", cause))
         }
-        accepted.await()
+        try {
+            accepted.await()
+        } catch (error: Exception) {
+            // A reservation alone cannot tell the UI that the receiver committed. Don't
+            // release the reservation or turn uncertainty into permission to retry.
+            synchronized(this) {
+                val worker = grant.visits[receiver.id to assignment.call]
+                if (worker != null && worker.receipt == WorkPhase.SUBMITTING) {
+                    worker.receipt = WorkPhase.UNCONFIRMED
+                    publishChange()
+                }
+            }
+            throw error
+        }
     }
 }
 
